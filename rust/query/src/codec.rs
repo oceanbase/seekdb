@@ -17,7 +17,7 @@
 
 use crate::*;
 use catalog_types::Oid;
-use ::sql_types::SqlType;
+use ::sql_types::{postgres::routines::Routine, SqlType};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -39,7 +39,8 @@ pub trait Catalog {
     type Error;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
     fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
-    fn check_procedure(&self, procedure: ProcedureRef) -> Result<(), Self::Error>;
+    /// Return the validated signature on the same snapshot as the stored definition.
+    fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
 }
 
 #[derive(Debug)]

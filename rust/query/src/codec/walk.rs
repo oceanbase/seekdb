@@ -15,7 +15,7 @@
 //! Walk every scope before storing or returning a definition. Unsupported
 //! statement-only features fail the operation instead of losing semantics.
 use super::*;
-use ::sql_types::postgres::routines::{routine, ProcedureKind};
+use ::sql_types::postgres::routines::{Implementation, ProcedureKind};
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
@@ -151,9 +151,8 @@ impl<C: Catalog> Context<'_, C> {
         arguments: &[Expr],
         result: Option<&SqlType>,
         kind: ProcedureKind,
-    ) -> Result<(), Error<C::Error>> {
-        self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
-        let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
+    ) -> Result<Routine, Error<C::Error>> {
+        let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
         if routine.kind != kind
             || result.map(|ty| ty.oid()) != Some(routine.result)
             || !routine.accepts_arity(arguments.len())
@@ -164,7 +163,7 @@ impl<C: Catalog> Context<'_, C> {
         {
             return Err(Error::InvalidDefinition);
         }
-        Ok(())
+        Ok(routine)
     }
 
     fn comparison(
@@ -176,9 +175,12 @@ impl<C: Catalog> Context<'_, C> {
         let ComparisonOperator::Catalog(procedure) = operator else {
             return Err(Error::Unsupported);
         };
-        operator.operation().ok_or(Error::InvalidDefinition)?;
-        self.catalog.check_procedure(procedure).map_err(Error::Catalog)?;
-        let routine = routine(procedure.oid).ok_or(Error::InvalidDefinition)?;
+        let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        if routine.operator.is_none()
+            || !matches!(routine.implementation, Implementation::Compare(_))
+        {
+            return Err(Error::InvalidDefinition);
+        }
         let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
         if right.is_empty() || !left.accepts_comparison_type(lhs)
             || !right.iter().all(|value| value.accepts_comparison_type(rhs))
@@ -254,8 +256,11 @@ impl<C: Catalog> Context<'_, C> {
                     }
                     Function::SessionSchema(_) => return Err(Error::Unsupported),
                     Function::TypeOf(procedure, source) => {
-                        self.call(procedure, operands, Some(return_type), ProcedureKind::Function)?;
-                        if function.implementation().is_none()
+                        let routine = self.call(
+                            procedure, operands, Some(return_type), ProcedureKind::Function,
+                        )?;
+                        if routine.implementation != Implementation::TypeOf
+                            || !source.is_builtin()
                             || operands.len() != 1
                             || !operands[0].matches_type_of(source)
                         {

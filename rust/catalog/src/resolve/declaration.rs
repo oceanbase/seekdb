@@ -18,6 +18,33 @@ use super::*;
 use ::sql_types::SqlType;
 
 impl Resolver<'_, '_> {
+    pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.named_type(PG_CATALOG, name)?.and_then(Oid::as_builtin))
+    }
+
+    pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        self.lookup_oid(schema, |ns| self.named_type(ns, name))
+    }
+
+    fn named_type(self, ns: Oid, name: &str) -> Result<Option<Oid>> {
+        let Some(row) = self.reader.type_by_name(name, ns)? else {
+            return Ok(None);
+        };
+        if row.typname != name || row.typnamespace != ns {
+            return Err(Error::InvalidCatalog);
+        }
+        row.validate(self.reader)?;
+        Ok(Some(row.oid))
+    }
+
+    pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
+        let row = self.type_definition(ty)?.ok_or(Error::InvalidCatalog)?;
+        let [category] = *row.typcategory.as_bytes() else {
+            return Err(Error::InvalidCatalog);
+        };
+        Ok((category, row.typispreferred != 0))
+    }
+
     /// The visible pg_type row, including definitions without a local codec.
     pub fn type_definition(self, oid: Oid) -> Result<Option<TypeDefinition>> {
         if oid == Oid::INVALID {
@@ -38,7 +65,7 @@ impl Resolver<'_, '_> {
             if row.typcollation == Oid::INVALID {
                 return Err(Error::InvalidCatalog);
             }
-            self.reader.require::<Collation>(collation)?.validate()?;
+            self.check_collation(collation)?;
         }
         let ty = if oid.is_builtin() {
             SqlType::from_catalog(oid, typmod, collation)
@@ -68,7 +95,7 @@ impl Resolver<'_, '_> {
 }
 
 impl TypeDefinition {
-    pub(super) fn validate(&self, reader: Reader<'_>) -> Result<()> {
+    fn validate(&self, reader: Reader<'_>) -> Result<()> {
         check_name(&self.typname)?;
         if self.oid == Oid::INVALID
             || self.typnamespace == Oid::INVALID
@@ -106,22 +133,6 @@ impl TypeDefinition {
             {
                 return Err(Error::InvalidCatalog);
             }
-        }
-        Ok(())
-    }
-}
-
-impl Collation {
-    pub(super) fn validate(&self) -> Result<()> {
-        // No fallback for a changed provider, encoding or determinism flag.
-        if self.collnamespace != PG_CATALOG
-            || self.collencoding != -1
-            || self.collisdeterministic != 1
-            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider)| {
-                self.oid == oid && self.collname == name && self.collprovider == provider
-            })
-        {
-            return Err(Error::InvalidCatalog);
         }
         Ok(())
     }

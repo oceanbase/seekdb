@@ -144,11 +144,19 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
         query_tree.filter.as_slice() else { panic!("missing comparison") };
     assert_eq!(*procedure, ProcedureRef { oid: Oid(474), operator: Some(Oid(416)) });
 
-    // A valid texteq pair is still invalid for a bigint and an integer.
     let encoded = std::str::from_utf8(&bytes).unwrap();
-    let wrong_signature = encoded.replace("[474,416]", "[67,98]");
-    assert_ne!(encoded, wrong_signature);
-    assert!(matches!(load(&instance, wrong_signature.as_bytes()), Err(codec::Error::InvalidDefinition)));
+    for invalid in [
+        "[67,98]",    // texteq does not accept bigint and integer.
+        "[474,null]", // A direct int84eq call has no operator identity.
+        "[1274,688]", // int84pl accepts the operands but is not a comparison.
+    ] {
+        let definition = encoded.replace("[474,416]", invalid);
+        assert_ne!(encoded, definition);
+        assert!(matches!(
+            load(&instance, definition.as_bytes()),
+            Err(codec::Error::InvalidDefinition)
+        ), "{invalid}");
+    }
 
     // Each syntax below used to store just an enum. Replacing int4eq must
     // invalidate all of them, even when the operator row itself keeps its OID.

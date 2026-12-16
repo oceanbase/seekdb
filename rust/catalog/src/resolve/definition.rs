@@ -14,6 +14,7 @@
 
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
+use ::sql_types::postgres::routines::Cast as ResolvedCast;
 use query::{codec, CatalogColumnId, ProcedureRef};
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -51,20 +52,19 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(())
     }
 
-    fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
+    fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine> {
         if let Some(operator) = procedure.operator {
-            let routine = self.operator_row(self.reader.require::<Operator>(operator)?)?;
-            if routine.oid != procedure.oid {
+            let function = self.operator_by_oid(operator)?;
+            if function.oid != procedure.oid {
                 return Err(Error::InvalidCatalog);
             }
-        } else {
-            let row = self.reader.require::<Proc>(procedure.oid)?;
-            if row.prokind == ProcedureKind::Aggregate {
-                self.aggregate_row(row)?;
-            } else {
-                self.function_row(row)?;
-            }
+            return Ok(function);
         }
-        Ok(())
+
+        let function = self.procedure_by_oid(procedure.oid)?;
+        if function.kind == ProcedureKind::Aggregate {
+            self.aggregate_definition(function)?;
+        }
+        Ok(function)
     }
 }

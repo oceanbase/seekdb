@@ -20,13 +20,11 @@ impl Resolver<'_, '_> {
     /// The stored query identifies the aggregate by pg_proc OID. Rebuild the
     /// transition and final calls when constructing an executable plan.
     pub fn aggregate(self, oid: Oid) -> Result<AggregateDefinition> {
-        self.aggregate_row(self.reader.require::<Proc>(oid)?)
+        self.aggregate_definition(self.procedure_by_oid(oid)?)
     }
 
-    pub(super) fn aggregate_row(self, procedure: Proc) -> Result<AggregateDefinition> {
-        let function = self.function_row(procedure)?;
-        let oid = function.oid;
-        let row = self.reader.require::<Aggregate>(oid)?;
+    pub(super) fn aggregate_definition(self, function: Routine) -> Result<AggregateDefinition> {
+        let row = self.reader.require::<Aggregate>(function.oid)?;
         if function.kind != ProcedureKind::Aggregate
             || row.aggkind != AggregateKind::Normal
             || row.aggnumdirectargs != 0
@@ -37,7 +35,7 @@ impl Resolver<'_, '_> {
         }
 
         let state = row.aggtranstype;
-        let (arguments, result) = self.support_signature(row.aggtransfn)?;
+        let (arguments, result) = self.aggregate_support_signature(row.aggtransfn)?;
         if arguments.split_first() != Some((&state, function.args)) || result != state {
             return Err(Error::InvalidCatalog);
         }
@@ -46,7 +44,7 @@ impl Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
         } else {
-            let (arguments, result) = self.support_signature(row.aggfinalfn)?;
+            let (arguments, result) = self.aggregate_support_signature(row.aggfinalfn)?;
             if arguments != [state] || result != function.result {
                 return Err(Error::InvalidCatalog);
             }
@@ -64,21 +62,6 @@ impl Resolver<'_, '_> {
             state_type: state,
             initial_value,
         })
-    }
-
-    fn support_signature(self, oid: Oid) -> Result<(&'static [Oid], Oid)> {
-        let row = self.reader.require::<Proc>(oid)?;
-        let (arguments, result) = if let Some(procedure) = aggregate_support(oid) {
-            (procedure.args, procedure.result)
-        } else {
-            let function = routine(oid).ok_or(Error::InvalidCatalog)?;
-            if function.kind != ProcedureKind::Function {
-                return Err(Error::InvalidCatalog);
-            }
-            (function.args, function.result)
-        };
-        self.check_signature(&row, arguments, result, ProcedureKind::Function, Oid::INVALID)?;
-        Ok((arguments, result))
     }
 }
 

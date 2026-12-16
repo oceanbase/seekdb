@@ -77,42 +77,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }
     }
 
-    pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
-        Ok(self.named_type(PG_CATALOG, name)?.and_then(Oid::as_builtin))
-    }
-
-    pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
-        self.lookup_oid(schema, |ns| self.named_type(ns, name))
-    }
-
-    fn named_type(self, ns: Oid, name: &str) -> Result<Option<Oid>> {
-        let Some(row) = self.reader.type_by_name(name, ns)? else {
-            return Ok(None);
-        };
-        if row.typname != name || row.typnamespace != ns {
-            return Err(Error::InvalidCatalog);
-        }
-        row.validate(self.reader)?;
-        Ok(Some(row.oid))
-    }
-
-    pub fn collation_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
-        self.lookup_oid(schema, |ns| {
-            // Prefer a UTF-8 specific definition over an encoding-independent one.
-            for encoding in [6, -1] {
-                if let Some(row) = self.reader.collation_by_name(name, encoding, ns)? {
-                    if row.collname != name || row.collnamespace != ns || row.collencoding != encoding {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    row.validate()?;
-                    return Ok(Some(row.oid));
-                }
-            }
-            Ok(None)
-        })
-    }
-
-    fn lookup_oid(
+    pub(super) fn lookup_oid(
         self,
         schema: Option<&str>,
         lookup: impl Fn(Oid) -> Result<Option<Oid>>,
