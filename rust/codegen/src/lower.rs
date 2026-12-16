@@ -32,6 +32,7 @@ mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
@@ -131,8 +132,11 @@ pub(super) fn project_query<'sql, T, I>(
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
+                slots.push(scalar::PhysicalExpr::constant(
+                    values::ScalarValue::NULL,
+                    descriptor.logical_type.clone(),
+                ));
                 columns.push(descriptor);
-                slots.push(scalar::PhysicalExpr::constant(values::ScalarValue::NULL));
                 slot_expressions.push(&item.expression);
                 continue;
             }
@@ -247,34 +251,53 @@ pub(super) fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots, columns)?;
+    let projection = share_projection(slots, &columns)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
     };
-    if !aggregates.is_empty() {
-        if !group_keys.is_empty() {
-            root = PhysicalNode::Sort { input: Box::new(root), keys: group_keys.clone() };
+    let output = RowLayout::new(output);
+    let grouped = !aggregates.is_empty();
+    if grouped || window_plan.is_some() || ordering.is_some() {
+        let input_layout = Arc::new(RowLayout::new(columns));
+        if grouped {
+            if !group_keys.is_empty() {
+                root = PhysicalNode::Sort {
+                    input: Box::new(root),
+                    input_layout: input_layout.clone(),
+                    keys: group_keys.clone(),
+                };
+            }
+            root = PhysicalNode::Aggregate {
+                input: Box::new(root),
+                input_layout: input_layout.clone(),
+                keys: group_keys,
+                expressions: aggregates,
+            };
         }
-        root = PhysicalNode::Aggregate { input: Box::new(root), keys: group_keys, expressions: aggregates };
-    }
-    if let Some((output, partition, keys)) = window_plan {
-        if !keys.is_empty() {
-            root = PhysicalNode::Sort { input: Box::new(root), keys };
+        if let Some((output, partition, keys)) = window_plan {
+            if !keys.is_empty() {
+                root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            }
+            root = PhysicalNode::RowNumber {
+                input: Box::new(root),
+                input_layout: input_layout.clone(),
+                partition,
+                output,
+            };
         }
-        root = PhysicalNode::RowNumber { input: Box::new(root), partition, output };
-    }
-    if let Some(keys) = ordering {
-        let distinct_keys = query.distinct.then(|| keys.clone());
-        root = PhysicalNode::Sort { input: Box::new(root), keys };
-        if let Some(keys) = distinct_keys {
-            root = PhysicalNode::Distinct { input: Box::new(root), keys };
+        if let Some(keys) = ordering {
+            let input_layout = if grouped { Arc::new(output.clone()) } else { input_layout };
+            let distinct_keys = query.distinct.then(|| keys.clone());
+            root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            if let Some(keys) = distinct_keys {
+                root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
+            }
         }
     }
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }
-    let output = RowLayout::new(output);
     if has_hidden_columns {
         root = PhysicalNode::Projection {
             input: Box::new(root),
@@ -363,12 +386,12 @@ mod tests {
             let expr = compiler.expression(&cast(target.clone())).unwrap();
             let eval = |value| expr.evaluate_without_row(&[value], Default::default());
             let result = eval(source.clone()).unwrap();
-            assert_eq!(result.to_logical_type(), target);
+            assert_eq!(expr.result_type(), &target);
             assert_eq!(
                 result.as_decimal().unwrap().unwrap().to_sql_text(),
                 expected
             );
-            assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::null(target)));
+            assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::NULL));
             let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
             assert_eq!(
                 eval(ScalarValue::decimal(overflow).unwrap()),
@@ -424,13 +447,9 @@ mod tests {
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
         let eval = |expr| {
-            let value = Lowering::new(&[])
-                .expression(&expr)
-                .unwrap()
-                .evaluate(&[])
-                .unwrap();
-            assert_eq!(&value.to_logical_type(), expr.return_type());
-            value
+            let compiled = Lowering::new(&[]).expression(&expr).unwrap();
+            assert_eq!(compiled.result_type(), expr.return_type());
+            compiled.evaluate(&[]).unwrap()
         };
         let signed = |value| Expr::SignedInteger {
             value,
@@ -458,7 +477,6 @@ mod tests {
             (negate(unsigned(boundary + 1)), "-9223372036854775809"),
         ] {
             let result = eval(expr);
-            assert_eq!(result.to_logical_type(), Oid::NUMERIC.sql_type());
             assert_eq!(
                 result.as_decimal().unwrap().unwrap().to_sql_text(),
                 expected
@@ -489,7 +507,7 @@ mod tests {
             project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
                 .unwrap()
                 .plan;
-        let PhysicalNode::Aggregate { input, .. } = plan.root else {
+        let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {
             panic!()
         };
         let PhysicalNode::Sort { input, .. } = *input else {
@@ -505,11 +523,8 @@ mod tests {
         let [ProjectionItem::Constant(result)] = items.as_slice() else {
             panic!()
         };
-        assert_eq!(
-            result.to_logical_type(),
-            plan.output.column(0).unwrap().logical_type
-        );
-        assert_eq!(result.to_logical_type(), Oid::NUMERIC.sql_type());
+        assert_eq!(input_layout.column(0), plan.output.column(0));
+        assert_eq!(plan.output.column(0).unwrap().logical_type, Oid::NUMERIC.sql_type());
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()

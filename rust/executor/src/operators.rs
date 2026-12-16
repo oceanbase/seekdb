@@ -16,9 +16,10 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use crate::plan::SortKey;
+use crate::plan::{BoundSortKey, SortKey};
 use scalar::Error;
-use values::{NullOrder, ScalarValue, ScalarValueView};
+use sql_types::RowLayout;
+use values::{NullOrder, ScalarValue};
 
 use crate::spill::{SortRow, Spill, SpillBudget};
 use crate::{
@@ -29,8 +30,8 @@ use crate::{
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-fn compare(left: &SortRow, right: &SortRow, keys: &[SortKey]) -> Result<Ordering, Error> {
-    for key in keys {
+fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
+    for &BoundSortKey { key, declaration } in keys {
         let slot = key.slot.0;
         if let (Some(a), Some(b)) = (left.signed_key(slot), right.signed_key(slot)) {
             let order = a.cmp(&b);
@@ -43,8 +44,8 @@ fn compare(left: &SortRow, right: &SortRow, keys: &[SortKey]) -> Result<Ordering
             }
             continue;
         }
-        let left = left.get(slot)?;
-        let right = right.get(slot)?;
+        let left = left.get(slot, declaration)?;
+        let right = right.get(slot, declaration)?;
         let nulls = if key.nulls_first {
             NullOrder::First
         } else {
@@ -54,8 +55,8 @@ fn compare(left: &SortRow, right: &SortRow, keys: &[SortKey]) -> Result<Ordering
         if order != Ordering::Equal {
             return Ok(
                 if key.descending
-                    && !matches!(left, ScalarValueView::Null(_))
-                    && !matches!(right, ScalarValueView::Null(_))
+                    && !left.is_null()
+                    && !right.is_null()
                 {
                     order.reverse()
                 } else {
@@ -69,7 +70,7 @@ fn compare(left: &SortRow, right: &SortRow, keys: &[SortKey]) -> Result<Ordering
 
 fn sort<E: From<Error>>(
     rows: &mut [SortRow],
-    keys: &[SortKey],
+    keys: &[BoundSortKey<'_>],
     check: Check<'_, E>,
 ) -> Result<(), E> {
     // A fallible heapsort keeps memory bounded and can abort between comparisons.
@@ -122,7 +123,9 @@ fn sort<E: From<Error>>(
 
 pub(super) struct Sort<'a, E> {
     loaded: bool,
-    keys: &'a [SortKey],
+    keys: Vec<BoundSortKey<'a>>,
+    layout: &'a RowLayout,
+    signed: bool,
     check: Check<'a, E>,
     sorted: IntoIter<SortRow>,
     memory: Reservation<'a>,
@@ -131,16 +134,23 @@ pub(super) struct Sort<'a, E> {
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
-    pub(super) fn new(keys: &'a [SortKey], check: Check<'a, E>, memory: &'a MemoryBudget) -> Self {
-        Self {
+    pub(super) fn new(
+        keys: &[SortKey],
+        layout: &'a RowLayout,
+        check: Check<'a, E>,
+        memory: &'a MemoryBudget,
+    ) -> Result<Self, Error> {
+        Ok(Self {
             loaded: false,
-            keys,
+            keys: SortKey::bind_all(keys, layout)?,
+            layout,
+            signed: layout.columns().iter().all(|column| column.logical_type.is_signed_integer()),
             check,
             sorted: Vec::new().into_iter(),
             memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
             spill: None,
-        }
+        })
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
@@ -152,7 +162,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         };
         let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
         if let Some(spill) = &mut self.spill {
-            row.spill(spill, self.keys)?;
+            row.spill(spill, &self.keys)?;
         }
         if self
             .memory
@@ -163,14 +173,14 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 .spill_budget
                 .filter(|_| self.spill.is_none())
                 .ok_or(MemoryLimit)?;
-            if !row.can_spill(self.keys) && !rows.iter().any(|row| row.can_spill(self.keys)) {
+            if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
                 return Err(MemoryLimit.into());
             }
             let mut file = Spill::create(budget)?;
             for buffered in rows.iter_mut() {
                 (self.check)()?;
                 let before = buffered.retained_bytes();
-                buffered.spill(&mut file, self.keys)?;
+                buffered.spill(&mut file, &self.keys)?;
                 let after = buffered.retained_bytes();
                 if after < before {
                     self.memory.release(before - after);
@@ -178,7 +188,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.memory.grow(after - before)?;
                 }
             }
-            row.spill(&mut file, self.keys)?;
+            row.spill(&mut file, &self.keys)?;
             self.memory
                 .grow(added_slots.saturating_add(row.retained_bytes()))?;
             self.spill = Some(file);
@@ -204,11 +214,14 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             while let Some(batch) = input(max_rows)? {
                 for row in batch {
                     (self.check)()?;
-                    let next = SortRow::new(row, rows.len());
+                    if row.len() != self.layout.len() {
+                        return Err(Error::InvalidRow.into());
+                    }
+                    let next = SortRow::new(row, rows.len(), self.signed)?;
                     self.retain(&mut rows, next)?;
                 }
             }
-            sort(&mut rows, self.keys, self.check)?;
+            sort(&mut rows, &self.keys, self.check)?;
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
@@ -220,7 +233,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         for row in self.sorted.by_ref().take(count) {
             (self.check)()?;
             self.memory.release(row.retained_bytes());
-            out.push(row.into_values(self.spill.as_mut())?);
+            out.push(row.into_values(self.spill.as_mut(), self.layout)?);
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
@@ -234,14 +247,17 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
 #[test]
 fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     use scalar::{InputSlot, SqlType, TextCollation};
+    use sql_types::ColumnDesc;
     use values::ScalarValue;
     let key = SqlType::char(4, TextCollation::C);
     let payload = SqlType::varchar(200, TextCollation::C);
+    let layout = RowLayout::new(vec![ColumnDesc::new(key.clone(), true), ColumnDesc::new(payload.clone(), false)]);
     let keys = [SortKey {
         slot: InputSlot(0),
         descending: false,
         nulls_first: false,
     }];
+    let keys = SortKey::bind_all(&keys, &layout).unwrap();
     let budget = SpillBudget::new(4096);
     let mut file = Spill::create(&budget).unwrap();
     let mut rows = Vec::new();
@@ -251,7 +267,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
         .enumerate()
     {
         let label = name.map_or_else(
-            || ScalarValue::null(key.clone()),
+            || ScalarValue::NULL,
             |s| ScalarValue::from_bytes(&key, s.as_bytes()).unwrap(),
         );
         let bytes = format!("{i}{}", "中😀".repeat(32));
@@ -259,7 +275,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
             label,
             ScalarValue::from_bytes(&payload, bytes.as_bytes()).unwrap(),
         ];
-        let mut row = SortRow::new(values.clone(), i);
+        let mut row = SortRow::new(values.clone(), i, false).unwrap();
         originals.push(values);
         assert!(row.can_spill(&keys));
         row.spill(&mut file, &keys).unwrap();
@@ -272,13 +288,13 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     );
     for row in rows {
         let expected = &originals[row.ordinal];
-        assert_eq!(&row.into_values(Some(&mut file)).unwrap(), expected);
+        assert_eq!(&row.into_values(Some(&mut file), &layout).unwrap(), expected);
     }
 }
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod budget_tests {
-    use sql_types::Oid;
+    use sql_types::{ColumnDesc, Oid};
     use super::*;
     use scalar::{InputSlot, SqlType, TextCollation};
     use values::ScalarValue;
@@ -310,10 +326,11 @@ mod budget_tests {
 
     fn sorted(
         input: &[Vec<ScalarValue>],
+        layout: &RowLayout,
         budget: &MemoryBudget,
         check: Check<'_, Failure>,
     ) -> Result<Vec<Vec<ScalarValue>>, Failure> {
-        let mut sort = Sort::new(&[KEY], check, budget);
+        let mut sort = Sort::new(&[KEY], layout, check, budget)?;
         let mut source = Some(input.to_vec());
         let mut rows = Vec::new();
         let max = NonZeroUsize::new(input.len()).unwrap();
@@ -328,14 +345,15 @@ mod budget_tests {
         let mut rows = Vec::new();
         for n in (0..64).rev() {
             let mut row = vec![ScalarValue::bigint(n); 8];
-            row[2] = ScalarValue::null(Oid::INT8.sql_type());
+            row[2] = ScalarValue::NULL;
             rows.push(row);
         }
         // Previous limit for 64 eight-column rows, including their sort headers.
         let input = rows.clone();
         rows.reverse();
         let budget = MemoryBudget::new(11776, None);
-        assert_eq!(sorted(&input, &budget, &|| Ok(())).unwrap(), rows);
+        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 8]);
+        assert_eq!(sorted(&input, &layout, &budget, &|| Ok(())).unwrap(), rows);
 
         let text = SqlType::varchar(256, TextCollation::C);
         let binary = SqlType::varbinary(256);
@@ -345,7 +363,7 @@ mod budget_tests {
             bytes.resize(33, b' ');
             let value = |declaration: &SqlType, data: &[u8], null: bool| {
                 if null {
-                    ScalarValue::null(declaration.clone())
+                    ScalarValue::NULL
                 } else {
                     ScalarValue::from_bytes(declaration, data).unwrap()
                 }
@@ -357,18 +375,24 @@ mod budget_tests {
             ]);
         }
         let input = rows.clone();
+        let layout = RowLayout::new(
+            [Oid::INT8.sql_type(), text, binary]
+                .map(|declaration| ColumnDesc::new(declaration, true))
+                .into(),
+        );
         rows.sort_by_key(|row| row[0].as_i64().unwrap());
         // The former threshold allowed 106 non-key values of exactly 33 bytes.
         let limit = 10048;
         let disk = 106 * 33;
         let budget = MemoryBudget::new(limit, Some(disk));
         assert!(matches!(
-            sorted(&input, &MemoryBudget::new(limit, None), &|| Ok(())),
+            sorted(&input, &layout, &MemoryBudget::new(limit, None), &|| Ok(())),
             Err(Failure::Limit)
         ));
         assert!(matches!(
             sorted(
                 &input,
+                &layout,
                 &MemoryBudget::new(limit, Some(disk - 1)),
                 &|| Ok(())
             ),
@@ -384,16 +408,17 @@ mod budget_tests {
             }
         };
         assert!(matches!(
-            sorted(&input, &budget, &cancel),
+            sorted(&input, &layout, &budget, &cancel),
             Err(Failure::Cancelled)
         ));
         // Cancellation and successful completion must both release the two reservations.
         for _ in 0..2 {
-            let result = sorted(&input, &budget, &|| Ok(())).unwrap();
+            let result = sorted(&input, &layout, &budget, &|| Ok(())).unwrap();
             assert_eq!(result, rows);
-            for (actual, expected) in result.iter().flatten().zip(rows.iter().flatten()) {
-                assert_eq!(actual.to_logical_type(), expected.to_logical_type());
-                assert_eq!(actual.as_bytes(), expected.as_bytes());
+            for (actual, expected) in result.iter().zip(&rows) {
+                for ((actual, expected), column) in actual.iter().zip(expected).zip(layout.columns()) {
+                    assert_eq!(actual.view(&column.logical_type), expected.view(&column.logical_type));
+                }
             }
         }
     }
@@ -402,7 +427,7 @@ mod budget_tests {
 #[test]
 fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
     use scalar::InputSlot;
-    use sql_types::Oid;
+    use sql_types::{ColumnDesc, Oid};
     use values::ScalarValue;
 
     let keys = [
@@ -417,15 +442,15 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
             nulls_first: true,
         },
     ];
+    let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 2]);
+    let keys = SortKey::bind_all(&keys, &layout).unwrap();
     let mut rows = Vec::new();
     let mut expected = Vec::new();
     for ordinal in 0..513 {
         let a = (ordinal % 5 != 0).then_some(ordinal % 7 - 3);
         let b = (ordinal % 3 != 0).then_some(ordinal % 11);
         expected.push((std::cmp::Reverse(a), b, ordinal));
-        let value = |n: Option<i64>| {
-            n.map_or_else(|| ScalarValue::null(Oid::INT8.sql_type()), ScalarValue::bigint)
-        };
+        let value = |n: Option<i64>| n.map_or(ScalarValue::NULL, ScalarValue::bigint);
         rows.push(vec![value(a), value(b)]);
     }
     expected.sort_unstable();
@@ -437,7 +462,7 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
                 .iter()
                 .cloned()
                 .enumerate()
-                .map(|(index, row)| SortRow::new(row, first_ordinal + index)),
+                .map(|(index, row)| SortRow::new(row, first_ordinal + index, true).unwrap()),
         );
     }
     sort::<Error>(&mut sorted, &keys, &|| Ok(())).unwrap();

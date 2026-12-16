@@ -12,23 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, ScalarValueView, ScalarValue};
+use crate::{Error, ScalarValue, ScalarValueView};
 
-use sql_types::RowLayout;
+use sql_types::{RowLayout, SqlType};
 
 /// A read-only row. Borrowed values stay valid for the borrow of this row.
 /// A missing slot or failed read is distinct from a SQL NULL.
 pub trait RowAccess {
     fn column_count(&self) -> usize;
-    fn value(&self, slot: usize) -> Result<ScalarValueView<'_>, Error>;
+    fn value<'a>(
+        &'a self,
+        slot: usize,
+        declaration: &'a SqlType,
+    ) -> Result<ScalarValueView<'a>, Error>;
 
     /// Move an owned cursor row or retain a borrowing cursor's values before it advances.
-    fn into_row_values(self) -> Result<Vec<ScalarValue>, Error>
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, Error>
     where
         Self: Sized,
     {
-        (0..self.column_count())
-            .map(|i| self.value(i).map(ScalarValueView::into_owned))
+        if self.column_count() != layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        layout
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(slot, column)| {
+                self.value(slot, &column.logical_type)
+                    .map(ScalarValueView::into_owned)
+            })
             .collect()
     }
 }
@@ -45,22 +58,21 @@ impl Row {
         if values.len() != layout.len() {
             return Err(Error::InvalidRow);
         }
-        let values = values
-            .into_iter()
-            .zip(layout.columns())
-            .map(|(value, column)| value.with_type(&column.logical_type))
-            .collect::<Result<_, _>>()?;
-        Ok(Self { values })
+        for (value, column) in values.iter().zip(layout.columns()) {
+            value.validate_type(&column.logical_type)?;
+        }
+        Ok(Self::from_values(values))
+    }
+
+    /// Take ownership of layout-ordered payloads validated by the caller.
+    pub fn from_values(values: Vec<ScalarValue>) -> Self {
+        Self { values }
     }
 
     /// Work buffer for a row under construction, prior to write validation.
     pub fn nulls(layout: &RowLayout) -> Self {
         Self {
-            values: layout
-                .columns()
-                .iter()
-                .map(|c| ScalarValue::null(c.logical_type.clone()))
-                .collect(),
+            values: vec![ScalarValue::NULL; layout.len()],
         }
     }
 
@@ -68,8 +80,14 @@ impl Row {
         if row.column_count() != layout.len() {
             return Err(Error::InvalidRow);
         }
-        let values = (0..layout.len())
-            .map(|slot| row.value(slot).map(ScalarValueView::into_owned))
+        let values = layout
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(slot, column)| {
+                row.value(slot, &column.logical_type)
+                    .map(ScalarValueView::into_owned)
+            })
             .collect::<Result<_, _>>()?;
         Self::new(layout, values)
     }
@@ -82,8 +100,7 @@ impl Row {
         &self.values
     }
 
-    /// Borrow the table declaration during writes. A stale layout must not
-    /// silently change the type of an existing slot.
+    /// Validate and replace a slot using the table's declaration.
     pub fn set_with_layout(
         &mut self,
         layout: &RowLayout,
@@ -92,22 +109,17 @@ impl Row {
     ) -> Result<(), Error> {
         let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
         let target = &layout.column(slot).ok_or(Error::MissingInput)?.logical_type;
-        if !cell.view().matches_declaration(target) {
-            return Err(Error::TypeMismatch);
-        }
-        *cell = value.with_type(target)?;
-        Ok(())
-    }
-
-    pub fn set(&mut self, slot: usize, value: ScalarValue) -> Result<(), Error> {
-        let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
-        *cell = value.with_type(&cell.to_logical_type())?;
+        value.validate_type(target)?;
+        *cell = value;
         Ok(())
     }
 }
 
 impl RowAccess for Row {
-    fn into_row_values(self) -> Result<Vec<ScalarValue>, Error> {
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, Error> {
+        if self.column_count() != layout.len() {
+            return Err(Error::InvalidRow);
+        }
         Ok(self.values)
     }
 
@@ -115,10 +127,14 @@ impl RowAccess for Row {
         self.values.len()
     }
 
-    fn value(&self, slot: usize) -> Result<ScalarValueView<'_>, Error> {
+    fn value<'a>(
+        &'a self,
+        slot: usize,
+        declaration: &'a SqlType,
+    ) -> Result<ScalarValueView<'a>, Error> {
         self.values
             .get(slot)
-            .map(ScalarValue::view)
             .ok_or(Error::MissingInput)
+            .and_then(|value| value.view(declaration))
     }
 }

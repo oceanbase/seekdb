@@ -77,9 +77,8 @@ fn compare_choice(
     use ScalarValueView::{Decimal as DecimalValue, Float32, Float64, Signed};
     Ok(match (left, right) {
         (Float32 { .. } | Float64 { .. }, _) | (_, Float32 { .. } | Float64 { .. }) => {
-            ScalarValue::double(left.to_double()?)
-                .view()
-                .compare(ScalarValue::double(right.to_double()?).view())?
+            ScalarValueView::float64(left.to_double()?)
+                .compare(ScalarValueView::float64(right.to_double()?))?
         }
         (Signed { value, .. }, DecimalValue { value: decimal, .. }) => {
             Decimal::from_integer(i128::from(value)).compare(decimal)
@@ -143,12 +142,12 @@ impl From<values::Error> for Error {
 
 pub fn cast_integer(
     target: IntegerWidth,
-    value: &ScalarValue,
+    value: ScalarValueView<'_>,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    let declaration = SqlType::integer(target).ok_or(Error::TypeMismatch)?;
-    match &value.view() {
-        ScalarValueView::Null(_) => Ok(ScalarValue::null(declaration)),
+    SqlType::integer(target).ok_or(Error::TypeMismatch)?;
+    match value {
+        ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         ScalarValueView::Text { bytes, .. } => {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidIntegerText)?.trim_ascii();
             let value = text.parse::<i128>().map_err(|e| match e.kind() {
@@ -157,14 +156,14 @@ pub fn cast_integer(
             })?;
             exact_to_integer(target, value, overflow)
         }
-        ScalarValueView::Signed { value, .. } => exact_to_integer(target, i128::from(*value), overflow),
+        ScalarValueView::Signed { value, .. } => exact_to_integer(target, i128::from(value), overflow),
         ScalarValueView::Decimal { value, .. } => {
             exact_to_integer(target, value.round_to_i128_saturating(), overflow)
         }
         ScalarValueView::Float32 { value, .. } => {
-            floating_to_integer(target, f64::from(*value), overflow)
+            floating_to_integer(target, f64::from(value), overflow)
         }
-        ScalarValueView::Float64 { value, .. } => floating_to_integer(target, *value, overflow),
+        ScalarValueView::Float64 { value, .. } => floating_to_integer(target, value, overflow),
         _ => Err(Error::TypeMismatch),
     }
 }
@@ -299,14 +298,14 @@ impl FloatingOperation {
 
     fn apply(
         self,
-        left: &ScalarValue,
-        right: &ScalarValue,
+        left: ScalarValueView<'_>,
+        right: ScalarValueView<'_>,
         zero: DivisionByZero,
     ) -> Result<ScalarValue, Error> {
-        let (single_precision, left_bits, right_bits) = match (&left.view(), &right.view()) {
+        let (single_precision, left_bits, right_bits) = match (left, right) {
             (
-                &ScalarValueView::Float32 { value: left, .. },
-                &ScalarValueView::Float32 { value: right, .. },
+                ScalarValueView::Float32 { value: left, .. },
+                ScalarValueView::Float32 { value: right, .. },
             ) => {
                 let value = match self {
                     Self::Add => left + right,
@@ -320,8 +319,8 @@ impl FloatingOperation {
                 (true, f64::from(left).to_bits(), f64::from(right).to_bits())
             }
             (
-                &ScalarValueView::Float64 { value: left, .. },
-                &ScalarValueView::Float64 { value: right, .. },
+                ScalarValueView::Float64 { value: left, .. },
+                ScalarValueView::Float64 { value: right, .. },
             ) => {
                 let value = match self {
                     Self::Add => left + right,
@@ -346,12 +345,12 @@ impl FloatingOperation {
     }
 }
 
-fn decimal_operand(value: &ScalarValue) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
+fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
     use std::borrow::Cow;
-    match &value.view() {
+    match value {
         ScalarValueView::Decimal { value, .. } => Ok(Cow::Borrowed(value)),
         ScalarValueView::Signed { value, .. } => {
-            Ok(Cow::Owned(Decimal::from_integer(i128::from(*value))))
+            Ok(Cow::Owned(Decimal::from_integer(i128::from(value))))
         }
         _ => Err(Error::TypeMismatch),
     }
@@ -388,30 +387,30 @@ impl BinaryOp {
         Ok(Truth::from(operator.test(order)).into())
     }
 
-    pub fn apply(&self, left: &ScalarValue, right: &ScalarValue) -> Result<ScalarValue, Error> {
+    fn apply(&self, left: EvalValue<'_>, right: EvalValue<'_>) -> Result<ScalarValue, Error> {
         use BinaryOp::*;
 
+        let left_view = left.view()?;
+        let right = right.view()?;
         match *self {
-            Compare(_) | CompareText(..) => {
-                self.compare(left.view(), right.view())
-            }
-            NullIf(op) => match Compare(op).apply(left, right)?.truth()? {
-                Truth::True => Ok(ScalarValue::null(left.to_logical_type())),
-                _ => Ok(left.clone()),
+            Compare(_) | CompareText(..) => self.compare(left_view, right),
+            NullIf(op) => match Compare(op).compare(left_view, right)?.truth()? {
+                Truth::True => Ok(ScalarValue::NULL),
+                _ => Ok(left.into_owned()),
             },
-            _ if left.is_null() || right.is_null() => Ok(ScalarValue::NULL),
+            _ if left_view.is_null() || right.is_null() => Ok(ScalarValue::NULL),
             RoundDecimal | TruncateDecimal => {
                 use sql_types::postgres::routines::Implementation;
                 let op = if matches!(self, RoundDecimal) { Implementation::Round } else { Implementation::Trunc };
-                let (Some(n), Some(places)) = (left.as_decimal()?, right.as_i64()?) else {
+                let (ScalarValueView::Decimal { value: n, .. }, ScalarValueView::Signed { value: places, .. }) = (left_view, right) else {
                     return Err(Error::TypeMismatch);
                 };
                 postgres::quantize(op, n, places)
             }
-            Floating(operation, zero) => operation.apply(left, right, zero),
-            Numeric(operation) => postgres::numeric(operation, left, right),
+            Floating(operation, zero) => operation.apply(left_view, right, zero),
+            Numeric(operation) => postgres::numeric(operation, left_view, right),
             Decimal(operation, ref result_type) => {
-                let left = decimal_operand(left)?;
+                let left = decimal_operand(left_view)?;
                 let right = decimal_operand(right)?;
                 let result = match operation {
                     DecimalOp::Add => left.add(&right, result_type),
@@ -433,7 +432,7 @@ impl BinaryOp {
                 let (
                     ScalarValueView::Signed { value: left, .. },
                     ScalarValueView::Signed { value: right, .. },
-                ) = (&left.view(), &right.view())
+                ) = (left_view, right)
                 else {
                     return Err(Error::TypeMismatch);
                 };
@@ -441,7 +440,7 @@ impl BinaryOp {
                     AddSigned => IntegerOperation::Add,
                     SubSigned => IntegerOperation::Sub,
                     MulSigned => IntegerOperation::Mul,
-                    DivSigned(policy) | ModSigned(policy) if *right == 0 => {
+                    DivSigned(policy) | ModSigned(policy) if right == 0 => {
                         return policy.result();
                     }
                     DivSigned(_) => IntegerOperation::Div,
@@ -449,9 +448,9 @@ impl BinaryOp {
                     _ => unreachable!(),
                 };
                 operation
-                    .checked_signed(*left, *right)
+                    .checked_signed(left, right)
                     .map(ScalarValue::bigint)
-                    .ok_or(Error::Overflow { operation, left: *left, right: *right })
+                    .ok_or(Error::Overflow { operation, left, right })
             }
         }
     }
@@ -474,14 +473,14 @@ fn checked_floating_range(
 }
 
 fn assign_floating(
-    value: ScalarValue,
+    value: ScalarValueView<'_>,
     target: &SqlType,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     if value.is_null() {
-        return Ok(ScalarValue::null(target.clone()));
+        return Ok(ScalarValue::NULL);
     }
-    let number = value.view().to_double()?;
+    let number = value.to_double()?;
     let single = target.oid() == Oid::FLOAT4;
     let max = if single {
         f64::from(f32::MAX)
@@ -494,10 +493,11 @@ fn assign_floating(
     } else {
         ScalarValue::double(number)
     };
-    Ok(result.with_type(target)?)
+    result.validate_type(target)?;
+    Ok(result)
 }
 
-fn numeric_function(value: ScalarValue, result: &SqlType, places: Option<i64>) -> Result<ScalarValue, Error> {
+fn numeric_function(value: ScalarValueView<'_>, result: &SqlType, places: Option<i64>) -> Result<ScalarValue, Error> {
     let rounded = |magnitude: u64| -> Result<u64, Error> {
         let places = places.unwrap_or(0);
         if places >= 0 {
@@ -515,9 +515,9 @@ fn numeric_function(value: ScalarValue, result: &SqlType, places: Option<i64>) -
         }
     };
     if value.is_null() {
-        return Ok(ScalarValue::null(result.clone()));
+        return Ok(ScalarValue::NULL);
     }
-    match (result.oid(), value.view()) {
+    match (result.oid(), value) {
         (Oid::INT2 | Oid::INT4 | Oid::INT8, ScalarValueView::Signed { value, .. }) => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 {
@@ -603,20 +603,21 @@ fn assign_text(
 /// must be interpreted using the requested one, including for CONVERT.
 fn to_text(
     value: ScalarValue,
+    source_type: &SqlType,
     target: TextCollation,
     explicit: bool,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
     let charset = target.charset();
-    let bytes: Arc<[u8]> = match value.view() {
+    let bytes: Arc<[u8]> = match value.view(source_type)? {
         ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
         ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
         ScalarValueView::Decimal { value, .. } => Arc::from(value.to_sql_text().into_bytes()),
         ScalarValueView::Text { collation, bytes, .. } => {
             let src = collation.charset();
             if src == charset {
-                if value.to_logical_type().is_varchar() {
-                    return Ok(value.with_text_type(Some(target))?);
+                if source_type.is_varchar() {
+                    return Ok(value);
                 }
                 value.into_bytes()?
             } else {
@@ -636,6 +637,19 @@ fn to_text(
         }
         Err(_) => Err(Error::TypeMismatch),
     }
+}
+
+fn text_result(
+    value: ScalarValue,
+    source_type: &SqlType,
+    target: Option<TextCollation>,
+) -> Result<ScalarValue, Error> {
+    if !value.is_null() && target.is_some_and(|target| {
+        !source_type.text_collation().is_some_and(|rule| rule.charset() == target.charset())
+    }) {
+        return Err(Error::TypeMismatch);
+    }
+    Ok(value)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1056,6 +1070,7 @@ const MAX_EVALUATION_NODES: usize = 65_536;
 #[derive(Debug)]
 pub struct PhysicalExpr {
     kind: PhysicalExprKind,
+    result_type: SqlType,
     projection_slot: Option<usize>,
     depth: usize,
     size: usize,
@@ -1065,34 +1080,38 @@ type ProjectionMemo = std::cell::RefCell<Vec<Option<ScalarValue>>>;
 
 enum EvalValue<'a> {
     Borrowed(ScalarValueView<'a>),
-    Shared(&'a ScalarValue),
-    Owned(ScalarValue),
+    Shared(&'a ScalarValue, &'a SqlType),
+    Owned(ScalarValue, &'a SqlType),
 }
 
 impl EvalValue<'_> {
-    fn view(&self) -> ScalarValueView<'_> {
-        match self {
+    fn view(&self) -> Result<ScalarValueView<'_>, Error> {
+        Ok(match self {
             Self::Borrowed(value) => *value,
-            Self::Shared(value) => value.view(),
-            Self::Owned(value) => value.view(),
-        }
+            Self::Shared(value, declaration) => value.view(declaration)?,
+            Self::Owned(value, declaration) => value.view(declaration)?,
+        })
     }
 
     fn into_owned(self) -> ScalarValue {
         match self {
             Self::Borrowed(value) => value.into_owned(),
-            Self::Shared(value) => value.clone(),
-            Self::Owned(value) => value,
+            Self::Shared(value, _) => value.clone(),
+            Self::Owned(value, _) => value,
         }
     }
 }
 
 impl PhysicalExpr {
-    pub fn try_new(kind: PhysicalExprKind) -> Result<Arc<Self>, Error> {
-        Self::with_projection_slot(kind, None)
+    pub fn try_new(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<Self>, Error> {
+        Self::with_projection_slot(kind, result_type, None)
     }
 
-    pub fn with_projection_slot(kind: PhysicalExprKind, projection_slot: Option<usize>) -> Result<Arc<Self>, Error> {
+    pub fn with_projection_slot(
+        kind: PhysicalExprKind,
+        result_type: SqlType,
+        projection_slot: Option<usize>,
+    ) -> Result<Arc<Self>, Error> {
         let mut depth = 1;
         let mut size = 1usize;
         kind.visit_children(|child| {
@@ -1102,15 +1121,19 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, projection_slot, depth, size }))
+        Ok(Arc::new(Self { kind, result_type, projection_slot, depth, size }))
     }
 
-    pub fn input(slot: InputSlot) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), projection_slot: None, depth: 1, size: 1 })
+    pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
+        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, depth: 1, size: 1 })
     }
 
-    pub fn constant(value: ScalarValue) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), projection_slot: None, depth: 1, size: 1 })
+    pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
+        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, depth: 1, size: 1 })
+    }
+
+    pub fn result_type(&self) -> &SqlType {
+        &self.result_type
     }
 
     pub fn visit_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
@@ -1132,7 +1155,7 @@ impl PhysicalExpr {
     pub fn evaluate_projection<'a>(
         expressions: &'a [Arc<Self>],
         slots: usize,
-        input: impl Fn(InputSlot) -> Result<ScalarValueView<'a>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
@@ -1146,13 +1169,13 @@ impl PhysicalExpr {
     pub fn evaluate_projection_into<'a>(
         expressions: impl Iterator<Item = (usize, &'a Self)>,
         slots: usize,
-        input: impl Fn(InputSlot) -> Result<ScalarValueView<'a>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
-        let input = |slot| input(slot).map(EvalValue::Borrowed);
+        let input = |slot, declaration| input(slot, declaration).map(EvalValue::Borrowed);
         for (index, expression) in expressions {
             context.check_iteration(index)?;
             write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
@@ -1173,7 +1196,15 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_with_values(&self, inputs: &[ScalarValue], parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        self.eval(&|slot| inputs.get(slot.0).map(EvalValue::Shared).ok_or(Error::MissingInput), parameters, context, None)
+        self.eval(
+            &|slot, declaration| {
+                let value = inputs.get(slot.0).ok_or(Error::MissingInput)?;
+                Ok(EvalValue::Shared(value, declaration))
+            },
+            parameters,
+            context,
+            None,
+        )
     }
 
     pub fn evaluate_row(&self, row: &(impl RowAccess + ?Sized)) -> Result<ScalarValue, Error> {
@@ -1186,7 +1217,11 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.evaluate_with_borrowed_input(|slot| Ok(row.value(slot.0)?), parameters, context)
+        self.evaluate_with_borrowed_input(
+            |slot, declaration| Ok(row.value(slot.0, declaration)?),
+            parameters,
+            context,
+        )
     }
 
     pub fn evaluate_with_input(
@@ -1195,40 +1230,43 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot| input(slot).map(EvalValue::Owned), parameters, context, None)
+        self.eval(&|slot, declaration| Ok(EvalValue::Owned(input(slot)?, declaration)), parameters, context, None)
     }
 
     pub fn evaluate_with_borrowed_input<'a>(
         &'a self,
-        input: impl Fn(InputSlot) -> Result<ScalarValueView<'a>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot| input(slot).map(EvalValue::Borrowed), parameters, context, None)
+        self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, None)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        self.eval(&|_| Err(Error::MissingInput), parameters, context, None)
+        self.eval(&|_, _| Err(Error::MissingInput), parameters, context, None)
     }
 
     fn operand<'a>(
         &'a self,
-        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
     ) -> Result<EvalValue<'a>, Error> {
         match &self.kind {
-            PhysicalExprKind::Input(slot) => input(*slot),
-            PhysicalExprKind::Parameter { slot } => parameters.get(*slot).map(EvalValue::Shared).ok_or(Error::MissingInput),
-            PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value)),
-            _ => self.eval(input, parameters, context, memo).map(EvalValue::Owned),
+            PhysicalExprKind::Input(slot) => input(*slot, &self.result_type),
+            PhysicalExprKind::Parameter { slot } => {
+                let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
+                Ok(EvalValue::Shared(value, &self.result_type))
+            }
+            PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value, &self.result_type)),
+            _ => Ok(EvalValue::Owned(self.eval(input, parameters, context, memo)?, &self.result_type)),
         }
     }
 
     fn eval<'a>(
         &'a self,
-        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1246,7 +1284,7 @@ impl PhysicalExpr {
 
     fn eval_kind<'a>(
         &'a self,
-        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1263,13 +1301,14 @@ impl PhysicalExpr {
                 right,
             ) => {
                 let left = operand(left)?;
-                if left.view().is_null() && op.skips_null_right() {
+                let left = left.view()?;
+                if left.is_null() && op.skips_null_right() {
                     return Ok(Truth::Unknown.into());
                 }
-                op.compare(left.view(), operand(right)?.view())
+                op.compare(left, operand(right)?.view()?)
             }
             PhysicalExprKind::Binary(op, left, right) => {
-                let left = child(left)?;
+                let left = operand(left)?;
                 let operator = match (op, context.division_by_zero_is_error) {
                     (BinaryOp::DivSigned(DivisionByZero::Statement), true) => {
                         &BinaryOp::DivSigned(DivisionByZero::Error)
@@ -1279,7 +1318,7 @@ impl PhysicalExpr {
                     }
                     _ => op,
                 };
-                operator.apply(&left, &child(right)?)
+                operator.apply(left, operand(right)?)
             }
             PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
                 let conjunction = matches!(kind, PhysicalExprKind::And(_));
@@ -1287,7 +1326,7 @@ impl PhysicalExpr {
                 let mut unknown = false;
                 for (index, id) in children.iter().enumerate() {
                     context.check_iteration(index)?;
-                    match operand(id)?.view().truth()? {
+                    match operand(id)?.view()?.truth()? {
                         value if value == decisive => return Ok(value.into()),
                         Truth::Unknown => unknown = true,
                         _ => {}
@@ -1304,7 +1343,7 @@ impl PhysicalExpr {
                 let mut parity = false;
                 for (index, id) in children.iter().enumerate() {
                     context.check_iteration(index)?;
-                    match operand(id)?.view().truth()? {
+                    match operand(id)?.view()?.truth()? {
                         Truth::Unknown => return Ok(Truth::Unknown.into()),
                         Truth::True => parity = !parity,
                         Truth::False => {}
@@ -1312,12 +1351,12 @@ impl PhysicalExpr {
                 }
                 Ok(Truth::from(parity).into())
             }
-            PhysicalExprKind::Not(id) => Ok(operand(id)?.view().truth()?.negated().into()),
-            PhysicalExprKind::Truth(id) => Ok(operand(id)?.view().truth()?.into()),
-            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view().is_null()).into()),
-            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view().is_null()).into()),
+            PhysicalExprKind::Not(id) => Ok(operand(id)?.view()?.truth()?.negated().into()),
+            PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
+            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
+            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsTruth { input, expected, negated } => {
-                let matches = operand(input)?.view().truth()? == *expected;
+                let matches = operand(input)?.view()?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
             PhysicalExprKind::Between {
@@ -1329,15 +1368,15 @@ impl PhysicalExpr {
                 negated,
             } => {
                 let value = operand(input)?;
-                let value = value.view();
+                let value = value.view()?;
                 if value.is_null() {
                     return Ok(Truth::Unknown.into());
                 }
                 // Both bounds are evaluated for a non-NULL value.
                 let lower = operand(lower)?;
-                let lower = lower.view();
+                let lower = lower.view()?;
                 let upper = operand(upper)?;
-                let upper = upper.view();
+                let upper = upper.view()?;
                 let result = if (!lower.is_null()
                     && !operators[0].test(compare_with_collation(value, lower, collations[0])?))
                     || (!upper.is_null()
@@ -1359,7 +1398,7 @@ impl PhysicalExpr {
                 all,
             } => {
                 let value = operand(input)?;
-                let value = value.view();
+                let value = value.view()?;
                 if value.is_null() {
                     return Ok(Truth::Unknown.into());
                 }
@@ -1367,7 +1406,7 @@ impl PhysicalExpr {
                 for (index, id) in members.iter().enumerate() {
                     context.check_iteration(index)?;
                     let member = operand(id)?;
-                    let member = member.view();
+                    let member = member.view()?;
                     if member.is_null() {
                         contains_null = true;
                     } else {
@@ -1385,28 +1424,35 @@ impl PhysicalExpr {
                     context.check_iteration(index)?;
                     let value = child(id)?;
                     if !value.is_null() {
-                        return Ok(value.with_text_type(*text_type)?);
+                        return text_result(value, id.result_type(), *text_type);
                     }
                 }
                 Ok(ScalarValue::NULL)
             }
             PhysicalExprKind::Unary { input, function, source, result } => {
-                postgres::unary(*function, *source, result, child(input)?)
+                postgres::unary(*function, *source, result, child(input)?, input.result_type())
             }
             PhysicalExprKind::Absolute { input, result } => {
-                let value = child(input)?;
-                numeric_function(value, result, None)
+                numeric_function(operand(input)?.view()?, result, None)
             }
-            PhysicalExprKind::Collate { input, target } => Ok(child(input)?.with_type(target)?),
-            PhysicalExprKind::Round { input, places, result } => {
+            PhysicalExprKind::Collate { input, target } => {
                 let value = child(input)?;
-                let places = match places.as_ref().map(child).transpose()?.as_ref().map(ScalarValue::view) {
+                if !value.is_null() && input.result_type().text_collation() != target.text_collation() {
+                    return Err(Error::TypeMismatch);
+                }
+                value.validate_type(target)?;
+                Ok(value)
+            }
+            PhysicalExprKind::Round { input, places, result } => {
+                let value = operand(input)?;
+                let places = places.as_ref().map(operand).transpose()?;
+                let places = match places.as_ref().map(EvalValue::view).transpose()? {
                     None => 0,
-                    Some(ScalarValueView::Null(_)) => return Ok(ScalarValue::null(result.clone())),
+                    Some(ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
                     Some(ScalarValueView::Signed { value: places, .. }) => places,
                     _ => return Err(Error::TypeMismatch),
                 };
-                numeric_function(value, result, Some(places))
+                numeric_function(value.view()?, result, Some(places))
             }
             PhysicalExprKind::CollationLabel { input, label } => {
                 operand(input)?;
@@ -1414,7 +1460,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
-                let length = match operand(id)?.view() {
+                let length = match operand(id)?.view()? {
                     ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
                     ScalarValueView::Text { bytes, collation, .. }
                         if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
@@ -1440,47 +1486,42 @@ impl PhysicalExpr {
                 };
                 Ok(ScalarValue::bigint(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
             }
-            PhysicalExprKind::ToDouble(id) => match child(id)?.view() {
+            PhysicalExprKind::ToDouble(id) => match operand(id)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 value => Ok(ScalarValue::double(value.to_double()?)),
             },
             PhysicalExprKind::ToFloat { input, overflow } => {
-                assign_floating(child(input)?, &Oid::FLOAT4.sql_type(), *overflow)
+                assign_floating(operand(input)?.view()?, &Oid::FLOAT4.sql_type(), *overflow)
             }
             PhysicalExprKind::AssignFloating {
                 input,
                 target,
                 overflow,
-            } => assign_floating(child(input)?, target, *overflow),
-            PhysicalExprKind::NegateDouble(input) => match child(input)?.view() {
+            } => assign_floating(operand(input)?.view()?, target, *overflow),
+            PhysicalExprKind::NegateDouble(input) => match operand(input)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(-value)),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::Sqrt(id) => match child(id)?.view() {
+            PhysicalExprKind::Sqrt(id) => match operand(id)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Float64 { value, .. } if value < 0.0 => Ok(ScalarValue::NULL),
                 ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.sqrt())),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::Substring { input, position, length, text_type } => {
-                let input = child(input)?;
+                let input = operand(input)?;
                 let position = child(position)?;
                 let length = length.as_ref().map(child).transpose()?.unwrap_or(ScalarValue::bigint(i64::MAX));
+                let input = input.view()?;
                 if input.is_null() || position.is_null() || length.is_null() {
                     return Ok(ScalarValue::NULL);
                 }
-                let (
-                    ScalarValueView::Signed {
-                        value: position, ..
-                    },
-                    ScalarValueView::Signed { value: length, .. },
-                ) = (position.view(), length.view())
-                else {
+                let (Some(position), Some(length)) = (position.as_i64()?, length.as_i64()?) else {
                     return Err(Error::TypeMismatch);
                 };
                 use charset::substring::Unit;
-                let (bytes, unit) = match (input.view(), text_type) {
+                let (bytes, unit) = match (input, text_type) {
                     (ScalarValueView::Binary { bytes, .. }, None) => (bytes, Unit::Bytes),
                     (ScalarValueView::Text { bytes, collation, .. }, Some(rule))
                         if collation.charset() == rule.charset() =>
@@ -1500,8 +1541,8 @@ impl PhysicalExpr {
                 let mut null = false;
                 for (index, id) in inputs.iter().enumerate() {
                     context.check_iteration(index)?;
-                    let value = child(id)?;
-                    let input = match value.view() {
+                    let value = operand(id)?;
+                    let input = match value.view()? {
                         ScalarValueView::Null(_) => {
                             null = true;
                             continue;
@@ -1527,17 +1568,17 @@ impl PhysicalExpr {
                 }
             }
             PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
-                let input = child(input)?;
-                match input.view() {
-                    ScalarValueView::Null(_) => Ok(input),
+                let value = child(input)?;
+                match value.view(input.result_type())? {
+                    ScalarValueView::Null(_) => Ok(value),
                     ScalarValueView::Text { collation, .. }
                         if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) => {
-                        assign_character(input.into_bytes()?, target, *overflow, *assignment)
+                        assign_character(value.into_bytes()?, target, *overflow, *assignment)
                     }
                     _ => Err(Error::TypeMismatch),
                 }
             }
-            PhysicalExprKind::AssignText { input, target, overflow } => match child(input)?.view() {
+            PhysicalExprKind::AssignText { input, target, overflow } => match operand(input)?.view()? {
                 value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
                 ScalarValueView::Text { bytes, collation, .. }
                     if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) =>
@@ -1548,7 +1589,7 @@ impl PhysicalExpr {
                 input,
                 max_bytes,
                 overflow,
-            } => match child(input)?.view() {
+            } => match operand(input)?.view()? {
                 value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
                 ScalarValueView::Binary { bytes, .. } if bytes.len() <= *max_bytes as usize => {
                     Ok(ScalarValue::binary(bytes.into()))
@@ -1561,35 +1602,39 @@ impl PhysicalExpr {
                 }
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::ToBinary(input) => match child(input)?.view() {
-                value @ (ScalarValueView::Null(_) | ScalarValueView::Binary { .. }) => Ok(value.into_owned()),
-                ScalarValueView::Text { bytes, .. } => Ok(ScalarValue::binary(bytes.into())),
-                ScalarValueView::Signed { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                    value.to_string().into_bytes(),
-                ))),
-                ScalarValueView::Decimal { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                    value.to_sql_text().into_bytes(),
-                ))),
-                _ => Err(Error::TypeMismatch),
-            },
+            PhysicalExprKind::ToBinary(input) => {
+                let value = operand(input)?;
+                match value.view()? {
+                    ScalarValueView::Null(_) | ScalarValueView::Binary { .. } | ScalarValueView::Text { .. } => {
+                        Ok(value.into_owned())
+                    }
+                    ScalarValueView::Signed { value, .. } => Ok(ScalarValue::binary(Arc::from(
+                        value.to_string().into_bytes(),
+                    ))),
+                    ScalarValueView::Decimal { value, .. } => Ok(ScalarValue::binary(Arc::from(
+                        value.to_sql_text().into_bytes(),
+                    ))),
+                    _ => Err(Error::TypeMismatch),
+                }
+            }
             PhysicalExprKind::ToText { input, target }
             | PhysicalExprKind::ConvertCharset { input, target } => {
                 let explicit = matches!(kind, PhysicalExprKind::ConvertCharset { .. });
-                to_text(child(input)?, *target, explicit, context)
+                to_text(child(input)?, input.result_type(), *target, explicit, context)
             }
             PhysicalExprKind::CastInteger {
                 input,
                 target,
                 overflow,
-            } => cast_integer(*target, &child(input)?, *overflow),
+            } => cast_integer(*target, operand(input)?.view()?, *overflow),
             PhysicalExprKind::AssignSqlValue { input, target } => {
-                assignment::apply(child(input)?, target, context)
+                assignment::apply(child(input)?, input.result_type(), target, context)
             }
             PhysicalExprKind::TryInteger(input) => match child(input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(ScalarValue::NULL),
                 result => result,
             },
-            PhysicalExprKind::NegateInteger(input) => match child(input)?.view() {
+            PhysicalExprKind::NegateInteger(input) => match operand(input)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Signed { value, .. } => value
                     .checked_neg()
@@ -1597,7 +1642,7 @@ impl PhysicalExpr {
                     .ok_or(Error::NegationOverflow),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::IntegerToDecimal(input) => match child(input)?.view() {
+            PhysicalExprKind::IntegerToDecimal(input) => match operand(input)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Signed { value, .. } => Ok(ScalarValue::decimal(
                     Decimal::from_integer(i128::from(value)),
@@ -1614,23 +1659,24 @@ impl PhysicalExpr {
                     OverflowPolicy::Error => values::decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => values::decimal::AssignmentMode::Clamp,
                 };
-                let source = match value.view() {
+                let view = value.view(input.result_type())?;
+                let source = match view {
                     ScalarValueView::Null(_) => None,
                     ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
                     | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
                         use sql_types::postgres::routines::Implementation;
-                        return postgres::unary(Implementation::Convert, Oid::TEXT, target, value);
+                        return postgres::unary(Implementation::Convert, Oid::TEXT, target, value, input.result_type());
                     }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
                         return values::decimal::assign_floating_decimal(
-                            value.view().to_double()?,
+                            view.to_double()?,
                             target,
                             mode,
                         )
                         .map_err(Error::Decimal)
                         .and_then(|value| Ok(ScalarValue::decimal_with_type(target, value)?));
                     }
-                    _ => Some(decimal_operand(&value)?),
+                    _ => Some(decimal_operand(view)?),
                 };
                 let context = values::decimal::AssignmentContext {
                     mode,
@@ -1639,15 +1685,18 @@ impl PhysicalExpr {
                 let assignment = values::decimal::assign_decimal(source.as_deref(), target, context);
                 match assignment.value.map_err(Error::Decimal)? {
                     Some(value) => Ok(ScalarValue::decimal_with_type(target, value)?),
-                    None => Ok(ScalarValue::null(target.clone())),
+                    None => Ok(ScalarValue::NULL),
                 }
             }
             PhysicalExprKind::Case { selector, arms, otherwise, text_type } => {
                 let selector = selector.as_ref().map(|selector| {
                     operand(&selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
+                let selector = selector.as_ref().map(|(value, collation)| {
+                    value.view().map(|view| (view, *collation))
+                }).transpose()?;
                 let mut selected = otherwise.as_ref();
-                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.view().is_null()) {
+                let candidates = if selector.is_some_and(|(value, _)| value.is_null()) {
                     &[][..]
                 } else {
                     arms.as_slice()
@@ -1655,18 +1704,21 @@ impl PhysicalExpr {
                 for (index, (condition, value)) in candidates.iter().enumerate() {
                     context.check_iteration(index)?;
                     let condition = operand(condition)?;
-                    let condition = condition.view();
-                    let matches = match &selector {
+                    let condition = condition.view()?;
+                    let matches = match selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
-                        Some((selector, collation)) => compare_choice(selector.view(), condition, *collation)?.is_eq(),
+                        Some((selector, collation)) => compare_choice(selector, condition, collation)?.is_eq(),
                     };
                     if matches {
                         selected = Some(value);
                         break;
                     }
                 }
-                Ok(selected.map_or(Ok(ScalarValue::NULL), child)?.with_text_type(*text_type)?)
+                match selected {
+                    Some(result) => text_result(child(result)?, result.result_type(), *text_type),
+                    None => Ok(ScalarValue::NULL),
+                }
             }
         }
     }

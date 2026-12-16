@@ -90,8 +90,14 @@ impl<'a> Lowering<'a> {
             optimizer::SubqueryTest::Exists { negated } => SubqueryTest::Exists { negated: *negated },
             optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
                 let right = self.expression(right)?;
-                let comparison = self.build(PhysicalExprKind::Binary(BinaryOp::Compare(*operator),
-                    left.ok_or(LoweringError::Unsupported)?, right))?;
+                let comparison = Self::build(
+                    PhysicalExprKind::Binary(
+                        BinaryOp::Compare(*operator),
+                        left.ok_or(LoweringError::Unsupported)?,
+                        right,
+                    ),
+                    Oid::BOOL.sql_type(),
+                )?;
                 SubqueryTest::Quantified { comparison, any: *any }
             }
         };
@@ -104,23 +110,30 @@ impl<'a> Lowering<'a> {
         self.parameter_types
     }
 
-    fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        Ok(PhysicalExpr::try_new(kind)?)
+    fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
     pub fn expression(
         &mut self,
         expression: &Expr,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if let Some(declaration) = expression.try_return_type() {
-            super::check_declaration(declaration)?;
-        }
+        let result_type = match expression.try_return_type() {
+            Some(declaration) => {
+                super::check_declaration(declaration)?;
+                declaration.clone()
+            }
+            // The wire protocol decodes an unspecified parameter as text.
+            None if matches!(expression, Expr::Parameter(BoundParameter::Prepare { .. })) => {
+                Oid::TEXT.sql_type()
+            }
+            None => SqlType::NULL,
+        };
         let node = match expression {
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, logical_type }) => {
-                if let Some(ty) = logical_type {
-                    super::check_declaration(ty)?;
-                    self.parameter_types.insert(*index, ty.clone());
+                if let Some(declaration) = logical_type {
+                    self.parameter_types.insert(*index, declaration.clone());
                 }
                 PhysicalExprKind::Parameter { slot: *index }
             }
@@ -128,8 +141,7 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Parameter { slot: *index },
             Expr::Boolean(value) => PhysicalExprKind::Constant(ScalarValue::boolean(*value)),
             Expr::SignedInteger { value, .. } => {
-                let width = expression
-                    .return_type()
+                let width = result_type
                     .integer_width()
                     .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Constant(
@@ -181,10 +193,13 @@ impl<'a> Lowering<'a> {
                                 if expr.logical_type().and_then(|t| t.builtin())
                                     == Some(Oid::FLOAT4)
                                 {
-                                    *slot = self.build(PhysicalExprKind::Unary {
-                                        input: slot.clone(), function: Implementation::Convert,
-                                        source: Oid::FLOAT4, result: return_type.clone(),
-                                    })?;
+                                    *slot = Self::build(
+                                        PhysicalExprKind::Unary {
+                                            input: slot.clone(), function: Implementation::Convert,
+                                            source: Oid::FLOAT4, result: return_type.clone(),
+                                        },
+                                        return_type.clone(),
+                                    )?;
                                 }
                             }
                         }
@@ -211,7 +226,7 @@ impl<'a> Lowering<'a> {
                     _ => return Err(LoweringError::Unsupported),
                 }
             }
-            Expr::Arithmetic(operation) if expression.return_type().is_signed_integer() => {
+            Expr::Arithmetic(operation) if result_type.is_signed_integer() => {
                 let operator = match operation.operator {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
@@ -236,7 +251,7 @@ impl<'a> Lowering<'a> {
                     decimal_literal(literal, true)?
                 }
                 _ => {
-                    let zero = PhysicalExpr::constant(ScalarValue::bigint(0));
+                    let zero = PhysicalExpr::constant(ScalarValue::bigint(0), Oid::INT8.sql_type());
                     let operand = self.expression(operand)?;
                     PhysicalExprKind::Binary(BinaryOp::SubSigned, zero, operand)
                 }
@@ -361,7 +376,6 @@ impl<'a> Lowering<'a> {
             Expr::Predicate(predicate) => return self.predicate(predicate),
             _ => return Err(LoweringError::Unsupported),
         };
-        let value = self.build(node)?;
         // The evaluator shares a signed i64 implementation. Check a narrower
         // result here, before another expression can consume the wide value.
         if matches!(expression, Expr::Arithmetic(_) | Expr::Negate(_)
@@ -369,18 +383,15 @@ impl<'a> Lowering<'a> {
             || matches!(expression, Expr::Call { function, .. }
                 if matches!(function.implementation(), Some(::sql_types::postgres::routines::Implementation::Arithmetic(_))))
         {
-            let width = match expression.logical_type().and_then(|ty| ty.builtin()) {
-                Some(Oid::INT2) => IntegerWidth::I16,
-                Some(Oid::INT4) => IntegerWidth::I32,
-                _ => return Ok(value),
-            };
-            return self.build(PhysicalExprKind::CastInteger {
-                input: value,
-                target: width,
-                overflow: OverflowPolicy::Error,
-            });
+            if let Some(target @ (IntegerWidth::I16 | IntegerWidth::I32)) = result_type.integer_width() {
+                let input = Self::build(node, Oid::INT8.sql_type())?;
+                return Self::build(
+                    PhysicalExprKind::CastInteger { input, target, overflow: OverflowPolicy::Error },
+                    result_type,
+                );
+            }
         }
-        Ok(value)
+        Self::build(node, result_type)
     }
 
     fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -393,11 +404,12 @@ impl<'a> Lowering<'a> {
         target: Option<TextCollation>,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
-        let node = match target {
-            Some(target) => PhysicalExprKind::ToText { input, target },
-            None => PhysicalExprKind::ToBinary(input),
-        };
-        self.build(node)
+        match target {
+            Some(target) => {
+                Self::build(PhysicalExprKind::ToText { input, target }, Oid::TEXT.sql_type())
+            }
+            None => Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type()),
+        }
     }
 
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -455,7 +467,7 @@ impl<'a> Lowering<'a> {
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(LoweringError::Unsupported),
         };
-        self.build(node)
+        Self::build(node, Oid::BOOL.sql_type())
     }
 
     pub fn assignment(
@@ -472,21 +484,24 @@ impl<'a> Lowering<'a> {
         value: ScalarValue,
         target: SqlType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        let input = PhysicalExpr::constant(value);
+        let input = PhysicalExpr::constant(value, target.clone());
         self.assign_input(input, target)
     }
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
         if target.is_varbinary() {
-            input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
+            input = Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type())?;
         }
         if target.is_integer() || target.is_varchar() || target.is_char() || target.is_varbinary() {
-            return self.build(PhysicalExprKind::AssignSqlValue { input, target });
+            return Self::build(
+                PhysicalExprKind::AssignSqlValue { input, target: target.clone() },
+                target,
+            );
         }
         let assignment = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error)
             .ok_or(LoweringError::Unsupported)?;
-        self.build(assignment)
+        Self::build(assignment, target)
     }
 }
 

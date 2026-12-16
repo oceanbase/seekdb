@@ -261,7 +261,7 @@ pub(crate) fn write_failure(
                 format!("duplicate key value violates unique constraint \"{constraint}\""),
             );
             report.constraint = Some(constraint);
-            if let Some(values::ScalarValueView::Signed { value, .. }) = row.get(slot).map(values::ScalarValue::view) {
+            if let Some(value) = row.get(slot).and_then(|value| value.as_i64().ok().flatten()) {
                 let column = String::from_utf8_lossy(&table.codec().columns()[slot].name);
                 report.detail = Some(format!("Key ({column})=({value}) already exists."));
             }

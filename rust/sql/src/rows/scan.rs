@@ -95,6 +95,10 @@ impl ScanReader for Access<'_> {
     where
         Self: 'a;
 
+    fn layout(storage: &BaseRead) -> &RowLayout {
+        storage.table.codec().layout()
+    }
+
     fn prepare(&self, table: &RelationVersion) -> error::Result<BaseRead> {
         self.open_base(table, None)
     }
@@ -175,9 +179,6 @@ impl PartitionedReader for Access<'_> {
         sql_error::unsupported()
     }
 
-    fn layout(storage: &BaseRead) -> &RowLayout {
-        storage.table.codec().layout()
-    }
     fn snapshot<'a>(
         &'a self,
         _: &'a BaseRead,

@@ -12,265 +12,162 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Self-contained SQL scalars. Frequently used declarations fit in the tag's
-//! padding. Large payloads and ordered label sets retain their own owners.
+//! Owned scalar payloads. SQL declarations belong to the surrounding layout
+//! or expression and are borrowed only when an operation needs them.
 
-use crate::scalar_value_view::ByteFormat;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
+use sql_types::{IntegerWidth, Oid, SqlType};
 use std::sync::Arc;
-use sql_types::postgres::Oid;
-use sql_types::{IntegerWidth, LobSize, SqlType};
 
-#[derive(Clone, Debug)]
+const INLINE_BYTE_CAPACITY: usize = 14;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScalarValue(Repr);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
 enum Repr {
-    Null(SqlType),
-    Signed(SqlType, i64),
+    Null,
+    Signed(i64),
     Float32(f32),
     Float64(f64),
-    NamedEnum(Oid, SqlType),
-    Decimal(Arc<(SqlType, Decimal)>),
-    ShortBinary {
+    NamedEnum(Oid),
+    Decimal(Arc<Decimal>),
+    InlineBytes {
         len: u8,
-        max_bytes: u16,
-        bytes: [u8; 10],
+        bytes: [u8; INLINE_BYTE_CAPACITY],
     },
-    ShortBlob {
-        len: u8,
-        size: LobSize,
-        bytes: [u8; 12],
-    },
-    ShortVarchar {
-        len: u8,
-        text: TextCollation,
-        max_chars: u32,
-        bytes: [u8; 8],
-    },
-    ShortChar {
-        len: u8,
-        text: TextCollation,
-        max_chars: u32,
-        bytes: [u8; 8],
-    },
-    // Unbounded PG strings and explicit catalog collations cannot be
-    // reconstructed from a width and comparison algorithm.
-    DeclaredShort {
-        len: u8,
-        bytes: [u8; 6],
-        declaration: SqlType,
-    },
-    DeclaredBytes(Arc<(SqlType, Arc<[u8]>)>),
-    // The declaration attributes fit alongside the shared slice. Avoid a
-    // second allocation for every materialized string, including sort keys.
-    Long {
-        format: ByteFormat,
-        collation: Option<TextCollation>,
-        width: u32,
-        bytes: Arc<[u8]>,
-    },
-}
-
-impl PartialEq for ScalarValue {
-    fn eq(&self, other: &Self) -> bool {
-        self.view() == other.view()
-    }
-}
-
-fn inline<const N: usize>(value: &[u8]) -> [u8; N] {
-    let mut bytes = [0; N];
-    bytes[..value.len()].copy_from_slice(value);
-    bytes
+    SharedBytes(Arc<[u8]>),
 }
 
 impl ScalarValue {
-    pub const NULL: Self = Self::null(SqlType::NULL);
+    pub const NULL: Self = Self(Repr::Null);
 
-    pub const fn null(declaration: SqlType) -> Self {
-        Self(Repr::Null(declaration))
+    pub const fn smallint(value: i16) -> Self {
+        Self::bigint(value as i64)
     }
-    pub const fn smallint(n: i16) -> Self {
-        Self(Repr::Signed(const { Oid::INT2.sql_type() }, n as i64))
+
+    pub const fn integer(value: i32) -> Self {
+        Self::bigint(value as i64)
     }
-    pub const fn integer(n: i32) -> Self {
-        Self(Repr::Signed(const { Oid::INT4.sql_type() }, n as i64))
+
+    pub const fn bigint(value: i64) -> Self {
+        Self(Repr::Signed(value))
     }
-    pub const fn bigint(n: i64) -> Self {
-        Self(Repr::Signed(const { Oid::INT8.sql_type() }, n))
-    }
+
     pub const fn boolean(value: bool) -> Self {
-        Self(Repr::Signed(const { Oid::BOOL.sql_type() }, value as i64))
-    }
-    pub const fn float(n: f32) -> Self {
-        Self(Repr::Float32(n))
-    }
-    pub const fn double(n: f64) -> Self {
-        Self(Repr::Float64(n))
+        Self::bigint(value as i64)
     }
 
-    pub fn signed_integer(width: IntegerWidth, n: i64) -> Result<Self, Error> {
-        Ok(ScalarValueView::signed_integer(width, n)?.into_owned())
+    pub const fn float(value: f32) -> Self {
+        Self(Repr::Float32(value))
+    }
+
+    pub const fn double(value: f64) -> Self {
+        Self(Repr::Float64(value))
+    }
+
+    pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
+        let declaration = SqlType::integer(width).ok_or(Error::TypeMismatch)?;
+        Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned())
     }
 
     pub fn named_enum(declaration: &SqlType, member: Oid) -> Result<Self, Error> {
         Ok(ScalarValueView::named_enum(declaration, member)?.into_owned())
     }
 
-    /// A scalar without a narrower bound, e.g. an exact intermediate.
+    /// Construct a decimal with the default SQL precision and scale limits.
     pub fn decimal(value: Decimal) -> Result<Self, Error> {
         Self::decimal_with_type(&Oid::NUMERIC.sql_type(), value)
     }
 
     pub fn decimal_with_type(declaration: &SqlType, value: Decimal) -> Result<Self, Error> {
-        if declaration.is_dynamic_numeric() {
-            if value.scale() > SqlType::MAX_DECIMAL_SCALE
-                || value.required_precision() > SqlType::MAX_DECIMAL_PRECISION
-            {
-                return Err(Error::TypeMismatch);
-            }
-        } else if !declaration
-            .decimal_parts()
-            .is_some_and(|(precision, scale)| {
-                value.scale() == scale && value.required_precision() <= precision
-            })
+        Self::validate_decimal(declaration, &value)?;
+        Ok(Self(Repr::Decimal(Arc::new(value))))
+    }
+
+    fn validate_decimal(declaration: &SqlType, value: &Decimal) -> Result<(), Error> {
+        let fits = if declaration.is_dynamic_numeric() {
+            value.scale() <= SqlType::MAX_DECIMAL_SCALE
+                && value.required_precision() <= SqlType::MAX_DECIMAL_PRECISION
+        } else {
+            declaration
+                .decimal_parts()
+                .is_some_and(|(precision, scale)| {
+                    value.scale() == scale && value.required_precision() <= precision
+                })
+        };
+        fits.then_some(()).ok_or(Error::TypeMismatch)
+    }
+
+    /// Retain a byte payload. The caller supplies its SQL meaning.
+    pub fn binary(bytes: Arc<[u8]>) -> Self {
+        if bytes.len() <= INLINE_BYTE_CAPACITY {
+            Self::copy_bytes(&bytes)
+        } else {
+            Self(Repr::SharedBytes(bytes))
+        }
+    }
+
+    pub fn text(
+        bytes: Arc<[u8]>,
+        collation: TextCollation,
+    ) -> Result<Self, charset::EncodingError> {
+        collation.charset().validate(&bytes)?;
+        Ok(Self::binary(bytes))
+    }
+
+    /// Validate already converted bytes. Padding and truncation belong to assignment.
+    pub(crate) fn validate_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<(), Error> {
+        if declaration
+            .max_bytes()
+            .is_some_and(|limit| bytes.len() > limit as usize)
         {
             return Err(Error::TypeMismatch);
         }
-        Ok(Self(Repr::Decimal(Arc::new((declaration.clone(), value)))))
-    }
-
-    pub fn binary(bytes: Arc<[u8]>) -> Self {
-        if bytes.len() <= 10 {
-            return Self(Repr::ShortBinary {
-                len: bytes.len() as u8,
-                max_bytes: bytes.len() as u16,
-                bytes: inline(&bytes),
-            });
-        }
-        let width = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        Self::shared_bytes(&SqlType::varbinary(width), bytes)
-    }
-
-    /// Construct a VARCHAR without an explicit SQL length. Retain the original
-    /// byte-length upper bound, but never admit an unvalidated payload.
-    pub fn text(bytes: Arc<[u8]>, text: TextCollation) -> Result<Self, charset::EncodingError> {
-        text.charset().validate(&bytes)?;
-        let width = u32::try_from(bytes.len()).map_err(|_| charset::EncodingError::Capacity)?;
-        Ok(Self::character(bytes, width, text))
-    }
-
-    fn character(bytes: Arc<[u8]>, max_chars: u32, text: TextCollation) -> Self {
-        if bytes.len() <= 8 {
-            return Self(Repr::ShortVarchar {
-                len: bytes.len() as u8,
-                text,
-                max_chars,
-                bytes: inline(&bytes),
-            });
-        }
-        Self::shared_bytes(&SqlType::varchar(max_chars, text), bytes)
-    }
-
-    pub(crate) fn needs_byte_declaration(t: &SqlType) -> bool {
-        if t.is_text() {
-            t.collation_oid() != Oid::C_COLLATION || !t.is_lob() && t.max_chars().is_none()
-        } else {
-            t.is_varbinary() && t.binary_width().is_none()
-        }
-    }
-
-    fn shared_bytes(declaration: &SqlType, bytes: Arc<[u8]>) -> Self {
-        if Self::needs_byte_declaration(declaration) {
-            return Self(Repr::DeclaredBytes(Arc::new((declaration.clone(), bytes))));
-        }
-        Self(Repr::Long {
-            format: ByteFormat::of(declaration),
-            width: declaration
-                .max_chars()
-                .or(declaration.binary_width())
-                .unwrap_or(0),
-            collation: declaration.text_collation(),
-            bytes,
-        })
-    }
-
-    /// Construct an already converted SQL payload. Padding and truncation belong to assignment.
-    pub(crate) fn validate_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(rule) = declaration.text_collation() {
-            let charset = rule.charset();
+        if let Some(collation) = declaration.text_collation() {
+            let charset = collation.charset();
             if let Some(limit) = declaration.max_chars() {
                 let count = charset.char_count(bytes).map_err(|_| Error::TypeMismatch)?;
-                if count > limit as usize {
-                    return Err(Error::TypeMismatch);
-                }
-            } else {
-                if declaration
-                    .max_bytes()
-                    .is_some_and(|limit| bytes.len() > limit as usize)
-                {
-                    return Err(Error::TypeMismatch);
-                }
-                charset.validate(bytes).map_err(|_| Error::TypeMismatch)?;
+                return (count <= limit as usize)
+                    .then_some(())
+                    .ok_or(Error::TypeMismatch);
             }
-            return Ok(());
+            return charset.validate(bytes).map_err(|_| Error::TypeMismatch);
         }
-        if !declaration.is_binary_string()
-            || declaration
-                .max_bytes()
-                .is_some_and(|limit| bytes.len() > limit as usize)
-        {
-            return Err(Error::TypeMismatch);
-        }
-        Ok(())
+        declaration
+            .is_binary_string()
+            .then_some(())
+            .ok_or(Error::TypeMismatch)
     }
 
     pub fn from_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<Self, Error> {
         Self::validate_bytes(declaration, bytes)?;
-        Ok(ScalarValueView::from_bytes(declaration, bytes).into_owned())
-    }
-
-    fn fits_inline(t: &SqlType, len: usize) -> bool {
-        if Self::needs_byte_declaration(t) {
-            return len <= 6;
-        }
-        (len <= 8 && t.max_chars().is_some())
-            || (len <= 10 && t.binary_width().is_some_and(|b| b <= u16::MAX.into()))
-            || (len <= 12 && t.is_blob())
+        Ok(Self::copy_bytes(bytes))
     }
 
     pub fn bytes(declaration: &SqlType, bytes: Arc<[u8]>) -> Result<Self, Error> {
         Self::validate_bytes(declaration, &bytes)?;
-        if Self::fits_inline(declaration, bytes.len()) {
-            return Ok(ScalarValueView::from_bytes(declaration, &bytes).into_owned());
-        }
-        Ok(Self::shared_bytes(declaration, bytes))
+        Ok(Self::binary(bytes))
     }
 
-    /// Reuse the payload when a SQL assignment needs to change its declaration.
+    fn copy_bytes(value: &[u8]) -> Self {
+        if value.len() > INLINE_BYTE_CAPACITY {
+            return Self(Repr::SharedBytes(value.into()));
+        }
+        let mut bytes = [0; INLINE_BYTE_CAPACITY];
+        bytes[..value.len()].copy_from_slice(value);
+        Self(Repr::InlineBytes {
+            len: value.len() as u8,
+            bytes,
+        })
+    }
+
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
-            Repr::Long { bytes, .. } => Ok(bytes),
-            Repr::DeclaredBytes(pair) => Ok(Arc::unwrap_or_clone(pair).1),
-            _ => Ok(self.as_bytes()?.ok_or(Error::TypeMismatch)?.into()),
-        }
-    }
-
-    /// CASE and coalescing expressions may change the comparison rule of
-    /// validated text, but a different encoding needs an explicit conversion.
-    pub fn with_text_type(self, target: Option<TextCollation>) -> Result<Self, Error> {
-        let Some(target) = target else { return Ok(self) };
-        match self.view() {
-            ScalarValueView::Null(_) => Ok(self),
-            ScalarValueView::Text { collation, .. } if collation == target => Ok(self),
-            ScalarValueView::Text {
-                collation, bytes, ..
-            } if collation.charset() == target.charset() => {
-                let width = u32::try_from(bytes.len()).map_err(|_| Error::TypeMismatch)?;
-                Ok(Self::character(self.into_bytes()?, width, target))
-            }
+            Repr::SharedBytes(bytes) => Ok(bytes),
+            Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -280,298 +177,115 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
-            Repr::Long { bytes, .. } => HEADER.saturating_add(bytes.len()),
-            Repr::DeclaredBytes(pair) => {
-                (2 * HEADER + size_of_val(&**pair)).saturating_add(pair.1.len())
-            }
+            Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
             // The magnitude allocation represents at most 65 SQL digits.
-            Repr::Decimal(_) => HEADER + size_of::<(SqlType, Decimal)>() + 64,
+            Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
             _ => 0,
         }
     }
 
     pub fn is_null(&self) -> bool {
-        matches!(self.0, Repr::Null(_))
+        matches!(self.0, Repr::Null)
     }
+
     pub fn truth(&self) -> Result<Truth, Error> {
-        self.view().truth()
-    }
-    /// Share an existing declaration or reconstruct it from an inline value.
-    pub fn to_logical_type(&self) -> SqlType {
-        self.view().to_logical_type()
+        Ok(match &self.0 {
+            Repr::Null => Truth::Unknown,
+            Repr::Signed(value) => Truth::from(*value != 0),
+            Repr::Float32(value) => Truth::from(*value != 0.0),
+            Repr::Float64(value) => Truth::from(*value != 0.0),
+            Repr::Decimal(value) => Truth::from(!value.is_zero()),
+            _ => return Err(Error::TypeMismatch),
+        })
     }
 
     pub fn as_i64(&self) -> Result<Option<i64>, Error> {
-        self.view().as_i64()
-    }
-    pub fn as_bytes(&self) -> Result<Option<&[u8]>, Error> {
-        self.view().as_bytes()
-    }
-    pub fn as_decimal(&self) -> Result<Option<&Decimal>, Error> {
-        match &self.0 {
-            Repr::Decimal(pair) => Ok(Some(&pair.1)),
-            Repr::Null(t) if t.is_decimal() => Ok(None),
+        match self.0 {
+            Repr::Null => Ok(None),
+            Repr::Signed(value) => Ok(Some(value)),
             _ => Err(Error::TypeMismatch),
         }
     }
 
-    #[inline]
-    pub fn view(&self) -> ScalarValueView<'_> {
-        use ScalarValueView as V;
+    pub fn as_bytes(&self) -> Result<Option<&[u8]>, Error> {
         match &self.0 {
-            Repr::Null(t) => V::Null(t),
-            Repr::Signed(declaration, n) => V::Signed {
-                value: *n,
+            Repr::Null => Ok(None),
+            Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
+            Repr::SharedBytes(bytes) => Ok(Some(bytes)),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
+    pub fn as_decimal(&self) -> Result<Option<&Decimal>, Error> {
+        match &self.0 {
+            Repr::Null => Ok(None),
+            Repr::Decimal(value) => Ok(Some(value)),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
+    /// Borrow a payload from a slot with a resolved declaration. Ingestion and
+    /// assignment validate text, decimal bounds and enum members before storing it.
+    pub fn view<'a>(&'a self, declaration: &'a SqlType) -> Result<ScalarValueView<'a>, Error> {
+        use ScalarValueView as V;
+
+        match &self.0 {
+            Repr::Null => Ok(V::Null(declaration)),
+            Repr::Signed(value) if declaration.is_integer() => Ok(V::Signed {
+                value: *value,
                 declaration,
-            },
-            Repr::Float32(n) => V::Float32 { value: *n },
-            Repr::Float64(n) => V::Float64 { value: *n },
-            Repr::Decimal(pair) => V::Decimal {
-                value: &pair.1,
-                declaration: &pair.0,
-            },
-            Repr::NamedEnum(member, declaration) => V::NamedEnum {
+            }),
+            Repr::Float32(value) if declaration.is_f32() => Ok(V::float32(*value)),
+            Repr::Float64(value) if declaration.is_f64() => Ok(V::float64(*value)),
+            Repr::NamedEnum(member) if declaration.is_named_enum() => Ok(V::NamedEnum {
                 member: *member,
                 declaration,
-            },
-            Repr::ShortBinary {
-                len,
-                max_bytes,
-                bytes,
-            } => V::Binary {
-                bytes: &bytes[..*len as usize],
-                format: ByteFormat::Varying,
-                width: u32::from(*max_bytes),
-                declaration: None,
-            },
-            Repr::ShortBlob { len, size, bytes } => V::Binary {
-                bytes: &bytes[..*len as usize],
-                format: ByteFormat::Lob(*size),
-                width: 0,
-                declaration: None,
-            },
-            Repr::ShortChar {
-                len,
-                text,
-                max_chars,
-                bytes,
+            }),
+            Repr::Decimal(value) if declaration.is_decimal() => {
+                Ok(V::Decimal { value, declaration })
             }
-            | Repr::ShortVarchar {
-                len,
-                text,
-                max_chars,
-                bytes,
-            } => V::Text {
-                bytes: &bytes[..*len as usize],
-                collation: *text,
-                format: if matches!(self.0, Repr::ShortChar { .. }) {
-                    ByteFormat::Fixed
-                } else {
-                    ByteFormat::Varying
-                },
-                width: *max_chars,
-                declaration: None,
-            },
-            Repr::DeclaredShort {
-                len,
-                bytes,
-                declaration,
-            } => V::from_bytes(declaration, &bytes[..*len as usize]),
-            Repr::DeclaredBytes(pair) => V::from_bytes(&pair.0, &pair.1),
-            Repr::Long {
-                format,
-                width,
-                collation,
-                bytes,
-            } => V::from_byte_parts(*format, *width, *collation, bytes, None),
+            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize]),
+            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes),
+            _ => Err(Error::TypeMismatch),
         }
+    }
+
+    /// Check an evaluated payload against the destination declaration.
+    pub fn validate_type(&self, declaration: &SqlType) -> Result<(), Error> {
+        match &self.0 {
+            Repr::Signed(value) => {
+                ScalarValueView::signed_with_type(declaration, *value).map(|_| ())
+            }
+            Repr::NamedEnum(member) => {
+                ScalarValueView::named_enum(declaration, *member).map(|_| ())
+            }
+            Repr::Decimal(value) => Self::validate_decimal(declaration, value),
+            Repr::InlineBytes { len, bytes } => {
+                Self::validate_bytes(declaration, &bytes[..*len as usize])
+            }
+            Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
+            _ => self.view(declaration).map(|_| ()),
+        }
+    }
+
+    /// Validate a payload while transferring its ownership to the caller.
+    pub fn with_type(self, declaration: &SqlType) -> Result<Self, Error> {
+        self.validate_type(declaration)?;
+        Ok(self)
     }
 }
 
 impl ScalarValueView<'_> {
-    #[inline]
-    pub(crate) fn matches_declaration(self, t: &SqlType) -> bool {
-        match self {
-            Self::Float32 { .. } => t == &Oid::FLOAT4.sql_type(),
-            Self::Float64 { .. } => t == &Oid::FLOAT8.sql_type(),
-            Self::Null(d)
-            | Self::Signed { declaration: d, .. }
-            | Self::Decimal { declaration: d, .. }
-            | Self::NamedEnum { declaration: d, .. }
-            | Self::Text {
-                declaration: Some(d),
-                ..
-            }
-            | Self::Binary {
-                declaration: Some(d),
-                ..
-            } => d == t,
-            Self::Text {
-                format,
-                collation,
-                width,
-                ..
-            } => {
-                t.is_text()
-                    && format == ByteFormat::of(t)
-                    && t.text_collation() == Some(collation)
-                    && !ScalarValue::needs_byte_declaration(t)
-                    && t.max_chars().unwrap_or(0) == width
-            }
-            Self::Binary { format, width, .. } => {
-                t.is_binary_string()
-                    && format == ByteFormat::of(t)
-                    && !ScalarValue::needs_byte_declaration(t)
-                    && t.binary_width().unwrap_or(0) == width
-            }
-        }
-    }
-    /// Retain a borrowed value, including the original SQL width and domain.
+    /// Retain the payload independently of the declaration and source row.
     pub fn into_owned(self) -> ScalarValue {
-        ScalarValue(match self {
-            Self::Null(t) => Repr::Null(t.clone()),
-            Self::Signed { value, declaration } => Repr::Signed(declaration.clone(), value),
-            Self::Float32 { value } => Repr::Float32(value),
-            Self::Float64 { value } => Repr::Float64(value),
-            Self::NamedEnum {
-                member,
-                declaration,
-            } => Repr::NamedEnum(member, declaration.clone()),
-            Self::Decimal {
-                value,
-                declaration: t,
-            } => Repr::Decimal(Arc::new((t.clone(), value.clone()))),
-            Self::Text {
-                bytes,
-                declaration: Some(t),
-                ..
-            }
-            | Self::Binary {
-                bytes,
-                declaration: Some(t),
-                ..
-            } => {
-                if bytes.len() <= 6 {
-                    Repr::DeclaredShort {
-                        len: bytes.len() as u8,
-                        bytes: inline(bytes),
-                        declaration: t.clone(),
-                    }
-                } else {
-                    Repr::DeclaredBytes(Arc::new((t.clone(), bytes.into())))
-                }
-            }
-            Self::Text {
-                bytes,
-                collation,
-                format,
-                width,
-                ..
-            } if bytes.len() <= 8 && matches!(format, ByteFormat::Fixed | ByteFormat::Varying) => {
-                let len = bytes.len() as u8;
-                let bytes = inline(bytes);
-                if format == ByteFormat::Fixed {
-                    Repr::ShortChar {
-                        len,
-                        text: collation,
-                        max_chars: width,
-                        bytes,
-                    }
-                } else {
-                    Repr::ShortVarchar {
-                        len,
-                        text: collation,
-                        max_chars: width,
-                        bytes,
-                    }
-                }
-            }
-            Self::Binary {
-                bytes,
-                format: ByteFormat::Varying,
-                width,
-                ..
-            } if bytes.len() <= 10 && width <= u16::MAX.into() => Repr::ShortBinary {
-                len: bytes.len() as u8,
-                max_bytes: width as u16,
-                bytes: inline(bytes),
-            },
-            Self::Binary {
-                bytes,
-                format: ByteFormat::Lob(size),
-                ..
-            } if bytes.len() <= 12 => Repr::ShortBlob {
-                len: bytes.len() as u8,
-                size,
-                bytes: inline(bytes),
-            },
-            Self::Text {
-                bytes,
-                format,
-                width,
-                collation,
-                ..
-            } => Repr::Long {
-                format,
-                collation: Some(collation),
-                width,
-                bytes: bytes.into(),
-            },
-            Self::Binary {
-                bytes,
-                format,
-                width,
-                ..
-            } => Repr::Long {
-                format,
-                collation: None,
-                width,
-                bytes: bytes.into(),
-            },
-        })
-    }
-}
-
-impl ScalarValue {
-    /// Check an already evaluated result against its bound declaration. This
-    /// cannot convert between SQL families, round a decimal or change a domain.
-    pub fn with_type(self, target: &SqlType) -> Result<Self, Error> {
-        if self.is_null() {
-            return Ok(Self::null(target.clone()));
-        }
-        let mismatch = Error::TypeMismatch;
-        match self.view() {
-            ScalarValueView::Signed { value, .. } => {
-                Ok(ScalarValueView::signed_with_type(target, value)?.into_owned())
-            }
-            ScalarValueView::Float32 { .. } if target == &Oid::FLOAT4.sql_type() => Ok(self),
-            ScalarValueView::Float64 { .. } if target == &Oid::FLOAT8.sql_type() => Ok(self),
-            ScalarValueView::Decimal { declaration, .. } if target.is_decimal() => {
-                if declaration == target {
-                    return Ok(self);
-                }
-                let Repr::Decimal(pair) = self.0 else {
-                    unreachable!()
-                };
-                Self::decimal_with_type(target, Arc::unwrap_or_clone(pair).1)
-            }
-            ScalarValueView::Text {
-                collation: actual, ..
-            } if target.text_collation() == Some(actual) => self.bind_bytes(target),
-            ScalarValueView::Binary { .. } if target.is_binary_string() => self.bind_bytes(target),
-            ScalarValueView::NamedEnum { declaration: t, .. } if t == target => Ok(self),
-            _ => Err(mismatch),
-        }
-    }
-
-    fn bind_bytes(self, target: &SqlType) -> Result<Self, Error> {
-        if self.view().matches_declaration(target) {
-            return Ok(self);
-        }
-        match &self.0 {
-            Repr::Long { bytes, .. } => Self::bytes(target, bytes.clone()),
-            Repr::DeclaredBytes(pair) => Self::bytes(target, pair.1.clone()),
-            _ => Self::from_bytes(target, self.as_bytes()?.ok_or(Error::TypeMismatch)?),
+        match self {
+            Self::Null(_) => ScalarValue::NULL,
+            Self::Signed { value, .. } => ScalarValue::bigint(value),
+            Self::Float32 { value } => ScalarValue::float(value),
+            Self::Float64 { value } => ScalarValue::double(value),
+            Self::NamedEnum { member, .. } => ScalarValue(Repr::NamedEnum(member)),
+            Self::Decimal { value, .. } => ScalarValue(Repr::Decimal(Arc::new(value.clone()))),
+            Self::Text { bytes, .. } | Self::Binary { bytes, .. } => ScalarValue::copy_bytes(bytes),
         }
     }
 }

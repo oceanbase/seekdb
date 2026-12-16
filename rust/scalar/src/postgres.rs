@@ -28,8 +28,8 @@ fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
     SqlType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
 }
 
-fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
-    Ok(match value.view() {
+fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
+    Ok(match value {
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
             sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
         }
@@ -58,8 +58,8 @@ fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     })
 }
 
-fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
-    let flag = match value.view() {
+fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
+    let flag = match value {
         ScalarValueView::Signed { value: n, .. } => n != 0,
         ScalarValueView::Text { bytes, .. } => {
             let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -72,55 +72,60 @@ fn boolean(value: &ScalarValue) -> Result<ScalarValue, Error> {
 
 fn convert(
     value: ScalarValue,
+    source_type: &SqlType,
     source: Oid,
     result: &SqlType,
 ) -> Result<ScalarValue, Error> {
     let target = result.builtin().ok_or(Error::InvalidProgram)?;
+    let view = value.view(source_type)?;
     match target {
-        Oid::BOOL => boolean(&value),
+        Oid::BOOL => boolean(view),
         Oid::INT2 | Oid::INT4 | Oid::INT8 => {
             let integer = result.integer_width().ok_or(Error::InvalidProgram)?;
-            let v = match value.view() {
+            let bigint = Oid::INT8.sql_type();
+            let v = match view {
                 ScalarValueView::Binary { bytes, .. } => {
                     if bytes.len() > target.len_bytes() as usize {
                         return Err(Error::IntegerDomainOutOfRange);
                     }
                     let mut data = [0; 8];
                     data[8 - bytes.len()..].copy_from_slice(bytes);
-                    ScalarValue::bigint(match target {
+                    let signed = match target {
                         Oid::INT2 => i64::from(i64::from_be_bytes(data) as i16),
                         Oid::INT4 => i64::from(i64::from_be_bytes(data) as i32),
                         _ => i64::from_be_bytes(data),
-                    })
+                    };
+                    ScalarValueView::signed_with_type(&bigint, signed)?
                 }
                 ScalarValueView::Signed { value: n, .. }
                     if matches!(source, Oid::OID | Oid::REGPROC | Oid::REGTYPE)
                         && target == Oid::INT4 =>
                 {
-                    ScalarValue::bigint(n as i32 as i64)
+                    ScalarValueView::signed_with_type(&bigint, n as i32 as i64)?
                 }
                 ScalarValueView::Text { bytes: s, .. } if source == Oid::CHAR => {
-                    ScalarValue::bigint(i64::from(s.first().copied().unwrap_or(0) as i8))
+                    let signed = i64::from(s.first().copied().unwrap_or(0) as i8);
+                    ScalarValueView::signed_with_type(&bigint, signed)?
                 }
                 ScalarValueView::Float32 { value: n, .. } => {
-                    ScalarValue::float(n.round_ties_even())
+                    ScalarValueView::float32(n.round_ties_even())
                 }
                 ScalarValueView::Float64 { value: n, .. } => {
-                    ScalarValue::double(n.round_ties_even())
+                    ScalarValueView::float64(n.round_ties_even())
                 }
-                _ => value,
+                _ => view,
             };
-            cast_integer(integer, &v, OverflowPolicy::Error)
+            cast_integer(integer, v, OverflowPolicy::Error)
         }
         Oid::OID | Oid::REGPROC | Oid::REGTYPE => {
-            if let ScalarValueView::Signed { value: n, .. } = value.view() {
+            if let ScalarValueView::Signed { value: n, .. } = view {
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(Error::IntegerDomainOutOfRange);
                 }
                 return Ok(ScalarValue::bigint(i64::from(n as u32)));
             }
             if target == Oid::REGTYPE {
-                let name = render(&value, source)?;
+                let name = render(view, source)?;
                 if let Some(ty) = Oid::BUILTINS
                     .iter()
                     .find(|ty| ty.name() == name || ty.display_name() == name)
@@ -128,7 +133,7 @@ fn convert(
                     return Ok(ScalarValue::bigint((*ty).into()));
                 }
             }
-            let n = render(&value, source)?
+            let n = render(view, source)?
                 .trim()
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidText)?;
@@ -138,7 +143,7 @@ fn convert(
             Ok(ScalarValue::bigint(i64::from(n as u32)))
         }
         Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::CHAR => {
-            let mut s = render(&value, source)?;
+            let mut s = render(view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
             }
@@ -149,7 +154,7 @@ fn convert(
                 }
                 s.truncate(end);
             } else if target == Oid::CHAR {
-                if let ScalarValueView::Signed { value: n, .. } = value.view() {
+                if let ScalarValueView::Signed { value: n, .. } = view {
                     s = char::from(
                         i8::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)? as u8
                     )
@@ -168,7 +173,7 @@ fn convert(
             }
             Ok(text(s))
         }
-        Oid::BYTEA => match value.view() {
+        Oid::BYTEA => match view {
             ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::INT2 | Oid::INT4 | Oid::INT8) => Ok(
                 ScalarValue::binary(n.to_be_bytes()[8 - source.len_bytes() as usize..].into()),
             ),
@@ -196,10 +201,10 @@ fn convert(
         Oid::NUMERIC => {
             // Same-OID casts may still round and check precision. A dynamic
             // result retains the input's scale, including trailing zeroes.
-            let number = match value.view() {
+            let number = match view {
                 ScalarValueView::Signed { .. }
-                | ScalarValueView::Decimal { .. } => super::decimal_operand(&value)?.cast(result),
-                _ => Decimal::parse_literal(render(&value, source)?.trim().as_bytes(), result),
+                | ScalarValueView::Decimal { .. } => super::decimal_operand(view)?.cast(result),
+                _ => Decimal::parse_literal(render(view, source)?.trim().as_bytes(), result),
             }.map_err(|e| match e {
                 DecimalError::InvalidLiteral => Error::InvalidText,
                 _ => Error::Decimal(e),
@@ -207,11 +212,11 @@ fn convert(
             Ok(ScalarValue::decimal_with_type(result, number)?)
         }
         Oid::FLOAT4 | Oid::FLOAT8 => {
-            if let (ScalarValueView::Float32 { value: n, .. }, Oid::FLOAT8) = (value.view(), target)
+            if let (ScalarValueView::Float32 { value: n, .. }, Oid::FLOAT8) = (view, target)
             {
                 return Ok(ScalarValue::double(f64::from(n)));
             }
-            let s = render(&value, source)?;
+            let s = render(view, source)?;
             let n = s.trim().parse::<f64>().map_err(|_| Error::InvalidText)?;
             if target == Oid::FLOAT4 {
                 if n.is_finite() && !(n as f32).is_finite() {
@@ -261,19 +266,24 @@ pub(super) fn unary(
     source: Oid,
     result: &SqlType,
     value: ScalarValue,
+    source_type: &SqlType,
 ) -> Result<ScalarValue, Error> {
     if let Implementation::TypeOfValue(ty) = function {
-        return Ok(ScalarValue::bigint(ty.into()).with_type(result)?);
+        let value = ScalarValue::bigint(ty.into());
+        value.validate_type(result)?;
+        return Ok(value);
     }
     if value.is_null() {
-        return Ok(ScalarValue::null(result.clone()));
+        return Ok(ScalarValue::NULL);
     }
+    let view = value.view(source_type)?;
     let value = match function {
-        Implementation::Convert => convert(value, source, result),
+        Implementation::Convert => convert(value, source_type, source, result),
         Implementation::Identity => Ok(value),
-        Implementation::Negate => match value.view() {
+        Implementation::Negate => match view {
             ScalarValueView::Signed { value: n, .. } => convert(
                 ScalarValue::bigint(n.checked_neg().ok_or(Error::NegationOverflow)?),
+                &Oid::INT8.sql_type(),
                 source,
                 result,
             ),
@@ -292,7 +302,7 @@ pub(super) fn unary(
         | Implementation::Trunc
         | Implementation::Sign
         | Implementation::Ceil
-        | Implementation::Floor => match value.view() {
+        | Implementation::Floor => match view {
             ScalarValueView::Decimal { value: n, .. } => quantize(function, n, 0),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(match function {
                 Implementation::Round => n.round_ties_even(),
@@ -305,7 +315,7 @@ pub(super) fn unary(
             })),
             _ => Err(Error::TypeMismatch),
         },
-        Implementation::Abs => match value.view() {
+        Implementation::Abs => match view {
             ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(n.abs())),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(n.abs())),
             ScalarValueView::Decimal { value, .. } => {
@@ -313,12 +323,12 @@ pub(super) fn unary(
                 Ok(ScalarValue::decimal_with_type(result, number)?)
             }
             _ => {
-                let abs = super::numeric_function(value, result, None)?;
-                convert(abs, source, result)
+                let abs = super::numeric_function(view, result, None)?;
+                convert(abs, result, source, result)
             }
         },
         Implementation::Length | Implementation::Octets => {
-            let len = match value.view() {
+            let len = match view {
                 ScalarValueView::Binary { bytes: b, .. } => b.len(),
                 ScalarValueView::Text { bytes: b, .. } if function == Implementation::Octets => {
                     b.len()
@@ -338,7 +348,7 @@ pub(super) fn unary(
             Ok(ScalarValue::bigint(len as i64))
         }
         Implementation::Lower | Implementation::Upper => {
-            let s = render(&value, source)?;
+            let s = render(view, source)?;
             Ok(text(if function == Implementation::Lower {
                 s.to_lowercase()
             } else {
@@ -347,16 +357,20 @@ pub(super) fn unary(
         }
         _ => Err(Error::InvalidProgram),
     }?;
-    Ok(value.with_type(result)?)
+    value.validate_type(result)?;
+    Ok(value)
 }
 
 pub(super) fn numeric(
     op: Arithmetic,
-    left: &ScalarValue,
-    right: &ScalarValue,
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
 ) -> Result<ScalarValue, Error> {
     use Arithmetic::*;
-    let (Some(l), Some(r)) = (left.as_decimal()?, right.as_decimal()?) else {
+    let (
+        ScalarValueView::Decimal { value: l, .. },
+        ScalarValueView::Decimal { value: r, .. },
+    ) = (left, right) else {
         return Err(Error::TypeMismatch);
     };
     if matches!(op, Divide | Modulo) && r.is_zero() {

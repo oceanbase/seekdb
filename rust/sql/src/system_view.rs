@@ -313,6 +313,10 @@ impl ScanReader for View {
     where
         Self: 'a;
 
+    fn layout(relation: &Relation) -> &RowLayout {
+        relation.layout()
+    }
+
     fn prepare(&self, relation: &Relation) -> error::Result<Relation> {
         Ok(*relation)
     }
@@ -369,9 +373,6 @@ impl FulltextReader for View {
 impl PartitionedReader for View {
     fn worker_unavailable() -> error::Error { sql_error::unsupported() }
 
-    fn layout(relation: &Relation) -> &RowLayout {
-        relation.layout()
-    }
     fn snapshot<'a>(
         &'a self,
         _: &'a Relation,
@@ -394,8 +395,8 @@ mod tests {
         assert_eq!(layout.column(5).unwrap().logical_type, Oid::BOOL.sql_type());
         let setting_layout = RowLayout::new(vec![setting.clone()]);
         for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
-            let row = Row::new(&setting_layout, vec![value]).unwrap();
-            assert_eq!(row.values()[0].to_logical_type(), setting.logical_type);
+            let row = Row::new(&setting_layout, vec![value.clone()]).unwrap();
+            assert_eq!(row.value(0, &setting.logical_type).unwrap().into_owned(), value);
         }
     }
 }

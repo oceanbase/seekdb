@@ -151,6 +151,8 @@ impl ScanReader for PointReader {
     type Storage = RowLayout;
     type Cursor<'a> = PointCursor<'a>;
 
+    fn layout(storage: &RowLayout) -> &RowLayout { storage }
+
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
             logical_type: Oid::INT4.sql_type(),
@@ -197,8 +199,6 @@ impl FulltextReader for PointReader {
 
 impl PartitionedReader for PointReader {
     fn worker_unavailable() -> StorageError { StorageError::Storage }
-
-    fn layout(storage: &RowLayout) -> &RowLayout { storage }
 
     fn snapshot(&self, _: &RowLayout) -> Result<impl PartitionReader<Error = StorageError>, StorageError> {
         Err::<Self, _>(StorageError::Storage)
@@ -377,18 +377,20 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     );
 
     let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
+    assert!(sum.columns()[0].descriptor.logical_type.is_decimal());
     let values = run(&sum, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
     let value=values[0][0].as_decimal().unwrap().unwrap();
     assert_eq!(value.to_sql_text(), "6");
-    assert_eq!(run(&sum, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![ScalarValue::null(sum.columns()[0].descriptor.logical_type.clone())]]);
+    assert_eq!(run(&sum, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![ScalarValue::NULL]]);
 
     let count = compile(b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
+    assert!(count.columns()[3].descriptor.logical_type.is_decimal());
     let values = run(&count, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
     assert_eq!(&values[0][..3], [ScalarValue::bigint(3),ScalarValue::bigint(3),ScalarValue::bigint(0)]);
     let total=values[0][3].as_decimal().unwrap().unwrap();
     assert_eq!(total.to_sql_text(), "6");
     assert_eq!(run(&count, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![
-        ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::null(count.columns()[3].descriptor.logical_type.clone()),
+        ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::NULL,
     ]]);
 }
 
@@ -558,6 +560,7 @@ fn membership_uses_three_valued_logic_for_lists() {
     };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable membership plan"));
+    assert!(plan.columns().iter().all(|column| column.descriptor.logical_type.oid() == Oid::BOOL));
     plan.execute(
         &[],
         &PointReader::default(),
@@ -568,10 +571,10 @@ fn membership_uses_three_valued_logic_for_lists() {
                 batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![
                     ScalarValue::boolean(true),
-                    ScalarValue::null(Oid::BOOL.sql_type()),
+                    ScalarValue::NULL,
                     ScalarValue::boolean(false),
                     ScalarValue::boolean(true),
-                    ScalarValue::null(Oid::BOOL.sql_type()),
+                    ScalarValue::NULL,
                     ScalarValue::boolean(false),
                     ScalarValue::boolean(true),
                 ]])
@@ -593,6 +596,8 @@ fn searched_case_converts_only_the_selected_result() {
             .unwrap_or_else(|_| panic!("expected executable SQL"))
     };
     let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
+    assert_eq!(plan.columns()[0].descriptor.logical_type, Oid::INT8.sql_type());
+    assert_eq!(plan.columns()[1].descriptor.logical_type, Oid::INT4.sql_type());
     plan.execute(
         &[],
         &PointReader::default(),
@@ -603,7 +608,7 @@ fn searched_case_converts_only_the_selected_result() {
                 batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
                 [vec![
                     ScalarValue::bigint(7),
-                    ScalarValue::null(Oid::INT4.sql_type())
+                    ScalarValue::NULL
                 ]]
             );
             Ok(())
@@ -745,6 +750,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
+        assert_eq!(plan.columns()[0].descriptor.logical_type, Oid::INT4.sql_type());
         let mut output = None;
         plan.execute(
             &[],
@@ -765,7 +771,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
     );
     assert_eq!(
         run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(),
-        Some(vec![vec![ScalarValue::null(Oid::INT4.sql_type())]])
+        Some(vec![vec![ScalarValue::NULL]])
     );
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true)
@@ -825,7 +831,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
         [
             vec![ScalarValue::integer(7)],
             vec![ScalarValue::integer(7)],
-            vec![ScalarValue::null(Oid::INT4.sql_type())],
+            vec![ScalarValue::NULL],
         ]
     );
     assert_eq!(
@@ -892,12 +898,13 @@ fn composed_projections_evaluate_the_child_output() {
         input: Box::new(input),
         expressions: Projection::bind(vec![expression], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
     };
-    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19)));
+    let int8 = Oid::INT8.sql_type();
+    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19), int8.clone()));
     let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
         BinaryOp::AddSigned,
-        PhysicalExpr::input(InputSlot(0)),
-        PhysicalExpr::constant(ScalarValue::bigint(23)),
-    )).unwrap());
+        PhysicalExpr::input(InputSlot(0), int8.clone()),
+        PhysicalExpr::constant(ScalarValue::bigint(23), int8.clone()),
+    ), int8).unwrap());
 
     let plan = executor::plan::PhysicalPlan { root: second, output: layout.clone() };
     executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
@@ -946,13 +953,14 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         logical_type: SqlType::varchar(8, text),
         nullable: true,
     };
+    let binary = Oid::BYTEA.sql_type();
     let rows = [0xff, 0xfe]
-        .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()))])
+        .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()), binary.clone())])
         .into();
     let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
-        input: PhysicalExpr::input(InputSlot(0)),
+        input: PhysicalExpr::input(InputSlot(0), binary),
         target: text,
-    })
+    }, string.logical_type.clone())
     .unwrap();
     let warn = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::Values { rows }),
@@ -960,9 +968,9 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     };
     let overflow = PhysicalExpr::try_new(Kind::Binary(
         BinaryOp::MulSigned,
-        PhysicalExpr::constant(ScalarValue::bigint(i64::MAX)),
-        PhysicalExpr::constant(ScalarValue::bigint(2)),
-    ))
+        PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.logical_type.clone()),
+        PhysicalExpr::constant(ScalarValue::bigint(2), int.logical_type.clone()),
+    ), int.logical_type.clone())
     .unwrap();
     let plan = PhysicalPlan {
         root: PhysicalNode::Projection {
@@ -1073,17 +1081,20 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let [result] = values.as_slice() else {
         panic!("expected one row")
     };
-    assert!(matches!(result[0].view(), ScalarValueView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
+    let view = |slot: usize| {
+        result[slot].view(&plan.columns()[slot].descriptor.logical_type).unwrap()
+    };
+    assert!(matches!(view(0), ScalarValueView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
     assert!(
-        matches!(result[1].view(), ScalarValueView::Text { bytes, .. } if bytes == "é123-0.20".as_bytes())
+        matches!(view(1), ScalarValueView::Text { bytes, .. } if bytes == "é123-0.20".as_bytes())
     );
     assert!(
-        matches!(result[2].view(), ScalarValueView::Binary { bytes, .. } if bytes == "a好".as_bytes())
+        matches!(view(2), ScalarValueView::Binary { bytes, .. } if bytes == "a好".as_bytes())
     );
-    assert!(matches!(result[3].view(), ScalarValueView::Binary { bytes, .. } if bytes == [0xa5]));
+    assert!(matches!(view(3), ScalarValueView::Binary { bytes, .. } if bytes == [0xa5]));
     assert!(result[4].is_null());
     assert!(
-        matches!(result[5].view(), ScalarValueView::Text { bytes, collation: text_type, .. }
+        matches!(view(5), ScalarValueView::Text { bytes, collation: text_type, .. }
         if bytes == "é好".as_bytes()
         && text_type == charset::TextCollation::C)
     );
@@ -1101,27 +1112,29 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
         plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? { rows.extend(batch); }
             Ok(())
-        }).map(|()| rows)
+        }).map(|()| (plan.columns().to_vec(), rows))
     };
-    let rows = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE C), \
+    let (columns, rows) = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE C), \
                           COLLATION(NULL), COLLATION(X'FF'), CHARSET(X'FF'), CHARSET(42), CHARSET(NULL), \
                           'x' COLLATE C = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else {
         panic!("expected a single row");
     };
-    for (label, expected) in
+    for ((label, column), expected) in
         row[..4]
             .iter()
+            .zip(&columns)
             .zip(["utf8mb4", "C", "binary", "binary"])
     {
         assert!(
-            matches!(label.view(), ScalarValueView::Text { bytes, collation: text_type, .. }
+            matches!(label.view(&column.descriptor.logical_type).unwrap(), ScalarValueView::Text { bytes, collation: text_type, .. }
             if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT)
         );
     }
     assert!(row[4..7]
         .iter()
-        .all(|v| v.is_null() && v.to_logical_type().max_chars().is_some()));
+        .zip(&columns[4..7])
+        .all(|(value, column)| value.is_null() && column.descriptor.logical_type.max_chars().is_some()));
     assert_eq!(&row[7..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
@@ -1180,7 +1193,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
             ScalarValue::bigint(4),
             ScalarValue::bigint(6),
             ScalarValue::bigint(4),
-            ScalarValue::null(Oid::INT8.sql_type()),
+            ScalarValue::NULL,
             ScalarValue::NULL,
         ]]
     );
@@ -1226,7 +1239,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
             ScalarValue::boolean(true),
             ScalarValue::boolean(false),
             ScalarValue::boolean(false),
-            ScalarValue::null(Oid::BOOL.sql_type())
+            ScalarValue::NULL
         ]]
     );
 }

@@ -108,10 +108,10 @@ mod tests {
             &mut outer,
             Some(InputSlot(0)),
             |key| {
-                let n = match key.unwrap().view() {
-                    values::ScalarValueView::Signed { value: 1, .. } => 5,
-                    values::ScalarValueView::Signed { value: 2, .. } => 0,
-                    values::ScalarValueView::Signed { value: 3, .. } => 3,
+                let n = match key.unwrap().as_i64() {
+                    Ok(Some(1)) => 5,
+                    Ok(Some(2)) => 0,
+                    Ok(Some(3)) => 3,
                     _ => panic!(),
                 };
                 let mut matches = 0..n;

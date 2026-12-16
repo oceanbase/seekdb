@@ -165,7 +165,7 @@ impl RowWriter<'_> {
                 values.extend(
                     slots
                         .iter()
-                        .map(|slot| slot.map_or_else(|| ScalarValue::null(sql_types::Oid::INT8.sql_type()), |i| row.values()[i].clone())),
+                        .map(|slot| slot.map_or(ScalarValue::NULL, |i| row.values()[i].clone())),
                 );
                 &values
             };

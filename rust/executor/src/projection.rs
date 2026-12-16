@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::plan::{Projection, ProjectionItem};
+use crate::plan::{validate_projection_result, Projection, ProjectionItem};
 use values::{ScalarValue, Truth};
 use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
@@ -75,8 +75,7 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
                     Projection::Expressions { items, .. } => {
                         for item in items {
                             match item {
-                                ProjectionItem::Forward { slot, .. }
-                                | ProjectionItem::Collate { slot, .. } => slots.push(slot.0),
+                                ProjectionItem::Forward(slot) => slots.push(slot.0),
                                 ProjectionItem::Constant(_) => (),
                                 ProjectionItem::Compute { expr, .. } => {
                                     expr.visit_inputs(&mut |slot| slots.push(slot.0));
@@ -181,32 +180,7 @@ impl<'a> Project<'a> {
         let mut result = Vec::with_capacity(items.len());
         for item in items {
             let value = match item {
-                ProjectionItem::Forward { slot, result_type } => {
-                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                    let source = value.to_logical_type();
-                    if source.is_null() {
-                        ScalarValue::null(result_type.clone())
-                    } else if &source == result_type {
-                        value.clone()
-                    } else {
-                        return Err(Error::TypeMismatch);
-                    }
-                }
-                ProjectionItem::Collate { slot, result_type } => {
-                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                    let source = value.to_logical_type();
-                    if !result_type.is_text()
-                        || (!source.is_null()
-                            && (source.text_collation() != result_type.text_collation()
-                                || source
-                                    .with_collation_oid(result_type.collation_oid())
-                                    .as_ref()
-                                    != Some(result_type)))
-                    {
-                        return Err(Error::TypeMismatch);
-                    }
-                    value.clone().with_type(result_type)?
-                }
+                ProjectionItem::Forward(slot) => row.get(slot.0).ok_or(Error::MissingInput)?.clone(),
                 ProjectionItem::Constant(value) => value.clone(),
                 ProjectionItem::Compute { .. } => ScalarValue::NULL,
             };
@@ -215,14 +189,15 @@ impl<'a> Project<'a> {
         PhysicalExpr::evaluate_projection_into(
             self.computed.iter().copied(),
             memo,
-            |slot| row.get(slot.0).map(ScalarValue::view).ok_or(Error::MissingInput),
+            |slot, declaration| Ok(row.get(slot.0).ok_or(Error::MissingInput)?.view(declaration)?),
             params,
             eval,
             |slot, value| {
-                let ProjectionItem::Compute { result_type, .. } = &items[slot] else {
+                let ProjectionItem::Compute { expr, result_type } = &items[slot] else {
                     return Err(Error::InvalidRow);
                 };
-                result[slot] = value.with_type(result_type)?;
+                validate_projection_result(&value, expr.result_type(), result_type)?;
+                result[slot] = value;
                 Ok(())
             },
         )?;

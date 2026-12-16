@@ -26,16 +26,14 @@ fn resolve_key(
     key: PrimaryKeyOperand,
     parameters: &[scalar::ScalarValue],
 ) -> Result<Option<i128>, scalar::Error> {
-    use scalar::{Error, ScalarValueView};
+    use scalar::Error;
     match key {
         PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
-        PrimaryKeyOperand::Parameter(slot) => {
-            match &parameters.get(slot).ok_or(Error::MissingInput)?.view() {
-                ScalarValueView::Null(_) => Ok(None),
-                ScalarValueView::Signed { value, .. } => Ok(Some(i128::from(*value))),
-                _ => Err(Error::TypeMismatch),
-            }
-        }
+        PrimaryKeyOperand::Parameter(slot) => Ok(parameters
+            .get(slot)
+            .ok_or(Error::MissingInput)?
+            .as_i64()?
+            .map(i128::from)),
     }
 }
 

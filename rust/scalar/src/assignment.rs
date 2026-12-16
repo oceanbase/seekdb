@@ -52,10 +52,12 @@ pub struct AssignmentDiagnostic {
 
 pub(super) fn apply(
     value: ScalarValue,
+    source_type: &SqlType,
     target_type: &SqlType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
-    match value.view() {
+    let source = value.view(source_type)?;
+    let result = match source {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
         _ if let Some(target) = target_type.integer_width() => apply_policy(
@@ -69,7 +71,7 @@ pub(super) fn apply(
                         | Error::FloatOutOfRange
                 )
             },
-            |overflow| cast_integer(target, &value, overflow),
+            |overflow| cast_integer(target, source, overflow),
         ),
         ScalarValueView::Text { collation, .. }
             if target_type
@@ -127,8 +129,9 @@ pub(super) fn apply(
             }),
             None => Error::TypeMismatch,
         }),
-    }
-    .and_then(|v| Ok(v.with_type(target_type)?))
+    }?;
+    result.validate_type(target_type)?;
+    Ok(result)
 }
 
 fn apply_policy(

@@ -17,18 +17,19 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use executor::plan::Projection;
-use scalar::{BinaryOp, Error, InputSlot, SqlType, PhysicalExpr, PhysicalExprKind};
-use values::ScalarValueView;
 use charset::TextCollation;
+use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use sql_types::{ColumnDesc, SqlType};
+use values::ScalarValueView;
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
 enum Key {
     Input(usize),
     Parameter(usize),
-    Null(SqlType),
-    Signed(i64, SqlType),
-    Bytes(Arc<[u8]>, SqlType),
+    Null,
+    Signed(i64),
+    Bytes(Arc<[u8]>),
     Binary(BinaryOp, usize, usize),
     Absolute(usize, SqlType),
     ToText(usize, TextCollation),
@@ -40,17 +41,17 @@ enum Key {
 }
 
 impl Key {
-    fn for_node(kind: &PhysicalExprKind) -> Option<Self> {
+    fn for_node(kind: &PhysicalExprKind, result_type: &SqlType) -> Option<Self> {
         use PhysicalExprKind::*;
 
         Some(match kind {
             Input(slot) => Self::Input(slot.0),
             Parameter { slot } => Self::Parameter(*slot),
-            Constant(value) => match value.view() {
-                ScalarValueView::Null(t) => Self::Null(t.clone()),
-                ScalarValueView::Signed { value: n, .. } => Self::Signed(n, value.to_logical_type()),
+            Constant(value) => match value.view(result_type).ok()? {
+                ScalarValueView::Null(_) => Self::Null,
+                ScalarValueView::Signed { value: n, .. } => Self::Signed(n),
                 ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
-                    Self::Bytes(bytes.into(), value.to_logical_type())
+                    Self::Bytes(bytes.into())
                 }
                 _ => return None,
             },
@@ -82,7 +83,8 @@ fn identity(expression: &Arc<PhysicalExpr>) -> usize {
 
 #[derive(Default)]
 struct Sharing {
-    interned: HashMap<Key, Arc<PhysicalExpr>>,
+    // Equal payloads can have different SQL semantics, as in CHAR and VARCHAR literals.
+    interned: HashMap<(Key, SqlType), Arc<PhysicalExpr>>,
     slots: HashMap<usize, usize>,
 }
 
@@ -94,11 +96,12 @@ impl Sharing {
             eligible &= shared;
             Ok::<_, Error>(child)
         })?;
-        let Some(key) = eligible.then(|| Key::for_node(&kind)).flatten() else {
-            return Ok((PhysicalExpr::try_new(kind)?, false));
+        let result_type = expression.result_type().clone();
+        let Some(key) = eligible.then(|| Key::for_node(&kind, &result_type)).flatten() else {
+            return Ok((PhysicalExpr::try_new(kind, result_type)?, false));
         };
         let computed = !matches!(kind, PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_));
-        let expression = match self.interned.entry(key) {
+        let expression = match self.interned.entry((key, result_type.clone())) {
             Entry::Occupied(entry) => {
                 let existing = entry.get();
                 if computed {
@@ -107,7 +110,7 @@ impl Sharing {
                 }
                 existing.clone()
             }
-            Entry::Vacant(entry) => entry.insert(PhysicalExpr::try_new(kind)?).clone(),
+            Entry::Vacant(entry) => entry.insert(PhysicalExpr::try_new(kind, result_type)?).clone(),
         };
         Ok((expression, true))
     }
@@ -120,14 +123,23 @@ impl Sharing {
             return Ok(existing.clone());
         }
         let kind = expression.kind().clone().try_map_children(|child| self.materialize(&child, emitted))?;
-        let expression = PhysicalExpr::with_projection_slot(kind, self.slots.get(&key).copied())?;
+        let expression = PhysicalExpr::with_projection_slot(
+            kind,
+            expression.result_type().clone(),
+            self.slots.get(&key).copied(),
+        )?;
         emitted.insert(key, expression.clone());
         Ok(expression)
     }
 }
 
-pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec<sql_types::ColumnDesc>) -> Result<Projection, Error> {
-    if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[ColumnDesc]) -> Result<Projection, Error> {
+    if expressions.len() != columns.len() {
+        return Err(Error::InvalidRow);
+    }
+    if expressions.iter().zip(columns).enumerate().all(|(index, (expression, column))| {
+        expression.input_slot() == Some(InputSlot(index)) && expression.result_type() == &column.logical_type
+    }) {
         return Ok(Projection::Prefix(expressions.len()));
     }
     let mut sharing = Sharing::default();
@@ -135,12 +147,12 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: Vec
         .collect::<Result<Vec<_>, _>>()?;
     let memo_slots = sharing.slots.len();
     if memo_slots == 0 {
-        return Projection::bind(expressions, &columns, memo_slots);
+        return Projection::bind(expressions, columns, memo_slots);
     }
     let mut emitted = HashMap::new();
     let expressions = expressions.iter().map(|expr| sharing.materialize(expr, &mut emitted))
         .collect::<Result<_, _>>()?;
-    Projection::bind(expressions, &columns, memo_slots)
+    Projection::bind(expressions, columns, memo_slots)
 }
 
 #[test]
@@ -151,21 +163,24 @@ fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
 
     let literal = |kind: Oid, bytes: &[u8]| {
         let ty = kind.declared(4).unwrap();
-        PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap())
+        PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap(), ty)
     };
     let comparisons = [Oid::BPCHAR, Oid::VARCHAR]
         .into_iter()
         .map(|kind| {
-            PhysicalExpr::try_new(PhysicalExprKind::Binary(
-                BinaryOp::Compare(query::Comparison::Eq),
-                literal(Oid::BPCHAR, b"a"),
-                literal(kind, b"a "),
-            ))
+            PhysicalExpr::try_new(
+                PhysicalExprKind::Binary(
+                    BinaryOp::Compare(query::Comparison::Eq),
+                    literal(Oid::BPCHAR, b"a"),
+                    literal(kind, b"a "),
+                ),
+                Oid::BOOL.sql_type(),
+            )
             .unwrap()
         })
         .collect();
     let columns = vec![ColumnDesc::new(Oid::BOOL.sql_type(), false); 2];
-    let Projection::Expressions { items, .. } = share_projection(comparisons, columns).unwrap()
+    let Projection::Expressions { items, .. } = share_projection(comparisons, &columns).unwrap()
     else {
         panic!("expected scalar expressions")
     };

@@ -15,7 +15,7 @@
 use crate::{key, Error, IndexEncoding, RowCodec};
 use engine::{ScanRange, TabletRead, TabletScan};
 use std::ops::Bound::{Included, Unbounded};
-use values::{Row, ScalarValue, ScalarValueView};
+use values::{Row, ScalarValue};
 
 impl RowCodec {
     pub fn require_non_null(&self, read: &TabletRead, column: u64) -> Result<(), Error> {
@@ -106,8 +106,10 @@ pub fn lookup(
     };
     // Probe the leading component and leave all predicates in the plan.
     // A packed clustered index carries its locator in the key itself.
-    let rows = match (encoding, value.view()) {
-        (IndexEncoding::BigEndianPrefix, ScalarValueView::Signed { value: n, .. }) => {
+    let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
+    let rows = match encoding {
+        IndexEncoding::BigEndianPrefix => {
+            let n = signed()?;
             let prefix = n.to_be_bytes();
             // Prefixes sort by raw bytes. The successor of ff..ff is
             // unbounded, including when the SQL literal is signed -1.
@@ -121,17 +123,18 @@ pub fn lookup(
                 limit: usize::MAX,
             })?
         }
-        (IndexEncoding::Signed, ScalarValueView::Signed { value: n, .. }) => {
-            let prefix = key(n);
+        IndexEncoding::Signed => {
+            let prefix = key(signed()?);
             let mut upper = [u8::MAX; 16];
             upper[..8].copy_from_slice(&prefix);
             range(&prefix, &upper)?
         }
-        (IndexEncoding::PackedColumn, ScalarValueView::Signed { value: n, .. }) => {
-            let prefix = n << 16;
+        IndexEncoding::PackedColumn => {
+            let prefix = signed()? << 16;
             range(&key(prefix), &key(prefix | 0xffff))?
         }
-        (IndexEncoding::NamePrefix, ScalarValueView::Text { bytes: text, .. }) => {
+        IndexEncoding::NamePrefix => {
+            let text = value.as_bytes().ok().flatten().ok_or(Error::Unsupported)?;
             let mut upper = text.to_vec();
             while upper.last() == Some(&b' ') {
                 upper.pop();
@@ -139,7 +142,6 @@ pub fn lookup(
             upper.push(0xff);
             range(&upper[..upper.len() - 1], &upper)?
         }
-        _ => return Err(Error::Unsupported),
     };
     Ok(rows.map(move |row| {
         let (key, row) = row?;

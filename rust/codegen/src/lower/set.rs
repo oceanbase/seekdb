@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use query::{Expr};
+use std::sync::Arc;
+
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
-use sql_types::{ColumnDesc, RowLayout};
+use query::Expr;
 use scalar::InputSlot;
-use sql_types::SqlType;
+use sql_types::{ColumnDesc, RowLayout, SqlType};
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
@@ -64,17 +65,19 @@ pub(crate) fn generate_set_values<T, I>(
             }
         }
     }
+    let output = RowLayout::new(output);
     if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
-        root = PhysicalNode::Sort { input: Box::new(root), keys };
+        let input_layout = Arc::new(output.clone());
+        root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
         if let Some(keys) = distinct_keys {
-            root = PhysicalNode::Distinct { input: Box::new(root), keys };
+            root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
         }
     }
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }
     Ok(LoweredQuery {
-        plan: PhysicalPlan { root, output: RowLayout::new(output) }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
+        plan: PhysicalPlan { root, output }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
     })
 }

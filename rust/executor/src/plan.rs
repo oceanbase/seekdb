@@ -69,6 +69,25 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
+pub(super) struct BoundSortKey<'a> {
+    pub(super) key: SortKey,
+    pub(super) declaration: &'a SqlType,
+}
+
+impl SortKey {
+    pub(super) fn bind_all<'a>(
+        keys: &[Self],
+        layout: &'a RowLayout,
+    ) -> Result<Vec<BoundSortKey<'a>>, scalar::Error> {
+        keys.iter()
+            .map(|&key| {
+                let column = layout.column(key.slot.0).ok_or(scalar::Error::MissingInput)?;
+                Ok(BoundSortKey { key, declaration: &column.logical_type })
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
@@ -101,8 +120,7 @@ pub enum Projection {
 
 #[derive(Debug)]
 pub enum ProjectionItem {
-    Forward { slot: InputSlot, result_type: SqlType },
-    Collate { slot: InputSlot, result_type: SqlType },
+    Forward(InputSlot),
     Constant(ScalarValue),
     Compute {
         expr: Arc<PhysicalExpr>,
@@ -123,28 +141,65 @@ impl Projection {
             .into_iter()
             .zip(columns)
             .map(|(expr, column)| {
-                let result_type = column.logical_type.clone();
+                let result_type = &column.logical_type;
                 if !result_type.supports_value() {
                     return Err(scalar::Error::TypeMismatch);
                 }
                 Ok(match expr.kind() {
                     scalar::PhysicalExprKind::Input(slot) => {
-                        ProjectionItem::Forward { slot: *slot, result_type }
+                        let source = expr.result_type();
+                        if !source.is_null() && source != result_type {
+                            return Err(scalar::Error::TypeMismatch);
+                        }
+                        ProjectionItem::Forward(*slot)
                     }
-                    scalar::PhysicalExprKind::Collate { input, target }
-                        if target == &result_type && let Some(slot) = input.input_slot() =>
-                    {
-                        ProjectionItem::Collate { slot, result_type }
+                    scalar::PhysicalExprKind::Collate { input, target } if target == result_type => {
+                        let Some(slot) = input.input_slot() else {
+                            return Ok(ProjectionItem::Compute { expr, result_type: result_type.clone() });
+                        };
+                        let source = input.result_type();
+                        if !result_type.is_text()
+                            || (!source.is_null()
+                                && (source.text_collation() != result_type.text_collation()
+                                    || source
+                                        .with_collation_oid(result_type.collation_oid())
+                                        .as_ref()
+                                        != Some(result_type)))
+                        {
+                            return Err(scalar::Error::TypeMismatch);
+                        }
+                        ProjectionItem::Forward(slot)
                     }
                     scalar::PhysicalExprKind::Constant(value) => {
-                        ProjectionItem::Constant(value.clone().with_type(&result_type)?)
+                        validate_projection_result(value, expr.result_type(), result_type)?;
+                        ProjectionItem::Constant(value.clone())
                     }
-                    _ => ProjectionItem::Compute { expr, result_type },
+                    _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
                 })
             })
             .collect::<Result<_, scalar::Error>>()?;
         Ok(Self::Expressions { items, memo_slots })
     }
+}
+
+pub(super) fn validate_projection_result(
+    value: &ScalarValue,
+    source: &SqlType,
+    target: &SqlType,
+) -> Result<(), scalar::Error> {
+    // Aliases and size modifiers can share a payload within a SQL family.
+    // A different family or comparison rule needs an explicit expression.
+    if !value.is_null() && source != target {
+        let same_family = (source.is_integer() && target.is_integer())
+            || (source.is_decimal() && target.is_decimal())
+            || (source.is_binary_string() && target.is_binary_string())
+            || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
+        if !same_family {
+            return Err(scalar::Error::TypeMismatch);
+        }
+    }
+    value.validate_type(target)?;
+    Ok(())
 }
 
 pub struct PhysicalPlan<T, I> {
@@ -203,10 +258,20 @@ pub enum PhysicalNode<T, I> {
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },
-    Sort { input: Box<Self>, keys: Vec<SortKey> },
-    Distinct { input: Box<Self>, keys: Vec<SortKey> },
-    Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
-    RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
+    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Aggregate {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+        expressions: Vec<AggregateExpr>,
+    },
+    RowNumber {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        partition: Vec<SortKey>,
+        output: InputSlot,
+    },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {
         outer: Box<Self>,

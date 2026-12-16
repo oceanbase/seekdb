@@ -164,8 +164,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         [vec![ScalarValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    let blob = sql_types::SqlType::blob(::sql_types::LobSize::Long);
-    assert!(rows == [vec![payload.with_type(&blob).unwrap()]]);
+    assert_eq!(rows, [vec![payload]]);
 }
 
 #[test]
@@ -249,8 +248,9 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
+        assert_eq!(plan.columns()[0].descriptor.logical_type, ty.sql_type());
         assert_eq!(query(&mut session, sql).unwrap(),
-            [vec![ScalarValue::bigint(expected).with_type(&ty.sql_type()).unwrap()]]);
+            [vec![ScalarValue::bigint(expected)]]);
     }
 }
 
@@ -440,7 +440,7 @@ fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
             for row in &batch {
                 assert_eq!(row.len(), expected_types.len());
                 for (value, declaration) in row.iter().zip(&expected_types) {
-                    assert_eq!(&value.to_logical_type(), declaration);
+                    value.validate_type(declaration).unwrap();
                 }
             }
             rows.extend(batch);
@@ -457,7 +457,7 @@ fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
             ],
             vec![
                 ScalarValue::bigint(3),
-                ScalarValue::null(Oid::INT8.sql_type()),
+                ScalarValue::NULL,
                 ScalarValue::integer(100)
             ],
             vec![
@@ -615,15 +615,17 @@ fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE numbers(id INT PRIMARY KEY)").unwrap();
     query(&mut session, "INSERT INTO numbers VALUES (1), (2)").unwrap();
-    let rows = query(
-        &mut session,
-        "SELECT CASE WHEN id = 1 THEN 1.50 ELSE 2.375 END, 1.25::numeric(4,1) FROM numbers ORDER BY id",
-    ).unwrap();
+    let mut rows = Vec::new();
+    let sql = b"SELECT CASE WHEN id = 1 THEN 1.50 ELSE 2.375 END, 1.25::numeric(4,1) FROM numbers ORDER BY id";
+    session.query(sql, None, false, |columns, batch| {
+        assert_eq!(columns[1].descriptor.logical_type.decimal_parts(), Some((4, 1)));
+        rows.extend(batch);
+        Ok(())
+    }).unwrap();
     assert_eq!(rows.len(), 2);
     for (row, expected) in rows.iter().zip(["1.50", "2.375"]) {
         assert_eq!(row[0].as_decimal().unwrap().unwrap().to_sql_text(), expected);
         assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "1.3");
-        assert_eq!(row[1].to_logical_type().decimal_parts(), Some((4, 1)));
     }
 }
 
@@ -636,18 +638,21 @@ fn integer_sums_are_typed_before_wire_encoding() {
     query(&mut session, "CREATE TABLE totals (i int, b bigint)").unwrap();
     let sql = "SELECT sum(i), sum(b) FROM totals";
     let numeric = Oid::NUMERIC.sql_type();
-    assert_eq!(
-        query(&mut session, sql).unwrap(),
-        [vec![
-            ScalarValue::null(Oid::INT8.sql_type()),
-            ScalarValue::null(numeric.clone())
-        ]],
-    );
+    let execute = |session: &mut Session| {
+        let mut rows = Vec::new();
+        session.query(sql.as_bytes(), None, false, |columns, batch| {
+            assert_eq!(columns[0].descriptor.logical_type, Oid::INT8.sql_type());
+            assert_eq!(columns[1].descriptor.logical_type, numeric);
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        rows
+    };
+    assert_eq!(execute(&mut session), [vec![ScalarValue::NULL, ScalarValue::NULL]]);
     query(&mut session, "INSERT INTO totals VALUES (2147483647,9223372036854775807), (1,1)").unwrap();
-    let rows = query(&mut session, sql).unwrap();
+    let rows = execute(&mut session);
     let [row] = rows.as_slice() else { panic!("one aggregate row") };
     assert_eq!(row[0], ScalarValue::bigint(2147483648));
-    assert_eq!(row[1].to_logical_type(), numeric);
     assert_eq!(row[1].as_decimal().unwrap().unwrap().to_sql_text(), "9223372036854775808");
 }
 
@@ -669,16 +674,19 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let value = ScalarValue::decimal_with_type(
         &numeric, values::Decimal::from_sql_text(b"1.235").unwrap(),
     ).unwrap();
-    for value in [value, ScalarValue::null(numeric)] {
+    for value in [value, ScalarValue::NULL] {
         let mut rows = Vec::new();
-        session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |_, batch| {
+        session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |columns, batch| {
+            for (column, ty) in columns.iter().zip(&expected) {
+                assert_eq!(&column.descriptor.logical_type, ty);
+            }
             rows.extend(batch);
             Ok(())
         }).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].len(), expected.len());
         for ((result, ty), text) in rows[0].iter().zip(&expected).zip(["1.24", "1.235"]) {
-            assert_eq!(&result.to_logical_type(), ty);
+            result.validate_type(ty).unwrap();
             assert_eq!(
                 result.as_decimal().unwrap().map(|decimal| decimal.to_sql_text()),
                 (!value.is_null()).then(|| text.to_owned()),

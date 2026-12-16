@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use ::sql_types::{SqlType, Oid};
-use charset::{CharacterSet, TextCollation};
+use charset::CharacterSet;
 use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
@@ -115,7 +115,7 @@ pub(super) fn encode(
         return Err(sql_error::invalid_row());
     }
     for (column, value) in columns.iter().zip(values) {
-        encode_value(encoder, &column.descriptor.logical_type, value.view())?;
+        encode_value(encoder, &column.descriptor.logical_type, value)?;
     }
     Ok(encoder.take_row())
 }
@@ -123,9 +123,10 @@ pub(super) fn encode(
 fn encode_value(
     encoder: &mut DataRowEncoder,
     ty: &SqlType,
-    value: ScalarValueView<'_>,
+    value: &ScalarValue,
 ) -> error::Result<()> {
     let oid = ty.oid();
+    let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
         ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
@@ -151,7 +152,7 @@ fn encode_value(
             }
         }
         ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
-        ScalarValueView::NamedEnum { declaration, .. } if declaration == ty => {
+        ScalarValueView::NamedEnum { .. } => {
             encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
         }
         _ => return Err(sql_error::unsupported()),
@@ -198,7 +199,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
         ));
     }
     // Parse has already combined supplied and inferred declarations.
-    // Use the same declaration for ParameterDescription, NULL and data.
+    // Describe and decode each parameter with its prepared declaration.
     let text_type = Oid::TEXT.sql_type();
     expected
         .iter()
@@ -207,7 +208,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
             let pg_type = parameter_type(ty.as_ref())?;
             let ty = ty.as_ref().unwrap_or(&text_type);
             if portal.parameters[i].is_none() {
-                return Ok(ScalarValue::null(ty.clone()));
+                return Ok(ScalarValue::NULL);
             }
             let value = match pg_type {
                 Type::OID => portal
@@ -235,7 +236,9 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     .parameter::<Vec<u8>>(i, &pg_type)?
                     .map(|bytes| ScalarValue::binary(bytes.into())),
                 Type::NAME | Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
-                    let text = TextCollation::C;
+                    let text = ty.text_collation().ok_or_else(|| {
+                        error(SqlState::DATATYPE_MISMATCH, "expected a text parameter type")
+                    })?;
                     portal
                         .parameter::<String>(i, &pg_type)?
                         .map(|s| {
@@ -251,7 +254,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                             let bytes = PG_ENCODING
                                 .convert_to(text.charset(), s.as_bytes())
                                 .map_err(|_| invalid())?;
-                            ScalarValue::text(bytes.into(), text).map_err(|_| invalid())
+                            Ok(ScalarValue::binary(bytes.into()))
                         })
                         .transpose()?
                 }
@@ -293,12 +296,14 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     ))
                 }
             };
-            value.unwrap_or(ScalarValue::NULL).with_type(ty).map_err(|_| {
+            let value = value.unwrap_or(ScalarValue::NULL);
+            value.validate_type(ty).map_err(|_| {
                 error(
                     SqlState::DATATYPE_MISMATCH,
                     format!("parameter ${} does not match its declared type", i + 1),
                 )
-            })
+            })?;
+            Ok(value)
         })
         .collect()
 }
@@ -318,7 +323,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &state, member.view()).unwrap();
+        encode_value(&mut encoder, &state, &member).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
@@ -326,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_keeps_supplied_and_inferred_declarations_on_data_and_nulls() {
+    fn bind_decodes_data_and_nulls_using_prepared_declarations() {
         assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
         assert!(check_parameter_oids(&[Type::DATE.oid()]).is_err());
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
@@ -355,9 +360,7 @@ mod tests {
         let portal = Portal::try_new(&bind, statement.into()).unwrap();
         let values = parameters(&portal).unwrap();
         assert_eq!(values.len(), types.len());
-        for (value, ty) in values.iter().zip(types) {
-            assert_eq!(value.to_logical_type(), ty);
-        }
+        assert!(matches!(values[3].view(&types[3]).unwrap(), ScalarValueView::Null(_)));
         assert_eq!(values[0].as_i64().unwrap(), Some(u32::MAX.into()));
         assert_eq!(values[1].as_i64().unwrap(), Some(1));
         assert_eq!(values[2].as_decimal().unwrap().unwrap().to_sql_text(), "1.235");

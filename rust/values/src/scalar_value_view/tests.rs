@@ -60,21 +60,15 @@ fn sql_ordering_preserves_case_and_varchar_padding() {
 #[test]
 fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
     assert_eq!(
-        ScalarValue::float(-0.0)
-            .view()
-            .compare(ScalarValue::float(0.0).view()),
+        ScalarValueView::float32(-0.0).compare(ScalarValueView::float32(0.0)),
         Ok(Ordering::Equal)
     );
     assert_eq!(
-        ScalarValue::double(f64::NAN)
-            .view()
-            .compare(ScalarValue::double(f64::INFINITY).view()),
+        ScalarValueView::float64(f64::NAN).compare(ScalarValueView::float64(f64::INFINITY)),
         Ok(Ordering::Greater)
     );
     assert_eq!(
-        ScalarValue::double(f64::NAN)
-            .view()
-            .compare(ScalarValue::double(-f64::NAN).view()),
+        ScalarValueView::float64(f64::NAN).compare(ScalarValueView::float64(-f64::NAN)),
         Ok(Ordering::Equal)
     );
 }
@@ -83,7 +77,10 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 fn truth_preserves_boolean_identity_and_rejects_other_i8_values() {
     for truth in [Truth::True, Truth::False, Truth::Unknown] {
         let value = ScalarValue::from(truth);
-        assert_eq!(value.to_logical_type(), Oid::BOOL.sql_type());
+        assert_eq!(
+            value.view(&Oid::BOOL.sql_type()).unwrap().truth(),
+            Ok(truth)
+        );
         assert_eq!(value.truth(), Ok(truth));
     }
     for n in [-1, 2, 127] {

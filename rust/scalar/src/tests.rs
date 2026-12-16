@@ -17,17 +17,24 @@ use super::*;
 
 type Node = PhysicalExprKind<usize>;
 
+const BIGINT: SqlType = Oid::INT8.sql_type();
+const BOOLEAN: SqlType = Oid::BOOL.sql_type();
+const DOUBLE: SqlType = Oid::FLOAT8.sql_type();
+const NUMERIC: SqlType = Oid::NUMERIC.sql_type();
+const TEXT: SqlType = Oid::TEXT.sql_type();
+const BYTEA: SqlType = Oid::BYTEA.sql_type();
+
 #[test]
 fn membership_stops_on_cancellation_and_disconnect() {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    let member = PhysicalExpr::input(InputSlot(1));
+    let member = PhysicalExpr::input(InputSlot(1), BIGINT);
     let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
-        input: PhysicalExpr::input(InputSlot(0)), members: vec![member; 200],
+        input: PhysicalExpr::input(InputSlot(0), BIGINT), members: vec![member; 200],
         collation: None, operator: Comparison::Eq, all: false,
-    }).unwrap();
+    }, BOOLEAN).unwrap();
     let cancelled = AtomicBool::new(false);
     let disconnected = AtomicBool::new(false);
     let control = ExecControl::new(Instant::now() + Duration::from_secs(1), false, Some(&cancelled))
@@ -51,13 +58,16 @@ fn membership_stops_on_cancellation_and_disconnect() {
     }
 }
 
-fn prepare_expressions(nodes: Vec<Node>) -> Result<Vec<Arc<PhysicalExpr>>, Error> {
+fn prepare_expressions<const N: usize>(
+    nodes: [Node; N],
+    declarations: [SqlType; N],
+) -> Result<Vec<Arc<PhysicalExpr>>, Error> {
     let mut expressions = Vec::<Arc<PhysicalExpr>>::with_capacity(nodes.len());
-    for node in nodes {
+    for (node, declaration) in nodes.into_iter().zip(declarations) {
         let kind = node.try_map_children(|index| {
             expressions.get(index).cloned().ok_or(Error::InvalidProgram)
         })?;
-        expressions.push(PhysicalExpr::try_new(kind)?);
+        expressions.push(PhysicalExpr::try_new(kind, declaration)?);
     }
     Ok(expressions)
 }
@@ -74,19 +84,17 @@ fn regtype_output_uses_registered_names_and_preserves_unknown_object_numbers() {
         function: Implementation::Convert,
         source: Oid::REGTYPE,
         result: Oid::TEXT.sql_type(),
-        input: PhysicalExpr::input(InputSlot(0)),
-    })
+        input: PhysicalExpr::input(InputSlot(0), Oid::REGTYPE.sql_type()),
+    }, TEXT)
     .unwrap();
     for (oid, expected) in [
         (Oid::INVALID, "-"),
         (Oid::INT4, "integer"),
         (Oid(987654321), "987654321"),
     ] {
-        let value = ScalarValue::bigint(oid.into())
-            .with_type(&Oid::REGTYPE.sql_type())
-            .unwrap();
+        let value = ScalarValue::bigint(oid.into());
         let text = cast.evaluate(&[value]).unwrap();
-        assert_eq!(text.to_logical_type(), Oid::TEXT.sql_type());
+        assert_eq!(cast.result_type(), &TEXT);
         assert_eq!(text.as_bytes().unwrap(), Some(expected.as_bytes()));
     }
 }
@@ -103,8 +111,8 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
             function,
             source: Oid::NUMERIC,
             result: numeric.clone(),
-            input: PhysicalExpr::input(InputSlot(0)),
-        })
+            input: PhysicalExpr::input(InputSlot(0), NUMERIC),
+        }, NUMERIC)
         .unwrap();
         assert_eq!(
             expression.evaluate(&[number("-1.2300")]),
@@ -113,7 +121,10 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
     }
     let product = BinaryOp::Numeric(Arithmetic::Multiply);
     assert_eq!(
-        product.apply(&number("0.0000000000000001"), &number("0.0000000000000001")),
+        product.apply(
+            EvalValue::Owned(number("0.0000000000000001"), &numeric),
+            EvalValue::Owned(number("0.0000000000000001"), &numeric),
+        ),
         Err(Error::Decimal(DecimalError::OutOfRange))
     );
 }
@@ -131,30 +142,30 @@ fn postgres_character_casts_apply_width_in_characters_and_preserve_collation() {
             function: Implementation::Convert,
             source: Oid::TEXT,
             result: result.clone(),
-            input: PhysicalExpr::input(InputSlot(0)),
-        })
+            input: PhysicalExpr::input(InputSlot(0), TEXT),
+        }, result.clone())
         .unwrap();
         let value = cast.evaluate(std::slice::from_ref(&source)).unwrap();
         assert_eq!(value.as_bytes().unwrap(), Some(expected.as_bytes()));
-        assert_eq!(value.to_logical_type(), result);
+        assert_eq!(cast.result_type(), &result);
     }
 }
 
 #[test]
 fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
-    let absolute = |value, result| {
+    let absolute = |value, source, result: SqlType| {
         let expr = PhysicalExpr::try_new(PhysicalExprKind::Absolute {
-            input: PhysicalExpr::constant(value), result,
-        })?;
+            input: PhysicalExpr::constant(value, source), result: result.clone(),
+        }, result)?;
         expr.evaluate(&[])
     };
     assert_eq!(
-        absolute(ScalarValue::bigint(-3), Oid::INT4.sql_type()),
+        absolute(ScalarValue::bigint(-3), BIGINT, Oid::INT4.sql_type()),
         Ok(ScalarValue::integer(3))
     );
     for target in [Oid::BOOL.sql_type(), Oid::OID.sql_type()] {
         assert_eq!(
-            absolute(ScalarValue::bigint(-3), target),
+            absolute(ScalarValue::bigint(-3), BIGINT, target),
             Err(Error::TypeMismatch)
         );
     }
@@ -164,14 +175,14 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         let kind = Node::assignment(0, &target, OverflowPolicy::Error).unwrap();
         assert!(matches!(kind, Node::AssignDecimal { target, .. } if target == decimal));
         assert_eq!(
-            absolute(ScalarValue::bigint(-3), target.clone()),
+            absolute(ScalarValue::bigint(-3), BIGINT, target.clone()),
             Err(Error::TypeMismatch)
         );
         let input = ScalarValue::decimal(Decimal::from_sql_text(b"-3.25").unwrap()).unwrap();
         let expected =
             ScalarValue::decimal_with_type(&target, Decimal::from_sql_text(b"3.25").unwrap())
                 .unwrap();
-        assert_eq!(absolute(input, target), Ok(expected));
+        assert_eq!(absolute(input, NUMERIC, target), Ok(expected));
     }
 }
 
@@ -197,7 +208,7 @@ fn c_comparison_strips_only_spaces_and_only_between_fixed_char_values() {
 
 #[test]
 fn logical_nodes_preserve_nulls_and_short_circuit() {
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Constant(ScalarValue::NULL),
         signed(0),
         signed(1),
@@ -221,16 +232,16 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
             otherwise: Some(2),
             text_type: None,
         },
-    ])
+    ], [SqlType::NULL, BIGINT, BIGINT, BIGINT, BOOLEAN, BOOLEAN, BOOLEAN, BOOLEAN, BOOLEAN, BOOLEAN, BOOLEAN, BIGINT, BIGINT])
     .unwrap();
 
     for (root, expected) in [
         (4, Ok(ScalarValue::boolean(false))),
         (5, Ok(ScalarValue::boolean(true))),
-        (6, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
-        (7, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
+        (6, Ok(ScalarValue::NULL)),
+        (7, Ok(ScalarValue::NULL)),
         (8, Err(Error::DivisionByZero)),
-        (9, Ok(ScalarValue::null(Oid::BOOL.sql_type()))),
+        (9, Ok(ScalarValue::NULL)),
         (10, Ok(ScalarValue::boolean(true))),
         (11, Ok(ScalarValue::bigint(0))),
         (12, Ok(ScalarValue::bigint(1))),
@@ -242,7 +253,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 #[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextCollation::C;
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Constant(ScalarValue::NULL),
         Node::Constant(ScalarValue::text(Arc::from("首".as_bytes()), text_type).unwrap()),
         signed(-42),
@@ -261,7 +272,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
             text_type: Some(text_type),
             max_bytes: 5,
         },
-    ])
+    ], [SqlType::NULL, TEXT, BIGINT, TEXT, TEXT, BIGINT, BIGINT, BIGINT, TEXT, TEXT])
     .unwrap();
     assert_eq!(program[5].evaluate(&[]), Ok(ScalarValue::bigint(6)));
     assert_eq!(
@@ -273,7 +284,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
 
 #[test]
 fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         signed(i64::MIN),
         signed(-1),
@@ -283,7 +294,7 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 2),
         Node::Binary(BinaryOp::ModSigned(DivisionByZero::Null), 1, 2),
         Node::Binary(BinaryOp::ModSigned(DivisionByZero::Error), 1, 3),
-    ])
+    ], [BIGINT; 9])
     .unwrap();
 
     assert_eq!(
@@ -314,7 +325,7 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
 
 #[test]
 fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         signed(i64::MAX - 1),
         signed(i64::MAX),
         signed(i64::MAX),
@@ -324,7 +335,7 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
         Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 2),
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 1, 3),
         Node::Binary(BinaryOp::Compare(Comparison::Lt), 4, 5),
-    ])
+    ], [BIGINT, BIGINT, BIGINT, BIGINT, BYTEA, BYTEA, BOOLEAN, BOOLEAN, BOOLEAN])
     .unwrap();
     let bytes = [
         ScalarValue::binary(Arc::from([0, 255])),
@@ -338,23 +349,23 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
 
 #[test]
 fn physical_expressions_limit_depth_and_evaluation_work() {
-    let mut root = PhysicalExpr::constant(ScalarValue::bigint(0));
+    let mut root = PhysicalExpr::constant(ScalarValue::bigint(0), BIGINT);
     for _ in 1..MAX_DEPTH {
-        root = PhysicalExpr::try_new(PhysicalExprKind::Not(root)).unwrap();
+        root = PhysicalExpr::try_new(PhysicalExprKind::Not(root), BOOLEAN).unwrap();
     }
     assert!(matches!(
-        PhysicalExpr::try_new(PhysicalExprKind::Not(root)),
+        PhysicalExpr::try_new(PhysicalExprKind::Not(root), BOOLEAN),
         Err(Error::ProgramLimit)
     ));
 
-    let mut shared = PhysicalExpr::constant(ScalarValue::bigint(1));
+    let mut shared = PhysicalExpr::constant(ScalarValue::bigint(1), BIGINT);
     for _ in 0..15 {
         shared = PhysicalExpr::try_new(PhysicalExprKind::Binary(
             BinaryOp::AddSigned, shared.clone(), shared,
-        )).unwrap();
+        ), BIGINT).unwrap();
     }
     assert!(matches!(
-        PhysicalExpr::try_new(PhysicalExprKind::Binary(BinaryOp::AddSigned, shared.clone(), shared)),
+        PhysicalExpr::try_new(PhysicalExprKind::Binary(BinaryOp::AddSigned, shared.clone(), shared), BIGINT),
         Err(Error::ProgramLimit)
     ));
 }
@@ -364,11 +375,11 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
     let left = Decimal::from_sql_text(b"0.2345").unwrap();
     assert_eq!((left.required_precision(), left.scale()), (4, 4));
     let result_type = SqlType::decimal(25, 4).unwrap();
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type.clone()), 0, 1),
-    ])
+    ], [NUMERIC, BIGINT, result_type.clone()])
     .unwrap();
     assert_eq!(
         program[2].evaluate(&[
@@ -388,7 +399,7 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
     // The binding rule for two DECIMAL(8,2) operands with increment 4.
     let calculation_type = SqlType::decimal(26, 18).unwrap();
     let destination = SqlType::decimal(12, 4).unwrap();
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Binary(
@@ -400,22 +411,20 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
             1,
         ),
         Node::assignment(2, &destination, OverflowPolicy::Error).unwrap(),
-    ])
+    ], [NUMERIC, NUMERIC, calculation_type.clone(), destination.clone()])
     .unwrap();
     let value = |text: &[u8]| ScalarValue::decimal(Decimal::from_sql_text(text).unwrap()).unwrap();
     let input = [value(b"-1.00"), value(b"6.00")];
     assert_eq!(
         program[2].evaluate(&input),
-        Ok(value(b"-0.166666666666666666")
-            .with_type(&calculation_type)
-            .unwrap())
+        Ok(value(b"-0.166666666666666666"))
     );
     assert_eq!(
         program[3].evaluate(&input),
-        Ok(value(b"-0.1667").with_type(&destination).unwrap())
+        Ok(value(b"-0.1667"))
     );
     assert_eq!(
-        program[2].evaluate(&[value(b"1.00"), ScalarValue::bigint(0)]),
+        program[2].evaluate(&[value(b"1.00"), value(b"0.00")]),
         Ok(ScalarValue::NULL)
     );
 }
@@ -429,7 +438,7 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let addend = Decimal::parse_literal(b"-0.25", &wide).unwrap();
     let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", &wide).unwrap();
 
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Constant(ScalarValue::decimal(sum.clone()).unwrap()),
@@ -440,7 +449,7 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
             0,
             1,
         ),
-    ])
+    ], [NUMERIC, NUMERIC, NUMERIC, wide.clone(), BOOLEAN, unit.clone()])
     .unwrap();
     let inputs = [
         ScalarValue::decimal(left).unwrap(),
@@ -490,7 +499,7 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
 #[test]
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     let target = IntegerWidth::I16;
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::CastInteger {
             input: 0,
@@ -502,7 +511,7 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
             target,
             overflow: OverflowPolicy::Clamp,
         },
-    ])
+    ], [BIGINT, Oid::INT2.sql_type(), Oid::INT2.sql_type()])
     .unwrap();
     assert_eq!(
         program[1].evaluate(&[ScalarValue::bigint(32767)]),
@@ -525,7 +534,7 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     );
     assert_eq!(
         program[2].evaluate(&[ScalarValue::NULL]),
-        Ok(ScalarValue::null(Oid::INT2.sql_type()))
+        Ok(ScalarValue::NULL)
     );
 }
 
@@ -534,17 +543,17 @@ fn unregistered_integer_widths_cannot_reuse_a_registered_type() {
     for width in [IntegerWidth::I8, IntegerWidth::I24, IntegerWidth::U64] {
         for value in [ScalarValue::bigint(1), ScalarValue::NULL] {
             assert_eq!(
-                cast_integer(width, &value, OverflowPolicy::Clamp),
+                cast_integer(width, value.view(&BIGINT).unwrap(), OverflowPolicy::Clamp),
                 Err(Error::TypeMismatch)
             );
         }
     }
     // BOOL can use the same physical storage as integral values, but accepts
     // only a boolean payload.
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(InputSlot(0)),
         Node::assignment(0, &Oid::BOOL.sql_type(), OverflowPolicy::Error).unwrap(),
-    ])
+    ], [BIGINT, BOOLEAN])
     .unwrap();
     let assign = |value| program[1].evaluate(&[value]);
     assert_eq!(
@@ -558,7 +567,7 @@ fn unregistered_integer_widths_cannot_reuse_a_registered_type() {
 fn exact_numeric_casts_round_before_checking_width() {
     let cast = |text: &str, overflow| {
         let value = ScalarValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
-        cast_integer(IntegerWidth::I16, &value, overflow)
+        cast_integer(IntegerWidth::I16, value.view(&NUMERIC).unwrap(), overflow)
     };
     assert_eq!(
         cast("-2.5", OverflowPolicy::Error),
@@ -607,11 +616,11 @@ fn decimal_structure_preserves_scale_and_sql_compares_magnitudes() {
 
 #[test]
 fn real_assignment_uses_the_binary_width_without_decimal_rounding() {
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Clamp).unwrap(),
-    ])
+    ], [DOUBLE, Oid::FLOAT4.sql_type(), Oid::FLOAT4.sql_type()])
     .unwrap();
     assert_eq!(
         program[1].evaluate(&[ScalarValue::double(1.125)]),
@@ -631,18 +640,23 @@ fn real_assignment_uses_the_binary_width_without_decimal_rounding() {
 fn real_integer_assignment_rounds_before_checking_the_destination() {
     let signed = Oid::INT8.sql_type();
     let small = Oid::INT2.sql_type();
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &signed, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &small, OverflowPolicy::Clamp).unwrap(),
-    ])
+    ], [DOUBLE, signed.clone(), small.clone()])
     .unwrap();
+    let float_input = PhysicalExpr::input(InputSlot(0), Oid::FLOAT4.sql_type());
+    let float_assignment = PhysicalExpr::try_new(
+        PhysicalExprKind::assignment(float_input, &signed, OverflowPolicy::Error).unwrap(),
+        signed,
+    ).unwrap();
     assert_eq!(
         program[1].evaluate(&[ScalarValue::double(-1.5)]),
         Ok(ScalarValue::bigint(-2))
     );
     assert_eq!(
-        program[1].evaluate(&[ScalarValue::float(2.5)]),
+        float_assignment.evaluate(&[ScalarValue::float(2.5)]),
         Ok(ScalarValue::bigint(2))
     );
     assert_eq!(
@@ -665,7 +679,7 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 
 #[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Input(crate::InputSlot(2)),
@@ -685,7 +699,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
             otherwise: Some(5),
             text_type: None,
         },
-    ]).unwrap();
+    ], [BIGINT, DOUBLE, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, BIGINT]).unwrap();
     let mut values = [
         ScalarValue::bigint(9_007_199_254_740_993),
         ScalarValue::double(0.0),
@@ -705,11 +719,11 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
 #[test]
 fn varchar_assignment_measures_characters_and_retains_target_collation() {
     let target = SqlType::varchar(2, TextCollation::C);
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
-    ])
+    ], [TEXT, target.clone(), target.clone()])
     .unwrap();
     let input =
         |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::C).unwrap();
@@ -734,11 +748,11 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextCollation::C;
     let target = SqlType::text(::sql_types::LobSize::Tiny, text);
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
-    ])
+    ], [TEXT, target.clone(), target.clone()])
     .unwrap();
     let prefix = "x".repeat(254);
     let input = ScalarValue::text(Arc::from(format!("{prefix}é").into_bytes()), text).unwrap();
@@ -762,11 +776,11 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     let target = SqlType::blob(::sql_types::LobSize::Tiny);
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
-    ]).unwrap();
+    ], [BYTEA, target.clone(), target.clone()]).unwrap();
     let mut bytes = vec![0; 254];
     bytes.extend([0xc3, 0xff]);
     let input = ScalarValue::binary(Arc::from(bytes.as_slice()));
@@ -778,11 +792,11 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 #[test]
 fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
     let target = SqlType::varbinary(2);
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
-    ])
+    ], [BYTEA, target.clone(), target.clone()])
     .unwrap();
     let source = ScalarValue::binary(Arc::from("😀".as_bytes()));
     assert_eq!(program[1].evaluate(std::slice::from_ref(&source)), Err(Error::ValueTooLong));
@@ -797,7 +811,7 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 #[test]
 fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     let target = SqlType::char(2, TextCollation::C);
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
@@ -806,25 +820,25 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
             overflow: OverflowPolicy::Error,
             assignment: CharacterAssignment::Fixed { pad: true },
         },
-    ])
+    ], [TEXT, target.clone(), target.clone()])
     .unwrap();
     let value =
         |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap()).unwrap();
     assert_eq!(
         program[1].evaluate(&[value("中")]),
-        Ok(value("中").with_type(&target).unwrap())
+        Ok(value("中"))
     );
     assert_eq!(
         program[2].evaluate(&[value("中")]),
-        Ok(value("中 ").with_type(&target).unwrap())
+        Ok(value("中 "))
     );
     assert_eq!(
         program[1].evaluate(&[value("a  ")]),
-        Ok(value("a").with_type(&target).unwrap())
+        Ok(value("a"))
     );
     assert_eq!(
         program[2].evaluate(&[value("a  ")]),
-        Ok(value("a ").with_type(&target).unwrap())
+        Ok(value("a "))
     );
     assert_eq!(
         program[1].evaluate(&[value("中😀a")]),
@@ -837,7 +851,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
 }
 
 mod rows {
-    use super::{prepare_expressions, Node};
+    use super::{prepare_expressions, BIGINT, Node};
     use sql_types::Oid;
     use std::cell::Cell;
 
@@ -856,11 +870,11 @@ mod rows {
             self.row.column_count()
         }
 
-        fn value(&self, slot: usize) -> Result<ScalarValueView<'_>, Error> {
+        fn value<'a>(&'a self, slot: usize, declaration: &'a SqlType) -> Result<ScalarValueView<'a>, Error> {
             let mut reads = self.reads.get();
             *reads.get_mut(slot).ok_or(Error::MissingInput)? += 1;
             self.reads.set(reads);
-            self.row.value(slot)
+            self.row.value(slot, declaration)
         }
     }
 
@@ -882,12 +896,12 @@ mod rows {
             vec![ScalarValue::bigint(7), ScalarValue::binary(payload.into())],
         )
         .unwrap();
-        let expr = prepare_expressions(vec![
+        let expr = prepare_expressions([
             Node::Input(crate::InputSlot(0)),
             Node::Constant(ScalarValue::bigint(1)),
             Node::Binary(BinaryOp::AddSigned, 0, 1),
             Node::Input(crate::InputSlot(1)),
-        ])
+        ], [Oid::INT2.sql_type(), BIGINT, BIGINT, SqlType::varbinary(32768)])
         .unwrap();
         let reads = Cell::new([0, 0]);
         let borrowed = BorrowedRow {
@@ -900,9 +914,9 @@ mod rows {
         assert_eq!(expr[3].evaluate_row(&borrowed), Ok(row.values()[1].clone()));
         assert_eq!(reads.get(), [1, 1]);
 
-        row.set(0, ScalarValue::NULL).unwrap();
+        row.set_with_layout(&layout, 0, ScalarValue::NULL).unwrap();
         assert_eq!(expr[2].evaluate_row(&row), Ok(ScalarValue::NULL));
-        assert_eq!(row.value(2), Err(Error::MissingInput));
+        assert_eq!(row.value(2, &BIGINT), Err(Error::MissingInput));
         assert!(matches!(
             Row::new(&layout, vec![ScalarValue::NULL]),
             Err(Error::InvalidRow)
@@ -913,11 +927,11 @@ mod rows {
 #[test]
 fn invalid_binary_text_conversion_is_strict_unless_explicit() {
     let src = ScalarValue::binary(Arc::from([b'A', 0xf0, 0x90]));
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         Node::Constant(src),
         Node::ToText { input: 0, target: TextCollation::C },
         Node::ConvertCharset { input: 0, target: TextCollation::C },
-    ]).unwrap();
+    ], [BYTEA, TEXT, TEXT]).unwrap();
     assert_eq!(program[1].evaluate(&[]), Err(Error::TypeMismatch));
     assert_eq!(program[2].evaluate(&[]), Ok(ScalarValue::NULL));
 }
@@ -927,7 +941,7 @@ fn selector_and_range_follow_the_same_char_padding_rule() {
     let rule = TextCollation::C;
     let fixed = SqlType::char(3, rule);
     let text = |s: &str| Node::Constant(ScalarValue::from_bytes(&fixed, s.as_bytes()).unwrap());
-    let program = prepare_expressions(vec![
+    let program = prepare_expressions([
         text("a"), text("a  "), signed(8),
         Node::Case {
             selector: Some(CaseSelector { input: 0, collation: Some(rule) }),
@@ -941,7 +955,7 @@ fn selector_and_range_follow_the_same_char_padding_rule() {
             collations: [Some(rule); 2],
             negated: false,
         },
-    ]).unwrap();
+    ], [fixed.clone(), fixed.clone(), BIGINT, BIGINT, BOOLEAN]).unwrap();
     assert_eq!(program[3].evaluate(&[]), Ok(ScalarValue::bigint(8)));
     assert_eq!(program[4].evaluate(&[]), Ok(ScalarValue::boolean(true)));
 }
@@ -953,8 +967,8 @@ fn character_count_checks_cancellation_after_retrieving_the_operand() {
     let cancelled = AtomicBool::new(false);
     let control = ExecControl::new(Instant::now() + Duration::from_secs(5), false, Some(&cancelled));
     let expr = PhysicalExpr::try_new(PhysicalExprKind::CharacterLength(
-        PhysicalExpr::input(InputSlot(0)),
-    )).unwrap();
+        PhysicalExpr::input(InputSlot(0), TEXT),
+    ), BIGINT).unwrap();
     let text = ScalarValue::text("😀".repeat(4096).into_bytes().into(), TextCollation::C).unwrap();
     let result = expr.evaluate_with_input(|_| {
         cancelled.store(true, Ordering::Release);

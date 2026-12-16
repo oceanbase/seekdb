@@ -249,9 +249,14 @@ impl RowCodec {
             .iter()
             .position(|item| item.id == column)
             .ok_or(Error::InvalidRow)?;
-        match row.get(slot).map(ScalarValue::view) {
-            Some(ScalarValueView::Null(_)) => Ok(None),
-            Some(ScalarValueView::Signed { value, .. }) => {
+        let value = row
+            .get(slot)
+            .ok_or(Error::InvalidRow)?
+            .as_i64()
+            .map_err(|_| Error::InvalidRow)?;
+        match value {
+            None => Ok(None),
+            Some(value) => {
                 let mut encoded = Vec::with_capacity(16);
                 encoded.extend_from_slice(&key(value));
                 if !unique {
@@ -259,7 +264,6 @@ impl RowCodec {
                 }
                 Ok(Some(encoded))
             }
-            _ => Err(Error::InvalidRow),
         }
     }
 
@@ -286,19 +290,15 @@ impl RowCodec {
             let logical_type = &column.logical_type;
             let bytes: Option<&[u8]> = match (
                 storage_type_for(logical_type).ok_or(Error::Unsupported)?,
-                value.view(),
+                value.view(logical_type).map_err(|_| Error::InvalidRow)?,
             ) {
                 (_, ScalarValueView::Null(_)) if column.nullable => None,
                 (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
-                (StorageType::F64, ScalarValueView::Float32 { value, .. })
-                    if logical_type.is_f32() =>
-                {
+                (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
                     float = f64::from(value).to_le_bytes();
                     Some(&float)
                 }
-                (StorageType::F64, ScalarValueView::Float64 { value, .. })
-                    if logical_type.is_f64() =>
-                {
+                (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
                     float = value.to_le_bytes();
                     Some(&float)
                 }
@@ -314,19 +314,11 @@ impl RowCodec {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (
-                    StorageType::Bytes,
-                    ScalarValueView::Text {
-                        bytes, collation, ..
-                    },
-                ) if logical_type.text_collation() == Some(collation) => {
+                (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
                     Some(stored_text(logical_type, bytes)?)
                 }
                 (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    let limit = logical_type
-                        .max_bytes()
-                        .filter(|_| logical_type.is_binary_string())
-                        .ok_or(Error::InvalidRow)?;
+                    let limit = logical_type.max_bytes().ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
                     }
@@ -364,20 +356,20 @@ impl RowCodec {
         selected: Option<&[u32]>,
     ) -> Result<Row, Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
-        let mut values = Row::nulls(&self.layout);
-        values
-            .set_with_layout(
-                &self.layout,
-                self.primary_slot,
-                ScalarValue::bigint((primary ^ (1 << 63)) as i64),
-            )
-            .map_err(|_| Error::InvalidRow)?;
+        let primary_type = &self
+            .layout
+            .column(self.primary_slot)
+            .ok_or(Error::InvalidRow)?
+            .logical_type;
+        let primary = ScalarValue::bigint((primary ^ (1 << 63)) as i64);
+        primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
+        let mut values = vec![ScalarValue::NULL; self.layout.len()];
+        values[self.primary_slot] = primary;
         self.visit_values(row, selected, |slot, column, bytes| {
-            values
-                .set(slot, decode_value(bytes, column)?.into_owned())
-                .ok()
+            values[slot] = decode_value(bytes, column)?;
+            Some(())
         })?;
-        Ok(values)
+        Ok(Row::from_values(values))
     }
 
     fn visit_values(
@@ -531,32 +523,27 @@ fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
     }
 }
 
-fn decode_value<'a>(
-    bytes: Option<&'a [u8]>,
-    column: &'a ColumnDesc,
-) -> Option<ScalarValueView<'a>> {
+fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue> {
     let declaration = &column.logical_type;
     match (bytes, storage_type_for(declaration)?) {
-        (None, _) if column.nullable => Some(ScalarValueView::Null(declaration)),
-        (Some(bytes), StorageType::I64) => ScalarValueView::signed_with_type(
-            declaration,
-            i64::from_le_bytes(bytes.try_into().ok()?),
-        )
-        .ok(),
+        (None, _) if column.nullable => Some(ScalarValue::NULL),
+        (Some(bytes), StorageType::I64) => {
+            let value = ScalarValue::bigint(i64::from_le_bytes(bytes.try_into().ok()?));
+            value.validate_type(declaration).ok()?;
+            Some(value)
+        }
         (Some(bytes), StorageType::F64) => {
             let stored = f64::from_le_bytes(bytes.try_into().ok()?);
             if declaration.is_f32() {
                 let value = stored as f32;
                 (f64::from(value) == stored || stored.is_nan())
-                    .then_some(ScalarValueView::float32(value))
+                    .then_some(ScalarValue::float(value))
             } else {
-                Some(ScalarValueView::float64(stored))
+                Some(ScalarValue::double(stored))
             }
         }
-        (Some(bytes), StorageType::Bytes)
-            if declaration.text_collation().is_some() || declaration.is_binary_string() =>
-        {
-            ScalarValueView::try_bytes(declaration, bytes).ok()
+        (Some(bytes), StorageType::Bytes) => {
+            ScalarValue::from_bytes(declaration, bytes).ok()
         }
         _ => None,
     }
@@ -567,13 +554,13 @@ pub fn key(value: i64) -> [u8; 8] {
 }
 
 pub(super) fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
-    match row.get(table.primary_slot).map(ScalarValue::view) {
-        Some(ScalarValueView::Signed { value, .. }) => Ok(key(value)),
-        Some(ScalarValueView::Null(_)) => Err(Error::NotNull {
-            slot: table.primary_slot(),
-        }),
-        _ => Err(Error::InvalidRow),
-    }
+    let slot = table.primary_slot();
+    row.get(slot)
+        .ok_or(Error::InvalidRow)?
+        .as_i64()
+        .map_err(|_| Error::InvalidRow)?
+        .map(key)
+        .ok_or(Error::NotNull { slot })
 }
 
 #[cfg(test)]
@@ -614,7 +601,7 @@ mod tests {
             ids.push(storage_row::Layout::GENERATION);
             let projected =
                 storage_row::project(&image, std::iter::empty(), &ids, image.len()).unwrap();
-            row[0] = ScalarValue::null(text.clone());
+            row[0] = ScalarValue::NULL;
             assert_eq!(
                 codec.decode(&key, &projected, Some(&ids)).unwrap().values(),
                 row

@@ -12,46 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A borrowed read retains the complete SQL declaration. It can refer to an
-//! inline scalar or a native vector without allocating another owned value.
+//! A borrowed read joins an existing value with a resolved SQL declaration.
 
 use crate::{Decimal, Error, ScalarValue};
 use charset::TextCollation;
-use std::cmp::Ordering;
 use sql_types::postgres::Oid;
-use sql_types::{IntegerWidth, LobSize, SqlType};
+use sql_types::{IntegerWidth, SqlType};
+use std::cmp::Ordering;
 
-/// Inline attributes shared by short and long byte payloads. The enclosing
-/// view distinguishes text from binary and carries the declared length.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ByteFormat {
-    Fixed,
-    Varying,
-    Lob(LobSize),
-}
-
-impl ByteFormat {
-    pub(crate) fn of(declaration: &SqlType) -> Self {
-        if let Some(size) = declaration.lob_size() {
-            Self::Lob(size)
-        } else if declaration.is_char() {
-            Self::Fixed
-        } else {
-            Self::Varying
-        }
-    }
-}
-
-/// A borrowed scalar. Match payloads by name. Obtain a checked value with
-/// a constructor or borrow one from a typed value or a column.
+/// A borrowed scalar with its expression or column declaration.
 ///
 /// ```
+/// use sql_types::Oid;
 /// use values::{ScalarValue, ScalarValueView};
 /// let value = ScalarValue::integer(3);
-/// assert!(matches!(value.view(), ScalarValueView::Signed { value: 3, .. }));
+/// let declaration = Oid::INT4.sql_type();
+/// assert!(matches!(value.view(&declaration), Ok(ScalarValueView::Signed { value: 3, .. })));
 /// ```
 ///
-/// Only checked constructors can create a constrained payload.
+/// Use a constructor to assemble a view from separate inputs.
 /// ```compile_fail,E0639
 /// use values::ScalarValueView;
 /// let invalid = ScalarValueView::Signed { value: 0, declaration: &sql_types::Oid::INT4.sql_type() };
@@ -85,17 +64,13 @@ pub enum ScalarValueView<'a> {
     #[non_exhaustive]
     Binary {
         bytes: &'a [u8],
-        format: ByteFormat,
-        width: u32,
-        declaration: Option<&'a SqlType>,
+        declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Text {
         bytes: &'a [u8],
         collation: TextCollation,
-        format: ByteFormat,
-        width: u32,
-        declaration: Option<&'a SqlType>,
+        declaration: &'a SqlType,
     },
 }
 
@@ -108,7 +83,7 @@ pub enum NullOrder {
 impl<'a> ScalarValueView<'a> {
     pub fn try_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
         ScalarValue::validate_bytes(declaration, bytes)?;
-        Ok(Self::from_bytes(declaration, bytes))
+        Self::from_bytes(declaration, bytes)
     }
 
     pub const fn float32(value: f32) -> Self {
@@ -194,75 +169,31 @@ impl<'a> ScalarValueView<'a> {
     }
 
     #[inline]
-    pub(crate) fn from_bytes(t: &'a SqlType, bytes: &'a [u8]) -> Self {
-        Self::from_byte_parts(
-            ByteFormat::of(t),
-            t.max_chars().or(t.binary_width()).unwrap_or(0),
-            t.text_collation(),
-            bytes,
-            ScalarValue::needs_byte_declaration(t).then_some(t),
-        )
-    }
-
-    /// A catalog declaration must survive a round trip through a borrowed read.
-    /// Inline strings carry their width, length format and comparison rule.
-    #[inline]
-    pub(crate) fn from_byte_parts(
-        format: ByteFormat,
-        width: u32,
-        collation: Option<TextCollation>,
-        bytes: &'a [u8],
-        declaration: Option<&'a SqlType>,
-    ) -> Self {
-        match collation {
-            Some(collation) => Self::Text {
+    pub(crate) fn from_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
+        if let Some(collation) = declaration.text_collation() {
+            Ok(Self::Text {
                 bytes,
                 collation,
-                format,
-                width,
                 declaration,
-            },
-            None => Self::Binary {
-                bytes,
-                format,
-                width,
-                declaration,
-            },
+            })
+        } else if declaration.is_binary_string() {
+            Ok(Self::Binary { bytes, declaration })
+        } else {
+            Err(Error::TypeMismatch)
         }
     }
 
-    /// Return an independent declaration, rebuilding inline metadata if needed.
+    /// Retain the declaration independently of the borrowed view.
     pub fn to_logical_type(self) -> SqlType {
         match self {
             Self::Null(t)
             | Self::Signed { declaration: t, .. }
-            | Self::Text {
-                declaration: Some(t),
-                ..
-            }
-            | Self::Binary {
-                declaration: Some(t),
-                ..
-            }
+            | Self::Text { declaration: t, .. }
+            | Self::Binary { declaration: t, .. }
             | Self::Decimal { declaration: t, .. }
             | Self::NamedEnum { declaration: t, .. } => t.clone(),
             Self::Float32 { .. } => Oid::FLOAT4.sql_type(),
             Self::Float64 { .. } => Oid::FLOAT8.sql_type(),
-            Self::Text {
-                format,
-                collation,
-                width,
-                ..
-            } => match format {
-                ByteFormat::Fixed => SqlType::char(width, collation),
-                ByteFormat::Varying => SqlType::varchar(width, collation),
-                ByteFormat::Lob(size) => SqlType::text(size, collation),
-            },
-            Self::Binary { format, width, .. } => match format {
-                ByteFormat::Fixed => unreachable!("fixed width is only valid for text"),
-                ByteFormat::Varying => SqlType::varbinary(width),
-                ByteFormat::Lob(size) => SqlType::blob(size),
-            },
         }
     }
 
@@ -305,14 +236,12 @@ impl<'a> ScalarValueView<'a> {
             Self::Text {
                 bytes: a,
                 collation: left_rule,
-                format: left_format,
-                ..
+                declaration: left_type,
             },
             ScalarValueView::Text {
                 bytes: b,
                 collation: right_rule,
-                format: right_format,
-                ..
+                declaration: right_type,
             },
         ) = (self, right)
         else {
@@ -321,9 +250,10 @@ impl<'a> ScalarValueView<'a> {
         if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
             return Err(Error::TypeMismatch);
         }
-        let padding = match (left_format, right_format) {
-            (ByteFormat::Fixed, ByteFormat::Fixed) => Padding::TrimTrailingSpaces,
-            _ => Padding::Preserve,
+        let padding = if left_type.is_char() && right_type.is_char() {
+            Padding::TrimTrailingSpaces
+        } else {
+            Padding::Preserve
         };
         Ok(rule.compare_with_padding(a, b, padding))
     }
@@ -455,7 +385,7 @@ impl From<Truth> for ScalarValue {
         match truth {
             Truth::False => Self::boolean(false),
             Truth::True => Self::boolean(true),
-            Truth::Unknown => Self::null(Oid::BOOL.sql_type()),
+            Truth::Unknown => Self::NULL,
         }
     }
 }

@@ -13,23 +13,24 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
-use sql_types::Oid;
+use sql_types::{Oid, RowLayout};
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
-use crate::plan::{AggregateExpr, SortKey};
+use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::MemoryLimit;
-use values::{NullOrder, ScalarValue, ScalarValueView};
+use values::{NullOrder, ScalarValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
     previous: &[ScalarValue],
     row: &[ScalarValue],
-    keys: &[SortKey],
+    keys: &[BoundSortKey<'_>],
 ) -> Result<bool, Error> {
-    for (value, key) in previous.iter().zip(keys) {
-        let next = row.get(key.slot.0).ok_or(Error::MissingInput)?.view();
-        if value.view().compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
+    for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
+        let slot = key.slot.0;
+        let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
+        if value.view(declaration)?.compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
     }
@@ -45,9 +46,11 @@ fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>,
 pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
+    layout: &RowLayout,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    let bound_keys = SortKey::bind_all(keys, layout)?;
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| loop {
@@ -57,7 +60,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
         let mut keep = Vec::new();
         for row in rows {
             if let Some(prior) = &previous {
-                if same_group(prior, &row, keys)? {
+                if same_group(prior, &row, &bound_keys)? {
                     continue;
                 }
             }
@@ -75,10 +78,12 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
 pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
+    layout: &RowLayout,
     output: InputSlot,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    let bound_keys = SortKey::bind_all(keys, layout)?;
     let mut number = 0_i64;
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
@@ -90,7 +95,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             if !keys.is_empty()
                 && !previous
                     .as_deref()
-                    .map(|prior| same_group(prior, row, keys))
+                    .map(|prior| same_group(prior, row, &bound_keys))
                     .transpose()?
                     .unwrap_or(false)
             {
@@ -143,15 +148,18 @@ impl Group {
             let value = match expr {
                 AggregateExpr::GroupKey(_) => continue,
                 AggregateExpr::CountAll => 1,
-                AggregateExpr::Count(slot) => match row.get(slot.0).ok_or(Error::MissingInput)?.view() {
-                    ScalarValueView::Null(_) => continue,
-                    _ => 1,
-                },
-                AggregateExpr::Sum { slot, .. } => match row.get(slot.0).ok_or(Error::MissingInput)?.view() {
-                    ScalarValueView::Null(_) => continue,
-                    ScalarValueView::Signed { value: x, .. } => i128::from(x),
-                    _ => return Err(Error::TypeMismatch),
-                },
+                AggregateExpr::Count(slot) => {
+                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                        continue;
+                    }
+                    1
+                }
+                AggregateExpr::Sum { slot, .. } => {
+                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64()? else {
+                        continue;
+                    };
+                    i128::from(value)
+                }
             };
             *state = Some(
                 state
@@ -191,7 +199,7 @@ impl Group {
                         let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
                         ScalarValue::decimal_with_type(result_type, value)?
                     }
-                    None => ScalarValue::null(result_type.clone()),
+                    None => ScalarValue::NULL,
                 },
             };
             row.push(value);
@@ -203,11 +211,13 @@ impl Group {
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
+    layout: &RowLayout,
     exprs: &[AggregateExpr],
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    let bound_keys = SortKey::bind_all(keys, layout)?;
     let mut pending = Vec::new().into_iter();
     let mut group: Option<Group> = None;
     let mut end = false;
@@ -239,7 +249,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             };
             if !group
                 .as_ref()
-                .map(|g| same_group(&g.key, &row, keys))
+                .map(|g| same_group(&g.key, &row, &bound_keys))
                 .transpose()?
                 .unwrap_or(false)
             {
@@ -279,7 +289,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     let result = group.emit(&[], &expressions).unwrap();
     assert_eq!(result[0], ScalarValue::bigint(5));
     let sum = &result[1];
-    assert_eq!(sum.to_logical_type(), numeric);
+    assert!(sum.validate_type(&numeric).is_ok());
     assert_eq!(
         sum.as_decimal().unwrap().unwrap().to_sql_text(),
         "9223372036854775808"

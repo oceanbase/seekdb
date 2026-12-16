@@ -96,6 +96,7 @@ pub trait ScanReader: ReadTypes {
     where
         Self: 'a;
 
+    fn layout(storage: &Self::Storage) -> &RowLayout;
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)
@@ -145,8 +146,6 @@ pub trait PartitionReader: Sync {
 
 pub trait PartitionedReader: ScanReader {
     fn worker_unavailable() -> Self::Error;
-
-    fn layout(storage: &Self::Storage) -> &RowLayout;
     fn snapshot<'a>(
         &'a self, table: &'a Self::Storage,
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;

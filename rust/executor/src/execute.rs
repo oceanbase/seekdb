@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
-use values::{RowAccess, ScalarValue, ScalarValueView};
+use values::{RowAccess, ScalarValue};
 use sql_types::RowLayout;
 use scalar::{Error, EvalContext};
 
@@ -220,7 +220,7 @@ fn instantiate<R: StatementReader>(
                     }
                     check()?;
                     let Some(result) = child(NonZeroUsize::MIN)? else {
-                        return Ok(Some(vec![vec![ScalarValue::null(result_type.clone())]]));
+                        return Ok(Some(vec![vec![ScalarValue::NULL]]));
                     };
                     if result.first().is_none_or(|row| row.len() != 1) {
                         return Err(Error::InvalidRow.into());
@@ -228,6 +228,7 @@ fn instantiate<R: StatementReader>(
                     if result.len() != 1 || child(NonZeroUsize::MIN)?.is_some() {
                         return Err(Error::SubqueryCardinality.into());
                     }
+                    result[0][0].validate_type(result_type).map_err(Error::from)?;
                     Ok(Some(result))
                 })
             })
@@ -235,16 +236,18 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::NestedLoop { outer, inner, probe } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = reader.prepare(inner)?;
+                let layout = R::layout(&storage);
                 crate::nested_loop::join(child, *probe, |key| {
-                    let bounds = match key.map(ScalarValue::view) {
+                    let bounds = match key {
                         None => ScanBounds::Full,
-                        Some(ScalarValueView::Signed { value, .. }) => ScanBounds::PrimaryKey(value),
-                        _ => return Err(R::invalid_row()),
+                        Some(key) => ScanBounds::PrimaryKey(
+                            key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
+                        ),
                     };
                     let mut cursor = reader.scan(&storage, bounds)?;
                     Ok(Scan(move || {
                         control.check()?;
-                        cursor.advance()?.map(|row| row.into_row_values()
+                        cursor.advance()?.map(|row| row.into_row_values(layout)
                             .map_err(|e| R::Error::from(Error::from(e)))).transpose()
                     }))
                 }, memory, run)
@@ -269,11 +272,11 @@ fn instantiate<R: StatementReader>(
                                     };
                                 };
                                 let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
-                                    let value = expr.evaluate_with_borrowed_input(|slot| {
+                                    let value = expr.evaluate_with_borrowed_input(|slot, declaration| {
                                         if let Some(value) = left.get(slot.0) {
-                                            Ok(value.view())
+                                            Ok(value.view(declaration)?)
                                         } else {
-                                            Ok(right.value(slot.0 - left.len())?)
+                                            Ok(right.value(slot.0 - left.len(), declaration)?)
                                         }
                                     }, params, eval)?;
                                     Ok(value.truth()? == scalar::Truth::True)
@@ -304,30 +307,32 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
-        PhysicalNode::Sort { input, keys } => {
+        PhysicalNode::Sort { input, input_layout, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                let mut sort = Sort::new(keys, &check, memory);
+                let mut sort = Sort::new(keys, input_layout, &check, memory)?;
                 run(&mut |max| sort.next_batch(child, max))
             })
         }
-        PhysicalNode::Distinct { input, keys } => {
+        PhysicalNode::Distinct { input, input_layout, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::distinct(child, keys, memory, run)
+                crate::groups::distinct(child, keys, input_layout, memory, run)
             })
         }
         PhysicalNode::Aggregate {
             input,
+            input_layout,
             keys,
             expressions,
         } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::aggregate(child, keys, expressions, &check, memory, run)
+            crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
         }),
         PhysicalNode::RowNumber {
             input,
+            input_layout,
             partition,
             output,
         } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::row_number(child, partition, *output, memory, run)
+            crate::groups::row_number(child, partition, input_layout, *output, memory, run)
         }),
         PhysicalNode::Limit { input, count: 0 } => {
             validate_tables(input, reader)?;
@@ -382,6 +387,7 @@ fn index_rows<'a, R: IndexReader>(
 ) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
     let mut keys = reader.lookup(table, index, key)?;
+    let layout = R::layout(table);
     Ok(Scan(move || loop {
         control.check()?;
         let Some(key) = keys.next().transpose()? else {
@@ -389,7 +395,7 @@ fn index_rows<'a, R: IndexReader>(
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
         if let Some(base) = point.advance()? {
-            return Ok(Some(base.into_row_values().map_err(Error::from)?));
+            return Ok(Some(base.into_row_values(layout).map_err(Error::from)?));
         };
     }))
 }
@@ -422,7 +428,7 @@ fn scan<R: StatementReader>(
             let Some(selection) = crate::access::resolve(*selection, params)? else {
                 return run(&mut |_| Ok(None));
             };
-            let width = R::layout(&storage).len();
+            let layout = R::layout(&storage);
             let mut cursor = None;
             send_rows(
                 Scan(|| {
@@ -433,12 +439,7 @@ fn scan<R: StatementReader>(
                     };
                     cursor
                         .advance()?
-                        .map(|row| {
-                            if row.column_count() != width {
-                                return Err(Error::InvalidRow);
-                            }
-                            row.into_row_values().map_err(Error::from)
-                        })
+                        .map(|row| row.into_row_values(layout).map_err(Error::from))
                         .transpose()
                         .map_err(R::Error::from)
                 }),
@@ -453,6 +454,7 @@ fn scan<R: StatementReader>(
         }
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             let storage = reader.prepare(table)?;
+            let layout = R::layout(&storage);
             let snapshot = reader.snapshot(&storage)?;
             with_partitions(
                 partitions.iter().cloned(),
@@ -466,7 +468,7 @@ fn scan<R: StatementReader>(
                         control.check()?;
                         cursor
                             .advance()?
-                            .map(|row| row.into_row_values().map_err(Error::from))
+                            .map(|row| row.into_row_values(layout).map_err(Error::from))
                             .transpose()
                             .map_err(R::Error::from)
                     }))

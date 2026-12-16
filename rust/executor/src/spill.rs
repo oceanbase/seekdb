@@ -21,8 +21,9 @@ use std::mem::size_of_val;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::plan::SortKey;
+use crate::plan::BoundSortKey;
 use scalar::{Error, SqlType};
+use sql_types::RowLayout;
 use values::{ScalarValue, ScalarValueView};
 
 use crate::memory::retained_bytes;
@@ -33,12 +34,8 @@ pub(super) struct SortRow {
 }
 
 enum RowData {
-    // Retain a common declaration once for a row of signed integer columns.
-    // Option preserves NULL without reserving a full typed scalar per cell.
-    Signed {
-        declaration: SqlType,
-        values: Box<[Option<i64>]>,
-    },
+    // The sort's input layout supplies the declaration for each signed slot.
+    Signed(Box<[Option<i64>]>),
     Scalars {
         values: Box<[ScalarValue]>,
         offset: u64,
@@ -46,42 +43,25 @@ enum RowData {
     },
 }
 
-// Payloads of one row are consecutive in the file. Their declarations stay
-// in the vacated scalar slots, so only the row needs a file offset.
+// Payloads of one row are consecutive in the file. The payload entries mark
+// which slots to restore, and only the row needs a file offset.
 struct Payload {
     slot: usize,
     len: usize,
 }
 
 impl SortRow {
-    pub(super) fn new(values: Vec<ScalarValue>, ordinal: usize) -> Self {
-        if let Some(declaration) =
-            values
-                .first()
-                .map(ScalarValue::to_logical_type)
-                .filter(|first| {
-                    first.is_signed_integer()
-                        && values.iter().all(|value| value.to_logical_type() == *first)
-                })
-        {
-            if let Ok(words) = values.iter().map(ScalarValue::as_i64).collect() {
-                return Self {
-                    ordinal,
-                    data: RowData::Signed {
-                        declaration,
-                        values: words,
-                    },
-                };
-            }
-        }
-        Self {
-            ordinal,
-            data: RowData::Scalars {
+    pub(super) fn new(values: Vec<ScalarValue>, ordinal: usize, signed: bool) -> Result<Self, Error> {
+        let data = if signed {
+            RowData::Signed(values.iter().map(ScalarValue::as_i64).collect::<Result<_, _>>()?)
+        } else {
+            RowData::Scalars {
                 values: values.into_boxed_slice(),
                 offset: 0,
                 payloads: Box::default(),
-            },
-        }
+            }
+        };
+        Ok(Self { ordinal, data })
     }
 
     // A non-null signed key is already range checked by its SQL declaration.
@@ -89,28 +69,31 @@ impl SortRow {
     #[inline]
     pub(super) fn signed_key(&self, slot: usize) -> Option<i64> {
         match &self.data {
-            RowData::Signed { values, .. } => values.get(slot).copied().flatten(),
+            RowData::Signed(values) => values.get(slot).copied().flatten(),
             RowData::Scalars { .. } => None,
         }
     }
 
     #[inline]
-    pub(super) fn get(&self, slot: usize) -> Result<ScalarValueView<'_>, Error> {
+    pub(super) fn get<'a>(
+        &'a self,
+        slot: usize,
+        declaration: &'a SqlType,
+    ) -> Result<ScalarValueView<'a>, Error> {
         Ok(match &self.data {
-            RowData::Signed {
-                declaration,
-                values,
-            } => match values.get(slot).ok_or(Error::InvalidRow)? {
+            RowData::Signed(values) => match values.get(slot).ok_or(Error::InvalidRow)? {
                 Some(value) => ScalarValueView::signed_with_type(declaration, *value)?,
                 None => ScalarValueView::Null(declaration),
             },
-            RowData::Scalars { values, .. } => values.get(slot).ok_or(Error::InvalidRow)?.view(),
+            RowData::Scalars { values, .. } => {
+                values.get(slot).ok_or(Error::InvalidRow)?.view(declaration)?
+            }
         })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
         match &self.data {
-            RowData::Signed { values, .. } => size_of_val(values.as_ref()),
+            RowData::Signed(values) => size_of_val(values.as_ref()),
             RowData::Scalars {
                 values, payloads, ..
             } => {
@@ -119,7 +102,7 @@ impl SortRow {
         }
     }
 
-    pub(super) fn spill(&mut self, file: &mut Spill, keys: &[SortKey]) -> Result<(), Error> {
+    pub(super) fn spill(&mut self, file: &mut Spill, keys: &[BoundSortKey<'_>]) -> Result<(), Error> {
         let RowData::Scalars {
             values,
             offset,
@@ -149,19 +132,19 @@ impl SortRow {
                     slot,
                     len: bytes.len(),
                 });
-                *value = ScalarValue::null(value.to_logical_type());
+                *value = ScalarValue::NULL;
             }
         }
         *payloads = entries.into_boxed_slice();
         Ok(())
     }
 
-    pub(super) fn can_spill(&self, keys: &[SortKey]) -> bool {
+    pub(super) fn can_spill(&self, keys: &[BoundSortKey<'_>]) -> bool {
         matches!(&self.data, RowData::Scalars { values, .. }
             if values.iter().enumerate().any(|(slot, value)| eligible(slot, value, keys)))
     }
 
-    fn restore_payloads(&mut self, file: Option<&mut Spill>) -> Result<(), Error> {
+    fn restore_payloads(&mut self, file: Option<&mut Spill>, layout: &RowLayout) -> Result<(), Error> {
         let RowData::Scalars {
             values,
             offset,
@@ -178,8 +161,9 @@ impl SortRow {
         for payload in payloads.iter() {
             let bytes = file.read(position, payload.len)?;
             position += payload.len as u64;
+            let column = layout.column(payload.slot).ok_or(Error::InvalidRow)?;
             let slot = &mut values[payload.slot];
-            *slot = ScalarValue::bytes(&slot.to_logical_type(), bytes.into())?;
+            *slot = ScalarValue::bytes(&column.logical_type, bytes.into())?;
         }
         Ok(())
     }
@@ -187,31 +171,26 @@ impl SortRow {
     pub(super) fn into_values(
         mut self,
         file: Option<&mut Spill>,
+        layout: &RowLayout,
     ) -> Result<Vec<ScalarValue>, Error> {
-        self.restore_payloads(file)?;
+        self.restore_payloads(file, layout)?;
         match self.data {
             RowData::Scalars { values, .. } => Ok(values.into_vec()),
-            RowData::Signed {
-                declaration,
-                values,
-            } => values
+            RowData::Signed(values) => Ok(values
                 .into_vec()
                 .into_iter()
-                .map(|value| match value {
-                    Some(value) => Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned()),
-                    None => Ok(ScalarValue::null(declaration.clone())),
-                })
-                .collect(),
+                .map(|value| value.map_or(ScalarValue::NULL, ScalarValue::bigint))
+                .collect()),
         }
     }
 }
 
-fn eligible(slot: usize, value: &ScalarValue, keys: &[SortKey]) -> bool {
+fn eligible(slot: usize, value: &ScalarValue, keys: &[BoundSortKey<'_>]) -> bool {
     // Keep the existing spill policy independent of the in-memory index layout.
     const MIN_SPILL_BYTES: usize = 33;
-    matches!(value.view(), ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } if bytes.len() >= MIN_SPILL_BYTES)
+    matches!(value.as_bytes(), Ok(Some(bytes)) if bytes.len() >= MIN_SPILL_BYTES)
         && value.retained_payload_bytes() > size_of::<Payload>()
-        && !keys.iter().any(|key| key.slot.0 == slot)
+        && !keys.iter().any(|key| key.key.slot.0 == slot)
 }
 
 pub(super) struct SpillBudget {
@@ -326,6 +305,7 @@ impl Drop for Spill<'_> {
 mod tests {
     use super::*;
     use scalar::TextCollation;
+    use sql_types::ColumnDesc;
 
     #[test]
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
@@ -334,22 +314,22 @@ mod tests {
         let b = SqlType::blob(::sql_types::LobSize::Long);
         let values = vec![
             ScalarValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
-            ScalarValue::null(t.clone()),
+            ScalarValue::NULL,
             ScalarValue::from_bytes(&b, &[0, 255].repeat(128)).unwrap(),
-            ScalarValue::null(b),
+            ScalarValue::NULL,
         ];
-        let mut row = SortRow::new(values.clone(), 73);
+        let declarations = [t.clone(), t, b.clone(), b];
+        let layout = RowLayout::new(declarations.iter().cloned().map(|t| ColumnDesc::new(t, true)).collect());
+        let mut row = SortRow::new(values.clone(), 73, false).unwrap();
         let before = row.retained_bytes();
         let budget = SpillBudget::new(1024);
         let mut file = Spill::create(&budget).unwrap();
         row.spill(&mut file, &[]).unwrap();
         assert!(row.retained_bytes() < before);
         assert_eq!(row.ordinal, 73);
-        row.restore_payloads(Some(&mut file)).unwrap();
-        for (slot, value) in values.iter().enumerate() {
-            let restored = row.get(slot).unwrap();
-            assert_eq!(restored.to_logical_type(), value.to_logical_type());
-            assert_eq!(restored, value.view());
+        row.restore_payloads(Some(&mut file), &layout).unwrap();
+        for (slot, (value, declaration)) in values.iter().zip(&declarations).enumerate() {
+            assert_eq!(row.get(slot, declaration).unwrap(), value.view(declaration).unwrap());
         }
         drop(file);
         assert_eq!(budget.used.get(), 0);

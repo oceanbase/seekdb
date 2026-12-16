@@ -297,6 +297,7 @@ impl Session {
         })
     }
 
+    /// Execute a statement. Prepared payloads arrive validated against their parameter declarations.
     pub fn query(
         &mut self,
         query: &[u8],
@@ -309,18 +310,22 @@ impl Session {
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
         self.reset_wait_limits();
-        let parameters = prepared.map(|(_, values)| values);
-        let point = (!failed_transaction && parameters.is_none()).then(|| PointRead::recognize(query)).flatten();
+        let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| self.point_reads.contains(*point, settings)) {
             return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
         let parsed = parse(query, settings)?;
-        if let Some(values) = parameters {
+        if let Some((metadata, values)) = prepared {
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
-            if usize::from(count) != values.len() {
+            if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {
                 return Err(sql_error::invalid_parameters());
+            }
+            for (value, declaration) in values.iter().zip(&metadata.parameters) {
+                if let Some(declaration) = declaration {
+                    value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
+                }
             }
         }
         let statement = self.bind_session_function(parsed.classify()?)?;
@@ -343,7 +348,7 @@ impl Session {
                 self.emit_rows(self.instance.environment.show(), &mut emit)
             }
             Statement::Session(SessionCommand::Function { procedure, args, label }) => {
-                let rows = self.session_function(procedure, args, label, parameters.unwrap_or_default())?;
+                let rows = self.session_function(procedure, args, label, prepared)?;
                 self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
@@ -629,16 +634,15 @@ impl Session {
 
     fn emit_rows(
         &self,
-        (columns, mut rows): QueryRows,
+        (columns, rows): QueryRows,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        for row in &mut rows {
+        for row in &rows {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
-            for (value, column) in row.iter_mut().zip(&columns) {
-                *value = std::mem::replace(value, ScalarValue::NULL)
-                    .with_type(&column.descriptor.logical_type)
+            for (value, column) in row.iter().zip(&columns) {
+                value.validate_type(&column.descriptor.logical_type)
                     .map_err(|_| sql_error::invalid_row())?;
             }
         }
