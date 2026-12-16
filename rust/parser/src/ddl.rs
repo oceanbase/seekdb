@@ -1443,10 +1443,9 @@ impl Node {
             Kind::CreateEnum
                 | Kind::CreateRange
                 | Kind::CreateDomain
-                | Kind::DropDomain
                 | Kind::CreateComposite
-                | Kind::DropType
                 | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
+                | Kind::RenameType | Kind::RenameDomain
         )
         .then(|| {
             (
@@ -1545,7 +1544,8 @@ impl Node {
     }
 
     pub fn drop_targets(&self) -> Option<(&[Node], bool)> {
-        matches!(self.kind, Kind::DropNamedIndex | Kind::DropSchema | Kind::DropSequence)
+        matches!(self.kind, Kind::DropNamedIndex | Kind::DropSchema | Kind::DropSequence
+            | Kind::DropDomain | Kind::DropType)
             .then(|| (&self.children[..], self.value & 1 != 0))
     }
 

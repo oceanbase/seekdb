@@ -722,10 +722,17 @@ impl Session {
                 ddl.create_domain(name, ty, default, checks)?;
                 "CREATE DOMAIN"
             }
-            DropType { target, behavior, if_exists, domain } => {
+            DropType { targets, behavior, if_exists, domain } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.drop_type(&ddl, resolver, table_name(target)?, behavior, domain, if_exists, notices)?;
+                let mut oids = Vec::with_capacity(targets.len());
+                for target in targets {
+                    if let Some(oid) = type_drop::resolve(resolver, table_name(target)?, domain, if_exists, notices)? {
+                        oids.push(oid);
+                    }
+                }
+                let dropped = ddl.drop_types(oids, behavior, domain, self.search_path())?;
+                report_dropped(dropped, notices);
                 if domain { "DROP DOMAIN" } else { "DROP TYPE" }
             }
             CreateComposite(table) => {
@@ -752,7 +759,8 @@ impl Session {
                 )?;
                 "CREATE TYPE"
             }
-            MoveType { target, schema, domain } => {
+            AlterTypeName { target, change, domain } => {
+                use crate::ddl::TypeNameChange;
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let name = table_name(target)?;
@@ -760,12 +768,37 @@ impl Session {
                 let oid = resolver.type_oid(source, name.table)?
                     .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
                 let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
-                let object = if !domain && row.typtype == "c" {
-                    catalog::SchemaObject::Composite(composite::type_source(resolver, target)?)
-                } else {
-                    catalog::SchemaObject::ScalarType { oid, domain }
-                };
-                ddl.transfer(object, schema)?;
+                if domain && row.typtype != "d" {
+                    return Err(catalog::Error::NotDomain(name.table.into()).into());
+                }
+                match change {
+                    TypeNameChange::Rename(dest) => {
+                        if row.typelem != catalog::Oid::INVALID || (row.typtype == "c"
+                            && !resolver.relation(name)?.is_some_and(|r| r.is_composite() && r.oid() == row.typrelid))
+                        {
+                            let label = resolver.format_type(oid, None)?;
+                            let (message, hint) = if row.typelem != catalog::Oid::INVALID {
+                                let element = resolver.format_type(row.typelem, None)?;
+                                (format!("cannot alter array type {label}"),
+                                 format!("You can alter type {element}, which will alter the array type as well."))
+                            } else {
+                                (format!("{label} is a table's row type"), "Use ALTER TABLE instead.".into())
+                            };
+                            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE, message);
+                            error.hint = Some(hint);
+                            return Err(error.into());
+                        }
+                        ddl.rename_type(oid, domain, dest)?;
+                    }
+                    TypeNameChange::SetSchema(schema) => {
+                        let object = if row.typtype == "c" {
+                            catalog::SchemaObject::Composite(composite::type_source(resolver, target)?)
+                        } else {
+                            catalog::SchemaObject::ScalarType { oid, domain }
+                        };
+                        ddl.transfer(object, schema)?;
+                    }
+                }
                 if domain { "ALTER DOMAIN" } else { "ALTER TYPE" }
             }
             CreateTyped(target, ty) => {

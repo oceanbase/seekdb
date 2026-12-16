@@ -76,7 +76,7 @@ impl CatalogEdit<'_> {
             }
             if !matches!(before.relkind.as_str(), "i" | "I") {
                 w.transfer_dependency(
-                    ObjectAddress::relation(before.oid),
+                    before.declared_address(),
                     before.relnamespace,
                     ns,
                 )?;

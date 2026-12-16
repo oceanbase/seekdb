@@ -2949,6 +2949,10 @@ peg::parser! {
                 nodes.extend(action.1);
                 Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0.into()))
             }
+            / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
+                name:relation_name() kw("rename") kw("to") dest:ident() {?
+                Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
+            }
             / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::MoveComposite } / kw("domain") { Kind::MoveDomain })
                 name:relation_name() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
@@ -2968,10 +2972,10 @@ peg::parser! {
                 children.extend(checks);
                 Ok(Node::new(Kind::CreateDomain, children))
             }
-            / enabled(mode.postgres) kw("drop") kw("domain") exists:if_exists()? name:relation_name() behavior:drop_behavior() {?
-                let mut args = vec![Node::relation(name)?];
-                args.extend(exists);
-                Ok(Node::new(Kind::DropDomain, args).value(behavior))
+            / enabled(mode.postgres) kw("drop") kind:(kw("type") { Kind::DropType } / kw("domain") { Kind::DropDomain })
+                exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+                let targets = names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
+                Ok(Node::new(kind, targets).value(behavior | u64::from(exists.is_some())))
             }
             / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
                 kw("range") "(" _ options:(range_option() ++ ("," _)) ")" _ {?
@@ -2996,11 +3000,6 @@ peg::parser! {
                 let mut parts = vec![Node::relation(name)?];
                 parts.extend(actions);
                 Ok(Node::new(Kind::AlterComposite, parts))
-            }
-            / enabled(mode.postgres) kw("drop") kw("type") exists:if_exists()? name:relation_name() behavior:drop_behavior() {?
-                let mut args = vec![Node::relation(name)?];
-                args.extend(exists);
-                Ok(Node::new(Kind::DropType, args).value(behavior))
             }
             / outline_definition()
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?

@@ -40,6 +40,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn rename_type(&self, oid: catalog::Oid, domain: bool, dest: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))
+    }
+
     pub fn rename_schema(&self, name: &str, dest: &str) -> error::Result<()> {
         self.execute(|catalog| {
             catalog

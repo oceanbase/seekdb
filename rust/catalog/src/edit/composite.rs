@@ -447,9 +447,12 @@ impl Reader<'_> {
                     }
                 }
             }
-            if dep.classid == Class::DEF.oid && dep.objsubid == 0
-                && self.require::<Class>(dep.objid)?.reloftype == ty {
-                continue;
+            if dep.classid == Class::DEF.oid && dep.objsubid == 0 {
+                // Neither the type's descriptor nor a typed table stores
+                // a value of this type. ALTER propagates to typed tables.
+                if dep.deptype == "i" || self.require::<Class>(dep.objid)?.reloftype == ty {
+                    continue;
+                }
             }
             records.push(dep);
         }

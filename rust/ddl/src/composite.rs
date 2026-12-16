@@ -25,13 +25,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_composite(name, schema)?))
     }
 
-    pub fn drop_composite(&self, name: TableName<'_>, behavior: DropBehavior, path: catalog::SearchPath<'_>) -> error::Result<Vec<String>> {
-        self.execute(|catalog| {
-            let target = catalog.lock_composite(name)?;
-            self.delete_with_notices(&catalog, &[target], behavior, &mut [], path)
-        })
-    }
-
     pub fn create_typed_table(
         &self,
         name: TableName<'_>,

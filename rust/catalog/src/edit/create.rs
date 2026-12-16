@@ -57,11 +57,6 @@ impl CatalogEdit<'_> {
         self.attributes(&class, schema, &[])
     }
 
-    pub fn lock_composite(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
-        let owner = self.lock_class(name, "c", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        Ok(ObjectAddress::relation(owner.oid))
-    }
-
     pub fn stage_create_table(
         &self,
         name: TableName<'_>,
@@ -153,17 +148,13 @@ impl Writer<'_> {
             TypeOrigin::Internal
         };
         self.insert_type_pair(class.row_type(), origin)?;
-        let relation = ObjectAddress::relation(class.oid);
+        let edge = class.row_type_dependency();
         self.record_dependency(
-            relation,
+            edge.referenced,
             ObjectAddress::namespace(class.relnamespace),
             DependencyKind::Normal,
         )?;
-        self.record_dependency(
-            ObjectAddress::row_type(class.reltype),
-            relation,
-            DependencyKind::Internal,
-        )?;
+        self.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         Ok(())
     }
 }

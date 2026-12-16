@@ -35,10 +35,22 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_enum(name, labels)?))
     }
 
-    pub fn drop_scalar_type(&self, oid: Oid, behavior: DropBehavior, domain: bool) -> error::Result<()> {
+    pub fn drop_types(
+        &self,
+        mut oids: Vec<Oid>,
+        behavior: DropBehavior,
+        domain: bool,
+        path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        // Lock in canonical order. A dependency between two explicit
+        // targets is satisfied by the same DROP, even under RESTRICT.
+        oids.sort_unstable();
+        oids.dedup();
         self.execute(|catalog| {
-            let target = catalog.scalar_type_for_drop(oid, domain)?;
-            self.delete_objects(&catalog, &[target], behavior, &mut [])
+            let targets = oids.into_iter()
+                .map(|oid| catalog.type_for_drop(oid, domain))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.delete_with_notices(&catalog, &targets, behavior, &mut [], path)
         })
     }
 }

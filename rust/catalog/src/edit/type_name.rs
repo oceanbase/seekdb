@@ -16,6 +16,33 @@
 //! when an explicit name displaces the generated array name.
 use super::*;
 
+impl CatalogEdit<'_> {
+    pub(super) fn lock_declared_composite(&self, ty: &TypeDefinition) -> Result<Class, Error> {
+        let class = self.writer().read.require::<Class>(ty.typrelid)?;
+        if class.declared_address() != ObjectAddress::row_type(ty.oid) {
+            return Err(Error::WrongObjectType);
+        }
+        self.require_owner(&class)?;
+        self.lock_relation_path(class, catalog_storage::ObjectLockMode::AccessExclusive)
+    }
+
+    pub fn rename_type(&self, oid: Oid, domain: bool, dest: &str) -> Result<(), Error> {
+        check_name(dest)?;
+        let w = self.writer();
+        let ty = self.bound_type(oid)?;
+        if ty.typtype == "c" && !domain {
+            let class = self.lock_declared_composite(&ty)?;
+            if w.read.class(dest, class.relnamespace)?.is_some() {
+                return Err(Error::TableExists);
+            }
+            return self.rename_class(class, dest);
+        }
+        let old = self.owned_scalar_type(oid, domain)?;
+        let next = TypeDefinition { typname: dest.into(), ..old.clone() };
+        w.update_type_pair(&old, &next)
+    }
+}
+
 impl TypeDefinition {
     pub(crate) fn array_row(&self, name: String) -> Self {
         Self {

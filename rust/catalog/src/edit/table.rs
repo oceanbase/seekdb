@@ -303,9 +303,13 @@ impl CatalogEdit<'_> {
         let before =
             self.lock_definition(from, &["r", "p", "S"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         self.require_vacant_name(to)?;
+        self.rename_class(before, to.table)
+    }
+
+    pub(super) fn rename_class(&self, before: Class, dest: &str) -> Result<(), Error> {
         let w = self.writer();
         let mut new = before.clone();
-        new.relname = to.table.into();
+        new.relname = dest.into();
         if new.relkind != "S" {
             w.rename_row_type(&new)?;
         }

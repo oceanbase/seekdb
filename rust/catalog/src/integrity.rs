@@ -90,7 +90,14 @@ impl Reader<'_> {
                 id if id == Namespace::DEF.oid => local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
-                id if id == TypeDefinition::DEF.oid => local.require::<TypeDefinition>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == TypeDefinition::DEF.oid => {
+                    let ty = local.require::<TypeDefinition>(edge.objid)?;
+                    if ty.typtype == "c" {
+                        local.require::<Class>(ty.typrelid)?.owner_dependency(edge.dbid)
+                    } else {
+                        ty.owner_dependency(edge.dbid)
+                    }
+                }
                 id if id == Statistics::DEF.oid => local.require::<Statistics>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Publication::DEF.oid => local.require::<Publication>(edge.objid)?.owner_dependency(edge.dbid),
                 _ => return Err(Error::InvalidCatalog),
@@ -306,7 +313,7 @@ impl Reader<'_> {
                 continue;
             }
             ensure(c.relnamespace != edit::toast::NAMESPACE)?;
-            ensure(edges.remove(&edge(relation, Address::namespace(c.relnamespace), Normal)))?;
+            ensure(edges.remove(&edge(c.declared_address(), Address::namespace(c.relnamespace), Normal)))?;
             if c.relkind == "S" {
                 let sequence = self.require::<Sequence>(c.oid)?;
                 let mut owned = false;
@@ -340,7 +347,7 @@ impl Reader<'_> {
             self.verify_acl(&row)?;
             expected.typacl.clone_from(&row.typacl);
             ensure(row == expected && row.typarray >= first)?;
-            ensure(edges.remove(&edge(Address::row_type(c.reltype), relation, Internal)))?;
+            ensure(edges.remove(&c.row_type_dependency()))?;
             if c.reloftype != Oid::INVALID {
                 let ty = self.require::<TypeDefinition>(c.reloftype)?;
                 let owner = self.require::<Class>(ty.typrelid)?;

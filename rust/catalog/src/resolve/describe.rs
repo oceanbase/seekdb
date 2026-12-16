@@ -686,16 +686,32 @@ impl Resolver<'_, '_> {
 impl Resolver<'_, '_> {
     /// Report an internally owned column as its table. A leaf column is
     /// separately reportable unless an ancestor will be removed as a whole.
-    pub fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
+    pub(crate) fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
+        Ok(self.type_dependents_except(oid, |_| false)?.into_iter().map(|d| d.object).collect())
+    }
+
+    pub(crate) fn type_dependents_except(
+        self, oid: Oid, explicit: impl Fn(ObjectAddress) -> bool,
+    ) -> Result<Vec<crate::Dependent>> {
         use std::collections::BTreeSet;
         let r = self.reader;
         let mut tables = BTreeSet::new();
         let mut dependents = BTreeSet::new();
         let mut views = BTreeSet::new();
         let mut objects = Vec::new();
-        for row in r.incoming(ObjectAddress::row_type(oid))? {
+        for row in r.type_references(oid)? {
             let edge = row.edge()?;
             let column = edge.dependent;
+            if edge.kind != DependencyKind::Normal || explicit(column) {
+                continue;
+            }
+            if column.class_id == Constraint::DEF.oid {
+                let check = r.require::<Constraint>(column.object_id)?;
+                if check.contypid != Oid::INVALID && !explicit(ObjectAddress::row_type(check.contypid)) {
+                    objects.push(format!("constraint {}", identifier(&check.conname)));
+                }
+                continue;
+            }
             if column.class_id == Proc::DEF.oid {
                 let function = self.object_name(Oid::REGPROCEDURE, column.object_id)?;
                 objects.push(format!("function {function}"));
@@ -706,7 +722,7 @@ impl Resolver<'_, '_> {
                 objects.push(format!("statistics object {}", sql_types::postgres::identifier::quote(stats.stxname)));
                 continue;
             }
-            if column.class_id == TypeDefinition::DEF.oid && edge.kind == DependencyKind::Normal {
+            if column.class_id == TypeDefinition::DEF.oid {
                 objects.push(format!("type {}", self.format_type(column.object_id, None)?));
                 continue;
             }
@@ -717,7 +733,15 @@ impl Resolver<'_, '_> {
                 }
                 continue;
             }
-            if column.class_id != Class::DEF.oid || column.sub_id == 0 {
+            if column.class_id != Class::DEF.oid {
+                continue;
+            }
+            if column.sub_id == 0 {
+                let class = r.require::<Class>(column.object_id)?;
+                if class.reloftype == oid {
+                    let name = self.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
+                    objects.push(format!("table {name}"));
+                }
                 continue;
             }
             let table = column.parent();
@@ -732,13 +756,17 @@ impl Resolver<'_, '_> {
             }
             dependents.insert(column);
         }
-        for view in views {
+        for &view in &views {
             let name = self.relation_label(view)?.ok_or(Error::InvalidCatalog)?;
             objects.push(format!("view {name}"));
         }
-        for column in dependents {
+        let mut objects = objects.into_iter().map(crate::Dependent::from).collect::<Vec<_>>();
+        for column in dependents.into_iter().rev() {
             let table = column.parent();
             let class = r.require::<Class>(table.object_id)?;
+            if explicit(class.declared_address()) || views.contains(&class.oid) {
+                continue;
+            }
             if r.partition_parents(&class)?
                 .iter()
                 .any(|p| tables.contains(&ObjectAddress::relation(p.oid)))
@@ -750,16 +778,22 @@ impl Resolver<'_, '_> {
                 .ok_or(Error::InvalidCatalog)?;
             if tables.contains(&table) {
                 let label = format!("table {name}");
-                if objects.last() != Some(&label) {
-                    objects.push(label);
+                if !objects.iter().any(|d| d.object == label) {
+                    objects.push(label.into());
                 }
             } else {
                 let key = (i64::from(class.oid) << 16) | i64::from(column.sub_id);
                 let attr = r.require::<Attribute>(key)?;
-                objects.push(format!(
-                    "column {} of table {name}",
-                    identifier(&attr.attname)
-                ));
+                let kind = if class.relkind == "c" { "composite type" } else { "table" };
+                let via = if attr.atttypid != oid {
+                    Some(format!("type {}", self.format_type(attr.atttypid, None)?))
+                } else {
+                    None
+                };
+                objects.push(crate::Dependent {
+                    object: format!("column {} of {kind} {name}", identifier(&attr.attname)),
+                    via,
+                });
             }
         }
         Ok(objects)

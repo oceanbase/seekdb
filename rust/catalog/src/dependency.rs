@@ -109,6 +109,28 @@ pub(crate) struct DependencyEdge {
     pub kind: DependencyKind,
 }
 
+impl Class {
+    /// CREATE TYPE owns a descriptor relation. For CREATE TABLE and
+    /// CREATE VIEW, the relation owns the generated row type instead.
+    pub(crate) fn declared_address(&self) -> ObjectAddress {
+        if self.relkind == "c" {
+            ObjectAddress::row_type(self.reltype)
+        } else {
+            ObjectAddress::relation(self.oid)
+        }
+    }
+
+    pub(crate) fn row_type_dependency(&self) -> DependencyEdge {
+        let referenced = self.declared_address();
+        let dependent = if self.relkind == "c" {
+            ObjectAddress::relation(self.oid)
+        } else {
+            ObjectAddress::row_type(self.reltype)
+        };
+        DependencyEdge { dependent, referenced, kind: DependencyKind::Internal }
+    }
+}
+
 impl Dependency {
     pub(crate) fn edge(&self) -> Result<DependencyEdge> {
         let address = |class_id, object_id, sub_id| match sub_id {

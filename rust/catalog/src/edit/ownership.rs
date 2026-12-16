@@ -22,13 +22,18 @@ use std::collections::BTreeSet;
 pub(crate) trait OwnedRecord: Record<Key = Oid> {
     fn owner(&self) -> Option<Oid>;
 
+    fn owner_address(&self) -> ObjectAddress {
+        ObjectAddress::whole(Self::DEF.oid, self.key())
+    }
+
     fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
         let owner = self.owner().filter(|&id| id != role::SUPERUSER)?;
+        let address = self.owner_address();
         Some(SharedDependency {
-            _key: (i64::from(db) << 32) | i64::from(self.key()),
+            _key: (i64::from(db) << 32) | i64::from(address.object_id),
             dbid: db,
-            classid: Self::DEF.oid,
-            objid: self.key(),
+            classid: address.class_id,
+            objid: address.object_id,
             refclassid: Role::DEF.oid,
             refobjid: owner,
             deptype: "o".into(),
@@ -37,6 +42,10 @@ pub(crate) trait OwnedRecord: Record<Key = Oid> {
 }
 
 impl OwnedRecord for Class {
+    fn owner_address(&self) -> ObjectAddress {
+        self.declared_address()
+    }
+
     fn owner(&self) -> Option<Oid> {
         (!matches!(self.relkind.as_str(), "i" | "I" | "t")).then_some(self.relowner)
     }
@@ -189,6 +198,17 @@ impl CatalogEdit<'_> {
             }
             kind if kind == TypeDefinition::DEF.oid => {
                 let row = read.require::<TypeDefinition>(id)?;
+                if row.typtype == "c" {
+                    let class = read.require::<Class>(row.typrelid)?;
+                    if class.declared_address() != object {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    let class = self.lock_relation_path(class, AccessExclusive)?;
+                    if let Some(owner) = target {
+                        writer.transfer_relation(class, owner)?;
+                    }
+                    return Ok(());
+                }
                 self.lock_record(&row, ObjectLockKind::Type, AccessExclusive)?;
                 if row.typtype == "r" {
                     let multi = read.require::<RangeDefinition>(id)?.rngmultitypid;

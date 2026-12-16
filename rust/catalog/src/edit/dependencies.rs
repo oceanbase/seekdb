@@ -24,10 +24,13 @@ pub use catalog_types::change::DropBehavior;
 /// Normal edges to a whole relation include regclass constants in stored
 /// expressions. Describe the user-visible owner of each expression, omitting
 /// objects that disappear automatically with their owning relation.
-fn relation_dependents(
+fn drop_dependents(
     read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
     dropping: impl Fn(ObjectAddress) -> bool,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<crate::Dependent>, Error> {
+    if root.class_id == TypeDefinition::DEF.oid {
+        return read.resolver().with_search_path(path).type_dependents_except(root.object_id, dropping);
+    }
     if root.class_id != Class::DEF.oid || root.sub_id != 0 {
         return Ok(Vec::new());
     }
@@ -97,7 +100,7 @@ fn relation_dependents(
     }
     objects.sort_by_key(|(id, _)| *id);
     objects.dedup();
-    Ok(objects.into_iter().map(|(_, name)| name).collect())
+    Ok(objects.into_iter().map(|(_, name)| name.into()).collect())
 }
 
 /// A deletion closure is tied to the writer that read the graph. A lock
@@ -135,23 +138,27 @@ impl CatalogEdit<'_> {
         let resolver = read.resolver().with_search_path(path);
         let mut blockers = Vec::new();
         for &root in roots {
-            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
+            let dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
             if !dependents.is_empty() {
-                let class = read.require::<Class>(root.object_id)?;
-                let kind = match class.relkind.as_str() {
-                    "c" => "type",
-                    "S" => "sequence",
-                    "v" => "view",
-                    _ => "table",
+                let source = if root.class_id == TypeDefinition::DEF.oid {
+                    format!("type {}", resolver.format_type(root.object_id, None)?)
+                } else {
+                    let class = read.require::<Class>(root.object_id)?;
+                    let kind = match class.relkind.as_str() {
+                        "S" => "sequence",
+                        "v" => "view",
+                        _ => "table",
+                    };
+                    let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
+                    format!("{kind} {name}")
                 };
-                let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
-                let source = format!("{kind} {name}");
                 if roots.len() == 1 {
-                    return Ok(Some(Error::ObjectInUse(source, dependents.into_iter().map(crate::Dependent::from).collect())));
+                    return Ok(Some(Error::ObjectInUse(source, dependents)));
                 }
-                for object in dependents {
-                    if !blockers.iter().any(|d: &crate::Dependent| d.object == object) {
-                        blockers.push(crate::Dependent { object, via: Some(source.clone()) });
+                for mut dependent in dependents {
+                    if !blockers.iter().any(|d: &crate::Dependent| d.object == dependent.object) {
+                        dependent.via.get_or_insert_with(|| source.clone());
+                        blockers.push(dependent);
                     }
                 }
             }
@@ -463,9 +470,16 @@ impl DependencyClosure<'_> {
         let read = self.writer.read;
         let resolver = read.resolver().with_search_path(path);
         for &root in roots {
-            for label in relation_dependents(read, root, path, |id| self.selected.contains(&id))? {
-                if !tables.contains(&label) {
-                    tables.push(label);
+            // Report the users being cascaded, excluding explicit targets.
+            // Relation-internal objects disappear with their containing table.
+            let hidden = |id: ObjectAddress| if root.class_id == TypeDefinition::DEF.oid {
+                roots.contains(&id)
+            } else {
+                self.selected.contains(&id)
+            };
+            for dependent in drop_dependents(read, root, path, hidden)? {
+                if !tables.contains(&dependent.object) {
+                    tables.push(dependent.object);
                 }
             }
         }
@@ -559,7 +573,10 @@ impl DependencyClosure<'_> {
                 _ => continue,
             };
             let label = resolver.relation_label(row.oid)?.ok_or(Error::InvalidCatalog)?;
-            tables.push(format!("{kind} {label}"));
+            let item = format!("{kind} {label}");
+            if !tables.contains(&item) {
+                tables.push(item);
+            }
         }
         Ok(tables)
     }

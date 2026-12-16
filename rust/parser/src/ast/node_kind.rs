@@ -425,6 +425,8 @@ pub enum NodeKind {
     SetSchema,
     MoveComposite,
     MoveDomain,
+    RenameType,
+    RenameDomain,
     AlterComposite,
     CompositeAction,
     DropType,

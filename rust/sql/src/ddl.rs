@@ -26,12 +26,27 @@ pub(crate) use binding::ddl::CreateIndex;
 use crate::TableReference;
 use ::ddl::DropBehavior;
 
+fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
+    nodes.iter().map(|node| {
+        let name = TableNameSyntax::from_relation(node);
+        TableReference {
+            schema: name.schema.map(Node::as_text),
+            name: name.table.as_text(),
+        }
+    }).collect()
+}
+
 fn drop_behavior(node: &Node) -> DropBehavior {
     if node.drop_cascade() {
         DropBehavior::Cascade
     } else {
         DropBehavior::Restrict
     }
+}
+
+pub(crate) enum TypeNameChange<'a> {
+    Rename(&'a str),
+    SetSchema(&'a str),
 }
 
 pub(crate) enum DropKind {
@@ -88,11 +103,11 @@ pub(crate) enum DdlStatement<'sql> {
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
     CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
-    DropType { target: TableReference<'sql>, behavior: DropBehavior, domain: bool, if_exists: bool },
+    DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateComposite(CreateTable<'sql>),
-    MoveType {
+    AlterTypeName {
         target: TableReference<'sql>,
-        schema: &'sql str,
+        change: TypeNameChange<'sql>,
         domain: bool,
     },
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
@@ -374,19 +389,25 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateEnum
         | NodeKind::CreateRange
         | NodeKind::CreateDomain
-        | NodeKind::DropDomain
         | NodeKind::CreateComposite
-        | NodeKind::DropType
-        | NodeKind::MoveComposite | NodeKind::MoveDomain | NodeKind::AlterComposite => {
+        | NodeKind::MoveComposite | NodeKind::MoveDomain
+        | NodeKind::RenameType | NodeKind::RenameDomain | NodeKind::AlterComposite => {
             let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
             let target = TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             };
-            if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain) {
-                DdlStatement::MoveType {
-                    target, schema: std::str::from_utf8(elements[0].as_text())?,
-                    domain: node.kind() == NodeKind::MoveDomain,
+            if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain
+                | NodeKind::RenameType | NodeKind::RenameDomain) {
+                let dest = std::str::from_utf8(elements[0].as_text())?;
+                let change = if matches!(node.kind(), NodeKind::RenameType | NodeKind::RenameDomain) {
+                    TypeNameChange::Rename(dest)
+                } else {
+                    TypeNameChange::SetSchema(dest)
+                };
+                DdlStatement::AlterTypeName {
+                    target, change,
+                    domain: matches!(node.kind(), NodeKind::MoveDomain | NodeKind::RenameDomain),
                 }
             } else if node.kind() == NodeKind::CreateRange {
                 DdlStatement::CreateRange(target, elements)
@@ -395,11 +416,6 @@ pub(crate) fn prepare_ddl<'a>(
             } else if node.kind() == NodeKind::CreateDomain {
                 DdlStatement::CreateDomain(target, &elements[0],
                     (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])
-            } else if matches!(node.kind(), NodeKind::DropDomain | NodeKind::DropType) {
-                DdlStatement::DropType {
-                    target, behavior: drop_behavior(node), domain: node.kind() == NodeKind::DropDomain,
-                    if_exists: !elements.is_empty(),
-                }
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
                     storage: Vec::new(),
@@ -566,6 +582,15 @@ pub(crate) fn prepare_ddl<'a>(
                 }
             }
         }
+        NodeKind::DropType | NodeKind::DropDomain => {
+            let (names, if_exists) = node.drop_targets().ok_or_else(sql_error::syntax)?;
+            DdlStatement::DropType {
+                targets: target_names(names),
+                domain: node.kind() == NodeKind::DropDomain,
+                behavior: drop_behavior(node),
+                if_exists,
+            }
+        }
         NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
             let (kind, relations, if_exists) = if matches!(node.kind(), NodeKind::DropNamedIndex | NodeKind::DropSequence) {
                 let (names, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
@@ -591,16 +616,7 @@ pub(crate) fn prepare_ddl<'a>(
                     if_exists,
                 )
             };
-            let relations = relations
-                .iter()
-                .map(|relation| {
-                    let name = TableNameSyntax::from_relation(relation);
-                    TableReference {
-                        schema: name.schema.map(Node::as_text),
-                        name: name.table.as_text(),
-                    }
-                })
-                .collect();
+            let relations = target_names(relations);
             DdlStatement::DropRelations {
                 kind,
                 behavior: drop_behavior(node),
