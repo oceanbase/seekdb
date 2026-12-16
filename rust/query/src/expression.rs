@@ -707,12 +707,18 @@ impl Expr {
         self.try_return_type().expect("resolved scalar")
     }
 
+    /// A parameter replacing an integer token must select the same overload.
+    pub fn signed_integer_type(value: i64) -> &'static SqlType {
+        static I32: SqlType = Oid::INT4.sql_type();
+        static I64: SqlType = Oid::INT8.sql_type();
+        if i32::try_from(value).is_ok() { &I32 } else { &I64 }
+    }
+
     /// SQL NULL has a declaration. Only an unresolved result, an unbound
     /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&SqlType> {
         static NULL: SqlType = SqlType::NULL;
         static BOOL: SqlType = Oid::BOOL.sql_type();
-        static I32: SqlType = Oid::INT4.sql_type();
         static I64: SqlType = Oid::INT8.sql_type();
         static NUMERIC: SqlType = Oid::NUMERIC.sql_type();
         static F64: SqlType = Oid::FLOAT8.sql_type();
@@ -727,8 +733,7 @@ impl Expr {
             }
             Self::InsertedValue(column) => &column.column_type.sql_type,
             Self::DefaultColumn(column) => column.try_return_type()?,
-            Self::SignedInteger { value, .. } if i32::try_from(*value).is_ok() => &I32,
-            Self::SignedInteger { .. } => &I64,
+            Self::SignedInteger { value, .. } => Self::signed_integer_type(*value),
             // Integer tokens outside BIGINT use PostgreSQL NUMERIC.
             Self::UnsignedInteger { .. } => &NUMERIC,
             Self::Negate(operand) => match operand.as_ref() {

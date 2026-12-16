@@ -359,6 +359,13 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     query(&mut session, "CREATE TABLE t (id INT PRIMARY KEY, v INT)").unwrap();
     query(&mut session, "CREATE INDEX t_v ON t(v)").unwrap();
     query(&mut session, "INSERT INTO t VALUES (1,1),(2,2),(3,3)").unwrap();
+    // A warm point plan must not hide an operator change private to this transaction.
+    let point = "SELECT id FROM t WHERE id=3";
+    assert_eq!(query(&mut session, point).unwrap(), [vec![ScalarValue::integer(3)]]);
+    assert!(session.point_reads.contains(
+        crate::PointRead::recognize(point.as_bytes()).unwrap(),
+        session.compile_settings(),
+    ));
     query(&mut session, "BEGIN").unwrap();
     let engine = instance.main.engine();
     let tx = session.active.as_ref().unwrap();
@@ -393,7 +400,7 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     };
     check("SELECT id+1 FROM t ORDER BY id", &[0, 1, 2]);
     check("SELECT id FROM t WHERE id<2147483648 ORDER BY id", &[]);
-    check("SELECT id FROM t WHERE id=3", &[1, 2]);
+    check(point, &[1, 2]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE v=3 ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE id IN (3) ORDER BY id", &[1, 2]);
@@ -408,8 +415,37 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     check("UPDATE t SET v=9 WHERE id=2", &[]);
     check("SELECT v FROM t ORDER BY id", &[9, 2, 3]);
     check("ROLLBACK", &[]);
+    check(point, &[3]);
     check("SELECT id+1 FROM t ORDER BY id", &[2, 3, 4]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[3]);
+}
+
+#[test]
+fn point_templates_follow_committed_operator_changes_and_integer_literal_types() {
+    use catalog::Oid;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE t (id BIGINT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES (1),(2),(2147483648)").unwrap();
+    let small = "SELECT id FROM t WHERE id=2";
+    let large = "SELECT id FROM t WHERE id=2147483648";
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(2)]]);
+
+    // Only int8 = int4 changes to int84lt. Both literals have the same SQL
+    // shape, but int8 = int8 must keep using its own operator and procedure.
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let view = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    database(engine).edit(&transaction, &view)
+        .replace_operator_procedure_for_test(Oid(416), Oid(476)).unwrap();
+    query(&mut session, "COMMIT").unwrap();
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(1)]]);
+    assert_eq!(query(&mut session, large).unwrap(), [vec![ScalarValue::bigint(2147483648)]]);
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(1)]]);
 }
 
 #[test]
