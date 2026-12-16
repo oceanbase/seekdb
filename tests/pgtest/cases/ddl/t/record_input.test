@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE reading(n int, tag text);
+CREATE FUNCTION parse_reading(raw text) RETURNS reading LANGUAGE SQL AS $$SELECT raw::public.reading$$;
+CREATE FUNCTION show_reading(r reading) RETURNS text LANGUAGE SQL AS $$SELECT r::text$$;
+--connect observer
+SELECT parse_reading('(4,"x,y")') AS parsed, show_reading('(5,hi)') AS shown;
+--switch default
+BEGIN;
+ALTER TABLE reading ALTER COLUMN n TYPE bigint;
+SELECT parse_reading('(4294967296,open)') AS parsed;
+ROLLBACK;
+SELECT atttypid::regtype AS field_type FROM pg_attribute WHERE attrelid='reading'::regclass AND attname='n';
+ALTER TABLE reading ALTER COLUMN n TYPE bigint;
+--switch observer
+SELECT parse_reading('(4294967296,ok)') AS parsed, show_reading('(4294967296,ok)') AS shown;
+--disconnect observer
+--switch default
+--kill
+--start
+SELECT parse_reading('(4294967296,)') AS parsed, parse_reading(NULL) IS NULL AS null_input;
+--error 22P02
+SELECT parse_reading('bad');
+DROP TABLE reading CASCADE;
+SELECT count(*) AS remaining FROM pg_proc WHERE proname IN ('parse_reading','show_reading');

@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE coordinate(n numeric);
+CREATE TABLE observations(v int);
+CREATE FUNCTION anchor() RETURNS coordinate LANGUAGE sql IMMUTABLE AS $$SELECT '(1.6)'::public.coordinate$$;
+CREATE UNIQUE INDEX observation_key ON observations (((anchor()).n + v));
+INSERT INTO observations VALUES (1);
+--kill
+--start
+--error 0A000
+ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
+SELECT (anchor()).n + v AS key_value FROM observations;
+--error 23505
+INSERT INTO observations VALUES (1);
+SELECT count(*) AS rows_kept FROM observations;
+DROP INDEX observation_key;
+DROP FUNCTION anchor;
+ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
+DROP TABLE observations,coordinate;

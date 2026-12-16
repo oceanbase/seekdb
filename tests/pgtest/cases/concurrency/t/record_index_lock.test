@@ -1,0 +1,43 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE coordinate(n numeric);
+CREATE TABLE observations(v int);
+CREATE FUNCTION anchor() RETURNS coordinate LANGUAGE sql IMMUTABLE AS $$SELECT ROW(1.6)::public.coordinate$$;
+INSERT INTO observations VALUES (1);
+
+-- Committing the index first must make its dependency visible to ALTER.
+BEGIN;
+CREATE UNIQUE INDEX observation_key ON observations (((anchor()).n + v));
+--switch waiter
+--error 0A000
+--send
+ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--error 23505
+INSERT INTO observations VALUES (1);
+--switch default
+DROP INDEX observation_key;
+
+-- Committing ALTER first must discard the stale backfill and rebind the call.
+BEGIN;
+ALTER TABLE coordinate ALTER COLUMN n TYPE bigint;
+--switch waiter
+--send
+CREATE UNIQUE INDEX observation_key ON observations (((anchor()).n + v));
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--error 23505
+INSERT INTO observations VALUES (1);
+SELECT (anchor()).n + v AS current_key FROM observations;
+SELECT count(*) AS rows_kept FROM observations;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE observations;
+DROP FUNCTION anchor;
+DROP TABLE coordinate;

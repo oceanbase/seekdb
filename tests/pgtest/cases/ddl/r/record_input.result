@@ -1,0 +1,14 @@
+parsed	shown
+(4,"x,y")	(5,hi)
+parsed
+(4294967296,open)
+field_type
+integer
+parsed	shown
+(4294967296,ok)	(4294967296,ok)
+parsed	null_input
+(4294967296,)	t
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+remaining
+0

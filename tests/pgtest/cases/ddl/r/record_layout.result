@@ -1,0 +1,16 @@
+item
+("(5)")
+original
+(4)
+unchanged
+(6)
+field_type
+bigint
+Warnings:
+NOTICE	00000	drop cascades to function as_sensor(integer)
+n	constructed
+2	(1,one)
+n	constructed
+3	(1,second)
+n	constructed
+4	(1,third)
