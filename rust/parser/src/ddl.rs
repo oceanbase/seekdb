@@ -1222,11 +1222,19 @@ impl Node {
         (self.kind == Kind::PgPartitionKey).then_some((self, self.children.as_slice()))
     }
 
-    pub fn sequence_owner(&self) -> Option<(TableNameSyntax<'_>, Option<(TableNameSyntax<'_>, &Node)>)> {
-        (self.kind == Kind::AlterSequenceOwner).then(|| {
-            let owner = self.children.get(1).map(|table| (TableNameSyntax::from_relation(table), &self.children[2]));
-            (TableNameSyntax::from_relation(&self.children[0]), owner)
-        })
+    /// The owner is separate from the numeric sequence options. An empty
+    /// list of names denotes an explicit OWNED BY NONE.
+    pub fn sequence_owner(&self) -> Result<Option<Option<(TableNameSyntax<'_>, &Node)>>, ()> {
+        let mut owners = self.children.iter().filter(|n| n.kind == Kind::SequenceOwnedBy);
+        let Some(owner) = owners.next() else { return Ok(None) };
+        if owners.next().is_some() {
+            return Err(());
+        }
+        match owner.children.as_slice() {
+            [] => Ok(Some(None)),
+            [rel, col] => Ok(Some(Some((TableNameSyntax::from_relation(rel), col)))),
+            _ => Err(()),
+        }
     }
 
     pub fn alter_persistence(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
@@ -1394,7 +1402,7 @@ impl Node {
         matches!(self.kind, Kind::CreateSequence | Kind::AlterSequence).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.value & 1 != 0, self.value & 2 != 0,
-            self.children[1..].iter().map(|n| (n.kind, n.value as i64)),
+            self.children[1..].iter().filter(|n| n.kind != Kind::SequenceOwnedBy).map(|n| (n.kind, n.value as i64)),
         ))
     }
 

@@ -1890,6 +1890,18 @@ peg::parser! {
                 let raw = std::str::from_utf8(text).map_err(|_| "integer")?.parse::<i128>().map_err(|_| "integer")?;
                 i64::try_from(if neg.unwrap_or(false) { -raw } else { raw }).map(|v| v as u64).map_err(|_| "integer")
             }
+        rule sequence_owner() -> Node
+            = kw("owned") kw("by") owner:(kw("none") { None } / parts:qualified_name() { Some(parts) }) {?
+                let mut args = Vec::new();
+                if let Some(mut parts) = owner {
+                    let column = parts.pop().ok_or("missing column")?;
+                    if !parts.is_empty() {
+                        args.push(Node::relation(parts)?);
+                    }
+                    args.push(Node::name(column));
+                }
+                Ok(Node::new(Kind::SequenceOwnedBy, args))
+            }
         rule sequence_option() -> Node
             = kind:(kw("start") kw("with")? { Kind::SequenceStart }
                 / kw("increment") kw("by")? { Kind::SequenceIncrement }
@@ -2722,17 +2734,8 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(Kind::DropStatementTrigger,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("alter") kw("sequence") name:relation_name()
-                kw("owned") kw("by") owner:(kw("none") { None } / parts:qualified_name() { Some(parts) }) {?
-                    let mut args = vec![Node::relation(name)?];
-                    if let Some(mut parts) = owner {
-                        let column = parts.pop().ok_or("missing column")?;
-                        args.extend([Node::relation(parts)?,Node::name(column)]);
-                    }
-                    Ok(Node::new(Kind::AlterSequenceOwner,args))
-                }
             / enabled(mode.postgres) kw("alter") kw("sequence") exists:if_exists()? name:relation_name()
-                options:(sequence_type() / sequence_option()
+                options:(sequence_type() / sequence_owner() / sequence_option()
                   / kw("restart") value:(kw("with")? n:sequence_number() {n})? {
                       match value {
                           Some(n) => Node::new(Kind::SequenceRestartWith,vec![]).value(n),
@@ -2920,7 +2923,7 @@ peg::parser! {
                 Ok(Node::new(Kind::DropView,vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
             / enabled(mode.postgres) kw("create") unlogged:kw("unlogged")? kw("sequence")
-                absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_option())* {?
+                absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?
                 let mut children=vec![Node::relation(name)?];
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | ((unlogged.is_some() as u64) << 1)))

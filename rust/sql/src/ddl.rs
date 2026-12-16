@@ -58,6 +58,7 @@ pub(crate) enum DdlStatement<'sql> {
         target: TableReference<'sql>,
         ty: sql_types::postgres::Oid,
         options: catalog_types::column_history::SequenceOptions,
+        owner: Option<(TableReference<'sql>, &'sql str)>,
         if_not_exists: bool,
         unlogged: bool,
     },
@@ -99,11 +100,8 @@ pub(crate) enum DdlStatement<'sql> {
     AlterSequence {
         target: TableReference<'sql>,
         if_exists: bool,
-        changes: catalog_types::column_history::SequenceChanges,
-    },
-    AlterSequenceOwner {
-        target: TableReference<'sql>,
-        owner: Option<(TableReference<'sql>, &'sql str)>,
+        changes: Option<catalog_types::column_history::SequenceChanges>,
+        owner: Option<Option<(TableReference<'sql>, &'sql str)>>,
     },
     AlterSequencePersistence {
         target: TableReference<'sql>,
@@ -246,20 +244,6 @@ pub(crate) fn prepare_ddl<'a>(
             name: std::str::from_utf8(node.as_text())?,
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
-        NodeKind::AlterSequenceOwner => {
-            let (sequence, owner) = node.sequence_owner().ok_or_else(sql_error::syntax)?;
-            let table = |name: TableNameSyntax<'a>| TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            };
-            DdlStatement::AlterSequenceOwner {
-                target: table(sequence),
-                owner: match owner {
-                    Some((name, column)) => Some((table(name), std::str::from_utf8(column.as_text())?)),
-                    None => None,
-                },
-            }
-        }
         NodeKind::AlterPersistence => {
             let (name, unlogged, sequence) = node.alter_persistence().ok_or_else(sql_error::syntax)?;
             let target = TableReference {
@@ -496,14 +480,30 @@ pub(crate) fn prepare_ddl<'a>(
             use catalog_types::column_history::ColumnKind;
             let (name, optional, unlogged, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
             let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            let owner = match node.sequence_owner().map_err(|_| {
+                let mut error = sql_error::Diagnostic::error(
+                    sql_error::SqlState::SYNTAX_ERROR, "invalid OWNED BY option",
+                );
+                error.hint = Some("Specify OWNED BY table.column or OWNED BY NONE.".into());
+                error
+            })? {
+                Some(Some((name, column))) => Some(Some((TableReference {
+                    schema: name.schema.map(Node::as_text),
+                    name: name.table.as_text(),
+                }, std::str::from_utf8(column.as_text())?))),
+                Some(None) => Some(None),
+                None => None,
+            };
+            let mut entries = entries.peekable();
+            let has_changes = entries.peek().is_some();
             let changes = binding::ddl::sequence_changes(entries).map_err(column_error)?;
             if node.kind() == NodeKind::AlterSequence {
-                DdlStatement::AlterSequence { target, if_exists: optional, changes }
+                DdlStatement::AlterSequence { target, if_exists: optional, changes: has_changes.then_some(changes), owner }
             } else {
                 let width = changes.width.unwrap_or(sql_types::IntegerWidth::I64);
                 let kind = ColumnKind::Signed(width);
                 DdlStatement::CreateSequence {
-                    target, if_not_exists: optional, unlogged,
+                    target, if_not_exists: optional, unlogged, owner: owner.flatten(),
                     ty: sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid(),
                     options: changes.apply(kind, None)
                         .ok_or_else(|| column_error(binding::ddl::ColumnError::IdentityOptions))?,

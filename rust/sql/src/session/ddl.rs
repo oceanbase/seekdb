@@ -309,7 +309,7 @@ impl Session {
                 })?;
                 "DROP DATABASE"
             }
-            CreateSequence { target, ty, options, if_not_exists, unlogged } => {
+            CreateSequence { target, ty, options, if_not_exists, unlogged, owner } => {
                 let access = self.read_access()?;
                 let resolver = access.resolver()?;
                 let name = resolver.creation_target(table_name(target)?)?;
@@ -320,7 +320,12 @@ impl Session {
                     Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
                         relation_exists(name.table, if_not_exists, notices)?;
                     }
-                    other => { other?; }
+                    other => {
+                        other?;
+                        if let Some((table, column)) = owner {
+                            ddl.alter_sequence_owner(name, Some((self.existing_name(table)?, column)))?;
+                        }
+                    }
                 }
                 "CREATE SEQUENCE"
             }
@@ -357,21 +362,28 @@ impl Session {
                 self.create_view(ddl, target, columns, query, replace, &options)?;
                 "CREATE VIEW"
             }
-            AlterSequence { target, changes, if_exists } => {
-                match self.existing_name(target).and_then(|name| ddl.alter_sequence(name, &changes)) {
+            AlterSequence { target, changes, if_exists, owner } => {
+                let result = self.existing_name(target).and_then(|name| {
+                    if let Some(changes) = changes {
+                        ddl.alter_sequence(name, &changes)?;
+                    }
+                    Ok(name)
+                });
+                match result {
                     Err(e) if if_exists && matches!(e.find::<catalog::Error>(), Some(catalog::Error::TableNotFound)) => {
                         missing_relation(notices, target.name);
                     }
-                    result => result?,
+                    result => {
+                        let name = result?;
+                        if let Some(owner) = owner {
+                            let owner = match owner {
+                                Some((table, column)) => Some((self.existing_name(table)?, column)),
+                                None => None,
+                            };
+                            ddl.alter_sequence_owner(name, owner)?;
+                        }
+                    }
                 }
-                "ALTER SEQUENCE"
-            }
-            AlterSequenceOwner { target, owner } => {
-                let owner = match owner {
-                    Some((name, column)) => Some((self.existing_name(name)?, column)),
-                    None => None,
-                };
-                ddl.alter_sequence_owner(self.existing_name(target)?, owner)?;
                 "ALTER SEQUENCE"
             }
             AlterSequencePersistence { target, unlogged } => {
