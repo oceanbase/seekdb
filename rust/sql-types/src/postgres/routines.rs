@@ -237,6 +237,8 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     JsonbArrayElements,
+    JsonbEachText,
+    JsonbObjectKeys,
     CurrentSchemas,
     Block { oid: Oid, strict: bool, returns_set: bool },
     ToJson(Option<Oid>),
@@ -362,6 +364,7 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
+            Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -383,7 +386,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
@@ -392,7 +395,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -417,6 +420,7 @@ pub enum Implementation {
     ArrayRemove,
     ArrayPredicate(ArrayPredicate),
     JsonTypeOf,
+    JsonArrayLength,
     ColumnSize,
     StoredColumnSize,
     Encode,
@@ -585,6 +589,10 @@ routines! {
     6340: random(INT8,INT8) -> INT8, Random;
     3495: to_regclass(TEXT) -> REGCLASS, Session(ToRegclass);
     4086: to_regnamespace(TEXT) -> REGNAMESPACE, Session(ToRegnamespace);
+    3956: json_array_length(JSON) -> INT4, JsonArrayLength;
+    3207: jsonb_array_length(JSONB) -> INT4, JsonArrayLength;
+    3931: jsonb_object_keys(JSONB) -> TEXT, Session(JsonbObjectKeys);
+    3932: jsonb_each_text(JSONB) -> RECORD, Session(JsonbEachText);
     3219: jsonb_array_elements(JSONB) -> JSONB, Session(JsonbArrayElements);
     3267: jsonb_agg(ANYELEMENT) -> JSONB, JsonbAgg;
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;

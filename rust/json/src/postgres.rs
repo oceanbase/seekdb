@@ -73,12 +73,48 @@ pub fn extract(
         (_, Subscript::Element(0 | -1)) if jsonb => Some(root),
         _ => None,
     };
+    extract_value(child, text)
+}
+
+fn extract_value(child: Option<&RawValue>, text: bool) -> Result<Option<String>, Error> {
     match child.map(RawValue::get) {
         None => Ok(None),
         Some("null") if text => Ok(None),
         Some(s) if text && s.starts_with('"') => Ok(Some(serde_json::from_str(s)?)),
         Some(s) => Ok(Some(s.to_owned())),
     }
+}
+
+/// Count only top-level elements without allocating an array or parsing
+/// individual numbers into a machine numeric type.
+pub fn array_length(input: &str) -> Result<usize, Error> {
+    struct Length;
+    impl<'de> Visitor<'de> for Length {
+        type Value = usize;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("JSON array")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+            let mut n = 0;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                n += 1;
+            }
+            Ok(n)
+        }
+    }
+    Ok(serde_json::Deserializer::from_str(input).deserialize_seq(Length)?)
+}
+
+/// Normalized JSONB has unique keys in PostgreSQL order. Preserve that order
+/// and the original number tokens while converting values as for ->>.
+pub fn object_entries(input: &str, keys_only: bool) -> Result<Vec<(String, Option<String>)>, Error> {
+    serde_json::Deserializer::from_str(input).deserialize_map(ObjectFields)?
+        .into_iter().map(|(name, raw)| {
+            let value = if keys_only { None } else { extract_value(Some(raw), true)? };
+            Ok((name, value))
+        }).collect()
 }
 
 /// PostgreSQL tests only top-level keys and string array elements. JSONB
@@ -100,6 +136,13 @@ pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
         b'"' => Ok(serde_json::from_str::<String>(raw)? == key),
         _ => Ok(false),
     }
+}
+
+/// A PostgreSQL json datum is validated text. In particular, an exponent
+/// outside the machine floating-point range is still syntactically valid.
+pub fn validate(input: &str) -> Result<(), Error> {
+    serde_json::from_str::<&RawValue>(input)?;
+    Ok(())
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {

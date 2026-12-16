@@ -234,7 +234,7 @@ fn convert(
         }
         Oid::JSON => {
             let raw = render_view(view, source)?;
-            json::validate(raw.as_bytes(), Default::default()).map_err(|_| Error::InvalidText)?;
+            json::postgres::validate(&raw).map_err(|_| Error::InvalidText)?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))
         }
@@ -595,6 +595,18 @@ pub(super) fn unary(
                 _ => return Err(Error::TypeMismatch),
             };
             Ok(ScalarValue::bigint(len as i64))
+        }
+        Implementation::JsonArrayLength => {
+            let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?.trim_start();
+            if !input.starts_with('[') {
+                let message = if input.starts_with('{') { "cannot get array length of a non-array" }
+                    else { "cannot get array length of a scalar" };
+                return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE, message))));
+            }
+            let n = json::postgres::array_length(input).map_err(|_| Error::InvalidText)?;
+            Ok(ScalarValue::bigint(n as i64))
         }
         Implementation::JsonTypeOf => {
             let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)

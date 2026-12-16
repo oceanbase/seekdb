@@ -741,6 +741,28 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
+            (op @ (SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys), [raw]) => {
+                let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
+                    return Ok(Box::new(std::iter::empty()));
+                };
+                let keys = matches!(op, SessionFunction::JsonbObjectKeys);
+                let input = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
+                if !input.starts_with('{') {
+                    let message = if !keys { "cannot call jsonb_each_text on a non-object" }
+                        else if input.starts_with('[') { "cannot call jsonb_object_keys on an array" }
+                        else { "cannot call jsonb_object_keys on a scalar" };
+                    return Err(scalar::Error::Function(Box::new(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE, message))));
+                }
+                let fields = ::json::postgres::object_entries(input, keys).map_err(|_| scalar::Error::InvalidText)?;
+                Ok(Box::new(fields.into_iter().map(move |(key, value)| {
+                    let mut row = vec![system_view::text(&key)];
+                    if !keys {
+                        row.push(value.as_deref().map_or(ScalarValue::NULL, system_view::text));
+                    }
+                    row
+                })))
+            }
             (SessionFunction::JsonbArrayElements, [raw]) => {
                 let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
                     return Ok(Box::new(std::iter::empty()));
