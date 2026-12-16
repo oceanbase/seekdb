@@ -390,11 +390,17 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                     .map(|key| format!("{key} is duplicated."));
                 return Ok(report);
             }
-            Catalog::MissingReference { key, .. } => {
+            Catalog::MissingReference { schema, table, constraint, reason } => {
+                use ::catalog::ReferenceFailure;
                 let mut report = Diagnostic::error(SqlState::FOREIGN_KEY_VIOLATION, catalog.to_string());
-                report.detail = match key.as_deref() {
-                    None => Some("MATCH FULL does not allow mixing of null and nonnull key values.".into()),
-                    Some((parent, columns)) => stored_key(columns)
+                report.schema = Some(schema.to_string());
+                report.table = Some(table.clone());
+                report.constraint = Some(constraint.clone());
+                report.detail = match reason.as_ref() {
+                    ReferenceFailure::PartialNull => Some("MATCH FULL does not allow mixing of null and nonnull key values.".into()),
+                    ReferenceFailure::Missing { parent, key: None } =>
+                        Some(format!(r#"Key is not present in table "{parent}"."#)),
+                    ReferenceFailure::Missing { parent, key: Some(columns) } => stored_key(columns)
                         .map(|key| format!(r#"{key} is not present in table "{parent}"."#)),
                 };
                 return Ok(report);

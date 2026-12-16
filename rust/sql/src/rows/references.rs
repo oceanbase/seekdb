@@ -29,6 +29,7 @@ pub(crate) struct References {
 }
 
 struct Check {
+    schema: std::sync::Arc<str>,
     table: String,
     key: ForeignKey,
     slots: Vec<usize>,
@@ -49,17 +50,8 @@ pub(super) fn missing_reference(
     resolver: catalog::Resolver<'_, '_>, fk: &ForeignKey, child: &Relation, parent: &Relation,
     slots: &[usize], values: Vec<ScalarValue>,
 ) -> error::Result<error::Error> {
-    if resolver.can_read_columns(fk.child, &fk.columns)? {
-        return Ok(fk.missing_reference(child, parent, slots, values).into());
-    }
-    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FOREIGN_KEY_VIOLATION,
-        format!(r#"insert or update on table "{}" violates foreign key constraint "{}""#,
-            child.name, fk.name));
-    report.detail = Some(format!(r#"Key is not present in table "{}"."#, parent.name));
-    report.constraint = Some(fk.name.clone());
-    report.table = Some(child.name.clone());
-    report.schema = Some(child.schema_name.to_string());
-    Ok(report.into())
+    let disclose = resolver.can_read_columns(fk.child, &fk.columns)?;
+    Ok(fk.missing_reference(child, parent, slots, values, disclose).into())
 }
 
 pub(super) fn still_referenced(
@@ -103,7 +95,7 @@ impl References {
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
                         self.deferred.record(&check.key, &values, false)?;
                     }
-                } else if check.key.needs_probe(&values, &check.table)? {
+                } else if check.key.needs_probe(&values, &check.schema, &check.table)? {
                     check.values.push(values);
                 }
             }
@@ -163,6 +155,7 @@ impl Writer<'_> {
                     // so the probed row cannot disappear after validation.
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
                     refs.checks.push(Check {
+                        schema: relation.schema_name.clone(),
                         table: relation.name.clone(),
                         slots: slots(&key, false)?,
                         key: key.clone(),

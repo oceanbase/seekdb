@@ -129,7 +129,7 @@ impl DeferredChecks {
                     let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
                         continue;
                     };
-                    if fk.needs_probe(&values, &child.name)? && !contains(&values)? {
+                    if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
                                 resolver, &fk, &parent, &child, &values,

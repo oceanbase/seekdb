@@ -42,8 +42,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let physical = leaf.leaf_slots(&slots)?;
             while let Some(row) = rows.advance()? {
                 let values = physical.iter().map(|&i| row.values()[i].clone()).collect::<Vec<_>>();
-                if fk.needs_probe(&values, &child.name)? && !contains(&values)? {
-                    return Err(fk.missing_reference(&child, &parent, &slots, values).into());
+                if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
+                    return Err(fk.missing_reference(&child, &parent, &slots, values, true).into());
                 }
             }
         }

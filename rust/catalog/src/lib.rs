@@ -62,7 +62,7 @@ mod sequence;
 pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
-pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction};
+pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceFailure};
 pub use index_keys::{IndexExpression, IndexPart, compile_index_predicate, compile_parts};
 mod rule;
 pub use rule::{InsertField, InsertProjection};
@@ -270,9 +270,10 @@ pub enum Error {
     IncompatibleForeignKey { constraint: String, columns: Box<(String, String, Oid, Oid)> },
     #[error(r#"insert or update on table "{table}" violates foreign key constraint "{constraint}""#)]
     MissingReference {
+        schema: std::sync::Arc<str>,
         table: String,
         constraint: String,
-        key: Option<Box<(String, Vec<(String, Option<Oid>, values::ScalarValue)>)>>,
+        reason: Box<ReferenceFailure>,
     },
     #[error("tables can have at most {0} columns")]
     TooManyColumns(usize),

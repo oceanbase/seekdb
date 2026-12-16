@@ -15,12 +15,12 @@ INSERT INTO posted(k) VALUES(2);
 --echo not_null [$pg_error_detail]
 --error 23503
 INSERT INTO link VALUES(42);
---echo missing [$pg_error_detail]
+--echo missing [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
 BEGIN;
 INSERT INTO later VALUES(42);
 --error 23503
 COMMIT;
---echo deferred [$pg_error_detail]
+--echo deferred [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
 RESET ROLE;
 REVOKE SELECT(k) ON posted FROM submitter;
 SET ROLE submitter;
@@ -32,9 +32,9 @@ GRANT SELECT(n) ON link TO submitter;
 SET ROLE submitter;
 --error 23503
 INSERT INTO link VALUES(42);
---echo readable [$pg_error_detail]
+--echo readable [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
 RESET ROLE;
---echo cleared [$pg_error_detail]
+--echo cleared [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
 DROP TABLE later,link;
 DROP TABLE posted;
 DROP ROLE submitter;
@@ -68,3 +68,17 @@ UPDATE parts SET id=2,b=NULL;
 RESET ROLE;
 DROP TABLE parts;
 DROP ROLE changer;
+CREATE SCHEMA acct;
+CREATE TABLE acct.pk(a int,b int,PRIMARY KEY(a,b));
+CREATE TABLE acct.fk(a int,b int,CONSTRAINT paired FOREIGN KEY(a,b) REFERENCES acct.pk MATCH FULL);
+--error 23503
+INSERT INTO acct.fk VALUES(1,NULL);
+--echo partial [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+CREATE TABLE acct.child(a int,b int);
+INSERT INTO acct.child VALUES(1,2);
+ALTER TABLE acct.child ADD CONSTRAINT late FOREIGN KEY(a,b) REFERENCES acct.pk NOT VALID;
+--error 23503
+ALTER TABLE acct.child VALIDATE CONSTRAINT late;
+--echo validation [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+DROP TABLE acct.fk,acct.child,acct.pk;
+DROP SCHEMA acct;

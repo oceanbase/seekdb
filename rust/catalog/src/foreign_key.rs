@@ -15,6 +15,16 @@
 use super::*;
 use values::ScalarValue;
 
+#[derive(Debug)]
+pub enum ReferenceFailure {
+    PartialNull,
+    Missing {
+        parent: String,
+        // Omit restricted values before the error leaves the checker.
+        key: Option<Vec<(String, Option<Oid>, ScalarValue)>>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferenceAction {
     NoAction,
@@ -347,11 +357,12 @@ impl DatabaseCatalog<'_> {
 }
 
 impl ForeignKey {
-    pub fn needs_probe(&self, values: &[ScalarValue], table: &str) -> Result<bool> {
+    pub fn needs_probe(&self, values: &[ScalarValue], schema: &std::sync::Arc<str>, table: &str) -> Result<bool> {
         let nulls = values.iter().filter(|v| v.is_null()).count();
         if self.match_full && nulls != 0 && nulls != values.len() {
             return Err(Error::MissingReference {
-                table: table.into(), constraint: self.name.clone(), key: None,
+                schema: schema.clone(), table: table.into(), constraint: self.name.clone(),
+                reason: Box::new(ReferenceFailure::PartialNull),
             });
         }
         Ok(nulls == 0)
@@ -363,14 +374,17 @@ impl ForeignKey {
         parent: &Relation,
         slots: &[usize],
         values: Vec<ScalarValue>,
+        disclose: bool,
     ) -> Error {
-        let key = slots.iter().zip(values).map(|(&slot, value)| {
-            let column = &child.codec().columns()[slot];
-            (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.builtin(), value)
-        }).collect();
+        let key = disclose.then(|| {
+            slots.iter().zip(values).map(|(&slot, value)| {
+                let column = &child.codec().columns()[slot];
+                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.builtin(), value)
+            }).collect()
+        });
         Error::MissingReference {
-            table: child.name.clone(), constraint: self.name.clone(),
-            key: Some(Box::new((parent.name.clone(), key))),
+            schema: child.schema_name.clone(), table: child.name.clone(), constraint: self.name.clone(),
+            reason: Box::new(ReferenceFailure::Missing { parent: parent.name.clone(), key }),
         }
     }
 
