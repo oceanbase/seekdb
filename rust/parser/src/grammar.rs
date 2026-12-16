@@ -1341,9 +1341,11 @@ peg::parser! {
                 lock.children.extend(targets);
                 lock
             }
-            / kw("for") kw("key") kw("share") targets:lock_targets()? wait:(kw("nowait") { Node::new(Kind::LockWait,vec![]) }
+            / kw("for") strength:(kw("key") kw("share") { Kind::KeyShare }
+                / kw("share") { Kind::RowShare }
+                / kw("no") kw("key") kw("update") { Kind::NoKeyUpdate }) targets:lock_targets()? wait:(kw("nowait") { Node::new(Kind::LockWait,vec![]) }
                 / kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) })? {
-                Node::new(Kind::KeyShare, wait.into_iter().chain(targets).collect())
+                Node::new(strength, wait.into_iter().chain(targets).collect())
             }
             / kw("lock") kw("in") kw("share") kw("mode") { Node::new(Kind::LockWait,vec![]).value(u64::MAX) }
         rule hint_string() -> Node

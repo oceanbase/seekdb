@@ -618,6 +618,8 @@ pub enum NodeKind {
     LockWait,
     LockWaitDecimal,
     SkipLocked,
+    RowShare,
+    NoKeyUpdate,
     KeyShare,
     HexString,
     BitString,

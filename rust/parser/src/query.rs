@@ -40,6 +40,12 @@ pub enum LockClause<'a> {
     KeyShare,
     KeyShareNoWait,
     KeyShareSkipLocked,
+    Share,
+    ShareNoWait,
+    ShareSkipLocked,
+    NoKeyUpdate,
+    NoKeyUpdateNoWait,
+    NoKeyUpdateSkipLocked,
     Wait,
     NoWait,
     SkipLocked,
@@ -680,6 +686,16 @@ impl<'a> Query<'a> {
     pub fn lock(self) -> Option<LockClause<'a>> {
         let lock = &child(self.0, Kind::QueryLock)?.children[0];
         Some(match lock.kind {
+            Kind::RowShare => match lock.children.first().map(Node::kind) {
+                None | Some(Kind::Names) => LockClause::Share,
+                Some(Kind::SkipLocked) => LockClause::ShareSkipLocked,
+                _ => LockClause::ShareNoWait,
+            },
+            Kind::NoKeyUpdate => match lock.children.first().map(Node::kind) {
+                None | Some(Kind::Names) => LockClause::NoKeyUpdate,
+                Some(Kind::SkipLocked) => LockClause::NoKeyUpdateSkipLocked,
+                _ => LockClause::NoKeyUpdateNoWait,
+            },
             Kind::KeyShare => match lock.children.first().map(Node::kind) {
                 None | Some(Kind::Names) => LockClause::KeyShare,
                 Some(Kind::SkipLocked) => LockClause::KeyShareSkipLocked,

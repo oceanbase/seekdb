@@ -110,7 +110,7 @@ impl Writer<'_> {
         let leaf = table.leaf()?;
         let key = row[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
             .ok_or_else(sql_error::invalid_row)?;
-        self.engine.lock_row(self.tx, self.statement, leaf.base, &row_store::key(key), false, true)?;
+        self.engine.lock_row(self.tx, self.statement, leaf.base, &row_store::key(key), engine::RowLockMode::Update, true)?;
         Ok(())
     }
 

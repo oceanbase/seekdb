@@ -349,6 +349,12 @@ fn row_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64])
     let pk = origin.primary_key.ok_or(Unsupported)?;
     let slot = slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
     let policy = match policy {
+        QueryLock::Share => LockPolicy::Share,
+        QueryLock::ShareNoWait => LockPolicy::ShareNoWait,
+        QueryLock::ShareSkipLocked => LockPolicy::ShareSkipLocked,
+        QueryLock::NoKeyUpdate => LockPolicy::NoKeyUpdate,
+        QueryLock::NoKeyUpdateNoWait => LockPolicy::NoKeyUpdateNoWait,
+        QueryLock::NoKeyUpdateSkipLocked => LockPolicy::NoKeyUpdateSkipLocked,
         QueryLock::KeyShare => LockPolicy::KeyShare,
         QueryLock::KeyShareNoWait => LockPolicy::KeyShareNoWait,
         QueryLock::KeyShareSkipLocked => LockPolicy::KeyShareSkipLocked,

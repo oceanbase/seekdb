@@ -23,6 +23,8 @@ pub(super) fn check_targets(
         if !tables.iter().any(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) {
             let clause = match query.lock() {
                 Some(LockClause::KeyShare | LockClause::KeyShareSkipLocked | LockClause::KeyShareNoWait) => "KEY SHARE",
+                Some(LockClause::Share | LockClause::ShareSkipLocked | LockClause::ShareNoWait) => "SHARE",
+                Some(LockClause::NoKeyUpdate | LockClause::NoKeyUpdateSkipLocked | LockClause::NoKeyUpdateNoWait) => "NO KEY UPDATE",
                 _ => "UPDATE",
             };
             let name = String::from_utf8_lossy(target.as_text());
@@ -40,6 +42,12 @@ pub(super) fn check_targets(
 
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
     Some(match query.lock()? {
+        LockClause::Share => QueryLock::Share,
+        LockClause::ShareNoWait => QueryLock::ShareNoWait,
+        LockClause::ShareSkipLocked => QueryLock::ShareSkipLocked,
+        LockClause::NoKeyUpdate => QueryLock::NoKeyUpdate,
+        LockClause::NoKeyUpdateNoWait => QueryLock::NoKeyUpdateNoWait,
+        LockClause::NoKeyUpdateSkipLocked => QueryLock::NoKeyUpdateSkipLocked,
         LockClause::KeyShare => QueryLock::KeyShare,
         LockClause::KeyShareNoWait => QueryLock::KeyShareNoWait,
         LockClause::KeyShareSkipLocked => QueryLock::KeyShareSkipLocked,

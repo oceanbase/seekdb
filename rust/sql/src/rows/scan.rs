@@ -228,10 +228,17 @@ impl ScanReader for Access<'_> {
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
         let statement = self.statement.ok_or_else(sql_error::unsupported)?;
         let target = self.resolve(table)?.leaf()?.base;
-        let shared = matches!(policy, LockPolicy::KeyShare | LockPolicy::KeyShareNoWait | LockPolicy::KeyShareSkipLocked);
-        let wait = matches!(policy, LockPolicy::Wait | LockPolicy::KeyShare);
-        let locked = self.instance.engine().lock_row(tx, statement, target, &row_store::key(key), shared, wait)?;
-        if !locked && matches!(policy, LockPolicy::NoWait | LockPolicy::KeyShareNoWait) {
+        use engine::RowLockMode as Mode;
+        use LockPolicy::*;
+        let mode = match policy {
+            KeyShare | KeyShareNoWait | KeyShareSkipLocked => Mode::KeyShare,
+            Share | ShareNoWait | ShareSkipLocked => Mode::Share,
+            NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => Mode::NoKeyUpdate,
+            Wait | NoWait | SkipLocked => Mode::Update,
+        };
+        let wait = matches!(policy, Wait | KeyShare | Share | NoKeyUpdate);
+        let locked = self.instance.engine().lock_row(tx, statement, target, &row_store::key(key), mode, wait)?;
+        if !locked && matches!(policy, NoWait | KeyShareNoWait | ShareNoWait | NoKeyUpdateNoWait) {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::LOCK_NOT_AVAILABLE,
                 "could not obtain lock on row in relation").into());
         }
