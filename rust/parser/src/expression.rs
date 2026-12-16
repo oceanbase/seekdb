@@ -729,7 +729,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "time" | "year" | "json")
+            "signed" | "unsigned" | "binary" | "datetime" | "time" | "year")
         {
             return None;
         }

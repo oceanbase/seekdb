@@ -1945,7 +1945,7 @@ peg::parser! {
         rule declared_type() -> (&'static str, Option<Node>)
             = enabled(mode.postgres) target:(
                 schema:qualified_ident() "." _ name:qualified_ident() { (Some(Node::name(schema)), name) }
-                / &(pg_type_name() / kw("interval")) name:qualified_ident() { (None, name) }
+                / &(pg_type_name() / kw("interval") / kw("json")) name:qualified_ident() { (None, name) }
                 / !type_name() name:ident() { (None, name) }
             ) {
                 let (schema, name) = target;

@@ -23,6 +23,32 @@ use std::error::Error;
 use sql_types::postgres::Array;
 
 #[derive(Debug)]
+pub(super) struct JsonField<'a>(pub &'a str);
+
+impl ToSql for JsonField<'_> {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
+        if *ty == Type::JSONB {
+            out.put_u8(1);
+        }
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::JSON | Type::JSONB)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for JsonField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct UuidField(pub sql_types::postgres::Uuid);
 
 impl ToSql for UuidField {

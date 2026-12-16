@@ -205,6 +205,7 @@ fn encode_value(
                 return Err(sql_error::invalid_row());
             }
                 match Some(oid) {
+                    Some(Oid::JSON | Oid::JSONB) => encoder.encode_field(&super::catalog_value::JsonField(text)),
                     Some(ty @ (Oid::INET | Oid::CIDR)) => {
                         let value = sql_types::postgres::Network::parse(text, ty == Oid::CIDR)
                             .ok_or_else(sql_error::invalid_row)?;
@@ -299,6 +300,21 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 return Ok(ScalarValue::NULL);
             };
             let value = match pg_type {
+                Type::JSON | Type::JSONB => {
+                    let mut raw = portal.parameters[i].as_deref().unwrap();
+                    if pg_type == Type::JSONB && portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let (&version, data) = raw.split_first()
+                            .ok_or_else(|| error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"))?;
+                        if version != 1 {
+                            return Err(error(SqlState::INTERNAL_ERROR, format!("unsupported jsonb version number {version}")));
+                        }
+                        raw = data;
+                    }
+                    let input = std::str::from_utf8(raw)
+                        .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in JSON"))?;
+                    Some(scalar::postgres_input(input.to_owned(), Oid(pg_type.oid()), -1)
+                        .map_err(|e| super::errors::query_error(e.into()))?)
+                }
                 Type::UUID => {
                     let bytes = portal.parameters[i].as_deref().unwrap();
                     let id = if portal.parameter_format.format_for(i) == FieldFormat::Binary {

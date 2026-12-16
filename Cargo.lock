@@ -1398,6 +1398,7 @@ dependencies = [
  "postgres-types",
  "rand",
  "rustix",
+ "scalar",
  "socket2",
  "sql",
  "sql-error",

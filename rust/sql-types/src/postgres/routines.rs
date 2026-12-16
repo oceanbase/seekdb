@@ -49,21 +49,140 @@ pub struct Cast {
 }
 
 impl Cast {
-    /// User casts invoke a SQL function bound in the same snapshot.
-    pub fn sql_function(self) -> Option<Oid> {
-        (self.function >= Oid::FIRST_USER).then_some(self.function)
+    pub fn method(&self) -> &'static str {
+        match (self.source, self.target) {
+            (Oid::JSON, Oid::JSONB) | (Oid::JSONB, Oid::JSON) => "i",
+            _ if self.function == Oid::INVALID => "b",
+            _ => "f",
+        }
     }
 }
 
-/// Array conversion invokes the element conversion procedure.
-pub fn builtin_cast_function(source: Oid, target: Oid) -> Option<Oid> {
-    if source == target { return None; }
-    let (source, target) = match (source.array_element(), target.array_element()) {
-        (Some(from), Some(to)) => (from, to),
-        _ => (source, target),
-    };
-    CASTS.iter().find(|c| c.source == source && c.target == target)
-        .map(|c| c.function).filter(|&oid| oid != Oid::INVALID)
+macro_rules! casts {
+    ($($oid:literal: $from:ident => $to:ident, $context:ident, $proc:literal;)+) => {
+        pub const CASTS: &[Cast] = &[$(Cast {
+            oid: Oid($oid), source: Oid::$from, target: Oid::$to,
+            context: Coercion::$context, function: Oid($proc),
+        },)+];
+    }
+}
+
+casts! {
+    10000: INT8 => INT2, Assignment, 714;
+    10214: JSON => JSONB, Assignment, 0;
+    10215: JSONB => JSON, Assignment, 0;
+    10001: INT8 => INT4, Assignment, 480;
+    10002: INT8 => FLOAT4, Implicit, 652;
+    10003: INT8 => FLOAT8, Implicit, 482;
+    10004: INT8 => NUMERIC, Implicit, 1781;
+    10005: INT2 => INT8, Implicit, 754;
+    10006: INT2 => INT4, Implicit, 313;
+    10007: INT2 => FLOAT4, Implicit, 236;
+    10008: INT2 => FLOAT8, Implicit, 235;
+    10009: INT2 => NUMERIC, Implicit, 1782;
+    10010: INT4 => INT8, Implicit, 481;
+    10011: INT4 => INT2, Assignment, 314;
+    10012: INT4 => FLOAT4, Implicit, 318;
+    10013: INT4 => FLOAT8, Implicit, 316;
+    10014: INT4 => NUMERIC, Implicit, 1740;
+    10015: FLOAT4 => INT8, Assignment, 653;
+    10016: FLOAT4 => INT2, Assignment, 238;
+    10017: FLOAT4 => INT4, Assignment, 319;
+    10018: FLOAT4 => FLOAT8, Implicit, 311;
+    10019: FLOAT4 => NUMERIC, Assignment, 1742;
+    10020: FLOAT8 => INT8, Assignment, 483;
+    10021: FLOAT8 => INT2, Assignment, 237;
+    10022: FLOAT8 => INT4, Assignment, 317;
+    10023: FLOAT8 => FLOAT4, Assignment, 312;
+    10024: FLOAT8 => NUMERIC, Assignment, 1743;
+    10025: NUMERIC => INT8, Assignment, 1779;
+    10026: NUMERIC => INT2, Assignment, 1783;
+    10027: NUMERIC => INT4, Assignment, 1744;
+    10028: NUMERIC => FLOAT4, Implicit, 1745;
+    10029: NUMERIC => FLOAT8, Implicit, 1746;
+    10032: INT4 => MONEY, Assignment, 3811;
+    10033: INT8 => MONEY, Assignment, 3812;
+    10034: INT4 => BOOL, Explicit, 2557;
+    10035: BOOL => INT4, Explicit, 2558;
+    10036: XID8 => XID, Explicit, 5071;
+    10037: INT8 => OID, Implicit, 1287;
+    10038: INT2 => OID, Implicit, 313;
+    10039: INT4 => OID, Implicit, 0;
+    10040: OID => INT8, Assignment, 1288;
+    10041: OID => INT4, Assignment, 0;
+    10042: OID => REGPROC, Implicit, 0;
+    10043: REGPROC => OID, Implicit, 0;
+    10044: INT8 => REGPROC, Implicit, 1287;
+    10045: INT2 => REGPROC, Implicit, 313;
+    10046: INT4 => REGPROC, Implicit, 0;
+    10047: REGPROC => INT8, Assignment, 1288;
+    10048: REGPROC => INT4, Assignment, 0;
+    10074: OID => REGCLASS, Implicit, 0;
+    10075: REGCLASS => OID, Implicit, 0;
+    10076: INT8 => REGCLASS, Implicit, 1287;
+    10077: INT2 => REGCLASS, Implicit, 313;
+    10078: INT4 => REGCLASS, Implicit, 0;
+    10079: REGCLASS => INT8, Assignment, 1288;
+    10080: REGCLASS => INT4, Assignment, 0;
+    10118: OID => REGNAMESPACE, Implicit, 0;
+    10119: REGNAMESPACE => OID, Implicit, 0;
+    10120: INT8 => REGNAMESPACE, Implicit, 1287;
+    10121: INT2 => REGNAMESPACE, Implicit, 313;
+    10122: INT4 => REGNAMESPACE, Implicit, 0;
+    10123: REGNAMESPACE => INT8, Assignment, 1288;
+    10124: REGNAMESPACE => INT4, Assignment, 0;
+    10088: OID => REGTYPE, Implicit, 0;
+    10089: REGTYPE => OID, Implicit, 0;
+    10090: INT8 => REGTYPE, Implicit, 1287;
+    10091: INT2 => REGTYPE, Implicit, 313;
+    10092: INT4 => REGTYPE, Implicit, 0;
+    10093: REGTYPE => INT8, Assignment, 1288;
+    10094: REGTYPE => INT4, Assignment, 0;
+    10109: TEXT => REGCLASS, Implicit, 1079;
+    10110: VARCHAR => REGCLASS, Implicit, 1079;
+    10137: TEXT => BPCHAR, Implicit, 0;
+    10138: TEXT => VARCHAR, Implicit, 0;
+    10139: BPCHAR => TEXT, Implicit, 401;
+    10140: BPCHAR => VARCHAR, Implicit, 401;
+    10141: VARCHAR => TEXT, Implicit, 0;
+    10142: VARCHAR => BPCHAR, Implicit, 0;
+    10143: CHAR => TEXT, Implicit, 946;
+    10144: CHAR => BPCHAR, Assignment, 860;
+    10145: CHAR => VARCHAR, Assignment, 946;
+    10146: NAME => TEXT, Implicit, 406;
+    10147: NAME => BPCHAR, Assignment, 408;
+    10148: NAME => VARCHAR, Assignment, 1401;
+    10149: TEXT => CHAR, Assignment, 944;
+    10150: BPCHAR => CHAR, Assignment, 944;
+    10151: VARCHAR => CHAR, Assignment, 944;
+    10152: TEXT => NAME, Implicit, 407;
+    10153: BPCHAR => NAME, Implicit, 409;
+    10154: VARCHAR => NAME, Implicit, 1400;
+    10155: INT2 => BYTEA, Explicit, 6367;
+    10156: INT4 => BYTEA, Explicit, 6368;
+    10157: INT8 => BYTEA, Explicit, 6369;
+    10158: BYTEA => INT2, Explicit, 6370;
+    10159: BYTEA => INT4, Explicit, 6371;
+    10160: BYTEA => INT8, Explicit, 6372;
+    10163: CHAR => INT4, Explicit, 77;
+    10164: INT4 => CHAR, Explicit, 78;
+    10181: TIMESTAMPTZ => TIMESTAMP, Assignment, 2027;
+    10208: REGPROC => REGPROCEDURE, Implicit, 0;
+    10209: REGPROCEDURE => REGPROC, Implicit, 0;
+    10200: OID => REGPROCEDURE, Implicit, 0;
+    10201: REGPROCEDURE => OID, Implicit, 0;
+    10202: INT4 => REGPROCEDURE, Implicit, 0;
+    10203: REGPROCEDURE => INT4, Assignment, 0;
+    10204: OID => REGOPERATOR, Implicit, 0;
+    10205: REGOPERATOR => OID, Implicit, 0;
+    10206: INT4 => REGOPERATOR, Implicit, 0;
+    10207: REGOPERATOR => INT4, Assignment, 0;
+    10211: BOOL => TEXT, Assignment, 2971;
+    10216: BOOL => VARCHAR, Assignment, 2971;
+    10221: BOOL => BPCHAR, Assignment, 2971;
+    10224: BPCHAR => BPCHAR, Implicit, 668;
+    10225: VARCHAR => VARCHAR, Implicit, 669;
+    10233: NUMERIC => NUMERIC, Implicit, 1703;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

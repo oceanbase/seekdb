@@ -140,6 +140,7 @@ types! {
     XID = 28, "xid", 4;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
+    JSONB = 3802, "jsonb", -1;
     JSON = 114, "json", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
     TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;
@@ -395,7 +396,7 @@ impl Oid {
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
-            Self::UUID | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
+            Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR

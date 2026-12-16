@@ -83,6 +83,58 @@ impl<'s> Reader<'s> {
 }
 
 impl Resolver<'_, '_> {
+    pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
+        let Some(row) = self
+            .reader
+            .lookup::<TypeDefinition>(Oid(2704), &qualified(name, PG_CATALOG))?
+        else {
+            return Ok(None);
+        };
+        let ty = Oid::as_builtin(row.oid).ok_or(Error::InvalidCatalog)?;
+        if row.typtype != (if ty.pseudo() { "p" } else { "b" })
+            || row.typlen != i64::from(ty.len_bytes())
+            || row.typcollation != ty.sql_type().collation_oid()
+            || ty.name() != name
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(Some(ty))
+    }
+
+    pub fn cast(self, from: Oid, to: Oid) -> Result<Option<Coercion>> {
+        let key = pair(from, to.into());
+        let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
+            return Ok(None);
+        };
+        // Several casts share a conversion function through binary-compatible
+        // arguments. Validate the complete edge before dispatch.
+        let declaration = sql_types::postgres::routines::CASTS
+            .iter()
+            .find(|cast| cast.oid == row.oid)
+            .ok_or(Error::InvalidCatalog)?;
+        if declaration.source != from
+            || declaration.target != to
+            || declaration.function != row.castfunc
+            || row.castmethod != declaration.method()
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(Some(match row.castcontext.as_str() {
+            "i" => Coercion::Implicit,
+            "a" => Coercion::Assignment,
+            "e" => Coercion::Explicit,
+            _ => return Err(Error::InvalidCatalog),
+        }))
+    }
+
+    pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
+        let row = self.reader.require::<TypeDefinition>(ty)?;
+        let [category] = *row.typcategory.as_bytes() else {
+            return Err(Error::InvalidCatalog);
+        };
+        Ok((category, row.typispreferred != 0))
+    }
+
     /// Probe the unique signature first. Only an unresolved call needs
     /// the name prefix of the index, under the same catalog snapshot.
     pub fn candidates(self, name: CallName<'_>, args: &[Option<Oid>]) -> Result<Vec<Routine>> {

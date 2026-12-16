@@ -445,12 +445,8 @@ trait Seed: Copy {
                 castsource: cast.source,
                 casttarget: cast.target,
                 castfunc: cast.function,
-                castcontext: cast.context,
-                castmethod: if cast.function == Oid::INVALID {
-                    CastMethod::Binary
-                } else {
-                    CastMethod::Function
-                },
+                castcontext: cast.context.code().into(),
+                castmethod: cast.method().into(),
             })?;
         }
         for function in builtin_procedures() {

@@ -1,0 +1,157 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PostgreSQL jsonb text input and canonical output.
+//! Raw tokens retain numeric precision even for values beyond f64 and u64.
+
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub enum Error {
+    Syntax,
+    NullCharacter,
+    NumberRange,
+    Depth,
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Self::Syntax
+    }
+}
+
+pub fn normalize(input: &str) -> Result<String, Error> {
+    let raw: &RawValue = serde_json::from_str(input)?;
+    let mut output = String::new();
+    write_value(raw, &mut output, 0)?;
+    Ok(output)
+}
+
+fn quoted(text: &str, out: &mut String) -> Result<(), Error> {
+    if text.contains('\0') {
+        return Err(Error::NullCharacter);
+    }
+    out.push_str(&serde_json::to_string(text)?);
+    Ok(())
+}
+
+// Keep repeated keys until their values have been checked. An invalid
+// Unicode escape or numeric overflow is still an error in a superseded key.
+struct ObjectFields;
+
+impl<'de> Visitor<'de> for ObjectFields {
+    type Value = Vec<(String, &'de RawValue)>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut fields = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            fields.push(entry);
+        }
+        Ok(fields)
+    }
+}
+
+fn write_value(value: &RawValue, out: &mut String, depth: u32) -> Result<(), Error> {
+    if depth > super::DEFAULT_MAX_DEPTH {
+        return Err(Error::Depth);
+    }
+    let raw = value.get();
+    match raw.as_bytes()[0] {
+        b'{' => {
+            // Decoded key identity determines duplicates. Only the last value
+            // survives, with shorter UTF-8 keys ordered first.
+            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
+            let mut normalized = BTreeMap::new();
+            for (key, child) in fields {
+                let mut value = String::new();
+                write_value(child, &mut value, depth + 1)?;
+                normalized.insert((key.len(), key), value);
+            }
+            out.push('{');
+            for (i, ((_, key), child)) in normalized.into_iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                quoted(&key, out)?;
+                out.push_str(": ");
+                out.push_str(&child);
+            }
+            out.push('}');
+        }
+        b'[' => {
+            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+            out.push('[');
+            for (i, child) in items.into_iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_value(child, out, depth + 1)?;
+            }
+            out.push(']');
+        }
+        b'"' => quoted(&serde_json::from_str::<String>(raw)?, out)?,
+        b't' | b'f' | b'n' => out.push_str(raw),
+        _ => write_number(raw, out)?,
+    }
+    Ok(())
+}
+
+/// Expand exponents without a floating-point round trip. PostgreSQL numeric
+/// keeps fractional scale, including trailing zeroes and the scale of zero.
+fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
+    let unsigned = raw.trim_start_matches('-');
+    let (mantissa, exp) = match unsigned.split_once(['e', 'E']) {
+        Some((s, exp)) => (s, exp.parse::<i32>().map_err(|_| Error::NumberRange)?),
+        None => (unsigned, 0),
+    };
+    let (_, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let scale = fraction.len() as i64 - i64::from(exp);
+    let digits = mantissa.replace('.', "");
+    let significant = digits.trim_start_matches('0');
+    let point = significant.len() as i64 - scale;
+    if scale > 16_383 || (!significant.is_empty() && point > 131_072) {
+        return Err(Error::NumberRange);
+    }
+    if significant.is_empty() {
+        out.push('0');
+        if scale > 0 {
+            out.push('.');
+            out.extend(std::iter::repeat_n('0', scale as usize));
+        }
+        return Ok(());
+    }
+    if raw.starts_with('-') {
+        out.push('-');
+    }
+    if point <= 0 {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', (-point) as usize));
+        out.push_str(significant);
+    } else if scale <= 0 {
+        out.push_str(significant);
+        out.extend(std::iter::repeat_n('0', (-scale) as usize));
+    } else {
+        let (before, after) = significant.split_at(point as usize);
+        out.push_str(before);
+        out.push('.');
+        out.push_str(after);
+    }
+    Ok(())
+}

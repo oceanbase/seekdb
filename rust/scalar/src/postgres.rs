@@ -206,6 +206,22 @@ fn convert(
             .map(|item| text(item.to_string()))
             .map_err(|message| Error::Function(Box::new(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message)))),
+        Oid::JSONB if source == Oid::JSONB => Ok(value),
+        Oid::JSONB => {
+            use json::postgres::Error as JsonError;
+            use sql_error::SqlState;
+            let raw = render_view(view, source)?;
+            let normalized = json::postgres::normalize(&raw).map_err(|err| {
+                let (state, reason) = match err {
+                    JsonError::Syntax => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type json"),
+                    JsonError::NumberRange => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format"),
+                    JsonError::NullCharacter => (SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
+                    JsonError::Depth => (SqlState::PROGRAM_LIMIT_EXCEEDED, "jsonb nesting limit exceeded"),
+                };
+                Error::Function(Box::new(sql_error::Diagnostic::error(state, reason)))
+            })?;
+            Ok(text(normalized))
+        }
         Oid::JSON => {
             let raw = render_view(view, source)?;
             json::validate(raw.as_bytes(), Default::default()).map_err(|_| Error::InvalidText)?;
