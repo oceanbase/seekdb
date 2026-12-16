@@ -29,7 +29,7 @@ fn column(id: u32, storage_type: StorageType) -> Column {
 fn stored_layouts_keep_their_format_tags_and_reject_unknown_codecs() {
     // Generation zero, three columns, no defaults or dropped columns.
     let mut bytes = vec![0, 0, 0, 0, 3, 0, 0, 0];
-    for (id, tag, nullable) in [(1, 2, 0), (2, 1, 1), (3, 5, 1)] {
+    for (id, tag, nullable) in [(1, 2, 0), (2, 1, 1), (3, 3, 1)] {
         bytes.extend_from_slice(&[id, 0, 0, 0, tag, nullable]);
         bytes.extend_from_slice(&[0; 12]);
     }

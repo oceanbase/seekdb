@@ -32,7 +32,7 @@ fn storage_tag(storage_type: StorageType) -> u8 {
     match storage_type {
         StorageType::Bytes => 1,
         StorageType::I64 => 2,
-        StorageType::F64 => 5,
+        StorageType::F64 => 3,
     }
 }
 
@@ -139,7 +139,7 @@ impl Layout {
             let storage_type = match bytes.split_off_first()? {
                 1 => StorageType::Bytes,
                 2 => StorageType::I64,
-                5 => StorageType::F64,
+                3 => StorageType::F64,
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
