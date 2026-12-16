@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE artist;
+SET search_path TO public;
+CREATE SCHEMA AUTHORIZATION artist
+ CREATE UNIQUE INDEX pieces_id ON pieces(id)
+ CREATE VIEW titles AS SELECT title FROM pieces
+ CREATE TABLE pieces(id int, title text);
+SHOW search_path;
+SELECT current_user AS who;
+SELECT relname,pg_get_userbyid(relowner) AS owner FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid WHERE nspname='artist' ORDER BY relname;
+INSERT INTO artist.pieces VALUES(11,'sun');
+--error 23505
+INSERT INTO artist.pieces VALUES(11,'moon');
+SELECT * FROM artist.titles;
+--error 42P15
+CREATE SCHEMA wrong CREATE TABLE other.t(a int);
+--error 0A000
+CREATE SCHEMA IF NOT EXISTS bad CREATE TABLE t(a int);
+BEGIN;
+SAVEPOINT before_schema;
+--error 42703
+CREATE SCHEMA failed AUTHORIZATION artist CREATE TABLE t(a int) CREATE VIEW bad AS SELECT b FROM t;
+ROLLBACK TO before_schema;
+SHOW search_path;
+SELECT current_user AS who;
+SELECT count(*) AS leaked FROM pg_namespace WHERE nspname IN ('wrong','bad','failed');
+COMMIT;
+--kill
+--start
+SELECT * FROM artist.titles;
+SET client_min_messages TO warning;
+DROP SCHEMA artist CASCADE;
+DROP ROLE artist;

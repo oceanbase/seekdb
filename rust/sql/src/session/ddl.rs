@@ -97,6 +97,7 @@ mod alter_table;
 mod column_changes;
 mod composite;
 mod create;
+mod schema;
 mod partition;
 mod create_as;
 mod checks;
@@ -234,6 +235,24 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<super::Reply> {
+        let saved = if let DdlStatement::CreateSchema { name, owner, .. } = &command {
+            Some(self.enter_schema(name, *owner)?)
+        } else {
+            None
+        };
+        let result = self.stage_command(command, notices, settings);
+        if let Some(saved) = saved {
+            self.settings = saved;
+        }
+        result
+    }
+
+    fn stage_command(
+        &mut self,
+        command: DdlStatement<'_>,
+        notices: &mut Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<super::Reply> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
@@ -335,8 +354,11 @@ impl Session {
                 }
                 "CREATE SEQUENCE"
             }
-            CreateSchema { name, if_absent } => {
-                ddl.create_schema(name, if_absent)?;
+            CreateSchema { name, if_absent, elements, source, .. } => {
+                let name = if name.is_empty() { self.settings.current_user() } else { name };
+                self.instance.engine().with_savepoint(tx, || {
+                    self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)
+                })?;
                 "CREATE SCHEMA"
             }
             RenameSchema { name, dest } => {

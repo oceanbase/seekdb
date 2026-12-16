@@ -145,7 +145,10 @@ pub(crate) enum DdlStatement<'sql> {
     },
     CreateSchema {
         name: &'sql str,
+        owner: Option<&'sql str>,
         if_absent: bool,
+        elements: &'sql [Node],
+        source: &'sql [u8],
     },
     RenameSchema {
         name: &'sql str,
@@ -578,7 +581,10 @@ pub(crate) fn prepare_ddl<'a>(
             match node.kind() {
                 NodeKind::CreateSchema => DdlStatement::CreateSchema {
                     name,
+                    owner: dest.map(std::str::from_utf8).transpose()?,
                     if_absent: optional,
+                    elements: node.schema_elements(),
+                    source,
                 },
                 _ => DdlStatement::RenameSchema {
                     name,

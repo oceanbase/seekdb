@@ -2685,6 +2685,19 @@ peg::parser! {
             = name:qualified_ident() "=" _ target:relation_name() {?
                 Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(target)?]).text(name.text))
             }
+        rule schema_authorization() -> Node
+            = kw("authorization") owner:(
+                (kw("current_role") / kw("current_user")) { Node::missing() }
+                / name:ident() { Node::name(name) }
+            ) { owner }
+        rule schema_element() -> Node
+            = start:position!() &(kw("create") !kw("schema")) element:ddl() end:position!() {?
+                match element.kind() {
+                    Kind::CreateSequence | Kind::CreateTable | Kind::CreateIndex |
+                    Kind::CreateView | Kind::CreateStatementTrigger => Ok(element.at(start,end)),
+                    _ => Err("schema element"),
+                }
+            }
         rule ddl() -> Node
             = enabled(mode.postgres) kw("create") kind:text_search_kind() name:relation_name()
               "(" _ opts:(support_option() ++ ("," _)) ")" _ {?
@@ -2946,8 +2959,15 @@ peg::parser! {
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
-            / kw("create") kw("schema") absent:if_not_exists()? name:ident() {
-                Node::new(Kind::CreateSchema, vec![Node::name(name)]).value(absent.is_some() as u64)
+            / kw("create") kw("schema") absent:if_not_exists()? spec:(
+                enabled(mode.postgres) owner:schema_authorization() { (Node::missing(),owner) }
+                / name:ident() owner:(enabled(mode.postgres) value:schema_authorization() { value })? {
+                    (Node::name(name),Node::optional(owner))
+                }
+            ) elements:(enabled(mode.postgres) element:schema_element() { element })* {
+                let mut nodes = vec![spec.0,spec.1];
+                nodes.extend(elements);
+                Node::new(Kind::CreateSchema, nodes).value(absent.is_some() as u64)
             }
             / kw("alter") kw("schema") name:ident() kw("rename") kw("to") dest:ident() {
                 Node::new(Kind::RenameSchema, vec![Node::name(name),Node::name(dest)])

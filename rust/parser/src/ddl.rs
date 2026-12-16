@@ -1432,7 +1432,25 @@ impl Node {
 
     pub fn schema_change(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
         matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema)
-            .then(|| (self.children[0].as_text(),self.children.get(1).map(Node::as_text), self.value & 1 != 0))
+            .then(|| (self.children[0].as_text(),self.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), self.value & 1 != 0))
+    }
+
+    pub fn schema_elements(&self) -> &[Node] {
+        if self.kind == Kind::CreateSchema { &self.children[2..] } else { &[] }
+    }
+
+    pub fn schema_element_target(&self) -> Option<TableNameSyntax<'_>> {
+        Some(match self.kind {
+            Kind::CreateSequence => TableNameSyntax::from_relation(&self.children[0]),
+            Kind::CreateTable => self.create_table()?.name,
+            Kind::CreateIndex => self.create_index()?.table,
+            Kind::CreateView => TableNameSyntax::from_relation(self.view_definition()?.relation),
+            Kind::CreateStatementTrigger => match self.statement_trigger()? {
+                StatementTrigger::Create { table, .. } => table,
+                _ => return None,
+            },
+            _ => return None,
+        })
     }
 
     pub fn sequence_options(&self) -> Option<(TableNameSyntax<'_>, bool, bool, bool, impl Iterator<Item = (Kind, i64)> + '_)> {
