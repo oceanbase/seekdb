@@ -339,6 +339,25 @@ pub fn generate<'sql, C: PlanCatalog>(
     generate_block(node, catalog, parallel, &[])
 }
 
+fn row_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64])
+    -> Result<(usize, executor::plan::LockPolicy), Unsupported>
+{
+    use executor::plan::LockPolicy;
+    use query::QueryLock;
+    let pk = origin.primary_key.ok_or(Unsupported)?;
+    let slot = slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
+    let policy = match policy {
+        QueryLock::KeyShare => LockPolicy::KeyShare,
+        QueryLock::KeyShareNoWait => LockPolicy::KeyShareNoWait,
+        QueryLock::KeyShareSkipLocked => LockPolicy::KeyShareSkipLocked,
+        QueryLock::DefaultWait => LockPolicy::Wait,
+        QueryLock::WaitMicros(0) => LockPolicy::NoWait,
+        QueryLock::SkipLocked => LockPolicy::SkipLocked,
+        _ => return Err(Unsupported),
+    };
+    Ok((slot, policy))
+}
+
 fn generate_block<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
@@ -414,20 +433,8 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Scan { relation, table, lock } => {
             let mut input = catalog.take_table(&table)?;
             if let Some(policy) = lock {
-                use executor::plan::LockPolicy;
-                use query::QueryLock;
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
-                let pk = input.origin.primary_key.ok_or(Unsupported)?;
-                let slot = input.slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
-                spec.lock = Some((slot, match policy {
-                    QueryLock::KeyShare => LockPolicy::KeyShare,
-                    QueryLock::KeyShareNoWait => LockPolicy::KeyShareNoWait,
-                    QueryLock::KeyShareSkipLocked => LockPolicy::KeyShareSkipLocked,
-                    QueryLock::DefaultWait => LockPolicy::Wait,
-                    QueryLock::WaitMicros(0) => LockPolicy::NoWait,
-                    QueryLock::SkipLocked => LockPolicy::SkipLocked,
-                    _ => return Err(Unsupported.into()),
-                }));
+                spec.lock = Some(row_lock(policy, &input.origin, &input.slots)?);
             }
             let access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel,
@@ -473,7 +480,15 @@ fn generate_block<'sql, C: PlanCatalog>(
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test } => {
             let mut parameters = Default::default();
-            let outer = input(*outer, &[], &[], catalog, &mut parameters)?;
+            let mut outer = *outer;
+            let lock = match &mut outer {
+                LogicalPlan::Scan { lock, .. } => lock.take(),
+                _ => None,
+            };
+            let outer = input(outer, &[], &[], catalog, &mut parameters)?;
+            if let Some(policy) = lock {
+                spec.lock = Some(row_lock(policy, &outer.origin, &outer.slots)?);
+            }
             let inner = input(*inner, &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::new(&outer.slots);
             let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;

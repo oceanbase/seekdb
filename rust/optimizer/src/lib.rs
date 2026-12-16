@@ -65,7 +65,11 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         }
     };
     if let Some(policy) = query.lock.take() {
-        let LogicalPlan::Scan { lock, .. } = &mut root else { return Err(Unsupported) };
+        let scan = match &mut root {
+            LogicalPlan::SubqueryFilter { outer, .. } => outer.as_mut(),
+            other => other,
+        };
+        let LogicalPlan::Scan { lock, .. } = scan else { return Err(Unsupported) };
         if distinct || query.grouping.is_some() || query.projection.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
             return Err(Unsupported);

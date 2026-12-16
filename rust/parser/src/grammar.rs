@@ -2932,7 +2932,7 @@ peg::parser! {
             / kw("get") kw("current")? kw("diagnostics") name:ident() (":=" / "=") _ kw("row_count") {
                 BlockStatement::RowCount(name.text)
             }
-            / kw("perform") value:$((item(0) ++ ("," _)) block_from()?) {
+            / kw("perform") value:$((item(0) ++ ("," _)) block_from()? lock()?) {
                 BlockStatement::Perform([b"SELECT ".as_slice(),value].concat())
             }
             / value:$(write_statement()) into:(kw("into") names:(ident() ++ ("," _)) { names })? {
@@ -2946,7 +2946,7 @@ peg::parser! {
               message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })* {
                 BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments }
             }
-            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()?) {
+            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? lock()?) {
                 BlockStatement::SelectInto {
                     names:names.into_iter().map(|n| n.text).collect(),
                     query:[values,b" ",tail].concat(),

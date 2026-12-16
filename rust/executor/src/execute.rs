@@ -693,6 +693,7 @@ fn locking_table<T, I>(mut node: &PhysicalNode<T, I>) -> Result<&T, Error> {
     while let Some(input) = node.unary_input() { node = input; }
     match node {
         PhysicalNode::Scan { table, .. } => Ok(table),
+        PhysicalNode::SubqueryFilter { outer, .. } => locking_table(outer),
         _ => Err(Error::MissingInput),
     }
 }

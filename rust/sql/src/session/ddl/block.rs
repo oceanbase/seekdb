@@ -122,6 +122,14 @@ struct BlockFrame {
     row_count: u64,
 }
 
+impl BlockFrame {
+    fn set_found(&mut self, found: bool) {
+        self.variables.insert("found".into(), Variable {
+            ty: Oid::BOOL, value: Datum::Text(found.to_string()),
+        });
+    }
+}
+
 /// Keep one descriptor for the entire query, even if it returned no rows.
 /// A RECORD remains addressable with NULL fields after an empty FOR.
 struct BlockRows {
@@ -276,6 +284,9 @@ impl Session {
         else {
             return Err(sql_error::unsupported());
         };
+        if access.statement.is_none() && query.node.contains_query_lock() {
+            return self.locking_block_rows(access, source, first_only, control, frame);
+        }
         if query.node.has_writable_cte() {
             let checks = frame.checks.as_ref().ok_or_else(sql_error::unsupported)?;
             let (output, mut rows) = self.with_block_writer(access, |writer| {
@@ -308,6 +319,41 @@ impl Session {
             })
         })?;
         Ok(BlockRows { columns, rows: rows.into_iter() })
+    }
+
+    /// A PL statement owns its retry boundary. A conflict must not replay
+    /// writes performed by earlier statements in the same function.
+    fn locking_block_rows(
+        &self, access: &Access<'_>, source: &[u8], first_only: bool,
+        control: executor::ExecContext<'_>, frame: &BlockFrame,
+    ) -> error::Result<BlockRows> {
+        let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+        let engine = access.instance.engine();
+        let started = std::time::Instant::now();
+        loop {
+            control.check()?;
+            let statement = engine.begin_statement(tx)?;
+            let attempt = (|| {
+                let mut nested = access.with_common(access.common);
+                nested.statement = Some(&statement);
+                nested.snapshot = engine.statement_snapshot(&statement)?;
+                self.read_block_rows(&nested, source, first_only, control, frame)
+            })();
+            engine.end_statement(tx, &statement, attempt.is_err())?;
+            match attempt {
+                Err(ref err) if err.is::<engine::RowConflict>() => {
+                    if let Some(engine::RowConflict(Some(watch))) = err.downcast_ref() {
+                        let (remaining, expired) = tx.wait_limit(started);
+                        if !tx.wait_interruptible(remaining, |timeout| watch.wait(timeout))? {
+                            return Err(expired.into());
+                        }
+                    }
+                }
+                Err(ref err) if tx.isolation() == engine::Isolation::ReadCommitted
+                    && engine::transaction_failure(err) == Some(error::transaction::Failure::StaleWrite) => {}
+                other => return other,
+            }
+        }
     }
 
     fn block_query(
@@ -641,6 +687,7 @@ impl Session {
             checks: pending.as_ref().map(|_| Default::default()),
             row_count: 0,
         };
+        frame.set_found(false);
         let result = self.run_program(ddl, &program, notices, settings, &mut frame, std::time::Instant::now(), 0, None)?;
         if let (Some(pending), Some(checks)) = (pending, frame.checks) {
             pending.append(checks.into_inner());
@@ -688,6 +735,8 @@ impl Session {
                         frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
                         stack.push(Step::Rows(name, rows, body));
                         stack.extend(body.iter().rev().map(Step::Run));
+                    } else {
+                        frame.set_found(true);
                     }
                     continue;
                 }
@@ -761,6 +810,7 @@ impl Session {
                 BlockStatement::Perform(query) => {
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
                     frame.row_count = rows.rows.len() as u64;
+                    frame.set_found(frame.row_count > 0);
                 }
                 BlockStatement::Write { query: source, into } => {
                     let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
@@ -771,6 +821,7 @@ impl Session {
                     let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
                     let (count, returned) = self.block_write(&access, control, pending, write, (mode, &parameters))?;
                     frame.row_count = count;
+                    frame.set_found(count > 0);
                     if let Some((columns, rows)) = returned {
                         if into.is_empty() { return Err(sql_error::syntax()); }
                         if rows.len() > 1 {
@@ -802,6 +853,7 @@ impl Session {
                     }
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
                     if rows.rows.len() == 0 {
+                        frame.set_found(false);
                         frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(rows.record(resolver, None)?)?;
                     } else {
                         stack.push(Step::Rows(name, rows, body));
@@ -828,6 +880,7 @@ impl Session {
                     let mut rows = self.read_block_rows(&access, query, true, control, frame)?;
                     let first = rows.rows.next();
                     frame.row_count = u64::from(first.is_some());
+                    frame.set_found(first.is_some());
                     let value = rows.record(resolver, first)?;
                     assign_into(&mut frame.variables, names, value)?;
                 }
