@@ -52,6 +52,9 @@ impl<C> Drop for WritePin<C> {
 
 #[derive(Default)]
 pub struct Tablet<C> {
+    // Oldest prefix. Holds only MVCC identities whose images belong to a
+    // published root. Never an insertion target for foreground writers.
+    published: Option<Arc<MemTable<C>>>,
     frozen: Vec<Arc<MemTable<C>>>,
     active: Arc<MemTable<C>>,
 }
@@ -64,7 +67,15 @@ impl<C> Tablet<C> {
         &self.frozen
     }
     pub fn sources(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
-        self.frozen.iter().chain(std::iter::once(&self.active))
+        self.older().chain(std::iter::once(&self.active))
+    }
+
+    pub fn older(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
+        self.published.iter().chain(self.frozen.iter())
+    }
+
+    pub fn unpublished(&self) -> Read<'_, C> {
+        Read::new(self.frozen.iter().chain(std::iter::once(&self.active)))
     }
 
     pub fn write_pin(&self) -> WritePin<C> {
@@ -93,8 +104,13 @@ impl<C> Tablet<C> {
     }
 
     pub fn prune(&mut self) -> bool {
+        self.published
+            .take_if(|m| m.read().unwrap().slots.is_empty());
         self.frozen.retain(|m| !m.read().unwrap().slots.is_empty());
-        self.frozen.is_empty() && !self.writing() && self.active.read().unwrap().slots.is_empty()
+        self.published.is_none()
+            && self.frozen.is_empty()
+            && !self.writing()
+            && self.active.read().unwrap().slots.is_empty()
     }
 
     pub fn read(&self) -> Read<'_, C> {
@@ -107,6 +123,40 @@ impl<C> Tablet<C> {
 }
 
 impl<C: Default> Tablet<C> {
+    /// Move the oldest contiguous published prefix for one key. Holes must
+    /// stay in generation order until the older resident history is gone.
+    pub fn publish_prefix(
+        &mut self,
+        key: &[u8],
+        mut count: usize,
+        mut join: impl FnMut(&C, C),
+    ) -> usize
+    where
+        C: Clone,
+    {
+        debug_assert!(!self.pinned() && !self.writing());
+        let mut published = self
+            .published
+            .get_or_insert_with(Default::default)
+            .write()
+            .unwrap();
+        let (target, new_key) = published.reserve(key, false);
+        let mut removed = 0;
+        for m in self.frozen.iter().chain(std::iter::once(&self.active)) {
+            if count == 0 {
+                break;
+            }
+            let mut rows = m.write().unwrap();
+            if rows.get(key).is_some() {
+                join(&target, rows.remove(key).1);
+                count -= 1;
+                removed += 1;
+            }
+        }
+        debug_assert_eq!(count, 0);
+        removed - usize::from(new_key)
+    }
+
     pub fn freeze(&mut self, decided_through: Option<u64>) -> Result<Option<Cursor<C>>, Busy> {
         if self.writing() {
             return Err(Busy);
@@ -120,7 +170,7 @@ impl<C: Default> Tablet<C> {
             }
             self.frozen.push(std::mem::take(&mut self.active));
         }
-        Ok(Cursor::new(self.frozen.iter()))
+        Ok(Cursor::new(self.older()))
     }
 }
 

@@ -885,7 +885,7 @@ impl Rows {
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let tablets = self.tablets.0.read().unwrap();
         let index = tablets[&tablet].active();
-        let frozen = tablets[&tablet].frozen().to_vec();
+        let frozen = tablets[&tablet].older().cloned().collect();
         let mut rows = match index.try_write() {
             Ok(rows) => rows,
             Err(TryLockError::WouldBlock) => return Err(Arc::clone(index)),
@@ -1073,35 +1073,53 @@ impl Rows {
         budget: NonZeroUsize,
     ) -> Vec<ResidentImage> {
         let after = resume_after.take();
-        let tablets = self.tablets.0.read().unwrap();
-        let Some(rows) = tablets.get(&tablet).map(Tablet::read) else {
-            return Vec::new();
-        };
+        let mut tablets = self.tablets.0.write().unwrap();
+        let Some(table) = tablets.get_mut(&tablet) else { return Vec::new() };
         let mut images = Vec::new();
-        let start = after.as_deref().map_or(Unbounded, Excluded);
-        let mut keys = rows.range((start, Unbounded), false).peekable();
-        let mut remaining = budget.get();
-        while let Some((key, chains)) = keys.next() {
-            for chain in chains {
-                let mut chain = chain.lock().unwrap();
-                remaining = remaining.saturating_sub(chain.len());
-                for row in chain.iter_mut() {
-                    if row.published_presence.is_none() && !row.visibility.rolled_back(row.sequence)
-                        && pending.get(&row.visibility.id()).is_some_and(|&last| row.sequence <= last)
-                    {
-                        row.published_presence = Some(row.is_present());
-                        let image = std::mem::replace(&mut row.data, ResidentImage::Flat(RowData::Delete(None)));
-                        images.push(image);
+        let mut prefixes = Vec::new();
+        {
+            let rows = table.unpublished();
+            let start = after.as_deref().map_or(Unbounded, Excluded);
+            let mut keys = rows.range((start, Unbounded), false).peekable();
+            let mut remaining = budget.get();
+            while let Some((key, chains)) = keys.next() {
+                let mut prefix = 0;
+                for (index, chain) in chains.into_iter().enumerate() {
+                    let mut chain = chain.lock().unwrap();
+                    remaining = remaining.saturating_sub(chain.len());
+                    for row in chain.iter_mut() {
+                        if row.published_presence.is_none() && !row.visibility.rolled_back(row.sequence)
+                            && pending.get(&row.visibility.id()).is_some_and(|&last| row.sequence <= last)
+                        {
+                            row.published_presence = Some(row.is_present());
+                            let image = std::mem::replace(&mut row.data, ResidentImage::Flat(RowData::Delete(None)));
+                            images.push(image);
+                        }
+                    }
+                    if prefix == index && chain.iter().all(|row| row.published_presence.is_some()) {
+                        prefix += 1;
                     }
                 }
-            }
-            if remaining == 0 {
-                if keys.peek().is_some() {
-                    *resume_after = Some(Arc::clone(key));
+                if prefix != 0 { prefixes.push((key.clone(), prefix)); }
+                if remaining == 0 {
+                    if keys.peek().is_some() { *resume_after = Some(Arc::clone(key)); }
+                    break;
                 }
-                break;
             }
         }
+        // Preserve exact sequence numbers, including older writes that may
+        // become visible again after a rollback to savepoint.
+        for (key, count) in prefixes {
+            let redundant = table.publish_prefix(&key, count, |target, source| {
+                let mut target = target.lock().unwrap();
+                match std::mem::take(&mut *source.lock().unwrap()) {
+                    Versions::Inline(row) => { if let Some(row) = row { target.push(row); } }
+                    Versions::Heap(rows) => { for row in rows { target.push(row); } }
+                }
+            });
+            self.retained_bytes.fetch_sub(redundant * resident_key_bytes(&key), Ordering::Relaxed);
+        }
+        table.prune();
         self.retained_bytes.fetch_sub(
             images.iter().map(ResidentImage::flat_bytes).sum(),
             Ordering::Relaxed,
@@ -1525,7 +1543,7 @@ impl Rows {
     ) -> Option<usize> {
         let tablets = self.tablets.0.read().unwrap();
         let Some(table) = tablets.get(&tablet) else { return Some(0) };
-        if !table.frozen().is_empty() {
+        if table.older().next().is_some() {
             // A key may have several slots. Never sample it with higher weight.
             let rows = table.read();
             let mut remaining = version_budget;

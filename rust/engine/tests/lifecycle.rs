@@ -938,3 +938,59 @@ fn pinned_root_keeps_two_sealed_indexes_and_releases_both_after_handoff() {
     assert_eq!(test_support::resident_bytes(&db), baseline);
     assert_eq!(latest(&db, id).unwrap(), b"second");
 }
+
+#[test]
+fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_indexes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let owner = begin(&db);
+    write(&db, &owner, id, &[Mutation::put(b"k", b"keep")]);
+    flush(&db, id);
+    db.savepoint_named(&owner, b"keep").unwrap();
+    for n in 1..=5 {
+        write(&db, &owner, id, &[Mutation::put(b"k", &[n; 4096])]);
+        flush(&db, id);
+        assert_eq!(test_support::frozen_count(&db, id), 0);
+        assert_eq!(latest(&db, id), None);
+    }
+    let rival = begin(&db);
+    let statement = db.begin_statement(&rival).unwrap();
+    let failure = test_support::write_statement_batch(&db, &rival, &statement, id.into(),
+        &[Mutation::put(b"k", b"conflict")]).unwrap_err();
+    assert!(matches!(failure, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    db.end_statement(&rival, &statement, true).unwrap();
+    db.abort(&rival).unwrap();
+    db.rollback_to_named(&owner, b"keep").unwrap();
+    assert_eq!(read(&db, id, &db.snapshot(Some(&owner)).unwrap()).unwrap(), b"keep");
+    db.commit(&owner).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"keep");
+}
+
+#[test]
+fn buffered_writer_spans_physical_cuts_without_advancing_redo_coverage() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"buffered")]);
+    let other = begin(&db);
+    write(&db, &other, id, &[Mutation::put(b"other", b"durable")]);
+    db.commit(&other).unwrap();
+    flush(&db, id);
+    assert_eq!(latest(&db, id), None);
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"buffered");
+    db.checkpoint().unwrap();
+    write(&db, &tx, id, &[Mutation::put(b"tail", b"end")]);
+    db.commit(&tx).unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let view = db.snapshot(None).unwrap();
+    let values = db.read(id, &view, None).unwrap().get_many(&[b"k", b"other", b"tail"]).unwrap();
+    let bytes = values.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect::<Vec<_>>();
+    assert_eq!(bytes, [b"buffered".as_slice(), b"durable", b"end"]);
+}
