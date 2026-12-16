@@ -3,6 +3,12 @@ CREATE TABLE gen (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a * 2) STORED);
 CREATE TABLE genv (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a * 2) VIRTUAL);
 INSERT INTO gen(a) VALUES (1);
 INSERT INTO genv(a) VALUES (2);
+--connect observer
+SELECT * FROM gen;
+SELECT * FROM genv;
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+--switch default
 BEGIN;
 SAVEPOINT before_child;
 --error 42611
@@ -16,6 +22,16 @@ COMMIT;
 CREATE TABLE sub (x int, b int DEFAULT 7) INHERITS (gen);
 --error 42611
 CREATE TABLE subv (x int, b int GENERATED ALWAYS AS (a + 1) STORED) INHERITS (genv);
+--switch observer
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die Rejected inheritance changed the catalog
+}
+INSERT INTO gen(a) VALUES (3);
+INSERT INTO genv(a) VALUES (4);
+SELECT * FROM gen ORDER BY a;
+SELECT * FROM genv ORDER BY a;
+--switch default
 SELECT count(*) AS remnants FROM pg_class WHERE relname IN ('sub','subv','sub_b_seq','subv_b_seq');
 SELECT count(*) AS row_types FROM pg_type WHERE typname IN ('sub','subv');
 CREATE TABLE sub (x int, b int GENERATED ALWAYS AS (a * 22) STORED) INHERITS (gen);
