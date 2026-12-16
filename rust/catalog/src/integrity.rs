@@ -410,15 +410,12 @@ impl Reader<'_> {
                     ensure(edges.remove(&edge(relation, Address::opclass(class), Normal)))?;
                 }
                 if let Some(data) = partition.partexprs {
-                    let (expressions, refs) = query::codec::decode_expressions(c.oid, data.as_bytes(), &self.resolver())
+                    let (expressions, mut refs) = query::codec::decode_expressions(c.oid, data.as_bytes(), &self.resolver())
                         .map_err(|_| Error::InvalidCatalog)?;
-                    let records = expressions.iter().filter_map(query::Expr::sql_type)
-                        .filter(|ty| ty.builtin().is_none()).map(|ty| ty.oid()).collect::<BTreeSet<_>>();
-                    for oid in records {
-                        ensure(edges.remove(&edge(relation, Address::row_type(oid), Normal)))?;
-                    }
-                    for oid in refs.procedures {
-                        ensure(edges.remove(&edge(relation, Address::procedure(oid), Normal)))?;
+                    refs.relations.remove(&c.oid);
+                    refs.row_types.extend(Partitioned::expression_types(&expressions));
+                    for dependency in DependencyEdge::references(relation, &refs, None)? {
+                        ensure(edges.remove(&dependency))?;
                     }
                 }
                 // Routing uses compact live slots. Dependencies use stable

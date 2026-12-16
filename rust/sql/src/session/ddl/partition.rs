@@ -386,7 +386,9 @@ fn bind_bound(
                     .into());
                 }
                 let value = evaluate(item, 0)?;
-                if !map.list_contains(&values, &value)? {
+                // The stored bound retains distinct representations (e.g.
+                // numeric scales). Overlap with other partitions uses SQL order.
+                if !values.contains(&value) {
                     values.push(value);
                 }
             }

@@ -34,6 +34,8 @@ impl RecordOrder {
                     t @ (Oid::INT2
                     | Oid::INT4
                     | Oid::INT8
+                    | Oid::BYTEA
+                    | Oid::NUMERIC
                     | Oid::BOOL
                     | Oid::TEXT
                     | Oid::VARCHAR),
@@ -66,6 +68,13 @@ impl RecordOrder {
                 {
                     integer(x)?.cmp(&integer(y)?)
                 }
+                (Some(x), Some(y)) if *ty == Oid::NUMERIC => {
+                    let number = |bytes: &[u8]| values::Decimal::from_sql_text(bytes)
+                        .map_err(|_| Error::InvalidCatalog);
+                    number(x)?.compare(&number(y)?)
+                }
+                // Record output uses lowercase hex with a fixed prefix for
+                // bytea, so lexicographic order matches unsigned byte order.
                 (Some(x), Some(y)) => x.cmp(y),
                 _ => left.is_none().cmp(&right.is_none()),
             };

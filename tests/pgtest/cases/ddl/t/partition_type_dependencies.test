@@ -1,0 +1,46 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE original(a numeric);
+CREATE TABLE routed(b text) PARTITION BY RANGE ((('(1)'::original).a + length(b)));
+CREATE TABLE routed_p(b text);
+ALTER TABLE routed ATTACH PARTITION routed_p FOR VALUES FROM (1) TO (4);
+INSERT INTO routed VALUES ('ab');
+SELECT * FROM routed_p;
+SELECT refclassid::regclass AS reference,refobjsubid,deptype FROM pg_depend WHERE classid='pg_class'::regclass AND objid='routed'::regclass AND (refobjid='original'::regclass OR refobjid='original'::regtype) ORDER BY refclassid;
+--error 0A000
+ALTER TABLE original ALTER COLUMN a TYPE bigint;
+--error 2BP01
+DROP TABLE original;
+CREATE TYPE payload AS (a bytea);
+CREATE TABLE part_bytes (b payload) PARTITION BY LIST(b);
+CREATE TABLE part_a PARTITION OF part_bytes FOR VALUES IN ('(\\x41)'::payload);
+INSERT INTO part_bytes VALUES (ROW('A'::bytea)::payload);
+CREATE FUNCTION pack(i int) RETURNS payload IMMUTABLE LANGUAGE SQL AS $$ SELECT ROW(i::bytea)::payload $$;
+CREATE TABLE packed (k int) PARTITION BY LIST(pack(k));
+CREATE TABLE packed_one PARTITION OF packed FOR VALUES IN ('(\\x00000001)'::payload);
+INSERT INTO packed VALUES (1);
+--kill
+--start
+SELECT (b).a AS result FROM part_a;
+SELECT * FROM packed_one;
+SELECT * FROM routed;
+SELECT objid::regclass AS owner,objsubid,deptype FROM pg_depend WHERE classid='pg_class'::regclass AND refclassid='pg_type'::regclass AND refobjid='payload'::regtype AND objid IN ('part_bytes'::regclass,'packed'::regclass) ORDER BY objid;
+DROP TABLE part_bytes;
+--error 0A000
+ALTER TYPE payload ALTER ATTRIBUTE a TYPE text CASCADE;
+--error 2BP01
+DROP FUNCTION pack(int);
+DROP TABLE packed;
+DROP FUNCTION pack(int);
+DROP TYPE payload;
+BEGIN;
+DROP TABLE original CASCADE;
+SELECT count(*) FROM pg_class WHERE relname IN ('original','routed','routed_p');
+ROLLBACK;
+SELECT * FROM routed;
+DROP TABLE routed,original;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left partition expression dependencies
+}

@@ -1,0 +1,20 @@
+b
+ab
+reference	refobjsubid	deptype
+pg_type	0	n
+pg_class	1	n
+result
+\x41
+k
+1
+b
+ab
+owner	objsubid	deptype
+part_bytes	1	n
+packed	0	n
+Warnings:
+NOTICE	00000	drop cascades to table routed
+count
+0
+b
+ab

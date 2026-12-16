@@ -101,7 +101,6 @@ impl CatalogEdit<'_> {
             self.lock_operator_class(class, catalog_storage::ObjectLockMode::AccessShare)?;
             w.record_dependency(ObjectAddress::relation(table.id), ObjectAddress::opclass(class), DependencyKind::Normal)?;
         }
-        let mut composites = std::collections::BTreeSet::new();
         let mut classes = Vec::new();
         let mut collations = Vec::new();
         for crate::partition::Key { expression: key, class, collation } in keys {
@@ -112,17 +111,6 @@ impl CatalogEdit<'_> {
                 Some(ty) => ty,
                 None => {
                     crate::partition::RecordOrder::load(w.read, logical.oid())?;
-                    if composites.insert(logical.oid()) {
-                        let ty = w.read.require::<TypeDefinition>(logical.oid())?;
-                        if ty.typrelid != table.id {
-                            let owner = w.read.require::<Class>(ty.typrelid)?;
-                            let ns = w.read.require::<Namespace>(owner.relnamespace)?;
-                            self.lock_class(TableName { schema: &ns.nspname, table: &owner.relname },
-                                &owner.relkind, catalog_storage::ObjectLockMode::AccessShare)?;
-                        }
-                        w.record_dependency(ObjectAddress::relation(table.id),
-                            ObjectAddress::row_type(logical.oid()), DependencyKind::Normal)?;
-                    }
                     Oid::RECORD
                 }
             };
@@ -136,7 +124,7 @@ impl CatalogEdit<'_> {
                     | Oid::TEXT
                     | Oid::BPCHAR
                     | Oid::VARCHAR
-            ) && !(matches!(ty, Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT2_ARRAY | Oid::INT4_ARRAY
+            ) && !(matches!(ty, Oid::NUMERIC | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT2_ARRAY | Oid::INT4_ARRAY
                 | Oid::OID_ARRAY | Oid::TEXT_ARRAY) && strategy != Strategy::Hash)
             {
                 return Err(Error::UnsupportedConstraint);
@@ -186,14 +174,20 @@ impl CatalogEdit<'_> {
             } else {
                 None
             };
-            let (data, refs) =
+            let types = Partitioned::expression_types(&expressions);
+            let (data, mut refs) =
                 query::codec::encode_expressions(table.id, expressions, &w.read.resolver())
                     .map_err(|_| Error::UnsupportedConstraint)?;
+            // Local columns have internal edges to their owner below.
+            // References to other rows and fields are ordinary dependencies.
+            let local = refs.relations.remove(&table.id);
+            refs.row_types.extend(types);
             self.lock_references(&refs)?;
-            for oid in refs.procedures {
-                w.record_dependency(ObjectAddress::relation(table.id), ObjectAddress::procedure(oid), DependencyKind::Normal)?;
+            let owner = ObjectAddress::relation(table.id);
+            for edge in crate::DependencyEdge::references(owner, &refs, None)? {
+                w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
             }
-            if let Some(attrs) = specific.as_ref().or_else(|| refs.relations.get(&table.id)) {
+            if let Some(attrs) = specific.as_ref().or(local.as_ref()) {
                 for &number in attrs {
                     columns.push(usize::try_from(number)?);
                 }

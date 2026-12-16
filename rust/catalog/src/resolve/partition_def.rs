@@ -243,13 +243,7 @@ impl Resolver<'_, '_> {
                 }
                 let excluded = match map.strategy {
                     Strategy::List => {
-                        let mut values = Vec::new();
-                        for (_, bound) in map.items {
-                            if let Bound::List(items) = bound {
-                                values.extend(items);
-                            }
-                        }
-                        values.sort();
+                        let values = map.ordered_list_values()?;
                         combine(keys[0].list_terms(&values)?, " AND ")
                     }
                     Strategy::Range => {
@@ -305,6 +299,8 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>) -> Result<String> {
         Datum::Text(bytes) => std::str::from_utf8(bytes)
             .map_err(|_| Error::InvalidCatalog)?
             .replace('\'', "''"),
+        Datum::Numeric(n) if !n.is_negative() && n.scale() > 0 => return Ok(n.to_sql_text()),
+        Datum::Numeric(n) => n.to_sql_text(),
         Datum::Number(n) => match ty {
             Oid::BOOL => return Ok((*n != 0).to_string()),
             Oid::MONEY => sql_types::postgres::Money(*n).to_string(),

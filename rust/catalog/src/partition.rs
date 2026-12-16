@@ -89,7 +89,16 @@ impl KeyOrder {
                 n.cmp(&0)
             }
             (Self::Unsigned, Datum::Number(a), Datum::Number(b)) => (*a as u32).cmp(&(*b as u32)),
-            _ => left.cmp(right),
+            (_, Datum::Numeric(a), Datum::Numeric(b)) => a.compare(b),
+            (_, Datum::Number(a), Datum::Number(b)) => a.cmp(b),
+            (_, Datum::Text(a), Datum::Text(b)) => a.cmp(b),
+            (_, Datum::Min, Datum::Min) | (_, Datum::Max, Datum::Max)
+            | (_, Datum::Null, Datum::Null) => Ordering::Equal,
+            (_, Datum::Min, _) | (_, _, Datum::Max) => Ordering::Less,
+            (_, Datum::Max, _) | (_, _, Datum::Min) => Ordering::Greater,
+            (_, Datum::Null, _) => Ordering::Less,
+            (_, _, Datum::Null) => Ordering::Greater,
+            _ => return Err(Error::InvalidPartition),
         })
     }
 }
@@ -127,13 +136,32 @@ impl Partitioned {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+// SQL ordering is defined by the key's operator class. Structural
+// equality alone cannot tell whether numeric bounds of different scales overlap.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Datum {
     Min,
     Null,
     Number(i64),
+    Numeric(#[serde(with = "numeric")] values::Decimal),
     Text(Vec<u8>),
     Max,
+}
+
+// Persist decimal text once at the catalog boundary. Route rows and
+// compare bounds using exact coefficients, without reparsing or rounding.
+mod numeric {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use values::Decimal;
+
+    pub(super) fn serialize<S: Serializer>(value: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&value.to_sql_text())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
+        let text = String::deserialize(d)?;
+        Decimal::from_sql_text(text.as_bytes()).map_err(|_| serde::de::Error::custom("invalid numeric bound"))
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,6 +181,7 @@ impl Bound {
     pub(crate) fn validate(&self, strategy: Strategy, types: &[Oid]) -> Result<()> {
         let valid = |d: &Datum, t: Oid| match d {
             Datum::Min | Datum::Max | Datum::Null => true,
+            Datum::Numeric(_) => t == Oid::NUMERIC,
             Datum::Number(n) => match t {
                 Oid::BOOL => matches!(*n, 0 | 1),
                 Oid::INT2 => i16::try_from(*n).is_ok(),
@@ -268,6 +297,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
                 n as u64
             }
+            (_, Datum::Numeric(_)) => return Err(Error::InvalidPartition),
             (_, Datum::Number(n)) => {
                 let high = (n >> 32) as u32;
                 let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
@@ -319,6 +349,22 @@ impl PartitionMap {
             if !relation.is_eq() { return Ok(relation); }
         }
         Ok(Ordering::Equal)
+    }
+
+    /// Default partition constraints use the same B-tree ordering as routing.
+    pub(crate) fn ordered_list_values(&self) -> Result<Vec<Datum>> {
+        let mut values = Vec::new();
+        for (_, bound) in &self.items {
+            if let Bound::List(items) = bound {
+                values.extend_from_slice(items);
+            }
+        }
+        let mut error = None;
+        values.sort_by(|a, b| self.orders[0].compare(a, b).unwrap_or_else(|err| {
+            error = Some(err);
+            Ordering::Equal
+        }));
+        error.map_or(Ok(values), Err)
     }
 
     pub fn list_contains(&self, items: &[Datum], key: &Datum) -> Result<bool> {
