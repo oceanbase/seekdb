@@ -252,11 +252,9 @@ impl TabletStore {
             return Ok(0);
         };
         evict_until(deadline.into(), || {
-            match engine.evict_installed_tablet_rows(coverage, EVICTION_BATCH) {
-                // Another publisher may advance the root during reclamation.
-                Err(transaction::Error::PhysicalMergeRequired) => Ok((0, false)),
-                result => result.map_err(Error::transaction),
-            }
+            engine
+                .evict_installed_tablet_rows(coverage, EVICTION_BATCH)
+                .map_err(Error::transaction)
         })?;
         Ok(coverage.through)
     }

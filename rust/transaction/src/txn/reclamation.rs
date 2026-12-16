@@ -353,8 +353,15 @@ impl Engine {
                     target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX)), no_pending_sstables,
                 ),
             };
+            // Publication and eviction run under different locks. A later
+            // publisher may have already reclaimed against a newer root.
+            // Only that root can authorize further eviction in this case.
+            let required = state.required_root(installed.tablet)?;
+            if required.is_some_and(|root| root.through > installed.through && root.covers(installed)) {
+                return Ok((0, false));
+            }
+            require_coverage(required.as_ref(), Some(installed))?;
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
-            state.require_physical_coverage(installed.tablet, Some(installed))?;
             if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
                 state.defer_eviction(installed, position, through);
                 return Ok((0, false));

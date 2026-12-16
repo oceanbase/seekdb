@@ -23,12 +23,20 @@ use transaction::{SnapshotId, SnapshotPoint};
 use crate::{kv, Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
 
 pub fn flush(db: &StorageEngine, id: TabletId, eviction: Option<NonZeroUsize>) -> usize {
+    let evict = flush_before_eviction(db, id);
+    eviction.map_or(0, |budget| evict(budget).0)
+}
+
+pub fn flush_before_eviction(
+    db: &StorageEngine,
+    id: TabletId,
+) -> impl FnOnce(NonZeroUsize) -> (usize, bool) + '_ {
     let installed = db
         .tablets
         .flush(&db.engine, id)
         .unwrap()
         .expect("writes ready to flush");
-    eviction.map_or(0, |budget| installed.evict(&db.engine, budget).unwrap().0)
+    move |budget| installed.evict(&db.engine, budget).unwrap()
 }
 
 pub fn flush_and_reclaim(db: &StorageEngine, id: TabletId, deadline: Instant) {
