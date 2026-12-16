@@ -1,17 +1,19 @@
 --disable_query_log
 create table ranges(a int,b int,extra int,tag text,primary key(a,b) include(extra,tag));
 insert into ranges values(30,0,2,'late'),(2,2,4,'before'),(-1,0,null,'negative'),(2,5,9,'boundary');
+explain (costs off) select * from ranges where (a,b,extra)<(2,5,6);
 select a,b,extra,tag from ranges where (a,b,extra)<(2,5,6) order by a;
 set enable_seqscan=off;
 update ranges set extra=3,tag='updated' where a=2 and b=5;
 select a,b,extra,tag from ranges where (a,b,extra)<(2,5,6) order by a,b;
 select a,b,extra,tag from ranges where (a,b,extra)>(2,5,3) order by a,b;
 create table tags(code name, n int, payload float);
-create index on tags(code,n) include(payload);
+create index tags_lookup on tags(code,n) include(payload);
 insert into tags values ('abc',2,3.5),('abc',2,4.5),('abc',10,1),('abcd',2,5);
 --kill
 --start
 set enable_seqscan=off;
+explain (costs off) select payload from tags where code='abc' and n=2;
 select payload from tags where code='abc' and n=2 order by payload;
 select tag from ranges where a=2 and b=5;
 drop table ranges,tags;
