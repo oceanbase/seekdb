@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE gen (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a * 2) STORED);
+CREATE TABLE genv (a int PRIMARY KEY, b int GENERATED ALWAYS AS (a * 2) VIRTUAL);
+INSERT INTO gen(a) VALUES (1);
+INSERT INTO genv(a) VALUES (2);
+BEGIN;
+SAVEPOINT before_child;
+--error 42611
+CREATE TABLE sub (x int, b int GENERATED ALWAYS AS IDENTITY) INHERITS (gen);
+ROLLBACK TO before_child;
+--error 42611
+CREATE TABLE subv (x int, b int GENERATED ALWAYS AS IDENTITY) INHERITS (genv);
+ROLLBACK TO before_child;
+COMMIT;
+--error 42611
+CREATE TABLE sub (x int, b int DEFAULT 7) INHERITS (gen);
+--error 42611
+CREATE TABLE subv (x int, b int GENERATED ALWAYS AS (a + 1) STORED) INHERITS (genv);
+SELECT count(*) AS remnants FROM pg_class WHERE relname IN ('sub','subv','sub_b_seq','subv_b_seq');
+SELECT count(*) AS row_types FROM pg_type WHERE typname IN ('sub','subv');
+CREATE TABLE sub (x int, b int GENERATED ALWAYS AS (a * 22) STORED) INHERITS (gen);
+CREATE TABLE subv (x int, b int) INHERITS (genv);
+INSERT INTO sub(a, x) VALUES (11, 22);
+INSERT INTO subv(a, x) VALUES (12, 22);
+--kill
+--start
+SELECT * FROM gen ORDER BY a;
+SELECT * FROM genv ORDER BY a;
+DROP TABLE sub, subv, gen, genv;

@@ -537,6 +537,9 @@ fn bind_column_definitions<'a>(
                 return Err(ColumnError::ConflictingAttributes);
             }
             definition.nullable &= parent.nullable;
+            if column.generation == ColumnGeneration::None {
+                definition.storage.virtual_only = parent.storage.virtual_only;
+            }
             if !explicit_default && parent.storage.has_current_default {
                 definition.storage.has_current_default = true;
                 definition.storage.current_default_is_expression = parent.storage.current_default_is_expression;

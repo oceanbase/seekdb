@@ -798,6 +798,43 @@ fn convert_generation(
     Ok(())
 }
 
+pub(super) fn check_generation(
+    name: &str,
+    inherited: bool,
+    virtual_only: bool,
+    local: &parser::ColumnDefinition<'_>,
+) -> error::Result<()> {
+    use parser::{ColumnGeneration, NodeKind};
+    use sql_error::{Diagnostic, SqlState};
+    let invalid = |message| Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, message);
+    if !inherited {
+        if local.generation != ColumnGeneration::None {
+            let mut error = invalid(format!(r#"child column "{name}" specifies generation expression"#));
+            error.hint = Some("A child table column cannot be generated unless its parent column is.".into());
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+    if local.generation == ColumnGeneration::None {
+        for attr in local.attributes {
+            let conflict = match attr.kind() {
+                NodeKind::ColumnDefault => "default",
+                NodeKind::IdentityColumn => "identity",
+                _ => continue,
+            };
+            return Err(invalid(format!(
+                r#"column "{name}" inherits from generated column but specifies {conflict}"#,
+            )).into());
+        }
+    } else if (local.generation == ColumnGeneration::Virtual) != virtual_only {
+        let mut error = invalid(format!(r#"column "{name}" inherits from generated column of different kind"#));
+        let (parent, child) = if virtual_only { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
+        error.detail = Some(format!("Parent column is {parent}, child column is {child}."));
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_merge(
     resolver: catalog::Resolver<'_, '_>,
     existing: &catalog_types::column_history::ColumnDefinition,

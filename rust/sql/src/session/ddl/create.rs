@@ -73,6 +73,16 @@ impl Session {
                                 "User-specified column moved to the position of the inherited column.".into());
                         }
                         super::column_changes::check_merge(resolver, parent, col.data_type, col.attributes)?;
+                        let generated = parents.copies.iter().any(|copy| {
+                            copy.generated.iter().any(|(n, _)| n == column)
+                        });
+                        super::column_changes::check_generation(name, generated, parent.storage.virtual_only, &col)?;
+                        if col.generation != parser::ColumnGeneration::None {
+                            // A local generation expression replaces all inherited expressions.
+                            for copy in &mut parents.copies {
+                                copy.generated.retain(|(n, _)| n != column);
+                            }
+                        }
                     }
                     parents.local.insert(column.to_vec());
                 }
