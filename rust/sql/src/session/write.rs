@@ -105,7 +105,8 @@ impl WritePlan {
         control: ExecContext<'_>,
     ) -> error::Result<u64> {
         let Some(source) = &self.source else {
-            return self.target.execute(writer, table, parameters, eval, control).map(|(_,n)|n);
+            return self.target.execute(writer, table, parameters, eval, control)
+                .map(|counts| self.target.affected(counts));
         };
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
@@ -251,7 +252,7 @@ impl Session {
                     plan.execute(access, writer, relation, &parameters, eval, control)
                 } else {
                     target.execute(writer, relation, &parameters, eval, control)
-                        .map(|(_, count)| count)
+                        .map(|counts| target.affected(counts))
                 };
                 result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
             })?;

@@ -184,6 +184,14 @@ fn apply_identity_override<T>(
 }
 
 impl<T> CompiledWrite<T> {
+    /// PostgreSQL counts rows matched by UPDATE even when no value changed.
+    pub(crate) fn affected(&self, (matched, changed): (u64, u64)) -> u64 {
+        match self.kind {
+            WriteKind::Update => matched,
+            WriteKind::Insert | WriteKind::Delete => changed,
+        }
+    }
+
     pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
