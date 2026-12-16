@@ -44,6 +44,7 @@ pub enum BlockStatement {
     Write { query: Vec<u8>, into: Vec<String> },
     ReturnRow { old: bool },
     ReturnQuery(Vec<u8>),
+    ReturnVoid,
     Return(Vec<u8>),
 }
 
@@ -2934,6 +2935,7 @@ peg::parser! {
             / value:$(write_statement()) into:(kw("into") names:(ident() ++ ("," _)) { names })? {
                 BlockStatement::Write { query:value.to_vec(), into:into.unwrap_or_default().into_iter().map(|n| n.text).collect() }
             }
+            / kw("return") &";" { BlockStatement::ReturnVoid }
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }

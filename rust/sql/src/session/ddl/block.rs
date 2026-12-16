@@ -24,6 +24,7 @@ use values::{record, ScalarValue};
 
 #[derive(Clone)]
 enum Datum {
+    Void,
     ReturnedRow { old: bool },
     Null,
     Text(String),
@@ -164,7 +165,7 @@ impl Variable {
 
     fn assign(&mut self, value: Datum) -> error::Result<()> {
         let valid = match &value {
-            Datum::ReturnedRow { .. } => false,
+            Datum::Void | Datum::ReturnedRow { .. } => false,
             Datum::Null => true,
             Datum::Row(_) => self.ty == Oid::RECORD,
             Datum::Named(oid, _) => self.ty == *oid || self.ty == Oid::RECORD,
@@ -377,7 +378,7 @@ impl Session {
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
-            if result?.is_some() {
+            if !matches!(result?, None | Some(Datum::Void)) {
                 return Err(sql_error::unsupported());
             }
             return Ok(ScalarValue::binary(Default::default()));
@@ -444,10 +445,8 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
-        if self
-            .interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending))?
-            .is_some()
-        {
+        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending))?;
+        if !matches!(result, None | Some(Datum::Void)) {
             return Err(sql_error::syntax());
         }
         Ok(())
@@ -815,6 +814,7 @@ impl Session {
                     }
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
                 }
+                BlockStatement::ReturnVoid => return Ok(Some(Datum::Void)),
                 BlockStatement::ReturnRow { old } => {
                     let name = if *old { "old" } else { "new" };
                     let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
