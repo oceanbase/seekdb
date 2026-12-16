@@ -113,8 +113,14 @@ pub fn assignment_expression(
     value: Expr,
     target: SqlType,
 ) -> error::Result<Expr> {
-    crate::overload::coerce(catalog, value, target.without_typmod(),
-        sql_types::postgres::routines::Coercion::Assignment)
+    // A domain stores its length on the base type. Leave that length
+    // to the assignment step so the input cast cannot truncate it first.
+    crate::overload::coerce(
+        catalog,
+        value,
+        target.base_type().without_typmod(),
+        sql_types::postgres::routines::Coercion::Assignment,
+    )
 }
 
 pub(crate) fn bind_assignment(
@@ -125,13 +131,8 @@ pub(crate) fn bind_assignment(
 ) -> error::Result<Assignment> {
     if let AssignmentValue::Scalar(expression) = &mut value {
         if let Some(catalog) = catalog.builtins() {
-            // Storage enforces the column length. An explicit varchar(n) cast
-            // would truncate input before the assignment check.
             let input = std::mem::replace(expression, Expr::Null);
-            *expression = crate::overload::coerce(
-                catalog, input, target_type.without_typmod(),
-                ::sql_types::postgres::routines::Coercion::Assignment,
-            )?;
+            *expression = assignment_expression(catalog, input, target_type.clone())?;
         } else {
             constrain_parameter(expression, Some(target_type.clone()));
         }
