@@ -200,6 +200,9 @@ macro_rules! field_type {
     (OptionalName) => {
         Some(Oid::NAME)
     };
+    (OptionalBytes) => {
+        Some(Oid::BYTEA)
+    };
     (OptionalText) => {
         Some(Oid::TEXT)
     };
@@ -239,6 +242,7 @@ macro_rules! stored {
     (OptionalInt2) => { Option<i64> };
     (OptionalName) => { Option<String> };
     (OptionalText) => { Option<String> };
+    (OptionalBytes) => { Option<Vec<u8>> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
     (OptionalInt2Vector) => { Option<String> };
@@ -619,6 +623,12 @@ relations! {
     primary 3380 pg_statistic_ext_oid_index (oid);
     index 3379 pg_statistic_ext_relid_index (stxrelid) false;
     index 3997 pg_statistic_ext_name_index (stxname, stxnamespace) true;
+
+    table StatisticsData pg_statistic_ext_data 3429 false {
+        _key: HiddenInt, stxoid: OID, stxdinherit: BOOL, stxdndistinct: OptionalText,
+        stxddependencies: OptionalText, stxdmcv: OptionalBytes, stxdexpr: OptionalArray,
+    }
+    index 3433 pg_statistic_ext_data_stxoid_inh_index (stxoid, stxdinherit) true;
 
     table Publication pg_publication 6104 false {
         oid: OID, pubname: NAME, pubowner: OID, puballtables: BOOL, puballsequences: BOOL,

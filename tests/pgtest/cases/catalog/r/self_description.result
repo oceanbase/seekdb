@@ -39,6 +39,7 @@ oid	relkind	relispartition	relisshared	relfilenode
 3256	r	f	f	3256
 3350	r	f	f	3350
 3381	r	f	f	3381
+3429	r	f	f	3429
 3456	r	f	f	3456
 3466	r	f	f	3466
 3501	r	f	f	3501
@@ -134,6 +135,7 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 3351	3350	t	t	1
 3379	3381	f	f	2
 3380	3381	t	t	1
+3433	3429	f	t	1 2
 3455	1259	f	f	21 6
 3468	3466	t	t	1
 3502	3501	t	t	1

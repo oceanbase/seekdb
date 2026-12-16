@@ -260,8 +260,9 @@ impl Reader<'_> {
         {
             return Ok(class.all_privileges());
         }
-        // Bootstrap catalogs expose SELECT to PUBLIC except the private role catalog.
-        let public = if class.oid < Oid(FIRST) && class.oid != Role::DEF.oid {
+        // Extended statistics can contain values sampled from private tables.
+        let public = if class.oid < Oid(FIRST)
+            && ![Role::DEF.oid, StatisticsData::DEF.oid].contains(&class.oid) {
             Privileges::SELECT
         } else {
             Privileges::default()
