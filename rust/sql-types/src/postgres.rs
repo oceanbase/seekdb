@@ -78,6 +78,8 @@ types! {
     Int2Vector = 22, "int2vector", -1;
     Int4 = 23, "int4", 4;
     Regproc = 24, "regproc", 4;
+    Regprocedure = 2202, "regprocedure", 4;
+    Regoperator = 2204, "regoperator", 4;
     Text = 25, "text", -1;
     Oid = 26, "oid", 4;
     Tid = 27, "tid", 6;
@@ -395,7 +397,7 @@ impl Builtin {
             Self::Bool => SqlType::Integer(Signed(Bits8)),
             Self::Int2 => SqlType::Integer(Signed(Bits16)),
             Self::Int4 => SqlType::Integer(Signed(Bits32)),
-            Self::Tid | Self::Xid | Self::Xid8 | Self::Cid | Self::Int8 | Self::Money | Self::Oid | Self::Regproc | Self::Regtype | Self::Regclass | Self::Regnamespace => SqlType::Integer(Signed(Bits64)),
+            Self::Tid | Self::Xid | Self::Xid8 | Self::Cid | Self::Int8 | Self::Money | Self::Oid | Self::Regproc | Self::Regprocedure | Self::Regoperator | Self::Regtype | Self::Regclass | Self::Regnamespace => SqlType::Integer(Signed(Bits64)),
             Self::Float4 => SqlType::Floating(FloatingType::SINGLE),
             Self::Float8 => SqlType::Floating(FloatingType::DOUBLE),
             Self::Numeric => SqlType::Decimal(sql_decimal::DecimalType::new(

@@ -101,6 +101,7 @@ impl CatalogEdit<'_> {
         w.insert(&Namespace {
             oid: w.oid()?,
             nspname: name.into(),
+            nspacl: None,
             nspowner: Oid(10),
         })
     }

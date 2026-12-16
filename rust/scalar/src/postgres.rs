@@ -203,7 +203,7 @@ pub(super) fn convert(
                         _ => i64::from_be_bytes(data),
                     })
                 }
-                Value::Signed(n) if matches!(source, Oid | Regproc | Regtype | Regclass | Regnamespace) && target == Int4 => {
+                Value::Signed(n) if matches!(source, Oid | Regproc | Regprocedure | Regoperator | Regtype | Regclass | Regnamespace) && target == Int4 => {
                     Value::Signed(n as i32 as i64)
                 }
                 Value::Text(ref s, _) if source == Char => {
@@ -224,7 +224,7 @@ pub(super) fn convert(
             Value::Signed(n) => Ok(Value::Signed(i64::from(n as u32))),
             _ => Err(Error::TypeMismatch),
         },
-        Oid | Regproc | Regclass | Regtype | Regnamespace | Xid | Cid => {
+        Oid | Regproc | Regprocedure | Regoperator | Regclass | Regtype | Regnamespace | Xid | Cid => {
             if let Value::Signed(n) = value {
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(Error::IntegerDomainOutOfRange);

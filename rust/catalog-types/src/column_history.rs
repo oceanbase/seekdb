@@ -87,7 +87,7 @@ impl ColumnKind {
             Path | Polygon | Float4Array | Float8Array => u16::MAX.into(),
             Money => 20,
             Xid8 => 20,
-            Oid | Regproc | Regclass | Regtype | Xid | Cid => 10,
+            Oid | Regproc | Regprocedure | Regoperator | Regclass | Regtype | Xid | Cid => 10,
             Tid => 18,
             OidVector | Int2Vector | Json | PgNodeTree | Varchar | Int2Array | Int4Array | OidArray | TextArray | AclArray => u16::MAX.into(),
             _ => return None,

@@ -112,7 +112,7 @@ pub(super) fn encode(
             Value::Signed(value)
                 if matches!(
                     builtin,
-                    Some(Builtin::Regclass | Builtin::Regnamespace | Builtin::Regtype | Builtin::Regproc)
+                    Some(Builtin::Regclass | Builtin::Regnamespace | Builtin::Regtype | Builtin::Regproc | Builtin::Regprocedure | Builtin::Regoperator)
                 ) =>
             {
                 let oid = u32::try_from(value).map_err(|_| sql_error::invalid_row())?;

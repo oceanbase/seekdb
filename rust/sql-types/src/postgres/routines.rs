@@ -92,6 +92,16 @@ casts! {
     10039: Int4 => Oid, Implicit, 0;
     10040: Oid => Int8, Assignment, 1288;
     10041: Oid => Int4, Assignment, 0;
+    10208: Regproc => Regprocedure, Implicit, 0;
+    10209: Regprocedure => Regproc, Implicit, 0;
+    10200: Oid => Regprocedure, Implicit, 0;
+    10201: Regprocedure => Oid, Implicit, 0;
+    10202: Int4 => Regprocedure, Implicit, 0;
+    10203: Regprocedure => Int4, Assignment, 0;
+    10204: Oid => Regoperator, Implicit, 0;
+    10205: Regoperator => Oid, Implicit, 0;
+    10206: Int4 => Regoperator, Implicit, 0;
+    10207: Regoperator => Int4, Assignment, 0;
     10042: Oid => Regproc, Implicit, 0;
     10043: Regproc => Oid, Implicit, 0;
     10044: Int8 => Regproc, Implicit, 1287;
@@ -199,6 +209,7 @@ pub enum SessionFunction {
     TrimRight,
     StartsWith,
     Replace,
+    PartitionTree,
     PartitionAncestors,
     Publishable,
     StatisticsColumns,
@@ -220,6 +231,21 @@ pub enum SessionFunction {
     SizePretty,
     EncodingName,
     TypeVisible,
+    CatalogVisible(Oid),
+    SharedDescription,
+    DatabaseEncoding,
+    EncodingId,
+    TablespaceLocation,
+    TablespaceSize,
+    DatabaseSize,
+    DatabasePrivilege,
+    HasRole,
+    RemoveTextElement,
+    ConcatWs,
+    Format,
+    FunctionDefinition,
+    QuoteLiteral,
+    OptionsToTable,
     FormatType,
     IndexDef,
     ConstraintDef,
@@ -257,6 +283,11 @@ impl SessionFunction {
     /// OUT columns of set functions, in declaration order.
     pub fn output_fields(self) -> &'static [(&'static str, Builtin)] {
         match self {
+            Self::OptionsToTable => &[("option_name", Builtin::Text), ("option_value", Builtin::Text)],
+            Self::PartitionTree => &[
+                ("relid", Builtin::Regclass), ("parentrelid", Builtin::Regclass),
+                ("isleaf", Builtin::Bool), ("level", Builtin::Int4),
+            ],
             Self::PartitionAncestors => &[("relid", Builtin::Regclass)],
             Self::AvailableExtensions => &[("name", Builtin::Name), ("default_version", Builtin::Text),
                 ("location", Builtin::Text), ("comment", Builtin::Text)],
@@ -265,11 +296,11 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+        matches!(self, Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {
@@ -424,6 +455,8 @@ routines! {
     3696: starts_with(Text,Text) -> Bool, Session(StartsWith);
     2087: replace(Text,Text,Text) -> Text, Session(Replace);
     1067: generate_series(Int4,Int4) -> Int4, Session(GenerateSeries);
+    3423: pg_partition_tree(Regclass) -> Record, Session(PartitionTree);
+    3166: pg_size_pretty(Numeric) -> Text, Session(SizePretty);
     3425: pg_partition_ancestors(Regclass) -> Regclass, Session(PartitionAncestors);
     3352: pg_get_partkeydef(Oid) -> Text, Session(PartitionKey);
     3408: pg_get_partition_constraintdef(Oid) -> Text, Session(PartitionConstraint);
@@ -453,6 +486,32 @@ routines! {
     1081: format_type(Oid,Int4) -> Text, Session(FormatType);
     1642: pg_get_userbyid(Oid) -> Name, Session(UserById);
     2079: pg_table_is_visible(Oid) -> Bool, Session(TableVisible);
+    2082: pg_operator_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(2617)));
+    2083: pg_opclass_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(2616)));
+    3829: pg_opfamily_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(2753)));
+    2093: pg_conversion_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(2607)));
+    3403: pg_statistics_obj_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3381)));
+    3756: pg_ts_parser_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3601)));
+    3757: pg_ts_dict_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3600)));
+    3768: pg_ts_template_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3764)));
+    3758: pg_ts_config_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3602)));
+    3815: pg_collation_is_visible(Oid) -> Bool, Session(CatalogVisible(Oid(3456)));
+    1993: shobj_description(Oid,Name) -> Text, Session(SharedDescription);
+    1039: getdatabaseencoding() -> Name, Session(DatabaseEncoding);
+    1264: pg_char_to_encoding(Name) -> Int4, Session(EncodingId);
+    3778: pg_tablespace_location(Oid) -> Text, Session(TablespaceLocation);
+    2322: pg_tablespace_size(Oid) -> Int8, Session(TablespaceSize);
+    2168: pg_database_size(Name) -> Int8, Session(DatabaseSize);
+    2254: has_database_privilege(Text,Text) -> Bool, Session(DatabasePrivilege);
+    2709: pg_has_role(Name,Text) -> Bool, Session(HasRole);
+    3167: array_remove(TextArray,Text) -> TextArray, Session(RemoveTextElement);
+    3059: concat_ws(Text,Text,Text,Text) -> Text, Session(ConcatWs);
+    3539: format(Text,Text) -> Text, Session(Format);
+    8101: format(Text,Text,Text) -> Text, Session(Format);
+    8102: format(Text,Text,Regclass) -> Text, Session(Format);
+    1283: quote_literal(Text) -> Text, Session(QuoteLiteral);
+    2289: pg_options_to_table(TextArray) -> Record, Session(OptionsToTable);
+    2098: pg_get_functiondef(Oid) -> Text, Session(FunctionDefinition);
     2080: pg_type_is_visible(Oid) -> Bool, Session(TypeVisible);
     1643: pg_get_indexdef(Oid) -> Text, Session(IndexDef);
     2507: pg_get_indexdef(Oid,Int4,Bool) -> Text, Session(IndexDef);

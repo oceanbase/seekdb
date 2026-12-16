@@ -27,6 +27,30 @@ impl Resolver<'_, '_> {
         self.reader.namespace(name)
     }
 
+    pub fn partition_tree(self, oid: Oid) -> Result<Vec<(Oid, Option<Oid>, bool, i64)>> {
+        let Some(root) = self.reader.get::<Class>(oid)? else { return Ok(Vec::new()) };
+        if root.relispartition == 0 && !matches!(root.relkind.as_str(), "p" | "I") {
+            return Ok(Vec::new());
+        }
+        let mut queue = std::collections::VecDeque::from([(root, None, 0)]);
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some((class, parent, depth)) = queue.pop_front() {
+            if !seen.insert(class.oid) { return Err(Error::InvalidCatalog); }
+            let leaf = !matches!(class.relkind.as_str(), "p" | "I");
+            rows.push((class.oid, parent, leaf, depth));
+            if !leaf {
+                for edge in self.reader.children::<Inheritance>(Oid(2187), class.oid)? {
+                    if edge.inhdetachpending == 0 {
+                        let child = self.reader.require::<Class>(edge.inhrelid)?;
+                        queue.push_back((child, Some(class.oid), depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn ancestors(self, oid: Oid) -> Result<Vec<Oid>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(Vec::new()) };
         if class.relispartition == 0 && !matches!(class.relkind.as_str(), "p" | "I") {
@@ -45,6 +69,19 @@ impl Resolver<'_, '_> {
         if oid == Oid::INVALID { return Ok("-".into()); }
         match kind {
             Builtin::Regproc => self.procedure_label(oid),
+            Builtin::Regprocedure => {
+                let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(oid.to_string()) };
+                let mut types = Vec::new();
+                for arg in p.proargtypes.split_ascii_whitespace() {
+                    let ty = Oid(arg.parse().map_err(|_| Error::InvalidCatalog)?);
+                    types.push(self.format_type(ty, None)?);
+                }
+                Ok(format!("{}({})", self.function_label(oid)?, types.join(",")))
+            }
+            Builtin::Regoperator => {
+                if self.reader.get::<Operator>(oid)?.is_none() { return Ok(oid.to_string()) }
+                Ok(self.operator_label(oid)?.trim_start_matches("operator ").to_owned())
+            }
             Builtin::Regtype => {
                 if Builtin::from_oid(oid).is_none() && self.reader.get::<Type>(oid)?.is_none() {
                     return Ok(oid.to_string());
@@ -80,9 +117,73 @@ impl Resolver<'_, '_> {
         Ok(Some(first.is_some_and(|r| r.oid() == oid)))
     }
 
+    /// Namespaces alone do not determine visibility. Resolve the same name
+    /// and signature in search-path order to account for shadowing.
+    pub fn catalog_visible(self, class: Oid, oid: Oid) -> Result<Option<bool>> {
+        macro_rules! row {
+            ($record:ty) => {{
+                let Some(row) = self.reader.get::<$record>(oid)? else { return Ok(None) };
+                row
+            }};
+        }
+        let first = match class {
+            id if id == Operator::DEF.oid => {
+                let op = row!(Operator);
+                self.operator_oid(None, &op.oprname, op.oprleft, op.oprright)?
+            }
+            id if id == OperatorClass::DEF.oid => {
+                let c = row!(OperatorClass);
+                self.class_oid(c.opcmethod, TableName { schema: "", table: &c.opcname })?
+            }
+            id if id == OperatorFamily::DEF.oid => {
+                let family = row!(OperatorFamily);
+                self.find_in_path(None, |ns| {
+                    let key = method_key(family.opfmethod, &family.opfname, ns);
+                    Ok(self.reader.lookup::<OperatorFamily>(Oid(2754), &key)?.map(|r| r.oid))
+                })?
+            }
+            id if id == Collation::DEF.oid => self.collation_oid(None, &row!(Collation).collname)?,
+            id if id == Conversion::DEF.oid => self.named_object::<Conversion>(2669, &row!(Conversion).conname)?,
+            id if id == Statistics::DEF.oid => self.named_object::<Statistics>(3997, &row!(Statistics).stxname)?,
+            id if id == TextParser::DEF.oid => self.named_object::<TextParser>(3606, &row!(TextParser).prsname)?,
+            id if id == TextConfig::DEF.oid => self.named_object::<TextConfig>(3608, &row!(TextConfig).cfgname)?,
+            id if id == TextTemplate::DEF.oid => self.named_object::<TextTemplate>(3766, &row!(TextTemplate).tmplname)?,
+            id if id == TextDictionary::DEF.oid => self.named_object::<TextDictionary>(3604, &row!(TextDictionary).dictname)?,
+            _ => return Err(Error::WrongObjectType),
+        };
+        Ok(Some(first == Some(oid)))
+    }
+
+    fn named_object<T: Record<Key = Oid>>(self, index: u32, name: &str) -> Result<Option<Oid>> {
+        self.find_in_path(None, |ns| {
+            Ok(self.reader.lookup::<T>(Oid(index), &qualified(name, ns))?.map(|r| r.key()))
+        })
+    }
+
     pub fn function_visible(self, oid: Oid) -> Result<Option<bool>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
         Ok(Some(self.visible_function(&p)?))
+    }
+
+    pub fn function_sql(self, oid: Oid) -> Result<Option<String>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        let ns = self.reader.require::<Namespace>(p.pronamespace)?;
+        let lang = self.reader.require::<Language>(p.prolang)?;
+        let args = self.function_arguments(oid)?.ok_or(Error::InvalidCatalog)?;
+        let result = self.function_result(oid)?.ok_or(Error::InvalidCatalog)?;
+        let volatility = match p.provolatile.as_str() {
+            "i" => " IMMUTABLE",
+            "s" => " STABLE",
+            _ => "",
+        };
+        let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
+        let mut delimiter = "function".to_owned();
+        while p.prosrc.contains(&format!("${delimiter}$")) { delimiter.push('_'); }
+        Ok(Some(format!(
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\nAS ${delimiter}${}${delimiter}$\n",
+            identifier::quote(ns.nspname), identifier::quote(p.proname),
+            identifier::quote(lang.lanname), p.prosrc,
+        )))
     }
 
     pub fn function_result(self, oid: Oid) -> Result<Option<String>> {
@@ -94,7 +195,7 @@ impl Resolver<'_, '_> {
     pub fn function_arguments(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
         let names = p.argument_names()?;
-        let fields = match (!p.user_defined()).then(|| function_row(p.clone())).transpose()?.map(|p| p.implementation) {
+        let fields = match sql_types::postgres::routines::routine(oid).map(|r| r.implementation) {
             Some(sql_types::postgres::routines::Implementation::Session(f)) => f.output_fields(),
             _ => &[],
         };
@@ -144,6 +245,84 @@ impl Resolver<'_, '_> {
         Ok(self.reader.get::<Class>(node)?
             .filter(|c| c.reltablespace == space && c.relpersistence != "t")
             .and_then(|c| mapped_node(&c)))
+    }
+
+    pub fn shared_description(self, object: Oid, class: &str) -> Result<Option<String>> {
+        let Some(rel) = self.relation(TableName { schema: "pg_catalog", table: class })? else {
+            return Ok(None);
+        };
+        let key = pair(object, i64::from(rel.oid()));
+        Ok(self.reader.lookup::<SharedDescription>(Oid(2397), &key)?.map(|d| d.description))
+    }
+
+    pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
+        // Both built-in tablespaces live under the instance data directory.
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
+    }
+
+    fn stored_bytes(self, shared: bool) -> Result<u64> {
+        let mut bytes = 0;
+        for c in self.reader.all::<Class>()? {
+            if (c.relisshared != 0) == shared && c.relfilenode.0 != 0 {
+                let db = if shared { GLOBAL } else { self.reader.db };
+                bytes += self.reader.snapshot.sstable_bytes(c.root(db)?)?;
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn database_size(self, name: &str) -> Result<u64> {
+        self.reader.database(name)?.resolver().stored_bytes(false)
+    }
+
+    pub fn tablespace_size(self, oid: Oid) -> Result<Option<u64>> {
+        if self.reader.get::<Tablespace>(oid)?.is_none() { return Ok(None) }
+        if oid == Oid(1664) { return self.stored_bytes(true).map(Some); }
+        let mut bytes = 0;
+        for db in self.reader.all::<Database>()? {
+            if db.dattablespace == oid {
+                bytes += self.database_size(&db.datname)?;
+            }
+        }
+        Ok(Some(bytes))
+    }
+
+    pub fn has_role(self, user: &str, role: &str, privilege: &str) -> Result<bool> {
+        let option = privilege.to_ascii_uppercase();
+        if !matches!(option.as_str(), "MEMBER" | "USAGE" | "SET") {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let actor = self.reader.require::<Role>(self.role_id(user)?)?;
+        // This predefined statistics role is not a login in pg_authid.
+        if role == "pg_read_all_stats" { return Ok(actor.rolsuper != 0); }
+        let target = self.role_id(role)?;
+        if actor.rolsuper != 0 || actor.oid == target { return Ok(true); }
+        let edges = self.reader.all::<Membership>()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![actor.oid];
+        while let Some(member) = pending.pop() {
+            if !seen.insert(member) { continue; }
+            for edge in edges.iter().filter(|edge| edge.member == member) {
+                match option.as_str() {
+                    "USAGE" if edge.inherit_option == 0 => continue,
+                    "SET" if edge.set_option == 0 => continue,
+                    _ => {}
+                }
+                if edge.roleid == target { return Ok(true); }
+                pending.push(edge.roleid);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn database_privilege(self, user: &str, database: &str, privilege: &str) -> Result<bool> {
+        let db = self.reader.lookup::<Database>(Oid(2671), database.as_bytes())?.ok_or(Error::DatabaseNotFound)?;
+        let role = self.reader.require::<Role>(self.role_id(user)?)?;
+        Ok(match privilege.to_ascii_uppercase().as_str() {
+            "CONNECT" | "TEMPORARY" | "TEMP" => true,
+            "CREATE" => role.rolsuper != 0 || db.datdba == role.oid,
+            _ => return Err(Error::UnsupportedConstraint),
+        })
     }
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {

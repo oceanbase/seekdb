@@ -1086,6 +1086,9 @@ impl<'sql> OperandInput<'sql> {
                             let op = crate::overload::comparison(catalog, crate::Comparison::Eq, l, r)?;
                             return crate::overload::null_if(op, values).map(Some);
                         }
+                        Self::Concat(crate::ConcatSyntax::WithSeparator(name), _) => {
+                            return crate::overload::function(catalog, name, values).map(Some);
+                        }
                         Self::Concat(crate::ConcatSyntax::Operator, _) => {
                             let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
                             return crate::overload::operator(catalog, "||", left, right).map(Some);
@@ -1300,6 +1303,10 @@ impl<'sql> OperandInput<'sql> {
                     values.push(value);
                 }
                 match self {
+                    Self::ArrayCall(crate::ArrayFunction::Remove, _) if context.catalog_types => {
+                        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                        crate::overload::function(catalog, "array_remove", values)?
+                    }
                     Self::ArrayCall(crate::ArrayFunction::Construct, _)
                         if context.catalog_types && values.len() == 1 && matches!(values[0], Expr::Subquery { .. }) =>
                     {

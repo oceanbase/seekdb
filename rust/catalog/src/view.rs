@@ -108,6 +108,23 @@ system_views! {
         ("tablespace", Name, true),
         ("indexdef", Text, false),
     ];
+    Stats 12053 "pg_stats" 12055 11 [
+        ("schemaname", Name, false), ("tablename", Name, false), ("attname", Name, false),
+        ("inherited", Bool, false), ("null_frac", Float4, true), ("avg_width", Int4, true),
+        ("n_distinct", Float4, true), ("most_common_vals", AnyArray, true),
+        ("most_common_freqs", Float4Array, true), ("histogram_bounds", AnyArray, true),
+        ("correlation", Float4, true), ("most_common_elems", AnyArray, true),
+        ("most_common_elem_freqs", Float4Array, true), ("elem_count_histogram", Float4Array, true),
+    ];
+    Activity 12083 "pg_stat_activity" 12085 11 [
+        ("datid", Oid, false), ("datname", Name, false), ("pid", Int4, false),
+        ("usesysid", Oid, false), ("usename", Name, false), ("state", Text, true),
+        ("backend_type", Text, false),
+    ];
+    UserMappings 12094 "pg_user_mappings" 12096 11 [
+        ("umid", Oid, false), ("srvid", Oid, false), ("srvname", Name, false),
+        ("umuser", Oid, false), ("usename", Name, false), ("umoptions", TextArray, true),
+    ];
     Roles 12000 "pg_roles" 12002 11 [
         ("rolname", Name, false),
         ("rolsuper", Bool, false),

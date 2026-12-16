@@ -1,0 +1,32 @@
+--disable_query_log
+-- Object names in the two psql access method listings use search-path visibility.
+SELECT opcname, pg_opclass_is_visible(oid) AS visible FROM pg_opclass
+WHERE opcname='int4_ops' ORDER BY opcmethod;
+SELECT pg_operator_is_visible(96) AS visible, pg_operator_is_visible(0) AS missing,
+       pg_opfamily_is_visible(0) AS missing_family, pg_ts_dict_is_visible(0) AS missing_dictionary;
+SELECT pg_catalog.format('%I.%I','public','X') AS quoted,
+       concat_ws(', ', 'ADMIN', NULL, 'SET') AS options,
+       array_remove('{a,NULL,b,a}'::text[], 'a') AS remaining;
+SELECT datname, spcname, pg_tablespace_location(t.oid) = '' AS builtin,
+       pg_database_size(datname) >= 0 AS has_size
+FROM pg_database d JOIN pg_tablespace t ON t.oid=d.dattablespace
+WHERE datname=current_database();
+SELECT datname, usename, state FROM pg_stat_activity WHERE pid=pg_backend_pid();
+SELECT count(*) AS stats FROM pg_stats;
+CREATE FUNCTION show_me(integer) RETURNS integer LANGUAGE SQL AS $$select $1 + 1$$;
+SELECT 'show_me(integer)'::regprocedure AS signature,
+       pg_get_functiondef('show_me(integer)'::regprocedure::oid) LIKE '%select $1 + 1%' AS source_found;
+SELECT p.proname, l.lanname FROM pg_proc p JOIN pg_language l ON p.prolang = l.oid
+WHERE p.oid='show_me(integer)'::regprocedure::oid;
+CREATE TABLE psql_root (id int) PARTITION BY RANGE(id);
+CREATE TABLE psql_child PARTITION OF psql_root FOR VALUES FROM (0) TO (5);
+SELECT relid, parentrelid, isleaf, level FROM pg_partition_tree('psql_root') ORDER BY level;
+SELECT c.relname, s.parts, s.total IS NOT NULL AS has_size FROM pg_class c,
+       LATERAL (SELECT count(*) AS parts, pg_size_pretty(sum(pg_table_size(t.relid))) AS total
+                FROM pg_partition_tree(c.oid) t) s
+WHERE c.relname IN ('psql_root','psql_child') ORDER BY 1;
+--kill
+--start
+SELECT pg_get_functiondef('show_me(integer)'::regprocedure::oid) LIKE '%select $1 + 1%' AS source_found;
+DROP TABLE psql_root;
+DROP FUNCTION show_me(integer);

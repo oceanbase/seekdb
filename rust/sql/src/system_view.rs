@@ -20,6 +20,49 @@ use sql_types::postgres::Builtin;
 use sql_types::{column::ScalarType, CollationCoercibility, SqlType};
 use variables::instance::Configuration;
 
+/// Store connection identity only. Activity flags are updated without taking
+/// the registry lock, and the registry never holds a database admission guard.
+#[derive(Default)]
+pub(crate) struct Backends(std::sync::Mutex<std::collections::BTreeMap<i32, Backend>>);
+
+struct Backend {
+    database: (sql_types::postgres::Oid, String),
+    user: (sql_types::postgres::Oid, String),
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Backends {
+    pub(crate) fn register(
+        &self,
+        pid: i32,
+        connection: &catalog::Connection,
+        user: &str,
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        // The server currently authenticates only the bootstrap role.
+        self.0.lock().unwrap().insert(pid, Backend {
+            database: (connection.catalog().database_oid(), connection.name().to_owned()),
+            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            active,
+        });
+    }
+
+    pub(crate) fn remove(&self, pid: i32) {
+        self.0.lock().unwrap().remove(&pid);
+    }
+
+    pub(crate) fn rows(&self) -> Vec<Vec<Value>> {
+        self.0.lock().unwrap().iter().map(|(&pid, backend)| {
+            let active = backend.active.load(std::sync::atomic::Ordering::Relaxed);
+            vec![
+                Value::Signed(backend.database.0.into()), text(&backend.database.1),
+                Value::Signed(pid.into()), Value::Signed(backend.user.0.into()), text(&backend.user.1),
+                text(if active { "active" } else { "idle" }), text("client backend"),
+            ]
+        }).collect()
+    }
+}
+
 pub(crate) fn columns(view: SystemView) -> Vec<Column> {
     view.fields()
         .iter()

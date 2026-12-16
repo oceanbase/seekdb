@@ -427,12 +427,38 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
 
 relations! {
     table Database pg_database 1262 true {
-        oid: Oid, datname: Name, datdba: Oid, datallowconn: Bool,
+        oid: Oid, datname: Name, datdba: Oid, datallowconn: Bool, dattablespace: Oid,
         encoding: Int4, datlocprovider: Char, datcollate: Text, datctype: Text,
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
     }
     primary 2672 pg_database_oid_index (oid);
     index 2671 pg_database_datname_index (datname) true;
+
+    table Tablespace pg_tablespace 1213 true {
+        oid: Oid, spcname: Name, spcowner: Oid, spcacl: Acl, spcoptions: OptionalArray,
+    }
+    primary 2697 pg_tablespace_oid_index (oid);
+    index 2698 pg_tablespace_spcname_index (spcname) true;
+
+    table SharedDescription pg_shdescription 2396 true {
+        _key: HiddenInt, objoid: Oid, classoid: Oid, description: Text,
+    }
+    index 2397 pg_shdescription_o_c_index (objoid, classoid) true;
+
+    table ParameterAcl pg_parameter_acl 6243 true {
+        oid: Oid, parname: Text, paracl: Acl,
+    }
+    primary 6247 pg_parameter_acl_oid_index (oid);
+
+    table Subscription pg_subscription 6100 true {
+        oid: Oid, subdbid: Oid, subname: Name, subowner: Oid, subenabled: Bool,
+        subbinary: Bool, substream: Char, subtwophasestate: Char, subdisableonerr: Bool,
+        subpasswordrequired: Bool, subrunasowner: Bool, subfailover: Bool, subserver: Oid,
+        subretaindeadtuples: Bool, submaxretention: Int8, subretentionactive: Bool,
+        subconninfo: OptionalText, subslotname: OptionalName, subsynccommit: Text,
+        subwalrcvtimeout: Text, subpublications: TextArray, suborigin: Text, subskiplsn: Text,
+    }
+    primary 6114 pg_subscription_oid_index (oid);
 
     table Role pg_authid 1260 true {
         oid: Oid, rolname: Name, rolsuper: Bool, rolcanlogin: Bool,
@@ -447,6 +473,7 @@ relations! {
 
     table Membership pg_auth_members 1261 true {
         oid: Oid, roleid: Oid, member: Oid, grantor: Oid,
+        admin_option: Bool, inherit_option: Bool, set_option: Bool,
     }
     primary 6303 pg_auth_members_oid_index (oid);
 
@@ -456,13 +483,13 @@ relations! {
     }
 
     table Namespace pg_namespace 2615 false {
-        oid: Oid, nspname: Name, nspowner: Oid,
+        oid: Oid, nspname: Name, nspowner: Oid, nspacl: Acl,
     }
     primary 2685 pg_namespace_oid_index (oid);
     index 2684 pg_namespace_nspname_index (nspname) true;
 
     table AccessMethod pg_am 2601 false {
-        oid: Oid, amname: Name, amtype: Char,
+        oid: Oid, amname: Name, amtype: Char, amhandler: Regproc,
     }
     primary 2652 pg_am_oid_index (oid);
     index 2651 pg_am_name_index (amname) true;
@@ -498,9 +525,55 @@ relations! {
     table Collation pg_collation 3456 false {
         oid: Oid, collname: Name, collnamespace: Oid, collowner: Oid,
         collprovider: Char, collencoding: Int4, collisdeterministic: Bool,
+        collcollate: OptionalText, collctype: OptionalText, colllocale: OptionalText, collicurules: OptionalText,
     }
     primary 3085 pg_collation_oid_index (oid);
     index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true;
+
+    table DefaultAcl pg_default_acl 826 false {
+        oid: Oid, defaclrole: Oid, defaclnamespace: Oid, defaclobjtype: Char, defaclacl: Acl,
+    }
+    primary 828 pg_default_acl_oid_index (oid);
+
+    table ForeignServer pg_foreign_server 1417 false {
+        oid: Oid, srvname: Name, srvowner: Oid, srvfdw: Oid, srvtype: OptionalText,
+        srvversion: OptionalText, srvacl: Acl, srvoptions: OptionalArray,
+    }
+    primary 113 pg_foreign_server_oid_index (oid);
+
+    table ForeignTable pg_foreign_table 3118 false {
+        ftrelid: Oid, ftserver: Oid, ftoptions: OptionalArray,
+    }
+    primary 3119 pg_foreign_table_relid_index (ftrelid);
+
+    table UserMapping pg_user_mapping 1418 false {
+        oid: Oid, umuser: Oid, umserver: Oid, umoptions: OptionalArray,
+    }
+    primary 174 pg_user_mapping_oid_index (oid);
+
+    table ForeignDataWrapper pg_foreign_data_wrapper 2328 false {
+        oid: Oid, fdwname: Name, fdwowner: Oid, fdwhandler: Oid, fdwvalidator: Oid,
+        fdwacl: Acl, fdwoptions: OptionalArray,
+    }
+    primary 112 pg_foreign_data_wrapper_oid_index (oid);
+
+    table Language pg_language 2612 false {
+        oid: Oid, lanname: Name, lanowner: Oid, lanispl: Bool, lanpltrusted: Bool,
+        lanplcallfoid: Oid, laninline: Oid, lanvalidator: Oid, lanacl: Acl,
+    }
+    primary 2682 pg_language_oid_index (oid);
+    index 2681 pg_language_name_index (lanname) true;
+
+    table EventTrigger pg_event_trigger 3466 false {
+        oid: Oid, evtname: Name, evtevent: Name, evtowner: Oid, evtfoid: Oid,
+        evtenabled: Char, evttags: OptionalArray,
+    }
+    primary 3468 pg_event_trigger_oid_index (oid);
+
+    table LargeObjectMetadata pg_largeobject_metadata 2995 false {
+        oid: Oid, lomowner: Oid, lomacl: Acl,
+    }
+    primary 2996 pg_largeobject_metadata_oid_index (oid);
 
     table Policy pg_policy 3256 false {
         oid: Oid, polname: Name, polrelid: Oid, polcmd: Char, polpermissive: Bool,
@@ -579,6 +652,7 @@ relations! {
         oid: Oid, typname: Name, typnamespace: Oid, typtype: Char, typrelid: Oid,
         typlen: Int2, typcollation: Oid, typcategory: Char, typispreferred: Bool,
         typelem: Oid, typarray: Oid, typnotnull: Bool, typbasetype: Oid, typtypmod: Int4,
+        typowner: Oid, typdefault: OptionalText, typacl: Acl,
     }
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
@@ -665,6 +739,7 @@ relations! {
     table Proc pg_proc 1255 false {
         oid: Oid, proname: Name, pronamespace: Oid, prorettype: Oid, pronargs: Int2,
         proargtypes: OidVector, proisstrict: Bool, proretset: Bool, provolatile: Char, prokind: Char,
+        proowner: Oid, proparallel: Char, prosecdef: Bool, proleakproof: Bool, proacl: Acl,
         prolang: Oid, prosrc: Text, proargnames: OptionalArray, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
@@ -713,7 +788,7 @@ relations! {
 
     table Operator pg_operator 2617 false {
         oid: Oid, oprname: Name, oprnamespace: Oid, oprleft: Oid, oprright: Oid,
-        oprresult: Oid, oprcode: Regproc,
+        oprresult: Oid, oprcode: Regproc, oprkind: Char,
     }
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true;

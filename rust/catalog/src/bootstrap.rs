@@ -22,7 +22,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v26";
+const FORMAT: &[u8] = b"pg-catalog-v27";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -108,6 +108,12 @@ impl ClusterCatalog {
                 tx,
             };
             shared.create_roots()?;
+            for (oid, name) in [(1663, "pg_default"), (1664, "pg_global")] {
+                shared.insert(&Tablespace {
+                    oid: Oid(oid), spcname: name.into(), spcowner: Oid(10),
+                    spcacl: None, spcoptions: None,
+                })?;
+            }
             shared.insert(&Role {
                 oid: Oid(10),
                 rolname: "root".into(),
@@ -347,11 +353,24 @@ trait Seed: Copy {
             self.accept(&Namespace {
                 oid,
                 nspname: name.into(),
+                nspacl: None,
                 nspowner: Oid(10),
             })?;
         }
-        for (oid, name, kind) in [(2, "heap", "t"), (403, "btree", "i"), (405, "hash", "i")] {
-            self.accept(&AccessMethod { oid: Oid(oid), amname: name.into(), amtype: kind.into() })?;
+        for (oid, name, trusted, handler) in [
+            (Oid(12), "internal", false, 0),
+            (Oid(13), "c", false, 0),
+            (Proc::SQL, "sql", true, 0),
+            (Proc::PLPGSQL, "plpgsql", true, 14535),
+        ] {
+            self.accept(&Language {
+                oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
+                lanpltrusted: trusted.into(), lanplcallfoid: Oid(handler),
+                laninline: Oid::INVALID, lanvalidator: Oid::INVALID, lanacl: None,
+            })?;
+        }
+        for (oid, name, kind, handler) in [(2, "heap", "t", 3), (403, "btree", "i", 330), (405, "hash", "i", 331)] {
+            self.accept(&AccessMethod { oid: Oid(oid), amname: name.into(), amtype: kind.into(), amhandler: Oid(handler) })?;
         }
         for family in opclass::families() {
             self.accept(&family)?;
@@ -362,6 +381,9 @@ trait Seed: Copy {
         for &(oid, name, provider) in sql_types::postgres::COLLATIONS {
             self.accept(&Collation {
                 oid, collname: name.into(), collnamespace: Oid(11), collowner: Oid(10),
+                collcollate: (provider == "c").then(|| name.into()),
+                collctype: (provider == "c").then(|| name.into()),
+                colllocale: None, collicurules: None,
                 collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
             })?;
         }
@@ -472,6 +494,7 @@ fn builtin_types() -> impl Iterator<Item = Type> {
         typcollation: ty.type_ref().collation,
         typcategory: ty.category().into(),
         typispreferred: ty.preferred().into(),
+        typowner: Oid(10), typdefault: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
         typelem: match ty {
             Builtin::Name => Builtin::Char.oid(),
@@ -480,11 +503,12 @@ fn builtin_types() -> impl Iterator<Item = Type> {
             _ => ty.array_element().map_or(Oid::INVALID, Builtin::oid),
         },
         typarray: ty.array_type().map_or(Oid::INVALID, Builtin::oid),
-    }).chain([(2278, "void", 4), (2281, "internal", 8)].into_iter()
+    }).chain([(2278, "void", 4), (2281, "internal", 8), (269, "table_am_handler", 4), (325, "index_am_handler", 4), (2280, "language_handler", 4)].into_iter()
         .map(|(oid, name, len)| Type {
             oid: Oid(oid), typname: name.into(), typnamespace: Oid(11), typtype: "p".into(),
             typrelid: Oid::INVALID, typlen: len, typcollation: Oid::INVALID,
             typcategory: "P".into(), typispreferred: 0, typnotnull: 0, typbasetype: Oid::INVALID,
+            typowner: Oid(10), typdefault: None, typacl: None,
             typtypmod: -1, typelem: Oid::INVALID, typarray: Oid::INVALID,
         }))
 }
@@ -493,6 +517,7 @@ fn procedure(p: Routine) -> Proc {
     Proc {
         oid: p.oid,
         proname: p.name.into(),
+        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         prolang: Oid(12),
         prosrc: p.name.into(),
         proargnames: None,
@@ -512,6 +537,10 @@ fn procedure(p: Routine) -> Proc {
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
     FUNCTIONS.iter().copied().map(procedure).chain([
+        (3, "heap_tableam_handler", "2281", 269, 12),
+        (330, "bthandler", "2281", 325, 12),
+        (331, "hashhandler", "2281", 325, 12),
+        (14535, "plpgsql_call_handler", "", 2280, 13),
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
         (3719, "prsd_end", "2281", 2278, 12),
@@ -520,6 +549,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
         (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),
     ].into_iter().map(|(id, name, args, result, language)| Proc {
+        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         proargnames: None, _body: Vec::new(), pronamespace: Oid(11), prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(),
@@ -539,6 +569,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
                 oid,
                 oprname: symbol.into(),
                 oprnamespace: Oid(11),
+                oprkind: if left == Oid::INVALID { "l" } else { "b" }.into(),
                 oprleft: left,
                 oprright: right,
                 oprresult: p.result.oid(),
@@ -629,6 +660,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     .insert(&Namespace {
                         oid: Oid(16000),
                         nspname: "extra".into(),
+                        nspacl: None,
                         nspowner: Oid(10),
                     })
                     .unwrap();

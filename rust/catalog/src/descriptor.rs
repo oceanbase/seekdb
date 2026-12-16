@@ -38,6 +38,7 @@ pub fn is_system_column(name: &[u8]) -> bool {
 impl Database {
     pub(crate) fn new(oid: Oid, name: String) -> Self {
         Self {
+            dattablespace: Oid(1663),
             oid, datname: name, datdba: Oid(10), datallowconn: 1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
             datlocale: Some("C".into()), daticurules: None, datacl: None,
@@ -99,6 +100,7 @@ impl Class {
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
             typispreferred: 0,
+            typowner: self.relowner, typdefault: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,

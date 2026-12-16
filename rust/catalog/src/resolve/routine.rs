@@ -129,6 +129,11 @@ impl Resolver<'_, '_> {
         Ok(oid)
     }
 
+    pub fn procedure_by_signature(self, schema: Option<&str>, name: &str, args: &[Oid]) -> Result<Option<Oid>> {
+        let signature = args.iter().map(Oid::to_string).collect::<Vec<_>>().join(" ");
+        self.signature(schema, name, &signature)
+    }
+
     pub fn typed_function_oid(self, schema: Option<&str>, name: &str, args: &[TypeRef]) -> Result<Option<Oid>> {
         self.signature(schema, name, &signature_vector(args))
     }

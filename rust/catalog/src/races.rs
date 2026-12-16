@@ -445,6 +445,7 @@ fn catalog_primary_keys_reject_out_of_range_oids() -> Result<()> {
     let row = Namespace {
         oid: Oid(u32::MAX),
         nspname: "app".into(),
+        nspacl: None,
         nspowner: Oid(10),
     };
     let bytes = row.encode()?;

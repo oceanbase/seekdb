@@ -96,6 +96,11 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
     }
 
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[sql_types::postgres::Oid])
+        -> error::Result<Option<sql_types::postgres::Oid>> {
+        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.procedure_by_signature(schema, name, args)?)
+    }
+
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>> {
         Ok(self
             .resolver

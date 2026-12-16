@@ -383,7 +383,7 @@ impl<'a> Lowering<'a> {
                             arguments: vec![self.expression(input)?],
                         },
                     (Implementation::Convert, [input]) if result.builtin() == Some(Builtin::Text)
-                        && matches!(input.logical_type().and_then(|ty| ty.builtin()), Some(Builtin::Regnamespace | Builtin::Regproc | Builtin::Regtype)) =>
+                        && matches!(input.logical_type().and_then(|ty| ty.builtin()), Some(Builtin::Regnamespace | Builtin::Regproc | Builtin::Regprocedure | Builtin::Regoperator | Builtin::Regtype)) =>
                         PhysicalExprKind::SessionCall {
                             function: sql_types::postgres::routines::SessionFunction::ObjectName(input.logical_type().unwrap().builtin().unwrap()),
                             arguments: vec![self.expression(input)?],

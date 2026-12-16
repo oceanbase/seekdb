@@ -3,7 +3,8 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 amname	0	0	19	64	0	-1	0
 amtype	0	0	18	1	0	-1	0
-oid	amname	amtype
+amhandler	0	0	24	4	0	-1	0
+oid	amname	amtype	amhandler
 pg_amop
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -60,7 +61,10 @@ oid	0	0	26	4	0	-1	0
 roleid	0	0	26	4	0	-1	0
 member	0	0	26	4	0	-1	0
 grantor	0	0	26	4	0	-1	0
-oid	roleid	member	grantor
+admin_option	0	0	16	1	0	-1	0
+inherit_option	0	0	16	1	0	-1	0
+set_option	0	0	16	1	0	-1	0
+oid	roleid	member	grantor	admin_option	inherit_option	set_option
 pg_authid
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -116,7 +120,11 @@ collowner	0	0	26	4	0	-1	0
 collprovider	0	0	18	1	0	-1	0
 collencoding	0	0	23	4	0	-1	0
 collisdeterministic	0	0	16	1	0	-1	0
-oid	collname	collnamespace	collowner	collprovider	collencoding	collisdeterministic
+collcollate	0	0	25	-1	0	-1	0
+collctype	0	0	25	-1	0	-1	0
+colllocale	0	0	25	-1	0	-1	0
+collicurules	0	0	25	-1	0	-1	0
+oid	collname	collnamespace	collowner	collprovider	collencoding	collisdeterministic	collcollate	collctype	colllocale	collicurules
 pg_constraint
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -161,6 +169,7 @@ oid	0	0	26	4	0	-1	0
 datname	0	0	19	64	0	-1	0
 datdba	0	0	26	4	0	-1	0
 datallowconn	0	0	16	1	0	-1	0
+dattablespace	0	0	26	4	0	-1	0
 encoding	0	0	23	4	0	-1	0
 datlocprovider	0	0	18	1	0	-1	0
 datcollate	0	0	25	-1	0	-1	0
@@ -168,13 +177,21 @@ datctype	0	0	25	-1	0	-1	0
 datlocale	0	0	25	-1	0	-1	0
 daticurules	0	0	25	-1	0	-1	0
 datacl	0	0	1034	-1	0	-1	0
-oid	datname	datdba	datallowconn	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
+oid	datname	datdba	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
 pg_db_role_setting
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 setdatabase	0	0	26	4	0	-1	0
 setrole	0	0	26	4	0	-1	0
 setconfig	0	0	1009	-1	0	-1	0
 setdatabase	setrole	setconfig
+pg_default_acl
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+defaclrole	0	0	26	4	0	-1	0
+defaclnamespace	0	0	26	4	0	-1	0
+defaclobjtype	0	0	18	1	0	-1	0
+defaclacl	0	0	1034	-1	0	-1	0
+oid	defaclrole	defaclnamespace	defaclobjtype	defaclacl
 pg_depend
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 classid	0	0	26	4	0	-1	0
@@ -199,6 +216,16 @@ enumtypid	0	0	26	4	0	-1	0
 enumsortorder	0	0	700	4	0	-1	0
 enumlabel	0	0	19	64	0	-1	0
 oid	enumtypid	enumsortorder	enumlabel
+pg_event_trigger
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+evtname	0	0	19	64	0	-1	0
+evtevent	0	0	19	64	0	-1	0
+evtowner	0	0	26	4	0	-1	0
+evtfoid	0	0	26	4	0	-1	0
+evtenabled	0	0	18	1	0	-1	0
+evttags	0	0	1009	-1	0	-1	0
+oid	evtname	evtevent	evtowner	evtfoid	evtenabled	evttags
 pg_extension
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -208,6 +235,33 @@ extnamespace	0	0	26	4	0	-1	0
 extrelocatable	0	0	16	1	0	-1	0
 extversion	0	0	25	-1	0	-1	0
 oid	extname	extowner	extnamespace	extrelocatable	extversion
+pg_foreign_data_wrapper
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+fdwname	0	0	19	64	0	-1	0
+fdwowner	0	0	26	4	0	-1	0
+fdwhandler	0	0	26	4	0	-1	0
+fdwvalidator	0	0	26	4	0	-1	0
+fdwacl	0	0	1034	-1	0	-1	0
+fdwoptions	0	0	1009	-1	0	-1	0
+oid	fdwname	fdwowner	fdwhandler	fdwvalidator	fdwacl	fdwoptions
+pg_foreign_server
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+srvname	0	0	19	64	0	-1	0
+srvowner	0	0	26	4	0	-1	0
+srvfdw	0	0	26	4	0	-1	0
+srvtype	0	0	25	-1	0	-1	0
+srvversion	0	0	25	-1	0	-1	0
+srvacl	0	0	1034	-1	0	-1	0
+srvoptions	0	0	1009	-1	0	-1	0
+oid	srvname	srvowner	srvfdw	srvtype	srvversion	srvacl	srvoptions
+pg_foreign_table
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+ftrelid	0	0	26	4	0	-1	0
+ftserver	0	0	26	4	0	-1	0
+ftoptions	0	0	1009	-1	0	-1	0
+ftrelid	ftserver	ftoptions
 pg_index
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 indexrelid	0	0	26	4	0	-1	0
@@ -236,12 +290,31 @@ inhparent	0	0	26	4	0	-1	0
 inhseqno	0	0	23	4	0	-1	0
 inhdetachpending	0	0	16	1	0	-1	0
 inhrelid	inhparent	inhseqno	inhdetachpending
+pg_language
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+lanname	0	0	19	64	0	-1	0
+lanowner	0	0	26	4	0	-1	0
+lanispl	0	0	16	1	0	-1	0
+lanpltrusted	0	0	16	1	0	-1	0
+lanplcallfoid	0	0	26	4	0	-1	0
+laninline	0	0	26	4	0	-1	0
+lanvalidator	0	0	26	4	0	-1	0
+lanacl	0	0	1034	-1	0	-1	0
+oid	lanname	lanowner	lanispl	lanpltrusted	lanplcallfoid	laninline	lanvalidator	lanacl
+pg_largeobject_metadata
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+lomowner	0	0	26	4	0	-1	0
+lomacl	0	0	1034	-1	0	-1	0
+oid	lomowner	lomacl
 pg_namespace
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 nspname	0	0	19	64	0	-1	0
 nspowner	0	0	26	4	0	-1	0
-oid	nspname	nspowner
+nspacl	0	0	1034	-1	0	-1	0
+oid	nspname	nspowner	nspacl
 pg_opclass
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -263,7 +336,8 @@ oprleft	0	0	26	4	0	-1	0
 oprright	0	0	26	4	0	-1	0
 oprresult	0	0	26	4	0	-1	0
 oprcode	0	0	24	4	0	-1	0
-oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode
+oprkind	0	0	18	1	0	-1	0
+oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode	oprkind
 pg_opfamily
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -272,6 +346,12 @@ opfname	0	0	19	64	0	-1	0
 opfnamespace	0	0	26	4	0	-1	0
 opfowner	0	0	26	4	0	-1	0
 oid	opfmethod	opfname	opfnamespace	opfowner
+pg_parameter_acl
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+parname	0	0	25	-1	0	-1	0
+paracl	0	0	1034	-1	0	-1	0
+oid	parname	paracl
 pg_partitioned_table
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 partrelid	0	0	26	4	0	-1	0
@@ -306,10 +386,15 @@ proisstrict	0	0	16	1	0	-1	0
 proretset	0	0	16	1	0	-1	0
 provolatile	0	0	18	1	0	-1	0
 prokind	0	0	18	1	0	-1	0
+proowner	0	0	26	4	0	-1	0
+proparallel	0	0	18	1	0	-1	0
+prosecdef	0	0	16	1	0	-1	0
+proleakproof	0	0	16	1	0	-1	0
+proacl	0	0	1034	-1	0	-1	0
 prolang	0	0	26	4	0	-1	0
 prosrc	0	0	25	-1	0	-1	0
 proargnames	0	0	1009	-1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes	proisstrict	proretset	provolatile	prokind	prolang	prosrc	proargnames
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	proisstrict	proretset	provolatile	prokind	proowner	proparallel	prosecdef	proleakproof	proacl	prolang	prosrc	proargnames
 pg_publication
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -370,6 +455,12 @@ refclassid	0	0	26	4	0	-1	0
 refobjid	0	0	26	4	0	-1	0
 deptype	0	0	18	1	0	-1	0
 dbid	classid	objid	refclassid	refobjid	deptype
+pg_shdescription
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+objoid	0	0	26	4	0	-1	0
+classoid	0	0	26	4	0	-1	0
+description	0	0	25	-1	0	-1	0
+objoid	classoid	description
 pg_statistic_ext
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -381,6 +472,40 @@ stxstattarget	0	0	21	2	0	-1	0
 stxkeys	0	0	22	-1	0	-1	0
 stxkind	0	0	1002	-1	0	-1	0
 oid	stxrelid	stxname	stxnamespace	stxowner	stxstattarget	stxkeys	stxkind
+pg_subscription
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+subdbid	0	0	26	4	0	-1	0
+subname	0	0	19	64	0	-1	0
+subowner	0	0	26	4	0	-1	0
+subenabled	0	0	16	1	0	-1	0
+subbinary	0	0	16	1	0	-1	0
+substream	0	0	18	1	0	-1	0
+subtwophasestate	0	0	18	1	0	-1	0
+subdisableonerr	0	0	16	1	0	-1	0
+subpasswordrequired	0	0	16	1	0	-1	0
+subrunasowner	0	0	16	1	0	-1	0
+subfailover	0	0	16	1	0	-1	0
+subserver	0	0	26	4	0	-1	0
+subretaindeadtuples	0	0	16	1	0	-1	0
+submaxretention	0	0	20	8	0	-1	0
+subretentionactive	0	0	16	1	0	-1	0
+subconninfo	0	0	25	-1	0	-1	0
+subslotname	0	0	19	64	0	-1	0
+subsynccommit	0	0	25	-1	0	-1	0
+subwalrcvtimeout	0	0	25	-1	0	-1	0
+subpublications	0	0	1009	-1	0	-1	0
+suborigin	0	0	25	-1	0	-1	0
+subskiplsn	0	0	25	-1	0	-1	0
+oid	subdbid	subname	subowner	subenabled	subbinary	substream	subtwophasestate	subdisableonerr	subpasswordrequired	subrunasowner	subfailover	subserver	subretaindeadtuples	submaxretention	subretentionactive	subconninfo	subslotname	subsynccommit	subwalrcvtimeout	subpublications	suborigin	subskiplsn
+pg_tablespace
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+spcname	0	0	19	64	0	-1	0
+spcowner	0	0	26	4	0	-1	0
+spcacl	0	0	1034	-1	0	-1	0
+spcoptions	0	0	1009	-1	0	-1	0
+oid	spcname	spcowner	spcacl	spcoptions
 pg_trigger
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -455,4 +580,14 @@ typarray	0	0	26	4	0	-1	0
 typnotnull	0	0	16	1	0	-1	0
 typbasetype	0	0	26	4	0	-1	0
 typtypmod	0	0	23	4	0	-1	0
-oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred	typelem	typarray	typnotnull	typbasetype	typtypmod
+typowner	0	0	26	4	0	-1	0
+typdefault	0	0	25	-1	0	-1	0
+typacl	0	0	1034	-1	0	-1	0
+oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred	typelem	typarray	typnotnull	typbasetype	typtypmod	typowner	typdefault	typacl
+pg_user_mapping
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+umuser	0	0	26	4	0	-1	0
+umserver	0	0	26	4	0	-1	0
+umoptions	0	0	1009	-1	0	-1	0
+oid	umuser	umserver	umoptions

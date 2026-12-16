@@ -34,6 +34,7 @@ impl Type {
             typarray: Oid::INVALID,
             typnotnull: 0,
             typbasetype: Oid::INVALID,
+            typowner: Oid(10), typdefault: None, typacl: None,
             typtypmod: -1,
         }
     }

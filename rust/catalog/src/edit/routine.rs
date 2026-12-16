@@ -66,6 +66,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
+            proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid,
             pronargs: def.args.len().try_into()?,

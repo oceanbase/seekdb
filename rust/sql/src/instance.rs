@@ -46,6 +46,7 @@ impl RowStore {
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
             directory: Default::default(),
+            backends: Default::default(),
             connection: None,
         })
     }

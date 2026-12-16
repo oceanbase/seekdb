@@ -72,6 +72,7 @@ impl CatalogEdit<'_> {
             oid: w.oid()?,
             oprname: name.table.into(),
             oprnamespace: ns.oid,
+            oprkind: if left == Oid::INVALID { "l" } else { "b" }.into(),
             oprleft: left,
             oprright: right,
             oprcode: function,

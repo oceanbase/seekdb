@@ -289,7 +289,7 @@ pub(crate) fn coerce(
     let Some(to) = target.builtin() else {
         return record::cast(catalog, value, target.oid);
     };
-    if matches!(to, Builtin::Regtype | Builtin::Regproc | Builtin::Regclass) {
+    if matches!(to, Builtin::Regtype | Builtin::Regproc | Builtin::Regprocedure | Builtin::Regclass) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
         }
@@ -424,7 +424,7 @@ pub(crate) fn comparison(
         let ty = if ty == AnyArray { signature[0].or(signature[1]).ok_or_else(sql_error::unsupported)? } else { ty };
         // Keep direct index operands where the physical representation is identical.
         match (input(value), ty) {
-            (Some(Varchar), Text) | (Some(Regproc | Regclass), Oid) => continue,
+            (Some(Varchar), Text) | (Some(Regproc | Regprocedure | Regoperator | Regclass), Oid) => continue,
             (None, Name | Char | Bpchar) if matches!(value, Expr::Literal(_)) => continue,
             (Some(Int4 | Int8), Oid)
                 if matches!(value, Expr::SignedInteger { value, .. }

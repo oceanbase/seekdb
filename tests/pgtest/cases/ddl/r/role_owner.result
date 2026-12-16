@@ -8,6 +8,8 @@ root	root
 relname	owner
 owner_heap	role_owner
 owner_index	role_owner
+typname	owner	array_owner
+owner_heap	role_owner	role_owner
 who	login
 role_member	role_member
 datname	rolname

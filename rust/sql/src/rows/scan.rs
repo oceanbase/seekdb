@@ -54,6 +54,7 @@ impl Access<'_> {
         if let Some(view) = catalog::SystemView::from_oid(version.version.oid) {
             let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
             let rows = match view {
+                catalog::SystemView::Activity => self.instance.backends.rows(),
                 catalog::SystemView::Settings => {
                     crate::Session::settings_rows(config, settings, self.owner)
                 }

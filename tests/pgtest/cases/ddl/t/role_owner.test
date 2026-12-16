@@ -34,6 +34,9 @@ DROP ROLE role_owner;
 --kill
 --start
 SELECT relname, pg_get_userbyid(relowner) AS owner FROM pg_class WHERE relname IN ('owner_heap','owner_index') ORDER BY relname;
+SELECT t.typname, pg_get_userbyid(t.typowner) AS owner, pg_get_userbyid(a.typowner) AS array_owner
+FROM pg_class c JOIN pg_type t ON c.reltype=t.oid JOIN pg_type a ON t.typarray=a.oid
+WHERE c.relname='owner_heap';
 SET SESSION AUTHORIZATION role_member;
 SELECT current_user AS who, session_user AS login;
 CREATE TABLE owner_parent (k int) PARTITION BY LIST(k);

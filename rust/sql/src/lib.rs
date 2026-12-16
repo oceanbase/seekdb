@@ -51,6 +51,7 @@ pub struct RowStore {
     engine: std::sync::Arc<engine::StorageEngine>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
+    backends: std::sync::Arc<system_view::Backends>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
 }
 mod instance;
