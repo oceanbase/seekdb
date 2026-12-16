@@ -74,7 +74,7 @@ impl Session {
                 return Err(crate::diagnostic::duplicate_column());
             }
             let ty = output.descriptor.sql_type.clone();
-            let (kind, size) = if ty.builtin().is_some() {
+            let (kind, size) = if ty.builtin().is_some() || ty.is_named_enum() {
                 crate::ddl::storage_type(ty.clone())?
             } else {
                 resolver.composite_fields(ty.oid())?;
@@ -88,7 +88,7 @@ impl Session {
                 0,
                 true,
             );
-            if kind == ColumnKind::Composite || ty.is_domain() {
+            if kind == ColumnKind::Composite || ty.is_named_enum() || ty.is_domain() {
                 definition.sql_type = Some(ty);
             }
             columns.push(definition);

@@ -762,10 +762,14 @@ pub(crate) fn resolve_column_type(
         def.change_type(kind, size);
         def.sql_type = Some(domain);
     } else {
-        resolver.composite_fields(oid)?;
-        def.data_type = catalog_types::column_history::ColumnKind::Composite;
-        def.size = u16::MAX.into();
-        def.sql_type=Some(resolver.resolve_type(oid,-1,catalog::Oid::INVALID)?);
+        let ty = resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?;
+        if ty.is_named_enum() {
+            def.change_type(ColumnKind::NamedEnum, 4);
+        } else {
+            resolver.composite_fields(oid)?;
+            def.change_type(ColumnKind::Composite, u16::MAX.into());
+        }
+        def.sql_type = Some(ty);
     }
     Ok(())
 }

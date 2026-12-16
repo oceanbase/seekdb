@@ -159,6 +159,7 @@ impl RowCodec {
     pub fn column_type(c: &ColumnDefinition) -> Result<ColumnDesc, Error> {
         let storage = match c.data_type {
             ColumnKind::Composite => sql_types::Oid::RECORD.sql_type(),
+            ColumnKind::NamedEnum => sql_types::Oid::INT8.sql_type(),
             kind => kind.declared_type(c.size).ok_or(Error::Unsupported)?,
         };
         let sql_type = c.sql_type.as_ref().unwrap_or(&storage);
@@ -331,6 +332,10 @@ impl RowCodec {
                 (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
                     float = value.to_le_bytes();
                     Some(&float)
+                }
+                (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
+                    integer = i64::from(member).to_le_bytes();
+                    Some(&integer)
                 }
                 (StorageType::I64, ScalarValueView::Signed { value, .. })
                     if let Some(width) = sql_type
@@ -551,7 +556,7 @@ fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], E
 // uses the resulting layout and raw payloads independently of SQL.
 fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
     let declaration = declaration.base_type();
-    if declaration.is_integer() {
+    if declaration.is_integer() || declaration.is_named_enum() {
         Some(StorageType::I64)
     } else if declaration.is_floating() {
         Some(StorageType::F64)
@@ -567,7 +572,11 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue
     match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValue::NULL),
         (Some(bytes), StorageType::I64) => {
-            let value = ScalarValue::bigint(i64::from_le_bytes(bytes.try_into().ok()?));
+            let stored = i64::from_le_bytes(bytes.try_into().ok()?);
+            if declaration.is_named_enum() {
+                return ScalarValue::named_enum(declaration, stored.try_into().ok()?).ok();
+            }
+            let value = ScalarValue::bigint(stored);
             value.validate_type(declaration).ok()?;
             Some(value)
         }

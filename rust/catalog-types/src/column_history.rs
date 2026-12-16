@@ -19,6 +19,7 @@ pub enum ColumnKind {
     Float8,
     Date,
     Composite,
+    NamedEnum,
     CatalogScalar(sql_types::postgres::Oid),
     PgTimestamp,
     Signed(sql_types::IntegerWidth),
@@ -38,6 +39,9 @@ impl ColumnKind {
     pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
         use sql_types::{postgres::Oid, IntegerWidth, LobSize};
         let ty = ty.base_type();
+        if ty.is_named_enum() {
+            return Some((Self::NamedEnum, 4));
+        }
         let lob = LobSize::Normal;
         Some(match ty.builtin()? {
             Oid::BOOL => (ColumnKind::Boolean, 1),

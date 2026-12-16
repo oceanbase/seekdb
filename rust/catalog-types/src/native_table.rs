@@ -112,6 +112,7 @@ pub fn encode_kind(kind: ColumnKind) -> Result<i64, InvalidDefinition> {
         }
         ColumnKind::Float8 => 6,
         ColumnKind::Composite => 10,
+        ColumnKind::NamedEnum => 11,
         ColumnKind::Date => 7,
         ColumnKind::PgTimestamp => 9,
         ColumnKind::Boolean => 4,
@@ -139,6 +140,7 @@ pub fn decode_kind(code: i64) -> Result<ColumnKind, InvalidDefinition> {
         6 => ColumnKind::Float8,
         7 => ColumnKind::Date,
         10 => ColumnKind::Composite,
+        11 => ColumnKind::NamedEnum,
         9 => ColumnKind::PgTimestamp,
         4 => ColumnKind::Boolean,
         5 => ColumnKind::Float4,

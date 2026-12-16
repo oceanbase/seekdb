@@ -202,7 +202,7 @@ impl Table {
                 )?);
             }
             for (slot, column) in codec.columns().iter().enumerate() {
-                if let Some(ty) = Some(&column.column_type.sql_type).filter(|ty| ty.builtin().is_none() && !ty.is_domain()) {
+                if let Some(ty) = Some(&column.column_type.sql_type).filter(|ty| ty.is_composite()) {
                     let fields = resolver.composite_fields(ty.oid())?;
                     records.push((slot, fields.into_iter().map(|(_, ty)| ty).collect()));
                 }

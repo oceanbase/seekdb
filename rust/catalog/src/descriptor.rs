@@ -209,6 +209,8 @@ impl Attribute {
         // column and must produce the same storage attributes after reopen.
         let (attlen, attstorage) = if d.data_type == catalog_types::column_history::ColumnKind::Composite {
             (-1, "x")
+        } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
+            (4, "p")
         } else {
             let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
                 .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
@@ -289,17 +291,25 @@ impl Attribute {
         );
         // Dropped composite columns retain the text payload but lose their catalog identity.
         let composite = kind == catalog_types::column_history::ColumnKind::Composite;
+        let enumeration = kind == catalog_types::column_history::ColumnKind::NamedEnum;
         let ty = if self.attisdropped == 0 {
             self.type_ref(r)?
         } else if self.atttypid != Oid::INVALID {
             return Err(Error::InvalidCatalog);
+        } else if enumeration {
+            Oid::INT8.sql_type()
         } else if composite {
             SqlType::from_catalog(Oid::TEXT, -1, Oid::INVALID).ok_or(Error::InvalidCatalog)?
         } else {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
             r.resolver().resolve_type(expected.oid(), self.atttypmod.try_into()?, self.attcollation)?
         };
-        definition.sql_type = Some(if composite {
+        definition.sql_type = Some(if enumeration {
+            if self.attisdropped == 0 && !ty.base_type().is_named_enum() {
+                return Err(Error::InvalidCatalog);
+            }
+            ty
+        } else if composite {
             if self.attisdropped == 0 && !ty.is_composite() {
                 return Err(Error::InvalidCatalog);
             }
