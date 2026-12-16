@@ -298,6 +298,8 @@ pub enum TriggerProgram {
 }
 
 pub struct StatementTrigger {
+    /// Storage IDs of UPDATE OF columns. Other events ignore this list.
+    pub columns: Vec<u64>,
     pub(crate) kind: i64,
     pub function: String,
     pub program: TriggerProgram,

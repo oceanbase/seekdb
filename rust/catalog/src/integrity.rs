@@ -594,6 +594,9 @@ impl Reader<'_> {
             ensure(self.require::<Proc>(t.tgfoid)?.prolang == Proc::PLPGSQL)?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
+            for column in t.update_attributes(self)? {
+                ensure(edges.remove(&edge(address, Address::column(t.tgrelid, column.attnum)?, Normal)))?;
+            }
         }
         for p in self.all::<Proc>()? {
             self.verify_acl(&p)?;

@@ -71,6 +71,7 @@ pub(super) fn execute(
             table,
             function,
             event,
+            columns,
             old_table,
             arguments,
         } => {
@@ -89,7 +90,8 @@ pub(super) fn execute(
                 })?;
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?)?;
+            let columns = columns.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
+            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments, old_table.map(text).transpose()?, &columns)?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {
@@ -148,21 +150,21 @@ impl Session {
                 if target.has_triggers() || source.oid() == target.oid() {
                     return Err(sql_error::unsupported());
                 }
-                inserts_to_run.push((trigger.before(), target, InsertInput::Record { old: *old, plan }));
+                inserts_to_run.push((trigger.before(), trigger.columns.clone(), target, InsertInput::Record { old: *old, plan }));
             }
         }
         if let Some(binding) = binding {
             for action in &access.binding(binding)?.update_actions {
-                inserts_to_run.push((false, action.target.clone(), InsertInput::Projection(action.slots.clone())));
+                inserts_to_run.push((false, Vec::new(), action.target.clone(), InsertInput::Projection(action.slots.clone())));
             }
         }
-        for (before, target, input) in inserts_to_run {
+        for (before, columns, target, input) in inserts_to_run {
             let mut nested = writer.nested();
             if let InsertInput::Record { plan, .. } = &input {
                 nested.details.clone_from(&plan.details);
             }
             nested.prepare_references(self.instance.catalog()?, &target)?;
-            writer.row_actions.push(RowInsert { before, input, target, writer: nested });
+            writer.row_actions.push(RowInsert { before, columns, input, target, writer: nested });
         }
         Ok(())
     }

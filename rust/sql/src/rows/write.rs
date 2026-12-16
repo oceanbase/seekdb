@@ -36,6 +36,7 @@ pub(crate) struct Writer<'a> {
 }
 
 pub(crate) struct RowInsert<'a> {
+    pub columns: Vec<u64>,
     pub before: bool,
     pub input: InsertInput,
     pub target: Relation,
@@ -155,10 +156,14 @@ impl Writer<'_> {
         &mut self,
         storage: &Relation,
         before: bool,
+        assigned: &[u64],
         old: &[ScalarValue],
         new: &[ScalarValue],
     ) -> error::Result<()> {
         for action in self.row_actions.iter_mut().filter(|a| a.before == before) {
+            if !action.columns.is_empty() && !action.columns.iter().any(|id| assigned.contains(id)) {
+                continue;
+            }
             let (row, plan) = match &action.input {
                 InsertInput::Projection(slots) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
@@ -327,7 +332,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<()> {
-        self.writer.fire_update(storage, true, before, after)?;
+        self.fire_update(storage, true, assigned, before, after)?;
+        let target_columns = assigned;
         let old = before;
         let source = storage.route(before)?;
         let dest = storage.route(after)
@@ -371,7 +377,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         if self.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;
-            self.writer.fire_update(storage, false, old, &new)?;
+            self.fire_update(storage, false, target_columns, old, &new)?;
         }
         Ok(())
     }

@@ -3034,7 +3034,9 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0})
-                events:((kw("insert") {4} / kw("delete") {8} / kw("update") {16} / kw("truncate") {32}) ++ kw("or"))
+                events:((kw("insert") {(4, vec![])} / kw("delete") {(8, vec![])}
+                    / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? { (16, cols.unwrap_or_default()) }
+                    / kw("truncate") {(32, vec![])}) ++ kw("or"))
                 kw("on") table:relation_name()
                 old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
                 row:(kw("for") kw("each")?
@@ -3042,12 +3044,15 @@ peg::parser! {
                 kw("execute") (kw("procedure") / kw("function")) function:relation_name() "(" _
                 args:((string() / number() / name:ident() { Node::name(name) }) ** ("," _)) ")" _ {?
                 let mut kind = timing | row.unwrap_or(0);
-                for event in events {
+                let mut columns = Vec::new();
+                for (event, fields) in events {
                     if kind & event != 0 { return Err("distinct trigger events"); }
                     kind |= event;
+                    columns.extend(fields.into_iter().map(Node::name));
                 }
                 let mut children = vec![Node::name(name), Node::relation(table)?, Node::relation(function)?];
                 children.push(old.unwrap_or_else(|| Node::new(Kind::Missing, vec![])));
+                children.push(Node::new(Kind::ColumnList, columns));
                 children.extend(args);
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }

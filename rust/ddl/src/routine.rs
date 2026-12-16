@@ -34,8 +34,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         event: i64,
         arguments: &[&str],
         old_table: Option<&str>,
+        columns: &[&str],
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, old_table)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, old_table, columns)?))
     }
 
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {

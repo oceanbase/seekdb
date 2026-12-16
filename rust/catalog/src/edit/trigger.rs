@@ -18,6 +18,18 @@ use super::*;
 use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode;
 
+impl Trigger {
+    pub(crate) fn update_attributes(&self, read: Reader<'_>) -> Result<Vec<Attribute>, Error> {
+        self.tgattr.split_ascii_whitespace().map(|field| {
+            let number: i16 = field.parse().map_err(|_| Error::InvalidCatalog)?;
+            if number <= 0 || self.tgtype & 16 == 0 { return Err(Error::InvalidCatalog); }
+            let attribute = read.require::<Attribute>((i64::from(self.tgrelid) << 16) | i64::from(number))?;
+            if attribute.attisdropped != 0 { return Err(Error::InvalidCatalog); }
+            Ok(attribute)
+        }).collect()
+    }
+}
+
 impl CatalogEdit<'_> {
     pub fn stage_trigger_function(
         &self,
@@ -95,6 +107,7 @@ impl CatalogEdit<'_> {
         event: i64,
         arguments: &[&str],
         old_table: Option<&str>,
+        columns: &[&str],
     ) -> Result<(), Error> {
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
@@ -123,6 +136,17 @@ impl CatalogEdit<'_> {
                 if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}
             _ => return Err(Error::UnsupportedConstraint),
         }
+        if !columns.is_empty() && (event & 17 != 17 || old_table.is_some()) {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let mut attributes = Vec::new();
+        for &name in columns {
+            let attr = w.read.lookup::<Attribute>(Oid(2658), &relation_name_key(class.oid, name))?
+                .filter(|a| a.attnum > 0 && a.attisdropped == 0)
+                .ok_or_else(|| Error::UndefinedColumn(name.to_owned()))?;
+            if attributes.contains(&attr.attnum) { return Err(Error::DuplicateColumn); }
+            attributes.push(attr.attnum);
+        }
         let mut args = Vec::new();
         for argument in arguments {
             if argument.contains('\0') { return Err(Error::UnsupportedConstraint); }
@@ -145,7 +169,7 @@ impl CatalogEdit<'_> {
             tgdeferrable: 0,
             tginitdeferred: 0,
             tgnargs: arguments.len() as i64,
-            tgattr: String::new(),
+            tgattr: attributes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
             tgargs: args,
             tgqual: None,
             tgoldtable: old_table.map(str::to_owned),
@@ -162,6 +186,9 @@ impl CatalogEdit<'_> {
             ObjectAddress::procedure(function),
             DependencyKind::Normal,
         )?;
+        for number in attributes {
+            w.record_dependency(object, ObjectAddress::column(class.oid, number)?, DependencyKind::Normal)?;
+        }
         // PostgreSQL keeps this hint set after DROP until catalog maintenance.
         if class.relhastriggers == 0 {
             let mut next = class.clone();
