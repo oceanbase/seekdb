@@ -244,6 +244,9 @@ pub enum SessionFunction {
     TrimLeft,
     TrimRight,
     StartsWith,
+    Left,
+    Right,
+    RegexpReplace,
     Replace,
     PartitionTree,
     PartitionAncestors,
@@ -385,7 +388,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -555,6 +558,10 @@ routines! {
     882: rtrim(TEXT) -> TEXT, Session(TrimRight);
     884: btrim(TEXT,TEXT) -> TEXT, Session(TrimBoth);
     885: btrim(TEXT) -> TEXT, Session(TrimBoth);
+    3060: left(TEXT,INT4) -> TEXT, Session(Left);
+    3061: right(TEXT,INT4) -> TEXT, Session(Right);
+    2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
+    2285: regexp_replace(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);
     1067: generate_series(INT4,INT4) -> INT4, Session(GenerateSeries);

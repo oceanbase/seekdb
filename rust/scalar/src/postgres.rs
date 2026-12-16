@@ -713,6 +713,72 @@ pub(super) fn json_field(
         .map_or(ScalarValue::NULL, text))
 }
 
+/// PostgreSQL expands \& and \1 through \9 in replacement strings.
+/// Literal dollar signs have no special meaning here.
+pub fn regexp_replace(input: &str, pattern: &str, replacement: &str, flags: &str)
+    -> Result<String, sql_error::Diagnostic>
+{
+    use sql_error::{Diagnostic, SqlState};
+    let mut global = false;
+    let mut literal = false;
+    let mut insensitive = false;
+    let mut dot_newline = true;
+    let mut multiline = false;
+    let mut expanded = false;
+    for flag in flags.chars() {
+        match flag {
+            'g' => global = true,
+            'i' => insensitive = true,
+            'c' => insensitive = false,
+            'q' => literal = true,
+            'x' => expanded = true,
+            't' => expanded = false,
+            'n' | 'm' | 'p' | 's' | 'w' => {
+                dot_newline = matches!(flag, 's' | 'w');
+                multiline = matches!(flag, 'n' | 'm' | 'w');
+            }
+            _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                format!("invalid regular expression option: \"{flag}\""))),
+        }
+    }
+    let escaped;
+    let pattern = if literal {
+        escaped = regex::escape(pattern);
+        &escaped
+    } else { pattern };
+    let re = regex::RegexBuilder::new(pattern).case_insensitive(insensitive)
+        .dot_matches_new_line(dot_newline).multi_line(multiline)
+        .ignore_whitespace(expanded && !literal).build()
+        .map_err(|_| Diagnostic::error(SqlState::INVALID_REGULAR_EXPRESSION, "invalid regular expression"))?;
+    let mut result = String::new();
+    let mut end = 0;
+    for group in re.captures_iter(input) {
+        let matched = group.get(0).unwrap();
+        result.push_str(&input[end..matched.start()]);
+        let mut chars = replacement.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                result.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('&') => result.push_str(matched.as_str()),
+                Some(n @ '1'..='9') => {
+                    if let Some(value) = group.get(n as usize - '0' as usize) {
+                        result.push_str(value.as_str());
+                    }
+                }
+                Some('\\') | None => result.push('\\'),
+                Some(other) => { result.push('\\'); result.push(other); }
+            }
+        }
+        end = matched.end();
+        if !global { break; }
+    }
+    result.push_str(&input[end..]);
+    Ok(result)
+}
+
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array { lower: 1, elements }.to_string())
 }

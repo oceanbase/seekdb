@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT left('a中🌏z',2) AS l, right('a中🌏z',2) AS r, left('a中🌏z',-1) AS ln, right('a中🌏z',-2) AS rn;
+SELECT left('abc',0) AS zero, right('abc',-9) AS clipped, left('abc',40) AS whole, right(NULL,2) AS absent;
+SELECT upper(left(regexp_replace(' 1_s2e-3ekDB', '[^a-zA-Z]', '', 'g'), 3)) AS prefix;
+SELECT regexp_replace('a1b2','[0-9]','!') AS first_match, regexp_replace('a1b2','([a-z])([0-9])','\2\1:\&$1','g') AS captures;
+SELECT regexp_replace('Hello','L','_','gi') AS insensitive, regexp_replace('a.b.c','.','x','qg') AS quoted, regexp_replace(NULL,'a','b') AS absent;
+--error 2201B
+SELECT regexp_replace('abc','[','x');
+--error 22023
+SELECT regexp_replace('abc','b','x','z');

@@ -302,6 +302,120 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
+        if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
+            let value = Self::read_operand(value, context, depth + 1)?;
+            return Some(Self::WeightString(Box::new(value), options));
+        }
+        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
+            let values = values.iter()
+                .map(|value| Self::read_operand(value, context, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::CharsetFunction { function, values, charset });
+        }
+        if let Some(((target, charset), document, path, arguments)) = json_query_input(node) {
+            let mut operands = vec![
+                Self::read_nested(document, context, false, depth + 1)?,
+                Self::read_nested(path, context, false, depth + 1)?,
+            ];
+            operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
+            return Some(Self::JsonDocument(
+                JsonDocumentFunction::Query,
+                "json_query",
+                operands.into_boxed_slice(),
+                Some((target, charset)),
+            ));
+        }
+        if let Some(input) = json_value_input(node) {
+            let JsonValueInput::Call {
+                target,
+                charset,
+                arguments,
+            } = input
+            else {
+                // Nested calls use the host's expression-wide diagnostic order.
+                return (depth == 0).then_some(Self::JsonValueDefaultNull);
+            };
+            let operands = arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    JsonValueArgument::Sql(node) => {
+                        Self::read_nested(node, context, false, depth + 1)
+                    }
+                    JsonValueArgument::Constant(value) => Some(Self::Constant(
+                        value.map_or(Expr::Null, json_option_integer),
+                    )),
+                })
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::JsonDocument(
+                JsonDocumentFunction::Value,
+                "json_value",
+                operands,
+                Some((target, charset)),
+            ));
+        }
+        if let Some((function, name, arguments)) = node.scalar_function().filter(|(function, _, _)| {
+            !context.catalog_types || !matches!(function, ScalarFunction::StringEdit(
+                StringEditFunction::Left | StringEditFunction::Right))
+        }) {
+            let operands = arguments
+                .iter()
+                .map(|arg| match function {
+                    ScalarFunction::Round => Self::read_operand(arg, context, depth + 1),
+                    ScalarFunction::StringEdit(
+                        StringEditFunction::Repeat
+                        | StringEditFunction::Space
+                        | StringEditFunction::Left
+                        | StringEditFunction::Right
+                        | StringEditFunction::Substring
+                        | StringEditFunction::SubstringIndex
+                        | StringEditFunction::Elt
+                        | StringEditFunction::MakeSet
+                        | StringEditFunction::ExportSet
+                        | StringEditFunction::Hex
+                        | StringEditFunction::Unhex
+                        | StringEditFunction::ConvertBase
+                        | StringEditFunction::ToBase64
+                        | StringEditFunction::FromBase64,
+                    )
+                    | ScalarFunction::StringInteger(
+                        StringIntegerFunction::Locate
+                        | StringIntegerFunction::Ascii
+                        | StringIntegerFunction::Ord,
+                    ) if arg.as_unary().is_some_and(|unary| {
+                        let operand = unary.operand();
+                        operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
+                    }) =>
+                    {
+                        Self::read_operand(arg, context, depth + 1)
+                    }
+                    _ => Self::read_nested(arg, context, false, depth + 1),
+                })
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(match function {
+                ScalarFunction::Numeric(function) => Self::Numeric(function, name, operands),
+                ScalarFunction::Round => Self::Round(name, operands),
+                ScalarFunction::Truncate => Self::Truncate(operands),
+                ScalarFunction::Power => Self::Power(name, operands),
+                ScalarFunction::Logarithm => Self::Logarithm(name, operands),
+                ScalarFunction::StringEdit(function) => Self::StringEdit(function, name, operands),
+                ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
+                ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
+                ScalarFunction::StringInteger(function) => {
+                    Self::StringInteger(function, name, operands)
+                }
+                ScalarFunction::JsonDocument(function) => {
+                    Self::JsonDocument(function, name, operands, None)
+                }
+                ScalarFunction::Lower | ScalarFunction::Upper => {
+                    Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
+                }
+                ScalarFunction::Concat => Self::Concat(crate::ConcatSyntax::Function(name), operands),
+                ScalarFunction::ConcatWs => Self::Concat(crate::ConcatSyntax::WithSeparator(name), operands),
+                ScalarFunction::IfNull => Self::IfNull(name, operands),
+                ScalarFunction::Coalesce => Self::Coalesce(operands),
+                ScalarFunction::NullIf => Self::NullIf(name, operands),
+            });
+        }
         if let Some((value, name)) = node.explicit_collation() {
             let value = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::Collate { value: Box::new(value), name, offset: node.collation_offset()? });

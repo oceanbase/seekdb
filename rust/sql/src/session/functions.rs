@@ -335,7 +335,20 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
-            (QuoteLiteral | QuoteLiteralAny, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (Left | Right, [value, count]) => {
+                let input = text_arg(value)?;
+                let n = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let width = input.chars().count();
+                let take = if n < 0 { width.saturating_sub(n.unsigned_abs() as usize) } else { width.min(n as usize) };
+                let start = if function == Right { width - take } else { 0 };
+                Ok(text(input.chars().skip(start).take(take).collect::<String>()))
+            }
+            (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
+                let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
+                    .map(text).map_err(Into::into)
+            }
+            (QuoteLiteral, [value]) => Ok(text(quote_value(text_arg(value)?))),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {
                 let parts = values.iter().filter(|v| !v.is_null()).map(text_arg)
