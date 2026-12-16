@@ -572,6 +572,40 @@ pub(crate) fn bind(
     bind_at(catalog, schema, name, values, &[])
 }
 
+/// GREATEST and LEAST select a common type before comparing values.
+/// A named record or enum needs its own ordering, not its text encoding.
+pub(crate) fn min_max(
+    catalog: &dyn Builtins,
+    greatest: bool,
+    mut values: Vec<Expr>,
+) -> error::Result<Expr> {
+    if values.is_empty() {
+        return Err(sql_error::syntax());
+    }
+    if values.iter().filter_map(Expr::sql_type)
+        .any(|ty| !ty.is_null() && ty.base_type().builtin().is_none())
+    {
+        return Err(sql_error::unsupported());
+    }
+    let name = if greatest { "GREATEST" } else { "LEAST" };
+    let return_type = common(catalog, &mut values, name)?.sql_type;
+    let base = return_type.base_type();
+    if !(base.is_numeric() || base.text_collation().is_some()
+        || matches!(base.builtin(), Some(
+            Oid::BOOL | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::BYTEA
+        )))
+    {
+        return Err(sql_error::unsupported());
+    }
+    Ok(Expr::Call {
+        function: Function::MinMax { greatest },
+        nullable: values.iter().all(Expr::nullable),
+        return_type,
+        operands: values.into(),
+        sql: None,
+    })
+}
+
 pub(crate) fn bind_at(
     catalog: &dyn Builtins,
     schema: Option<&str>,

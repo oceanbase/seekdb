@@ -103,6 +103,9 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             return_type,
             ..
         } => return_type.builtin().map_or("?column?", |ty| ty.name()),
+        Expr::Call { function: Function::MinMax { greatest }, .. } => {
+            if *greatest { "greatest" } else { "least" }
+        }
         Expr::Call {
             function: Function::NullIf(_),
             ..

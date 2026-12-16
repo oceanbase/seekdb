@@ -791,6 +791,11 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         /// NOT IN uses <> ALL, IN uses = ANY.
         all: bool,
     },
+    MinMax {
+        inputs: Vec<T>,
+        greatest: bool,
+        collation: Option<TextCollation>,
+    },
     FirstNonNull {
         inputs: Vec<T>,
         text_type: Option<TextCollation>,
@@ -965,6 +970,11 @@ impl<T> PhysicalExprKind<T> {
                 collation,
                 all,
             },
+            Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                greatest,
+                collation,
+            },
             Self::FirstNonNull { inputs, text_type } => PhysicalExprKind::FirstNonNull {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
@@ -1127,7 +1137,8 @@ impl<T> PhysicalExprKind<T> {
                 visit(input);
                 members.iter().for_each(&mut visit);
             }
-            Self::FirstNonNull { inputs, .. }
+            Self::MinMax { inputs, .. }
+            | Self::FirstNonNull { inputs, .. }
             | Self::Array { inputs, .. }
             | Self::Record { inputs, .. }
             | Self::Concat { inputs, .. } => {
@@ -1706,6 +1717,25 @@ impl PhysicalExpr {
                     }
                 }
                 Ok(if contains_null { Truth::Unknown } else { Truth::from(*all) }.into())
+            }
+            PhysicalExprKind::MinMax { inputs, greatest, collation } => {
+                let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };
+                let mut best: Option<EvalValue<'_>> = None;
+                for (index, id) in inputs.iter().enumerate() {
+                    context.check_iteration(index)?;
+                    let current = operand(id)?;
+                    let value = current.view()?;
+                    if value.is_null() {
+                        continue;
+                    }
+                    if let Some(prior) = &best {
+                        if compare_choice(value, prior.view()?, *collation)? != prefer {
+                            continue;
+                        }
+                    }
+                    best = Some(current);
+                }
+                Ok(best.map_or(ScalarValue::NULL, EvalValue::into_owned))
             }
             PhysicalExprKind::FirstNonNull { inputs, text_type } => {
                 for (index, id) in inputs.iter().enumerate() {

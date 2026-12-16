@@ -128,6 +128,7 @@ pub(crate) enum OperandInput<'sql> {
     WeightString(Box<Self>, crate::weight_string::WeightString),
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
+    MinMax(bool, Box<[Self]>),
     Coalesce(Box<[Self]>),
     NullIf(&'sql str, Box<[Self]>),
     MatchAgainst(parser::FulltextMode, &'sql [Node], Box<Self>),
@@ -561,6 +562,13 @@ impl<'sql> OperandInput<'sql> {
             };
             let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
                 .collect::<Option<Box<[_]>>>()?;
+            // Quoted or qualified names still go through routine lookup.
+            if context.catalog_types && node.unqualified_call().is_some() {
+                let greatest = name.eq_ignore_ascii_case("greatest");
+                if greatest || name.eq_ignore_ascii_case("least") {
+                    return Some(Self::MinMax(greatest, operands));
+                }
+            }
             return Some(Self::Call(schema, name, operands, args));
         }
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
@@ -602,7 +610,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _)
-            | Self::IfNull(_, operands) | Self::Coalesce(operands)
+            | Self::IfNull(_, operands) | Self::MinMax(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands)
             | Self::CharsetFunction { values: operands, .. } =>
                 operands.iter().any(Self::references_column),
@@ -987,7 +995,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Power(_, operands)
             | Self::Logarithm(_, operands)
             | Self::IfNull(_, operands)
-            | Self::Coalesce(operands)
+            | Self::MinMax(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands)
             | Self::Concat(_, operands)
             | Self::CaseConversion(_, _, operands)
@@ -1017,6 +1025,9 @@ impl<'sql> OperandInput<'sql> {
                 }
                 if let Some(catalog) = parameters.builtins() {
                     match self {
+                        Self::MinMax(greatest, _) => {
+                            return crate::overload::min_max(catalog, *greatest, values).map(Some);
+                        }
                         Self::Coalesce(_) => {
                             let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
                             return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.sql_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
@@ -1105,7 +1116,7 @@ impl<'sql> OperandInput<'sql> {
                         _ => {}
                     }
                 }
-                if matches!(self, Self::Call(..) | Self::QualifiedOperator(..)) { return Ok(None) }
+                if matches!(self, Self::Call(..) | Self::QualifiedOperator(..) | Self::MinMax(..)) { return Ok(None) }
                 match self {
                     Self::Numeric(function, name, _) => {
                         let candidate_type = match function {

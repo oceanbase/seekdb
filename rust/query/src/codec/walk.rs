@@ -423,6 +423,9 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
+            Function::MinMax { .. } if operands.is_empty() || operands.iter().any(|v| {
+                v.sql_type().map(|ty| ty.oid()) != Some(result.oid())
+            }) => return Err(Error::InvalidDefinition),
             Function::NullIf(_) if operands.len() != 2 => {
                 return Err(Error::InvalidDefinition)
             }

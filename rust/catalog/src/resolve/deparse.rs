@@ -719,6 +719,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         _ => format!("({text})::{ty}"),
                     }
                 }
+                Function::MinMax { greatest } => {
+                    let name = if *greatest { "GREATEST" } else { "LEAST" };
+                    format!("{name}({})", self.args(operands)?)
+                }
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
                 Function::TypeOf(_) => format!("pg_catalog.pg_typeof({})", self.args(operands)?),
                 Function::Procedure(p) => {

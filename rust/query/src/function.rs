@@ -44,6 +44,7 @@ pub enum Function {
     RegprocLiteral,
     NullIf(Comparison),
     TypeOf(Oid),
+    MinMax { greatest: bool },
     ArrayConstructor,
     ArrayComparison { procedure: ProcedureRef, all: bool },
 }
@@ -180,7 +181,7 @@ impl crate::Expr {
 impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         Some(match self {
-            Self::ArrayConstructor | Self::ArrayComparison { .. }
+            Self::MinMax { .. } | Self::ArrayConstructor | Self::ArrayComparison { .. }
             | Self::ArrayElement | Self::ArrayMember | Self::Sql { .. } | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
             Self::RecordInput(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::RecordInput(oid)),

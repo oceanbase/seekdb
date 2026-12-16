@@ -304,6 +304,12 @@ impl<'a> Lowering<'a> {
                 .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
+            Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } =>
+                PhysicalExprKind::MinMax {
+                    greatest: *greatest,
+                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
+                    collation: return_type.base_type().text_collation(),
+                },
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
