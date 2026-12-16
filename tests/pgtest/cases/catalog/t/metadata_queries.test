@@ -26,3 +26,6 @@ SELECT c.relname,
              AND a.attnum = s.attnum AND NOT a.attisdropped) AS key_names
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_index i ON c.oid = i.indexrelid
 WHERE i.indrelid = 'pg_attribute'::regclass ORDER BY 1;
+SELECT relname, relreplident FROM pg_catalog.pg_class
+WHERE oid IN ('pg_catalog.pg_class'::regclass, 'pg_catalog.pg_attribute'::regclass)
+ORDER BY relname;

@@ -44,3 +44,6 @@ owner_names
 relname	key_names
 pg_attribute_relid_attnam_index	attrelid, attname
 pg_attribute_relid_attnum_index	attrelid, attnum
+relname	relreplident
+pg_attribute	n
+pg_class	n
