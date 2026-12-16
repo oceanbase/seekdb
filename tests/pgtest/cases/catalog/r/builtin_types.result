@@ -49,6 +49,7 @@ oid	typname	typlen
 2204	regoperator	4
 2205	regclass	4
 2206	regtype	4
+3220	pg_lsn	8
 4089	regnamespace	4
 4096	regrole	4
 5069	xid8	8

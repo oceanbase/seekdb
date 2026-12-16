@@ -231,7 +231,7 @@ fn encode_integer(encoder: &mut DataRowEncoder, ty: Oid, value: i64) -> error::R
         Oid::OID => {
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Oid::TID|Oid::XID|Oid::XID8|Oid::CID=>encoder.encode_field(&SystemId(value)),
+        Oid::TID|Oid::XID|Oid::XID8|Oid::PG_LSN|Oid::CID=>encoder.encode_field(&SystemId(value)),
         Oid::INT2 => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
@@ -293,7 +293,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     };
                     Some(ScalarValue::bigint(cents))
                 }
-                Type::TID | Type::XID | Type::XID8 | Type::CID => {
+                Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID => {
                     let bytes = portal.parameters[i].as_deref().unwrap();
                     let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
                     let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {

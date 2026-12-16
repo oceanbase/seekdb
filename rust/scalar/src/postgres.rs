@@ -61,6 +61,9 @@ fn render_view(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error>
         ScalarValueView::Signed { value: n, .. } if source == Oid::MONEY => {
             sql_types::postgres::Money(n).to_string()
         }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::PG_LSN => {
+            sql_types::postgres::Lsn::unpack(n).to_string()
+        }
         ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
             sql_types::postgres::TupleId::unpack(n).ok_or(Error::InvalidText)?.to_string()
         }
@@ -169,6 +172,10 @@ fn convert(
             sql_types::postgres::Money::parse(&input)
                 .map(|n| ScalarValue::bigint(n.0))
                 .ok_or(Error::InvalidText)
+        }
+        Oid::PG_LSN => {
+            let lsn = sql_types::postgres::Lsn::parse(&render_view(view, source)?).ok_or(Error::InvalidText)?;
+            Ok(ScalarValue::bigint(lsn.packed()))
         }
         Oid::TID => {
             let id =

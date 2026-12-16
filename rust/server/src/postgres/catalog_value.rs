@@ -99,6 +99,15 @@ pub(super) struct SystemId(pub i64);
 
 impl SystemId {
     pub fn decode(ty: &Type, bytes: &[u8], binary: bool) -> Option<i64> {
+        if *ty == Type::PG_LSN {
+            use sql_types::postgres::Lsn;
+            let value = if binary {
+                Lsn(u64::from_be_bytes(bytes.try_into().ok()?))
+            } else {
+                Lsn::parse(std::str::from_utf8(bytes).ok()?)?
+            };
+            return Some(value.packed());
+        }
         if binary {
             let len = match *ty { Type::TID => 6, Type::XID8 => 8, _ => 4 };
             if bytes.len() != len {
@@ -124,6 +133,8 @@ impl ToSql for SystemId {
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
         if *ty == Type::TID {
             out.put_slice(&self.0.to_be_bytes()[2..]);
+        } else if *ty == Type::PG_LSN {
+            out.put_u64(sql_types::postgres::Lsn::unpack(self.0).0);
         } else if *ty == Type::XID8 {
             out.put_i64(self.0);
         } else {
@@ -132,7 +143,7 @@ impl ToSql for SystemId {
         Ok(IsNull::No)
     }
     fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::TID | Type::XID | Type::XID8 | Type::CID)
+        matches!(*ty, Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID)
     }
     to_sql_checked!();
 }
@@ -143,6 +154,8 @@ impl ToSqlText for SystemId {
             sql_types::postgres::TupleId::unpack(self.0).ok_or("invalid tuple ID")?.to_string()
         } else if *ty == Type::XID8 {
             (self.0 as u64).to_string()
+        } else if *ty == Type::PG_LSN {
+            sql_types::postgres::Lsn::unpack(self.0).to_string()
         } else {
             u32::try_from(self.0)?.to_string()
         };

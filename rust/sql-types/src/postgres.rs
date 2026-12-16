@@ -128,6 +128,7 @@ types! {
     TID = 27, "tid", 6;
     XID = 28, "xid", 4;
     XID8 = 5069, "xid8", 8;
+    PG_LSN = 3220, "pg_lsn", 8;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
     JSON = 114, "json", -1;
@@ -177,6 +178,37 @@ types! {
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;
     NUMERIC = 1700, "numeric", -1;
+}
+
+/// The signed scalar carrier preserves unsigned WAL order by flipping the high bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lsn(pub u64);
+
+impl Lsn {
+    pub fn parse(text: &str) -> Option<Self> {
+        fn half(raw: &str) -> Option<u64> {
+            if !(1..=8).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u64::from_str_radix(raw, 16).ok()
+        }
+        let (high, low) = text.split_once('/')?;
+        Some(Self(half(high)? << 32 | half(low)?))
+    }
+
+    pub fn packed(self) -> i64 {
+        self.0 as i64 ^ i64::MIN
+    }
+
+    pub fn unpack(value: i64) -> Self {
+        Self((value ^ i64::MIN) as u64)
+    }
+}
+
+impl std::fmt::Display for Lsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:X}/{:08X}", self.0 >> 32, self.0 as u32)
+    }
 }
 
 /// PostgreSQL's tid has a 32-bit block number and a 16-bit offset.
@@ -302,7 +334,7 @@ impl Oid {
             Self::UNKNOWN => "X",
             Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
-            Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
+            Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
@@ -418,6 +450,7 @@ operators! {
     INT4, INT4: Eq(96,65,int4eq), Ne(518,144,int4ne), Lt(97,66,int4lt), Le(523,149,int4le), Gt(521,147,int4gt), Ge(525,150,int4ge);
     TEXT, TEXT: Eq(98,67,texteq), Ne(531,157,textne), Lt(664,740,text_lt), Le(665,741,text_le), Gt(666,742,text_gt), Ge(667,743,text_ge);
     XID, XID: Eq(352,68,xideq), Ne(3315,3308,xidneq);
+    PG_LSN, PG_LSN: Eq(3222,3233,pg_lsn_eq), Ne(3223,3236,pg_lsn_ne), Lt(3224,3231,pg_lsn_lt), Le(3226,3232,pg_lsn_le), Gt(3225,3235,pg_lsn_gt), Ge(3227,3234,pg_lsn_ge);
     XID8, XID8: Eq(5068,5084,xid8eq), Ne(5072,5085,xid8ne), Lt(5073,5034,xid8lt), Le(5075,5036,xid8le), Gt(5074,5035,xid8gt), Ge(5076,5037,xid8ge);
     OID, OID: Eq(607,184,oideq), Ne(608,185,oidne), Lt(609,716,oidlt), Le(611,717,oidle), Gt(610,1638,oidgt), Ge(612,1639,oidge);
     BPCHAR, BPCHAR: Eq(1054,1048,bpchareq), Ne(1057,1053,bpcharne), Lt(1058,1049,bpcharlt), Le(1059,1050,bpcharle), Gt(1060,1051,bpchargt), Ge(1061,1052,bpcharge);
