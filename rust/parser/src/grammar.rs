@@ -1787,16 +1787,24 @@ peg::parser! {
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
                 let mut values = values;
+                // A modifying CTE belongs to the command. Its RETURNING
+                // rows feed the source but its writes run once per INSERT.
+                let mut command_with = None;
                 if let Some(cte) = with {
-                    if replace || values.kind != Kind::Select || values.children.iter().any(|n| n.kind == Kind::WithClause) {
+                    if replace { return Err("WITH requires INSERT"); }
+                    if cte.has_writable_cte() {
+                        command_with = Some(cte);
+                    } else if values.kind == Kind::Select && !values.children.iter().any(|n| n.kind == Kind::WithClause) {
+                        values.children.push(cte);
+                    } else {
                         return Err("WITH requires a single INSERT query source");
                     }
-                    values.children.push(cte);
                 }
                 let mut children=vec![Node::relation(table)?];children.extend(partition);
                 let table=Node::new(Kind::Table,children);
                 Node::insert(replace, ignore.is_some(), table, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
                     .map(|mut node| {
+                        node.children.extend(command_with);
                         match conflict {
                             Some((Some(keys), action)) => {
                                 let mut parts = vec![keys];

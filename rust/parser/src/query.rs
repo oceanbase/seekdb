@@ -226,7 +226,7 @@ impl Node {
     }
 
     pub fn with_clause(&self) -> WithClause<'_> {
-        WithClause(child(self, Kind::WithClause))
+        WithClause(if self.kind == Kind::WithClause { Some(self) } else { child(self, Kind::WithClause) })
     }
 
     pub fn has_writable_cte(&self) -> bool {

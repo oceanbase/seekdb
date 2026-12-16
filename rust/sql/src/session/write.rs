@@ -378,6 +378,13 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
+        if write.node.has_writable_cte() {
+            let params = (types, parameters);
+            let common = self.execute_definitions(access, writer, control, pending, write.into(), params)?;
+            let body = write.node.without_with_clause();
+            return self.execute_write(&access.with_common(&common), writer, control, pending,
+                crate::WriteSource { node: &body, ..write }, params);
+        }
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         let plan = WritePlan::compile(access, write, types)?;

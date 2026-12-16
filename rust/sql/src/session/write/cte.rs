@@ -20,9 +20,13 @@ use crate::{QuerySource, WriteSource};
 use sql_error::{Diagnostic, SqlState};
 use std::num::NonZeroUsize;
 
+impl<'a> From<WriteSource<'a>> for QuerySource<'a> {
+    fn from(write: WriteSource<'a>) -> Self {
+        Self { node: write.node, source: write.source, settings: write.settings }
+    }
+}
+
 impl Session {
-    /// Run data-modifying definitions once, even when nobody consumes their
-    /// output. Siblings communicate through RETURNING, never a fresh snapshot.
     pub(in crate::session) fn execute_writable_query(
         &self,
         access: &Access<'_>,
@@ -32,7 +36,24 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
-        walk_query(access, query, |scope, part| {
+        let common = self.execute_definitions(access, writer, control, pending, query, params)?;
+        let body = query.node.without_with_clause();
+        self.collect_common_rows(&access.with_common(&common), control, pending,
+            QuerySource { node: &body, ..query }, params)
+    }
+
+    /// Run data-modifying definitions once, even when nobody consumes their
+    /// output. Siblings communicate through RETURNING, never a fresh snapshot.
+    pub(super) fn execute_definitions(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<Vec<CommonRows>> {
+        walk_definitions(access, query, |scope, part| {
             if part.node.as_query().is_some() {
                 return self.collect_common_rows(scope, control, pending, part, params);
             }
@@ -119,6 +140,16 @@ fn walk_query(
     query: QuerySource<'_>,
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
 ) -> error::Result<QueryRows> {
+    let common = walk_definitions(access, query, &mut visit)?;
+    let body = query.node.without_with_clause();
+    visit(&access.with_common(&common), QuerySource { node: &body, ..query })
+}
+
+fn walk_definitions(
+    access: &Access<'_>,
+    query: QuerySource<'_>,
+    mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
+) -> error::Result<Vec<CommonRows>> {
     let mut common: Vec<CommonRows> = Vec::new();
     for definition in query.node.with_clause().definitions() {
         let name = definition.name.as_text();
@@ -156,12 +187,5 @@ fn walk_query(
             rows,
         });
     }
-    let body = query.node.without_with_clause();
-    visit(
-        &access.with_common(&common),
-        QuerySource {
-            node: &body,
-            ..query
-        },
-    )
+    Ok(common)
 }

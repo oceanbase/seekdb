@@ -450,6 +450,9 @@ impl Session {
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
+            Statement::Write(write) if write.node.has_writable_cte() => {
+                self.describe_writable_query(write.into(), hints, count).map_err(|err| parsed.locate(err))?
+            }
             Statement::Write(write) => {
                 let access = self.read_access()?;
                 let plan = write::WritePlan::compile(&access, write, hints)
