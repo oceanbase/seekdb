@@ -171,6 +171,8 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    DropOwned(Vec<parser::RoleSpec<'sql>>, DropBehavior),
+    ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
     CreateRole(catalog::RoleDefinition<'sql>),
     AlterRole { name: &'sql str, options: catalog::RoleOptions },
@@ -256,6 +258,13 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::CreateRole(catalog::RoleDefinition {
                     name, options, admins: syntax.admins, members: syntax.members, parents: syntax.parents,
                 })
+            }
+        }
+        NodeKind::PgDropOwned | NodeKind::PgReassignOwned => {
+            let (roles, target) = node.owned_roles().ok_or_else(sql_error::syntax)?;
+            match target {
+                Some(to) => DdlStatement::ReassignOwned(roles, to),
+                None => DdlStatement::DropOwned(roles, drop_behavior(node)),
             }
         }
         NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {

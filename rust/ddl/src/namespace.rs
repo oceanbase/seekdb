@@ -117,6 +117,25 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
     }
 
+    pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
+    }
+
+    pub fn drop_owned(
+        &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute(|catalog| {
+            let roots = catalog.prepare_drop_owned(roles)?;
+            // A CASCADE may remove a relation whose ACL was just rewritten.
+            // Read the staged ACL and its dependencies in the same savepoint.
+            self.with_catalog(|catalog| {
+                self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
+            })
+        })
+    }
+
     pub fn change_memberships(
         &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
         grantor: Option<&str>, group: bool,

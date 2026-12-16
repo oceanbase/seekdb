@@ -2297,7 +2297,7 @@ pub enum MemberObject<'a> {
     Function(TableNameSyntax<'a>),
 }
 
-pub enum Grantor<'a> {
+pub enum RoleSpec<'a> {
     Named(&'a str),
     Current,
     Session,
@@ -2319,13 +2319,34 @@ pub struct RoleMembership<'a> {
     pub cascade: bool,
     pub roles: Vec<&'a str>,
     pub members: Vec<&'a str>,
-    pub grantor: Option<Grantor<'a>>,
+    pub grantor: Option<RoleSpec<'a>>,
     pub admin: Option<bool>,
     pub inherit: Option<bool>,
     pub set: Option<bool>,
 }
 
 impl Node {
+    fn role_spec(&self) -> Option<RoleSpec<'_>> {
+        match self.kind {
+            Kind::Ident => Some(RoleSpec::Named(self.text.as_str())),
+            Kind::CurrentUser => Some(RoleSpec::Current),
+            Kind::PgSetAuthorization => Some(RoleSpec::Session),
+            _ => None,
+        }
+    }
+
+    pub fn owned_roles(&self) -> Option<(Vec<RoleSpec<'_>>, Option<RoleSpec<'_>>)> {
+        let (roles, to) = match self.kind {
+            Kind::PgDropOwned => (self, None),
+            Kind::PgReassignOwned => {
+                let [roles, target] = self.children.as_slice() else { return None };
+                (roles, Some(target.role_spec()?))
+            }
+            _ => return None,
+        };
+        Some((roles.children.iter().map(Node::role_spec).collect::<Option<_>>()?, to))
+    }
+
     pub fn role_names(&self) -> Vec<&str> {
         self.children.iter().map(|n| n.text.as_str()).collect()
     }
@@ -2366,12 +2387,7 @@ impl Node {
             cascade: self.value & 2 != 0,
             roles: roles.role_names(),
             members: members.role_names(),
-            grantor: match by.kind {
-                Kind::Ident => Some(Grantor::Named(by.text.as_str())),
-                Kind::CurrentUser => Some(Grantor::Current),
-                Kind::PgSetAuthorization => Some(Grantor::Session),
-                _ => None,
-            },
+            grantor: by.role_spec(),
             admin: None, inherit: None, set: None,
         };
         for item in &options.children {

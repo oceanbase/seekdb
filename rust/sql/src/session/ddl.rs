@@ -262,6 +262,14 @@ impl Session {
         Ok(reply)
     }
 
+    fn role_name<'a>(&'a self, role: parser::RoleSpec<'a>) -> &'a str {
+        match role {
+            parser::RoleSpec::Named(name) => name,
+            parser::RoleSpec::Current => self.settings.current_user(),
+            parser::RoleSpec::Session => self.settings.session_user(),
+        }
+    }
+
     fn stage_utility(
         &self,
         ddl: Ddl<'_>,
@@ -343,11 +351,7 @@ impl Session {
                 } else {
                     catalog::MembershipChange::Revoke { options, cascade: syntax.cascade }
                 };
-                let grantor = syntax.grantor.map(|role| match role {
-                    parser::Grantor::Named(name) => name,
-                    parser::Grantor::Current => self.settings.current_user(),
-                    parser::Grantor::Session => self.settings.session_user(),
-                });
+                let grantor = syntax.grantor.map(|role| self.role_name(role));
                 for notice in ddl.change_memberships(&syntax.roles, &syntax.members, change, grantor, syntax.group)? {
                     match notice {
                         catalog::MembershipNotice::AlreadyGranted(message) =>
@@ -365,6 +369,16 @@ impl Session {
             AlterRole { name, options } => {
                 ddl.alter_role(name, options)?;
                 "ALTER ROLE"
+            }
+            DropOwned(roles, behavior) => {
+                let roles = roles.into_iter().map(|r| self.role_name(r)).collect::<Vec<_>>();
+                report_dropped(ddl.drop_owned(&roles, behavior, self.search_path())?, notices);
+                "DROP OWNED"
+            }
+            ReassignOwned(roles, target) => {
+                let roles = roles.into_iter().map(|r| self.role_name(r)).collect::<Vec<_>>();
+                ddl.reassign_owned(&roles, self.role_name(target))?;
+                "REASSIGN OWNED"
             }
             DropRole { names, if_exists } => {
                 let session = catalog::Oid(self.settings.session_role());

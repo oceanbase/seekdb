@@ -355,6 +355,8 @@ pub enum NodeKind {
     PgAlterRole,
     PgCreateRole,
     PgCreateUser,
+    PgDropOwned,
+    PgReassignOwned,
     PgDropRole,
     PgDropRoleIfExists,
     PgSetRole,

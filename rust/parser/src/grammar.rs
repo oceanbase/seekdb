@@ -4005,10 +4005,12 @@ peg::parser! {
         rule pg_member_option() -> &'static str
             = kw("admin") { "admin" } / kw("inherit") { "inherit" } / kw("set") { "set" }
 
-        rule pg_grantor() -> Node = kw("granted") kw("by") role:(
+        rule pg_role_spec() -> Node =
               (kw("current_user") / kw("current_role")) { Node::new(Kind::CurrentUser, vec![]) }
             / kw("session_user") { Node::new(Kind::PgSetAuthorization, vec![]) }
-            / name:ident() { Node::name(name) }) { role }
+            / name:ident() { Node::name(name) }
+
+        rule pg_grantor() -> Node = kw("granted") kw("by") role:pg_role_spec() { role }
 
         rule pg_role_membership() -> Node = enabled(mode.postgres) change:(
               kw("grant") roles:pg_role_names() kw("to") members:pg_role_names()
@@ -4056,6 +4058,12 @@ peg::parser! {
             / kw("alter") (kw("role") / kw("user")) name:ident() kw("with")? opts:pg_role_attribute()+ {
                 Node::new(Kind::PgAlterRole, opts).text(name.text)
             }
+            / kw("drop") kw("owned") kw("by") roles:(pg_role_spec() ++ ("," _)) behavior:drop_behavior() {
+                  Node::new(Kind::PgDropOwned, roles).value(behavior)
+              }
+            / kw("reassign") kw("owned") kw("by") roles:(pg_role_spec() ++ ("," _)) kw("to") target:pg_role_spec() {
+                  Node::new(Kind::PgReassignOwned, vec![Node::new(Kind::Roles, roles), target])
+              }
             / kw("drop") (kw("role") / kw("user") / kw("group")) present:if_exists()? names:pg_role_names() {
                 Node::new(if present.is_some() { Kind::PgDropRoleIfExists } else { Kind::PgDropRole }, names)
             }
