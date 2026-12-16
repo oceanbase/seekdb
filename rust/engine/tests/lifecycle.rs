@@ -1449,3 +1449,46 @@ fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
         test_support::scrub(&db);
     }
 }
+
+#[test]
+fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
+    for checkpoint in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        test_support::set_memory_budget(&db, 0);
+        let id = create(&db);
+        let other = create(&db);
+        put(&db, id, b"original");
+        db.checkpoint().unwrap();
+        let old = db.snapshot(None).unwrap();
+        put(&db, other, b"independent");
+        let tx = begin(&db);
+        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+
+        let resume = test_support::delay_wal_application(&db);
+        let cut = test_support::wal_position(&db).0;
+        let commit = db.commit(&tx).unwrap();
+        assert!(commit > cut);
+        flush(&db, other);
+        flush(&db, id);
+        assert_eq!(test_support::flush_coverage(&db, id), Some(cut));
+        assert_eq!(test_support::flush_coverage(&db, other), Some(cut));
+        assert_eq!(read(&db, id, &old).unwrap(), b"original");
+        assert_eq!(latest(&db, id).unwrap(), b"winner");
+        resume();
+        drop(old);
+        if checkpoint {
+            test_support::checkpoint_without_flush(&db);
+        }
+        drop(db);
+
+        for _ in 0..2 {
+            let db = open(dir.path(), false);
+            assert_eq!(latest(&db, id).unwrap(), b"winner");
+            assert_eq!(latest(&db, other).unwrap(), b"independent");
+            db.checkpoint().unwrap();
+            test_support::compact_history(&db, id);
+            test_support::scrub(&db);
+        }
+    }
+}

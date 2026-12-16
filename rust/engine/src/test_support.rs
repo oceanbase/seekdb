@@ -117,6 +117,19 @@ pub fn wal_position(db: &StorageEngine) -> (u64, u64) {
     (position.prev_scn, position.curr_lsn)
 }
 
+/// Call on an idle instance. Repeat a real, replayable freeze marker so the
+/// next commit can become visible while the contiguous applied prefix stalls.
+pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
+    let (scn, lsn) = wal_position(db);
+    db.engine.seal_freeze_boundary(scn + 1).unwrap();
+    let mut entries = db.stream.entries(lsn);
+    let wal::Read::Record(marker) = entries.read(u64::MAX).unwrap() else {
+        panic!("missing freeze marker");
+    };
+    let receipt = db.stream.submit_for_apply(marker.payload, 0).unwrap().wait().unwrap();
+    move || receipt.mark_applied().unwrap()
+}
+
 /// Rebuild a copy with a deliberately inconsistent tablet publication.
 pub fn copy_roots(
     db: &StorageEngine,
