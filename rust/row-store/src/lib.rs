@@ -19,5 +19,5 @@ mod mutations;
 mod scan;
 
 pub use mutations::RowWriter;
-pub use row_format::{set_missing_value, equality_key, KeyOrder, KeyPart, UniqueProbe, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
+pub use row_format::{set_missing_value, equality_key, not_distinct_key, KeyOrder, KeyPart, UniqueProbe, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
 pub use scan::{tuple_range, LocatorBitmap, scan, lookup, signed_range, IndexCursor, RowCursor};

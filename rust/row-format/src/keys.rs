@@ -213,11 +213,17 @@ fn float_key(n: f64) -> [u8; 8] {
 /// Encodes an equality key using the same components as index maintenance.
 /// MATCH SIMPLE exempts rows with any null component.
 pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
+    if values.iter().any(ScalarValue::is_null) {
+        return Ok(None);
+    }
+    not_distinct_key(values).map(Some)
+}
+
+/// Identify one target of a joined write or a NULLS NOT DISTINCT arbiter.
+/// Unlike a referencing foreign key, a NULL here is part of the key.
+pub fn not_distinct_key(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     for value in values {
-        if value.is_null() {
-            return Ok(None);
-        }
         // Action matching compares values from both relations without an
         // index descriptor. Normalize exact integral numeric values to int8.
         if let Ok(Some(n)) = value.as_decimal() {
@@ -231,7 +237,7 @@ pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
         }
         append(&mut bytes, value)?;
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 /// The incoming values are ordered by the REFERENCES list. The target index

@@ -492,7 +492,7 @@ impl Node {
 
     /// Project the old target key and all RHS expressions from the same join
     /// row. Internal parameters belong only to the single-row write plan.
-    pub fn joined_write_plans(&self, keys: &[&str]) -> Option<(Self, Self)> {
+    pub fn joined_write_plans(&self, keys: &[&str], nulls_not_distinct: bool) -> Option<(Self, Self)> {
         let table = self.joined_write_target()?;
         let parameter = |i: usize| Self::new(Kind::Parameter, vec![])
             .text(format!("${}", i + 1)).value(i as u64);
@@ -505,7 +505,8 @@ impl Node {
                 table.alias.unwrap_or(table.name).copy_subtree(), ident,
             ]);
             read.projection.push(Self::projection(column.copy_subtree(), None));
-            let test = Self::binary("=".into(), column, parameter(slot)).ok()?;
+            let op = if nulls_not_distinct { "<=>" } else { "=" };
+            let test = Self::binary(op.into(), column, parameter(slot)).ok()?;
             condition = Some(match condition {
                 None => test,
                 Some(left) => Self::binary("and".into(), left, test).ok()?,
@@ -549,16 +550,23 @@ impl Node {
     }
 
     /// Separate target inference from the ordinary INSERT binding path.
-    pub fn conflict_target(&self) -> Option<(&[Self], Self)> {
+    pub fn conflict_target(&self) -> Option<(crate::query::ConflictTarget<'_>, Self)> {
+        use crate::query::ConflictTarget;
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let mut insert = self.copy_subtree();
         insert.children.retain(|n| n.kind != Kind::ConflictTarget);
-        Some((&clause.children[0].children, insert))
+        let key = &clause.children[0];
+        let target = if key.kind == Kind::Ident {
+            ConflictTarget::Constraint(key.as_text())
+        } else {
+            ConflictTarget::Columns(&key.children)
+        };
+        Some((target, insert))
     }
 
     /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
     /// The target row keeps its regular UPDATE namespace.
-    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize]) -> Option<Option<Self>> {
+    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool) -> Option<Option<Self>> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
             return Some(None);
@@ -585,7 +593,8 @@ impl Node {
         for &slot in keys {
             let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(columns[slot]).ok()?.to_owned()).value(1);
             let column = Self::new(Kind::Column, vec![name]);
-            let test = Self::binary("=".into(), column, parameter(slot)).ok()?;
+            let op = if nulls_not_distinct { "<=>" } else { "=" };
+            let test = Self::binary(op.into(), column, parameter(slot)).ok()?;
             predicate = Some(match predicate {
                 None => test,
                 Some(left) => Self::binary("and".into(), left, test).ok()?,

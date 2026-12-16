@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Access, ExecContext, Writer, compile_write};
+use super::{compile_write, Access, ExecContext, Writer};
 use crate::rows::BindingId;
 use catalog::Relation;
 use sql_error::{Diagnostic, SqlState};
@@ -21,6 +21,7 @@ use values::ScalarValue;
 pub(super) struct Conflict {
     arbiters: Vec<engine::TabletId>,
     keys: Vec<usize>,
+    nulls_not_distinct: bool,
     update: Option<crate::CompiledWrite<BindingId>>,
 }
 
@@ -29,7 +30,7 @@ impl Conflict {
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
         table: &Relation,
-        names: &[parser::Node],
+        target: parser::query::ConflictTarget<'_>,
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
@@ -41,43 +42,75 @@ impl Conflict {
         }
         let leaf = table.leaf()?;
         let columns = leaf.codec.columns();
+        use parser::query::ConflictTarget;
         let mut keys = Vec::new();
-        for name in names {
-            let slot = columns
-                .iter()
-                .position(|c| {
-                    c.visibility == catalog_types::ColumnVisibility::Visible
-                        && c.name == name.as_text()
-                })
-                .ok_or_else(|| {
-                    Diagnostic::error(
-                        SqlState::UNDEFINED_COLUMN,
-                        format!(
-                            "column \"{}\" does not exist",
-                            String::from_utf8_lossy(name.as_text())
-                        ),
-                    )
-                })?;
-            keys.push(slot);
+        let mut arbiters = Vec::new();
+        match target {
+            ConflictTarget::Constraint(name) => {
+                let oid = access
+                    .resolver()?
+                    .unique_constraint_index(table.oid(), name)?;
+                let tablet = if let Some(index) = table.indexes().iter().position(|i| i.oid == oid) {
+                    let target = &leaf.indexes[index];
+                    if !target.unique || target.predicate.is_some() {
+                        return Err(sql_error::unsupported());
+                    }
+                    target.tablet
+                } else if table
+                    .primary_name
+                    .as_ref()
+                    .is_some_and(|n| n.as_bytes() == name)
+                {
+                    leaf.base.tablet
+                } else {
+                    return Err(sql_error::unsupported());
+                };
+                keys = table
+                    .unique_key(tablet)
+                    .and_then(|(_, parts)| parts)
+                    .ok_or_else(sql_error::unsupported)?;
+                arbiters.push(tablet);
+            }
+            ConflictTarget::Columns(names) => {
+                for name in names {
+                    let slot = columns
+                        .iter()
+                        .position(|c| {
+                            c.visibility == catalog_types::ColumnVisibility::Visible
+                                && c.name == name.as_text()
+                        })
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                SqlState::UNDEFINED_COLUMN,
+                                format!(
+                                    "column \"{}\" does not exist",
+                                    String::from_utf8_lossy(name.as_text())
+                                ),
+                            )
+                        })?;
+                    keys.push(slot);
+                }
+                keys.sort_unstable();
+                keys.dedup();
+                arbiters.extend(
+                    std::iter::once(leaf.base.tablet)
+                        .chain(
+                            leaf.indexes
+                                .iter()
+                                .filter(|i| i.unique && i.predicate.is_none())
+                                .map(|i| i.tablet),
+                        )
+                        .filter(|&tablet| {
+                            table.unique_key(tablet).is_some_and(|(_, parts)| {
+                                parts.is_some_and(|mut slots| {
+                                    slots.sort_unstable();
+                                    slots == keys
+                                })
+                            })
+                        }),
+                );
+            }
         }
-        keys.sort_unstable();
-        keys.dedup();
-        let arbiters = std::iter::once(leaf.base.tablet)
-            .chain(
-                leaf.indexes
-                    .iter()
-                    .filter(|i| i.unique && i.predicate.is_none())
-                    .map(|i| i.tablet),
-            )
-            .filter(|&tablet| {
-                table.unique_key(tablet).is_some_and(|(_, parts)| {
-                    parts.is_some_and(|mut slots| {
-                        slots.sort_unstable();
-                        slots == keys
-                    })
-                })
-            })
-            .collect::<Vec<_>>();
         if arbiters.is_empty() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
@@ -89,9 +122,13 @@ impl Conflict {
             .iter()
             .map(|c| c.name.as_slice())
             .collect::<Vec<_>>();
+        let nulls_not_distinct = leaf
+            .indexes
+            .iter()
+            .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet));
         let action = write
             .node
-            .conflict_action(&names, &keys)
+            .conflict_action(&names, &keys, nulls_not_distinct)
             .ok_or_else(sql_error::unsupported)?;
         let update = action
             .map(|node| {
@@ -112,6 +149,7 @@ impl Conflict {
         Ok(Self {
             arbiters,
             keys,
+            nulls_not_distinct,
             update,
         })
     }
@@ -134,7 +172,8 @@ impl Conflict {
             .iter()
             .map(|&slot| row[slot].clone())
             .collect::<Vec<_>>();
-        if let Some(key) = row_store::equality_key(&values)? {
+        if self.nulls_not_distinct || values.iter().all(|value| !value.is_null()) {
+            let key = row_store::not_distinct_key(&values)?;
             if !affected.insert(key) {
                 return Err(Diagnostic::error(
                     SqlState::CARDINALITY_VIOLATION,

@@ -151,6 +151,20 @@ impl Resolver<'_, '_> {
 }
 
 impl Resolver<'_, '_> {
+    /// ON CONSTRAINT names a constraint owned by the target relation. A
+    /// standalone unique index is eligible for column inference only.
+    pub fn unique_constraint_index(self, oid: Oid, name: &[u8]) -> Result<Oid> {
+        let constraint = self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
+            .find(|c| c.conname.as_bytes() == name).ok_or(Error::ConstraintNotFound)?;
+        if !matches!(constraint.contype.as_str(), "p" | "u") {
+            return Err(Error::WrongObjectType.into());
+        }
+        if constraint.condeferrable != 0 {
+            return Err(Error::UnsupportedConstraint.into());
+        }
+        Ok(constraint.conindid)
+    }
+
     pub fn validated_checks(self, oid: Oid) -> Result<Vec<query::Expr>> {
         self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
             .filter(|c| c.contype == "c" && c.convalidated != 0 && c.conenforced != 0)

@@ -1765,7 +1765,9 @@ peg::parser! {
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
             conflict:(enabled(mode.postgres && !replace) kw("on") kw("conflict")
-                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ { keys })? kw("do")
+                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ {
+                    Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect())
+                } / kw("on") kw("constraint") name:ident() { Node::name(name) })? kw("do")
                 action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments() { Some(list) }) {
                     (keys,action)
                 })?
@@ -1783,7 +1785,7 @@ peg::parser! {
                     .map(|mut node| {
                         match conflict {
                             Some((Some(keys), action)) => {
-                                let mut parts = vec![Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect())];
+                                let mut parts = vec![keys];
                                 if let Some(assignments) = action {
                                     parts.push(Node::new(Kind::AssignList, assignments));
                                 }

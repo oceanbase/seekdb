@@ -96,8 +96,8 @@ impl WritePlan {
             };
             let table = access.write_target((&target).into(), &kind, None)?;
             let relation = access.resolve(&table.handle)?;
-            let key = write_key(&relation)?;
-            let (select, mutation) = write.node.joined_write_plans(&key).ok_or_else(sql_error::unsupported)?;
+            let (key, nulls_not_distinct) = write_key(&relation)?;
+            let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
             let source = super::compile_read(access, crate::QuerySource {
                 node: &select, source: write.source, settings: write.settings,
             }, types)?;
@@ -184,7 +184,7 @@ impl WritePlan {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
                     if self.key_width > 0 {
-                        let key = row_store::equality_key(&row[..self.key_width])?.ok_or_else(sql_error::invalid_row)?;
+                        let key = row_store::not_distinct_key(&row[..self.key_width])?;
                         if seen.insert(key) {
                             pending.push(row);
                         }
@@ -204,22 +204,24 @@ impl WritePlan {
     }
 }
 
-fn write_key(table: &catalog::Relation) -> error::Result<Vec<&str>> {
+fn write_key(table: &catalog::Relation) -> error::Result<(Vec<&str>, bool)> {
     if table.has_descendants() || table.is_partitioned() {
         return Err(sql_error::unsupported());
     }
     let leaf = table.leaf()?;
-    // A primary key can be represented by a secondary unique index. Every
-    // component must be non-null and visible to identify one joined row.
-    let keys = std::iter::once(vec![leaf.codec.primary_slot()]).chain(leaf.indexes.iter()
+    // Nullable components identify one row only when the index enforces
+    // NULLS NOT DISTINCT and the write uses the same equality semantics.
+    let keys = std::iter::once((vec![leaf.codec.primary_slot()], false)).chain(leaf.indexes.iter()
         .filter(|index| index.unique && index.predicate.is_none())
-        .filter_map(|index| table.unique_key(index.tablet)?.1));
-    for key in keys {
+        .filter_map(|index| Some((table.unique_key(index.tablet)?.1?, index.nulls_not_distinct))));
+    for (key, nulls_not_distinct) in keys {
         let columns = key.iter().map(|&slot| &leaf.codec.columns()[slot]);
         if !key.is_empty() && columns.clone().all(|c| {
-            c.visibility == catalog_types::ColumnVisibility::Visible && c.not_null_for_read
+            c.visibility == catalog_types::ColumnVisibility::Visible && (nulls_not_distinct || c.not_null_for_read)
         }) {
-            return columns.map(|c| std::str::from_utf8(&c.name).map_err(|_| sql_error::invalid_row())).collect();
+            let names = columns.map(|c| std::str::from_utf8(&c.name).map_err(|_| sql_error::invalid_row()))
+                .collect::<error::Result<_>>()?;
+            return Ok((names, nulls_not_distinct));
         }
     }
     Err(sql_error::unsupported())

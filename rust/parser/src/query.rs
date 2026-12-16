@@ -145,6 +145,11 @@ impl<'a> WithClause<'a> {
     }
 }
 
+pub enum ConflictTarget<'a> {
+    Columns(&'a [Node]),
+    Constraint(&'a [u8]),
+}
+
 pub struct CommonTable<'a> {
     pub name: &'a Node,
     pub columns: &'a [Node],
