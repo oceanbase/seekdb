@@ -594,6 +594,40 @@ pub(super) fn unary(
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::JsonTypeOf => {
+            let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?;
+            let kind = match input.trim_start().as_bytes().first() {
+                Some(b'{') => "object",
+                Some(b'[') => "array",
+                Some(b'"') => "string",
+                Some(b't' | b'f') => "boolean",
+                Some(b'n') => "null",
+                Some(b'-' | b'0'..=b'9') => "number",
+                _ => return Err(Error::InvalidText),
+            };
+            Ok(text(kind.to_string()))
+        }
+        Implementation::ColumnSize | Implementation::StoredColumnSize => {
+            let width = match source {
+                Oid::JSONB => {
+                    let raw = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                        .map_err(|_| Error::InvalidText)?;
+                    json::postgres::binary_size(raw).map_err(|_| Error::InvalidText)?
+                }
+                Oid::JSON | Oid::TEXT | Oid::VARCHAR | Oid::BYTEA =>
+                    4 + value.as_bytes()?.ok_or(Error::TypeMismatch)?.len(),
+                oid if oid.len_bytes() > 0 => oid.len_bytes() as usize,
+                _ => return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::FEATURE_NOT_SUPPORTED, "unsupported type for pg_column_size")))),
+            };
+            // A short, uncompressed varlena in a tuple has a one-byte header
+            // when its payload and that header fit in seven bits.
+            let packed = function == Implementation::StoredColumnSize
+                && source.len_bytes() == -1 && width <= 130;
+            let width = if packed { width - 3 } else { width };
+            Ok(ScalarValue::integer(i32::try_from(width).map_err(|_| Error::IntegerDomainOutOfRange)?))
+        }
         Implementation::JsonbStripNulls => {
             let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
                 .map_err(|_| Error::InvalidText)?;

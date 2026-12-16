@@ -232,3 +232,61 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Uncompressed PostgreSQL datum length of a normalized jsonb value. Object
+/// keys precede all values, with one four-byte JEntry for each key and value.
+/// Root scalars are stored in a one-element container.
+pub fn binary_size(input: &str) -> Result<usize, Error> {
+    let raw: &RawValue = serde_json::from_str(input)?;
+    let start = if matches!(raw.get().as_bytes()[0], b'{' | b'[') { 4 } else { 12 };
+    end_offset(raw, start, 0)
+}
+
+fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
+    if depth > super::DEFAULT_MAX_DEPTH {
+        return Err(Error::Depth);
+    }
+    let raw = value.get();
+    match raw.as_bytes()[0] {
+        b'{' => {
+            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
+            let mut end = offset.next_multiple_of(4) + 4 + fields.len() * 8;
+            end += fields.iter().map(|(key, _)| key.len()).sum::<usize>();
+            for (_, child) in fields {
+                end = end_offset(child, end, depth + 1)?;
+            }
+            Ok(end)
+        }
+        b'[' => {
+            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+            let mut end = offset.next_multiple_of(4) + 4 + items.len() * 4;
+            for child in items {
+                end = end_offset(child, end, depth + 1)?;
+            }
+            Ok(end)
+        }
+        b'"' => Ok(offset + serde_json::from_str::<String>(raw)?.len()),
+        b't' | b'f' | b'n' => Ok(offset),
+        _ => Ok(offset.next_multiple_of(4) + numeric_size(raw)),
+    }
+}
+
+// Numeric groups four decimal digits per base-10000 digit. Leading and
+// trailing zero groups are omitted but the declared scale affects the header.
+fn numeric_size(raw: &str) -> usize {
+    let raw = raw.trim_start_matches('-');
+    let (whole, fraction) = raw.split_once('.').unwrap_or((raw, ""));
+    let mut digits = whole.as_bytes().rchunks(4).rev().chain(fraction.as_bytes().chunks(4));
+    let nonzero = |group: &[u8]| group.iter().any(|&c| c != b'0');
+    let (weight, count) = match digits.position(nonzero) {
+        Some(i) => {
+            let weight = whole.len().div_ceil(4) as i32 - 1 - i as i32;
+            let count = 1 + digits.enumerate().filter(|(_, group)| nonzero(group))
+                .map(|(i, _)| i + 1).last().unwrap_or(0);
+            (weight, count)
+        }
+        None => (0, 0),
+    };
+    let short = fraction.len() <= 63 && (-64..=63).contains(&weight);
+    (if short { 6 } else { 8 }) + 2 * count
+}

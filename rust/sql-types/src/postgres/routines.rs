@@ -415,6 +415,9 @@ pub enum Implementation {
     ArrayConcat,
     ArrayRemove,
     ArrayPredicate(ArrayPredicate),
+    JsonTypeOf,
+    ColumnSize,
+    StoredColumnSize,
     JsonbExists,
     JsonbStripNulls,
     JsonField { subscript: Oid, text: bool, jsonb: bool },
@@ -578,6 +581,9 @@ routines! {
     3082: pg_available_extensions() -> RECORD, Session(AvailableExtensions);
     2331: unnest(ANYARRAY) -> ANYELEMENT, Session(Unnest(Oid::ANYARRAY));
     1403: current_schemas(BOOL) -> NAME_ARRAY, Session(CurrentSchemas);
+    3968: json_typeof(JSON) -> TEXT, JsonTypeOf;
+    3210: jsonb_typeof(JSONB) -> TEXT, JsonTypeOf;
+    1269: pg_column_size(ANY) -> INT4, ColumnSize;
     3262: jsonb_strip_nulls(JSONB) -> JSONB, JsonbStripNulls;
     3271: jsonb_build_array(ANY) -> JSONB, Session(JsonBuildArray);
     3272: jsonb_build_array() -> JSONB, Session(JsonBuildArray);

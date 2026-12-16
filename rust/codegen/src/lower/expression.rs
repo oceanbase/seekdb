@@ -664,7 +664,11 @@ impl<'a> Lowering<'a> {
                     }
                     (function, [input]) => PhysicalExprKind::Unary {
                         input: self.expression(input)?,
-                        function,
+                        function: match (function, input) {
+                            (Implementation::ColumnSize, Expr::Column(_) | Expr::OuterColumn { .. }) =>
+                                Implementation::StoredColumnSize,
+                            _ => function,
+                        },
                         source: input.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
                         result: return_type.clone(),
                     },
