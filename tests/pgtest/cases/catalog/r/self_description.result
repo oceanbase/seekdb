@@ -7,6 +7,7 @@ oid	relkind	relispartition	relisshared	relfilenode
 1260	r	f	t	1260
 1261	r	f	t	1261
 1262	r	f	t	1262
+2600	r	f	f	2600
 2601	r	f	f	2601
 2602	r	f	f	2602
 2604	r	f	f	2604
@@ -28,6 +29,7 @@ atttypid
 16
 attname
 indexrelid	indrelid	indisprimary	indisunique	indkey
+2650	2600	t	t	1
 2651	2601	f	t	2
 2652	2601	t	t	1
 2653	2602	f	t	2 3 4 5

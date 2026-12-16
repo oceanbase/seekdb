@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use ::sql_types::postgres::routines::{routine, CallName, Cast as ResolvedCast, Coercion, Routine};
+use ::sql_types::postgres::routines::{aggregate_support, routine, CallName, Cast as ResolvedCast, Coercion, Routine};
 use ::sql_types::postgres::{Procedure, SESSION_PROCEDURES};
 
 /// Built-ins live in pg_catalog in each database. Hold the reader only for
@@ -31,6 +31,12 @@ mod namespace;
 pub use namespace::{ResolvedRelation, SearchPath};
 
 const PG_CATALOG: Oid = Oid(11);
+
+/// Session commands and internal aggregate support entries are visible to
+/// regproc, but cannot be bound as ordinary scalar expressions.
+fn special_procedure(oid: Oid) -> bool {
+    SESSION_PROCEDURES.iter().any(|p| p.oid == oid) || aggregate_support(oid).is_some()
+}
 
 impl<'a> DatabaseCatalog<'a> {
     pub fn with_cache(self, cache: &'a Cache) -> Self {
@@ -132,7 +138,7 @@ impl Resolver<'_, '_> {
                 if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
                     let key = procedure_key(name, &argument_vector(&known), PG_CATALOG);
                     if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
-                        if SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid) {
+                        if special_procedure(row.oid) {
                             return Ok(Vec::new());
                         }
                         return Ok(vec![self.function_row(row)?]);
@@ -143,7 +149,7 @@ impl Resolver<'_, '_> {
                     .into_iter()
                     .filter(|row| {
                         row.pronargs == args.len() as i64
-                            && !SESSION_PROCEDURES.iter().any(|p| p.oid == row.oid)
+                            && !special_procedure(row.oid)
                     })
                     .map(|row| self.function_row(row))
                     .collect()

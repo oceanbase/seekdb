@@ -421,6 +421,10 @@ pub const CONCAT: Routine = Routine {
     implementation: Implementation::Concat,
 };
 
+pub fn aggregate_support(oid: Oid) -> Option<&'static super::ProcedureSignature> {
+    super::AGGREGATE_SUPPORT_PROCEDURES.iter().find(|procedure| procedure.oid == oid)
+}
+
 /// regproc output is qualified for overloaded PostgreSQL names. A numeric
 /// OID remains printable even when there is no corresponding pg_proc row.
 pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
@@ -428,7 +432,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     if oid == Oid::INVALID {
         return Borrowed("-");
     }
-    let name = routine(oid).map(|p| p.name).or_else(|| {
+    let name = routine(oid).map(|p| p.name).or_else(|| aggregate_support(oid).map(|p| p.name)).or_else(|| {
         super::SESSION_PROCEDURES
             .iter()
             .find(|p| p.oid == oid)

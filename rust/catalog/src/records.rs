@@ -55,20 +55,21 @@ pub(crate) trait Record: Clone + Send + Sync + 'static {
 
 trait Field: Sized {
     const KIND: ColumnKind;
+    const NULLABLE: bool = false;
     fn heap_bytes(&self) -> usize;
-    fn field_bytes(&self) -> Vec<u8>;
-    fn parse(bytes: &[u8]) -> Option<Self>;
+    fn field_bytes(&self) -> Option<Vec<u8>>;
+    fn parse(bytes: Option<&[u8]>) -> Option<Self>;
 }
 impl Field for i64 {
     fn heap_bytes(&self) -> usize {
         0
     }
     const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
-    fn field_bytes(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.to_le_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Some(Self::from_le_bytes(bytes.try_into().ok()?))
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
+        Some(Self::from_le_bytes(bytes?.try_into().ok()?))
     }
 }
 
@@ -77,11 +78,11 @@ impl Field for f32 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
-        f64::from(*self).to_le_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(f64::from(*self).to_le_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        let stored = f64::from_le_bytes(bytes.try_into().ok()?);
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
+        let stored = f64::from_le_bytes(bytes?.try_into().ok()?);
         let order = stored as f32;
         (order.is_finite() && f64::from(order) == stored).then_some(order)
     }
@@ -93,10 +94,10 @@ impl Field for Oid {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
+    fn field_bytes(&self) -> Option<Vec<u8>> {
         i64::from(*self).field_bytes()
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         i64::parse(bytes)?.try_into().ok()
     }
 }
@@ -105,10 +106,10 @@ impl Field for LocalTabletId {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
+    fn field_bytes(&self) -> Option<Vec<u8>> {
         i64::from(self.0).field_bytes()
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Some(Self(i64::parse(bytes)?.try_into().ok()?))
     }
 }
@@ -118,11 +119,11 @@ impl Field for String {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varchar(charset::TextCollation::C);
-    fn field_bytes(&self) -> Vec<u8> {
-        self.as_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.as_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::from_utf8(bytes.to_vec()).ok()
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
+        Self::from_utf8(bytes?.to_vec()).ok()
     }
 }
 impl Field for Vec<u8> {
@@ -130,15 +131,32 @@ impl Field for Vec<u8> {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varbinary;
-    fn field_bytes(&self) -> Vec<u8> {
-        self.clone()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.clone())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Some(bytes.to_vec())
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
+        Some(bytes?.to_vec())
     }
 }
 
-fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> ColumnDefinition {
+// A present empty string and SQL NULL have distinct row encodings.
+impl Field for Option<String> {
+    const KIND: ColumnKind = String::KIND;
+    const NULLABLE: bool = true;
+
+    fn heap_bytes(&self) -> usize {
+        self.as_ref().map_or(0, String::capacity)
+    }
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        self.as_ref().and_then(Field::field_bytes)
+    }
+    fn parse(bytes: Option<&[u8]>) -> Option<Self> {
+        bytes.map(|raw| String::from_utf8(raw.to_vec())).transpose().ok()
+    }
+}
+
+fn column<T: Field>(name: &str, slot: usize, type_oid: Option<Oid>) -> ColumnDefinition {
+    let kind = T::KIND;
     let mut c = ColumnDefinition::for_create(
         slot as i64 + 16,
         name.as_bytes().to_vec(),
@@ -149,7 +167,7 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
             _ => 65535,
         },
         i64::from(slot == 0),
-        false,
+        T::NULLABLE,
     );
     c.sql_type = type_oid.map(Oid::sql_type);
     c.visible = type_oid.is_some();
@@ -161,6 +179,9 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
 macro_rules! field_type {
     (Filenode) => {
         Some(Oid::OID)
+    };
+    (NullableText) => {
+        Some(Oid::TEXT)
     };
     (HiddenInt) => {
         None
@@ -179,6 +200,7 @@ macro_rules! stored {
     (REGPROC) => { Oid };
     (FLOAT4) => { f32 };
     (NAME) => { String };
+    (NullableText) => { Option<String> };
     (PG_NODE_TREE) => { String };
     (CHAR) => { String };
     (INT2_VECTOR) => { String };
@@ -262,8 +284,8 @@ macro_rules! relations {
                 ],
                 validate: super::storage::validate_records::<$row>,
                 schema: || {
-                    let mut columns = vec![column(stringify!($key), i64::KIND, 0, field_type!($key_ty))];
-                    $(columns.push(column(stringify!($field), <stored!($ty)>::KIND, columns.len(), field_type!($ty)));)+
+                    let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
+                    $(columns.push(column::<stored!($ty)>(stringify!($field), columns.len(), field_type!($ty)));)+
                     VersionedColumns::initial(columns)
                 }
             };
@@ -284,7 +306,7 @@ macro_rules! relations {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
-                encoder.push(id, Some(&self.$field.field_bytes())).ok_or(Error::InvalidCatalog)?;)+
+                encoder.push(id, self.$field.field_bytes().as_deref()).ok_or(Error::InvalidCatalog)?;)+
                 encoder.finish_image(0).ok_or(Error::InvalidCatalog)
             }
             fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
@@ -294,7 +316,7 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = <stored!($ty)>::parse(raw.ok_or_else(bad)?).ok_or_else(bad)?;)+
+                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
                 if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
                     || fields.next_encoded_field() != Some(None)
                 {
@@ -466,6 +488,18 @@ relations! {
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
+
+    table Aggregate pg_aggregate 2600 false {
+        aggfnoid: REGPROC, aggkind: CHAR, aggnumdirectargs: INT2,
+        aggtransfn: REGPROC, aggfinalfn: REGPROC, aggcombinefn: REGPROC,
+        aggserialfn: REGPROC, aggdeserialfn: REGPROC, aggmtransfn: REGPROC,
+        aggminvtransfn: REGPROC, aggmfinalfn: REGPROC, aggfinalextra: BOOL,
+        aggmfinalextra: BOOL, aggfinalmodify: CHAR, aggmfinalmodify: CHAR,
+        aggsortop: OID, aggtranstype: OID, aggtransspace: INT4,
+        aggmtranstype: OID, aggmtransspace: INT4, agginitval: NullableText,
+        aggminitval: NullableText,
+    }
+    primary 2650 pg_aggregate_fnoid_index (aggfnoid);
 
     table Cast pg_cast 2605 false {
         oid: OID, castsource: OID, casttarget: OID, castfunc: OID,

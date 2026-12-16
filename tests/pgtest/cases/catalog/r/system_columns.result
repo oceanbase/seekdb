@@ -1,3 +1,28 @@
+pg_aggregate
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+aggfnoid	0	0	24	4	0	-1	0
+aggkind	0	0	18	1	0	-1	0
+aggnumdirectargs	0	0	21	2	0	-1	0
+aggtransfn	0	0	24	4	0	-1	0
+aggfinalfn	0	0	24	4	0	-1	0
+aggcombinefn	0	0	24	4	0	-1	0
+aggserialfn	0	0	24	4	0	-1	0
+aggdeserialfn	0	0	24	4	0	-1	0
+aggmtransfn	0	0	24	4	0	-1	0
+aggminvtransfn	0	0	24	4	0	-1	0
+aggmfinalfn	0	0	24	4	0	-1	0
+aggfinalextra	0	0	16	1	0	-1	0
+aggmfinalextra	0	0	16	1	0	-1	0
+aggfinalmodify	0	0	18	1	0	-1	0
+aggmfinalmodify	0	0	18	1	0	-1	0
+aggsortop	0	0	26	4	0	-1	0
+aggtranstype	0	0	26	4	0	-1	0
+aggtransspace	0	0	23	4	0	-1	0
+aggmtranstype	0	0	26	4	0	-1	0
+aggmtransspace	0	0	23	4	0	-1	0
+agginitval	0	0	25	-1	0	-1	0
+aggminitval	0	0	25	-1	0	-1	0
+aggfnoid	aggkind	aggnumdirectargs	aggtransfn	aggfinalfn	aggcombinefn	aggserialfn	aggdeserialfn	aggmtransfn	aggminvtransfn	aggmfinalfn	aggfinalextra	aggmfinalextra	aggfinalmodify	aggmfinalmodify	aggsortop	aggtranstype	aggtransspace	aggmtranstype	aggmtransspace	agginitval	aggminitval
 pg_am
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

@@ -22,7 +22,9 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v10";
+mod aggregate;
+
+const FORMAT: &[u8] = b"pg-catalog-v11";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -291,6 +293,7 @@ impl Reader<'_> {
             })
             || self.all::<Proc>()?.len()
                 != builtin_operators().count() + builtin_procedures().count()
+            || self.all::<Aggregate>()?.len() != aggregate::entries().len()
             || self.all::<Cast>()?.len() != CASTS.len()
             || self.all::<Collation>()?.len() != COLLATIONS.len()
             || self.all::<Operator>()?.len() != builtin_operators().count()
@@ -347,6 +350,9 @@ trait Seed: Copy {
         for (function, operator) in builtin_operators() {
             self.accept(&function)?;
             self.accept(&operator)?;
+        }
+        for aggregate in aggregate::entries() {
+            self.accept(&aggregate)?;
         }
         self.accept(&btree::method())?;
         for family in btree::families() {
@@ -442,6 +448,8 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         .iter()
         .map(|p| (p.oid, p.name, p.args, p.result, "f"))
         .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.implementation.kind())))
+        .chain(::sql_types::postgres::AGGREGATE_SUPPORT_PROCEDURES.iter()
+            .map(|p| (p.oid, p.name, p.args, p.result, "f")))
         .map(|(oid, name, args, result, kind)| Proc {
             prokind: kind.into(),
             oid,
@@ -509,6 +517,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         "procedure",
         "cast_context",
         "procedure_signature",
+        "aggregate_initial_value",
         "operator_function",
         "operator",
         "type",
@@ -534,6 +543,13 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let old = read.require::<Cast>(Oid(10010)).unwrap();
                 let changed = Cast { castcontext: "e".into(), ..old.clone() };
                 Writer { read, tx: &engine.catalog_transaction(&tx) }.change(Some(&old), Some(&changed)).unwrap();
+            }
+            "aggregate_initial_value" => {
+                let old = read.require::<Aggregate>(Oid(2803)).unwrap();
+                let changed = Aggregate { agginitval: None, ..old.clone() };
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
+                    .change(Some(&old), Some(&changed))
+                    .unwrap();
             }
             "procedure_signature" => {
                 let old = read.require::<Proc>(Oid(65)).unwrap();

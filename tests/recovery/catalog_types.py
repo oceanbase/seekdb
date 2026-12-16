@@ -18,8 +18,8 @@ def descriptors(result):
     return [(result.ftype(i), result.fmod(i)) for i in range(result.nfields)]
 
 
-def compare_catalog(native, reference, table, fields):
-    query = f"SELECT oid,{fields} FROM pg_catalog.{table}".encode()
+def compare_catalog(native, reference, table, fields, key="oid"):
+    query = f"SELECT {key},{fields} FROM pg_catalog.{table}".encode()
     actual = rows(native.exec_(query))
     expected = rows(reference.exec_(query))
     by_oid = {oid: data for oid, *data in expected}
@@ -61,6 +61,72 @@ def compare_expression(native, reference, expression):
     assert rows(db) == rows(pg), (expression, rows(db), rows(pg))
 
 
+def check_aggregate_catalog(native, reference, procedures, types):
+    # pg_aggregate has no oid column. Its key is a regproc, and text
+    # rendering of overloaded function names does not identify a signature.
+    query = b"SELECT * FROM pg_catalog.pg_aggregate LIMIT 0"
+    pg, db = reference.exec_(query), native.exec_(query)
+    assert rows(pg) == rows(db) == []
+    assert pg.nfields == db.nfields == 22, (pg.nfields, db.nfields)
+    fields = [pg.fname(i) for i in range(pg.nfields)]
+    assert fields == [db.fname(i) for i in range(db.nfields)]
+    assert descriptors(db) == descriptors(pg), (descriptors(db), descriptors(pg))
+    functions = [i for i in range(pg.nfields) if pg.ftype(i) == 24]  # regproc
+    columns = [name.decode() + ("::oid" if i in functions else "")
+               for i, name in enumerate(fields)]
+    aggregates = compare_catalog(native, reference, "pg_aggregate", ",".join(columns[1:]),
+                                 key=columns[0])
+    kinds = {oid: kind for oid, *_, kind in procedures}
+    keys = {row[0] for row in aggregates}
+    assert len(keys) == len(aggregates) == 8, keys
+    aggregate_procedures = {oid for oid, kind in kinds.items() if kind == b"a"}
+    assert keys == aggregate_procedures, (keys, aggregate_procedures)
+    referenced = set(keys)
+    for row in aggregates:
+        for i in functions[1:]:
+            if row[i] != b"0":
+                assert kinds.get(row[i]) == b"f", (row[0], fields[i], row[i])
+                referenced.add(row[i])
+        for field in (b"aggtranstype", b"aggmtranstype"):
+            oid = row[fields.index(field)]
+            if oid != b"0":
+                assert oid in types, (row[0], field, oid)
+    for oid, _, arguments, result, *_ in procedures:
+        if oid in referenced:
+            for type_oid in [*arguments.split(), result]:
+                assert type_oid in types, (oid, type_oid)
+
+
+def check_aggregate_results(native, reference):
+    def command(connection, sql):
+        result = connection.exec_(sql.encode())
+        assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, (sql, result.error_message)
+
+    columns = "count(*),count(s+1),sum(s),sum(i),sum(b)"
+    source = " FROM aggregate_inputs"
+    for connection in (native, reference):
+        assert connection.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    try:
+        for connection, table in ((native, "TABLE"), (reference, "TEMP TABLE")):
+            command(connection, "BEGIN")
+            command(connection, f"CREATE {table} aggregate_inputs "
+                    "(bucket integer, s smallint, i integer, b bigint)")
+        compare_expression(native, reference, columns + source)
+        # Widen int2/int4 sums to int8 and int8 sums beyond int8 to numeric.
+        # The all-NULL group distinguishes COUNT(*) from COUNT(expression).
+        for connection in (native, reference):
+            command(connection, "INSERT INTO aggregate_inputs VALUES "
+                    "(1,32767,2147483647,9223372036854775807),(1,1,1,1),"
+                    "(1,NULL,NULL,NULL),(2,NULL,NULL,NULL)")
+        compare_expression(native, reference, columns + source)
+        compare_expression(native, reference, "bucket," + columns + source +
+                           " GROUP BY bucket ORDER BY bucket")
+    finally:
+        for connection in (native, reference):
+            command(connection, "ROLLBACK")
+    print("empty, mixed and grouped aggregate results and descriptors matched")
+
+
 def check_seed(native, reference):
     types = compare_catalog(native, reference, "pg_type",
                             "typname,typlen,typtype,typcategory,typispreferred,typcollation")
@@ -69,8 +135,10 @@ def check_seed(native, reference):
     expected = dict(rows(reference.exec_(labels)))
     for oid, label in rows(native.exec_(labels)):
         assert label == expected[oid], (oid, label, expected[oid])
-    compare_catalog(native, reference, "pg_proc",
-                    "proname,proargtypes,prorettype,pronargs,oid::regproc,prokind")
+    procedures = compare_catalog(native, reference, "pg_proc",
+                                 "proname,proargtypes,prorettype,pronargs,oid::regproc,prokind")
+    check_aggregate_catalog(native, reference, procedures, names)
+    check_aggregate_results(native, reference)
     compare_catalog(native, reference, "pg_am", "amname,amtype")
     compare_catalog(native, reference, "pg_opfamily", "opfmethod,opfname,opfnamespace,opfowner")
     compare_catalog(native, reference, "pg_opclass",

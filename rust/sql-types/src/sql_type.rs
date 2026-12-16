@@ -48,7 +48,9 @@ impl SqlType {
 
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
-        self.is_null() || self.builtin().is_some() || self.is_named_enum()
+        self.is_null()
+            || self.builtin().is_some_and(|oid| !matches!(oid, Oid::INTERNAL | Oid::INT8_ARRAY))
+            || self.is_named_enum()
     }
 
     /// Width and sign of the integer carrier used by scalar and column

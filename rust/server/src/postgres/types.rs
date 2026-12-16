@@ -35,7 +35,7 @@ use super::Prepared;
 pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     for &oid in oids {
         if oid != 0
-            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(Oid::pseudo))
+            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(|ty| ty.pseudo() || !ty.sql_type().supports_value()))
         {
             return Err(error(
                 SqlState::FEATURE_NOT_SUPPORTED,

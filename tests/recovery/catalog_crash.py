@@ -84,7 +84,7 @@ def snapshot(client):
     result = {}
     for table in ("pg_database", "pg_shdepend", "pg_namespace", "pg_class", "pg_type",
                   "pg_attribute", "pg_index", "pg_constraint", "pg_depend", "pg_attrdef",
-                  "pg_rewrite", "pg_authid", "pg_auth_members", "pg_proc", "pg_operator", "pg_cast"):
+                  "pg_rewrite", "pg_authid", "pg_auth_members", "pg_proc", "pg_aggregate", "pg_operator", "pg_cast"):
         result[table] = sorted(client.execute(f"SELECT * FROM pg_catalog.{table}").fetchall(),
                                key=repr)
     if client.execute("SELECT oid FROM pg_class WHERE relname='events'").fetchone():

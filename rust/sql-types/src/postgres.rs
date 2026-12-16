@@ -87,11 +87,13 @@ types! {
     FLOAT4 = 700, "float4", 4;
     FLOAT8 = 701, "float8", 8;
     INT4_ARRAY = 1007, "_int4", -1;
+    INT8_ARRAY = 1016, "_int8", -1;
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
     UNKNOWN = 705, "unknown", -2;
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;
+    INTERNAL = 2281, "internal", size_of::<usize>() as i16;
     NUMERIC = 1700, "numeric", -1;
 }
 
@@ -110,7 +112,7 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 
 impl Oid {
     pub const fn pseudo(self) -> bool {
-        matches!(self, Self::UNKNOWN | Self::ANY)
+        matches!(self, Self::UNKNOWN | Self::ANY | Self::INTERNAL)
     }
 
     pub const fn display_name(self) -> &'static str {
@@ -122,6 +124,7 @@ impl Oid {
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
             Self::INT4_ARRAY => "integer[]",
+            Self::INT8_ARRAY => "bigint[]",
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
@@ -132,13 +135,13 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::ANY => "P",
+            Self::ANY | Self::INTERNAL => "P",
             Self::UNKNOWN => "X",
             Self::BOOL => "B",
             Self::BYTEA => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
-            Self::INT2_VECTOR | Self::OID_VECTOR | Self::INT4_ARRAY => "A",
+            Self::INT2_VECTOR | Self::OID_VECTOR | Self::INT4_ARRAY | Self::INT8_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
@@ -276,3 +279,49 @@ pub const SESSION_PROCEDURES: &[Procedure] = &[
         args: &[Oid::INT4, Oid::INT4_ARRAY], result: Oid::BOOL,
     },
 ];
+
+/// Catalog signatures of aggregate support procedures without standalone
+/// scalar implementations. int8pl, float4pl and float8pl are already seeded.
+pub struct ProcedureSignature {
+    pub oid: Oid,
+    pub name: &'static str,
+    pub args: &'static [Oid],
+    pub result: Oid,
+}
+
+macro_rules! aggregate_support {
+    ($($id:literal: $name:ident($($arg:ident),*) -> $result:ident;)+) => {
+        pub const AGGREGATE_SUPPORT_PROCEDURES: &[ProcedureSignature] = &[$(ProcedureSignature {
+            oid: Oid($id),
+            name: stringify!($name),
+            args: &[$(Oid::$arg),*],
+            result: Oid::$result,
+        },)+];
+    }
+}
+
+aggregate_support! {
+    1219: int8inc(INT8) -> INT8;
+    2804: int8inc_any(INT8, ANY) -> INT8;
+    3546: int8dec(INT8) -> INT8;
+    3547: int8dec_any(INT8, ANY) -> INT8;
+    1840: int2_sum(INT8, INT2) -> INT8;
+    1841: int4_sum(INT8, INT4) -> INT8;
+    1962: int2_avg_accum(INT8_ARRAY, INT2) -> INT8_ARRAY;
+    1963: int4_avg_accum(INT8_ARRAY, INT4) -> INT8_ARRAY;
+    3570: int2_avg_accum_inv(INT8_ARRAY, INT2) -> INT8_ARRAY;
+    3571: int4_avg_accum_inv(INT8_ARRAY, INT4) -> INT8_ARRAY;
+    3572: int2int4_sum(INT8_ARRAY) -> INT8;
+    2746: int8_avg_accum(INTERNAL, INT8) -> INTERNAL;
+    3387: int8_avg_accum_inv(INTERNAL, INT8) -> INTERNAL;
+    2785: int8_avg_combine(INTERNAL, INTERNAL) -> INTERNAL;
+    2786: int8_avg_serialize(INTERNAL) -> BYTEA;
+    2787: int8_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL;
+    3388: numeric_poly_sum(INTERNAL) -> NUMERIC;
+    2858: numeric_avg_accum(INTERNAL, NUMERIC) -> INTERNAL;
+    3548: numeric_accum_inv(INTERNAL, NUMERIC) -> INTERNAL;
+    3337: numeric_avg_combine(INTERNAL, INTERNAL) -> INTERNAL;
+    2740: numeric_avg_serialize(INTERNAL) -> BYTEA;
+    2741: numeric_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL;
+    3178: numeric_sum(INTERNAL) -> NUMERIC;
+}
