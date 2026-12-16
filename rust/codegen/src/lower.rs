@@ -75,7 +75,7 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
         source = input;
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
-    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root), result_type:value.logical_type.clone() };
+    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
     if count == 0 {
         plan = PhysicalNode::Limit { input: Box::new(plan), count };
     }
@@ -134,7 +134,7 @@ pub(super) fn project_query<'sql, T, I>(
                 // The window operator fills this output slot after sorting.
                 slots.push(scalar::PhysicalExpr::constant(
                     values::ScalarValue::NULL,
-                    descriptor.logical_type.clone(),
+                    descriptor.sql_type.clone(),
                 ));
                 columns.push(descriptor);
                 slot_expressions.push(&item.expression);
@@ -155,13 +155,13 @@ pub(super) fn project_query<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::Sum, [argument])
-                        if output_column(argument)?.logical_type.is_integer()
-                            && (descriptor.logical_type == Oid::INT8.sql_type()
-                                || descriptor.logical_type.is_decimal()) =>
+                        if output_column(argument)?.sql_type.is_integer()
+                            && (descriptor.sql_type == Oid::INT8.sql_type()
+                                || descriptor.sql_type.is_decimal()) =>
                     {
                         aggregates.push(AggregateExpr::Sum {
                             slot,
-                            result_type: descriptor.logical_type,
+                            result_type: descriptor.sql_type,
                         });
                         argument
                     }
@@ -171,7 +171,7 @@ pub(super) fn project_query<'sql, T, I>(
             }
             expression if !group_keys.is_empty() => {
                 let slot = slot_expressions[..group_keys.len()].iter().zip(&columns)
-                    .position(|(key, column)| *key == expression && column.logical_type == descriptor.logical_type)
+                    .position(|(key, column)| *key == expression && column.sql_type == descriptor.sql_type)
                     .ok_or(LoweringError::Unsupported)?;
                 aggregates.push(AggregateExpr::GroupKey(scalar::InputSlot(slot)));
                 continue;
@@ -315,7 +315,7 @@ pub(super) fn project_query<'sql, T, I>(
 // its output, including a typed NULL or a result with no rows.
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
-    if let Some(declaration) = &item.logical_type {
+    if let Some(declaration) = &item.sql_type {
         check_declaration(declaration)?;
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
@@ -374,7 +374,7 @@ mod tests {
             function: Function::Cast,
             operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
                 index: 0,
-                logical_type: Some(parameter.clone()),
+                sql_type: Some(parameter.clone()),
             })]),
             return_type,
             nullable: true,
@@ -403,7 +403,7 @@ mod tests {
 
     fn target(expression: Expr, ty: sql_types::SqlType) -> query::TargetEntry<'static> {
         query::TargetEntry {
-            logical_type: Some(ty),
+            sql_type: Some(ty),
             expression,
             source_name: Default::default(),
             original_name: None,
@@ -439,7 +439,7 @@ mod tests {
             project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, 0).unwrap();
         for (index, expected) in targets.iter().enumerate() {
             let column = lowered.plan.output.column(index).unwrap();
-            assert_eq!(&column.logical_type, expected);
+            assert_eq!(&column.sql_type, expected);
             assert!(column.nullable);
         }
     }
@@ -524,7 +524,7 @@ mod tests {
             panic!()
         };
         assert_eq!(input_layout.column(0), plan.output.column(0));
-        assert_eq!(plan.output.column(0).unwrap().logical_type, Oid::NUMERIC.sql_type());
+        assert_eq!(plan.output.column(0).unwrap().sql_type, Oid::NUMERIC.sql_type());
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()
@@ -544,7 +544,7 @@ mod tests {
         ] {
             let param = Expr::Parameter(BoundParameter::Prepare {
                 index: 0,
-                logical_type: Some(ty),
+                sql_type: Some(ty),
             });
             assert!(matches!(
                 Lowering::new(&[]).expression(&param),

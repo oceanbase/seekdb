@@ -882,11 +882,11 @@ mod rows {
     fn bound_input_reads_only_referenced_slots() {
         let layout = RowLayout::new(vec![
             ColumnDesc {
-                logical_type: Oid::INT2.sql_type(),
+                sql_type: Oid::INT2.sql_type(),
                 nullable: true,
             },
             ColumnDesc {
-                logical_type: SqlType::varbinary(32768),
+                sql_type: SqlType::varbinary(32768),
                 nullable: true,
             },
         ]);

@@ -78,7 +78,7 @@ impl Attribute {
         } else {
             String::from_utf8(d.name.clone()).map_err(|_| Error::InvalidCatalog)?
         };
-        let ty = d.logical_type.as_ref().ok_or(Error::InvalidCatalog)?;
+        let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
         if ty.oid() == Oid::INVALID {
             return Err(Error::InvalidCatalog);
         }
@@ -154,7 +154,7 @@ impl Attribute {
         );
         // A dropped attribute publishes OID 0, but old rows still need the
         // original declaration to interpret this column in earlier layouts.
-        definition.logical_type = Some(self.declaration(r.resolver())?);
+        definition.sql_type = Some(self.declaration(r.resolver())?);
         let s = &mut definition.storage;
         s.precision = self._precision.try_into()?;
         s.scale = self._scale.try_into()?;

@@ -339,7 +339,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         if crate::set::is_null_output(&output.expression) {
             column.column_type =
                 ::sql_types::ColumnDesc::new(::sql_types::SqlType::varbinary(0), true);
-        } else if column.column_type.logical_type.is_null() {
+        } else if column.column_type.sql_type.is_null() {
             return Ok(None);
         }
         column.column_type.nullable = true;
@@ -412,12 +412,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| TargetEntry {
-            logical_type: Some(column.column_type.logical_type.clone()),
+            sql_type: Some(column.column_type.sql_type.clone()),
             expression: Expr::OutputRef {
                 index: crate::OutputOrdinal(index),
                 nullable: column.column_type.nullable,
                 display_width: column.width,
-                return_type: Some(column.column_type.logical_type),
+                return_type: Some(column.column_type.sql_type),
             },
             source_name: output.source_name.clone(),
             original_name: None,

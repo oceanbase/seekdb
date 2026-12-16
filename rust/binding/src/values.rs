@@ -70,7 +70,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                     return Ok(None);
                 }
                 if let Some(output) = &mut column_types[index] {
-                    let current = &mut output.column_type.logical_type;
+                    let current = &mut output.column_type.sql_type;
                     if output.column_type.nullable != value.nullable()
                         || current.collation() != declaration.collation()
                     {
@@ -122,8 +122,8 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
         .enumerate()
         .map(|(index, (column, nullable))| {
             column.column_type.nullable |= nullable;
-            if rows.len() > 1 && column.column_type.logical_type.is_integer() {
-                let declaration = &column.column_type.logical_type;
+            if rows.len() > 1 && column.column_type.sql_type.is_integer() {
+                let declaration = &column.column_type.sql_type;
                 // Literal VALUES rows without catalog inference use a full
                 // signed display width independently of the chosen SQL type.
                 let precision = if !context.catalog_types

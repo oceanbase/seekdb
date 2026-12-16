@@ -162,13 +162,13 @@ fn coalesced_column_type(
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();
-    let width = left.width().widest(right.width(), &output.logical_type);
+    let width = left.width().widest(right.width(), &output.sql_type);
     if context.catalog_types {
-        output.logical_type = query::common_result_type(
-            Some(output.logical_type), Some(other.logical_type.clone()),
+        output.sql_type = query::common_result_type(
+            Some(output.sql_type), Some(other.sql_type.clone()),
         )?;
     } else {
-        crate::set::widen_string(&mut output.logical_type, &other.logical_type);
+        crate::set::widen_string(&mut output.sql_type, &other.sql_type);
     }
     output.nullable |= other.nullable;
     Some((output, width))
@@ -1012,7 +1012,7 @@ fn json_table_column_type(
     node: &Node,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     use ::sql_types::IntegerWidth;
-    let (logical_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
+    let (sql_type, precision) = if kind == parser::JsonColumnKind::Ordinality {
         (
             Oid::INT8.sql_type(),
             crate::types::integer_display_precision(IntegerWidth::I32),
@@ -1020,14 +1020,14 @@ fn json_table_column_type(
     } else {
         let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
         let integer = syntax.integer_declaration().ok()??.bind().ok()?;
-        let logical_type = syntax.integer_sql_type()?;
+        let sql_type = syntax.integer_sql_type()?;
         let precision = integer
             .declared_display_width
             .unwrap_or_else(|| crate::types::integer_display_precision(integer.integer_type));
-        (logical_type, precision)
+        (sql_type, precision)
     };
     Some((
-        ColumnDesc::new(logical_type, true),
+        ColumnDesc::new(sql_type, true),
         ColumnWidth::declared(precision, precision.into()),
     ))
 }
@@ -1067,7 +1067,7 @@ pub(crate) fn query_output_column(
     rollup: bool,
 ) -> Option<Column> {
     let expression = &output.expression;
-    let mut column_type = match &output.logical_type {
+    let mut column_type = match &output.sql_type {
         Some(declaration) => ColumnDesc::new(declaration.clone(), expression.nullable()),
         None => expression.projection_column()?,
     };

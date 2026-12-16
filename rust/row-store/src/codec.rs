@@ -117,7 +117,7 @@ impl RowCodec {
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
-        let declaration = &self.layout.column(self.primary_slot)?.logical_type;
+        let declaration = &self.layout.column(self.primary_slot)?.sql_type;
         declaration.integer_bounds()?.1.try_into().ok()
     }
 
@@ -152,17 +152,17 @@ impl RowCodec {
             let expected_storage_type = storage_type_for(&storage_declaration).ok_or(Error::Unsupported)?;
             // A catalog column can have more specific semantics than its
             // storage codec (e.g. regproc and oid share a signed carrier).
-            let logical_type = match &c.logical_type {
+            let sql_type = match &c.sql_type {
                 Some(declared) if storage_type_for(declared) != Some(expected_storage_type) => {
                     return Err(Error::Unsupported)
                 }
                 Some(declared) => declared.clone(),
                 None => storage_declaration,
             };
-            let column_type = ColumnDesc::new(logical_type.clone(), nullable);
+            let column_type = ColumnDesc::new(sql_type.clone(), nullable);
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
-                let value = match &logical_type {
+                let value = match &sql_type {
                     default_type if default_type.is_integer() => {
                         // A wider constant survives ALTER TYPE. Enforce the target width when used.
                         match decode_integer(IntegerWidth::I64, raw) {
@@ -181,7 +181,7 @@ impl RowCodec {
                 None
             };
             typed.push(ColumnDesc {
-                logical_type,
+                sql_type,
                 nullable,
             });
             defaults.push(default);
@@ -220,7 +220,7 @@ impl RowCodec {
                     && catalog_types::name_matches(false, &column.name, name)
             })
             .ok_or(Error::UnknownColumn)?;
-        match self.layout.column(slot).map(|column| &column.logical_type) {
+        match self.layout.column(slot).map(|column| &column.sql_type) {
             Some(declaration) if declaration.is_signed_integer() => Ok(column.id),
             _ => Err(Error::Unsupported),
         }
@@ -287,10 +287,10 @@ impl RowCodec {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
             let float;
-            let logical_type = &column.logical_type;
+            let sql_type = &column.sql_type;
             let bytes: Option<&[u8]> = match (
-                storage_type_for(logical_type).ok_or(Error::Unsupported)?,
-                value.view(logical_type).map_err(|_| Error::InvalidRow)?,
+                storage_type_for(sql_type).ok_or(Error::Unsupported)?,
+                value.view(sql_type).map_err(|_| Error::InvalidRow)?,
             ) {
                 (_, ScalarValueView::Null(_)) if column.nullable => None,
                 (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
@@ -303,7 +303,7 @@ impl RowCodec {
                     Some(&float)
                 }
                 (StorageType::I64, ScalarValueView::Signed { value, .. })
-                    if let Some(width) = logical_type
+                    if let Some(width) = sql_type
                         .integer_width()
                         .filter(|id| id.is_signed_integer()) =>
                 {
@@ -315,10 +315,10 @@ impl RowCodec {
                     Some(&integer)
                 }
                 (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    Some(stored_text(logical_type, bytes)?)
+                    Some(stored_text(sql_type, bytes)?)
                 }
                 (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    let limit = logical_type.max_bytes().ok_or(Error::InvalidRow)?;
+                    let limit = sql_type.max_bytes().ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
                     }
@@ -360,7 +360,7 @@ impl RowCodec {
             .layout
             .column(self.primary_slot)
             .ok_or(Error::InvalidRow)?
-            .logical_type;
+            .sql_type;
         let primary = ScalarValue::bigint((primary ^ (1 << 63)) as i64);
         primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
@@ -411,14 +411,14 @@ impl RowCodec {
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let storage_type = storage_type_for(&descriptor.logical_type).ok_or(Error::Unsupported)?;
+            let storage_type = storage_type_for(&descriptor.sql_type).ok_or(Error::Unsupported)?;
             let storage = &column.definition.storage;
             let missing = if column.lifetime.added == 0 || !storage.has_original_default {
                 None
             } else {
                 let raw = &storage.original_default;
-                Some(match &descriptor.logical_type {
-                    logical_type if let Some(kind) = logical_type.integer_width() => {
+                Some(match &descriptor.sql_type {
+                    sql_type if let Some(kind) = sql_type.integer_width() => {
                         match decode_integer(kind, raw) {
                             Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                             Err(catalog_types::integer_defaults::DecodeError::OutOfRange) => {
@@ -427,8 +427,8 @@ impl RowCodec {
                             _ => return Err(Error::Unsupported),
                         }
                     }
-                    logical_type if logical_type.text_collation().is_some() => {
-                        stored_text(logical_type, raw)?.to_vec()
+                    sql_type if sql_type.text_collation().is_some() => {
+                        stored_text(sql_type, raw)?.to_vec()
                     }
                     _ => raw.clone(),
                 })
@@ -524,7 +524,7 @@ fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
 }
 
 fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue> {
-    let declaration = &column.logical_type;
+    let declaration = &column.sql_type;
     match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValue::NULL),
         (Some(bytes), StorageType::I64) => {
@@ -585,7 +585,7 @@ mod tests {
             ColumnDefinition::for_create(18, b"n".to_vec(), ColumnKind::Signed(I64), 8, 0, true),
         ]);
         let codec = RowCodec::new(columns).unwrap();
-        let text = &codec.layout().column(0).unwrap().logical_type;
+        let text = &codec.layout().column(0).unwrap().sql_type;
         for id in [-7, 24] {
             let mut row = vec![
                 ScalarValue::from_bytes(text, b"skip me").unwrap(),

@@ -248,7 +248,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
-        assert_eq!(plan.columns()[0].descriptor.logical_type, ty.sql_type());
+        assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
         assert_eq!(query(&mut session, sql).unwrap(),
             [vec![ScalarValue::bigint(expected)]]);
     }
@@ -263,12 +263,12 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
     let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
-    assert_eq!(original.columns[0].descriptor.logical_type, Oid::INT4.sql_type());
+    assert_eq!(original.columns[0].descriptor.sql_type, Oid::INT4.sql_type());
     let mut empty_types = |sql: &[u8]| {
         let mut types = Vec::new();
         session.query(sql, None, false, |columns, batch| {
             assert!(batch.is_empty());
-            types.extend(columns.iter().map(|column| column.descriptor.logical_type.clone()));
+            types.extend(columns.iter().map(|column| column.descriptor.sql_type.clone()));
             Ok(())
         }).unwrap();
         types
@@ -435,7 +435,7 @@ fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
             let expected_types = [Oid::INT8.sql_type(), Oid::INT8.sql_type(), Oid::INT4.sql_type()];
             assert_eq!(columns.len(), expected_types.len());
             for (column, declaration) in columns.iter().zip(&expected_types) {
-                assert_eq!(&column.descriptor.logical_type, declaration);
+                assert_eq!(&column.descriptor.sql_type, declaration);
             }
             for row in &batch {
                 assert_eq!(row.len(), expected_types.len());
@@ -618,7 +618,7 @@ fn numeric_projection_preserves_each_rows_scale_and_explicit_typmods() {
     let mut rows = Vec::new();
     let sql = b"SELECT CASE WHEN id = 1 THEN 1.50 ELSE 2.375 END, 1.25::numeric(4,1) FROM numbers ORDER BY id";
     session.query(sql, None, false, |columns, batch| {
-        assert_eq!(columns[1].descriptor.logical_type.decimal_parts(), Some((4, 1)));
+        assert_eq!(columns[1].descriptor.sql_type.decimal_parts(), Some((4, 1)));
         rows.extend(batch);
         Ok(())
     }).unwrap();
@@ -641,8 +641,8 @@ fn integer_sums_are_typed_before_wire_encoding() {
     let execute = |session: &mut Session| {
         let mut rows = Vec::new();
         session.query(sql.as_bytes(), None, false, |columns, batch| {
-            assert_eq!(columns[0].descriptor.logical_type, Oid::INT8.sql_type());
-            assert_eq!(columns[1].descriptor.logical_type, numeric);
+            assert_eq!(columns[0].descriptor.sql_type, Oid::INT8.sql_type());
+            assert_eq!(columns[1].descriptor.sql_type, numeric);
             rows.extend(batch);
             Ok(())
         }).unwrap();
@@ -669,7 +669,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];
     assert_eq!(metadata.columns.len(), expected.len());
     for (column, ty) in metadata.columns.iter().zip(&expected) {
-        assert_eq!(&column.descriptor.logical_type, ty);
+        assert_eq!(&column.descriptor.sql_type, ty);
     }
     let value = ScalarValue::decimal_with_type(
         &numeric, values::Decimal::from_sql_text(b"1.235").unwrap(),
@@ -678,7 +678,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
         let mut rows = Vec::new();
         session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |columns, batch| {
             for (column, ty) in columns.iter().zip(&expected) {
-                assert_eq!(&column.descriptor.logical_type, ty);
+                assert_eq!(&column.descriptor.sql_type, ty);
             }
             rows.extend(batch);
             Ok(())

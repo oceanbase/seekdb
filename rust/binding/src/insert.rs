@@ -136,7 +136,7 @@ impl DuplicateKeyScope<'_, '_> {
             index,
             nullable: inserted_value || source.column_type.nullable,
             display_width: catalog_types::ColumnWidth::Default,
-            return_type: (!inserted_value).then(|| source.column_type.logical_type.clone()),
+            return_type: (!inserted_value).then(|| source.column_type.sql_type.clone()),
             inserted_value,
         }))
     }

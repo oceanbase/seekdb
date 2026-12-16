@@ -181,7 +181,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
         None => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
     };
     let oid = catalog.collation_oid(name)?.ok_or_else(sql_error::unsupported)?;
-    if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { logical_type: None, .. })) {
+    if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. })) {
         value = coerce(catalog, value, &Oid::TEXT.sql_type(), Coercion::Implicit)?;
     }
     let target = value.sql_type().and_then(|ty| ty.with_collation_oid(oid))
@@ -302,16 +302,16 @@ pub(crate) fn coerce(
         }
     }
     if let Expr::Parameter(BoundParameter::Prepare {
-        logical_type,
+        sql_type,
         index,
     }) = &mut value
     {
-        if logical_type.is_none() {
+        if sql_type.is_none() {
             // The slot has a base type. Each occurrence can still have its
             // own cast, e.g. $1::numeric(9,2) and $1::numeric(10,3).
             let inferred = to.sql_type();
             catalog.infer_parameter(*index, &inferred)?;
-            *logical_type = Some(inferred);
+            *sql_type = Some(inferred);
         }
     }
     if let Some(from) = input(&value)? {

@@ -103,7 +103,7 @@ impl Writer<'_> {
             }
             if old != Some(&a) {
                 let ty = a.declaration(resolver)?;
-                if Some(&ty) != column.definition.logical_type.as_ref() {
+                if Some(&ty) != column.definition.sql_type.as_ref() {
                     return Err(Error::InvalidCatalog);
                 }
                 self.change(old, Some(&a))?;

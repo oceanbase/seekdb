@@ -91,9 +91,9 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expr>) -> Option<S
 }
 
 fn constrain_parameter(expression: &mut Expr, ty: Option<SqlType>) {
-    if let Expr::Parameter(BoundParameter::Prepare { logical_type, .. }) = expression {
-        if logical_type.is_none() {
-            *logical_type = ty;
+    if let Expr::Parameter(BoundParameter::Prepare { sql_type, .. }) = expression {
+        if sql_type.is_none() {
+            *sql_type = ty;
         }
     }
 }
@@ -223,8 +223,8 @@ fn comparable_membership_operands(left: &Expr, right: &Expr) -> bool {
 
 pub(crate) fn comparable_columns(left: &ColumnRef, right: &ColumnRef) -> bool {
     let (left, right) = (
-        &left.descriptor().logical_type,
-        &right.descriptor().logical_type,
+        &left.descriptor().sql_type,
+        &right.descriptor().sql_type,
     );
     same_comparison_type(left, right)
 }

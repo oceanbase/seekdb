@@ -114,7 +114,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 projection.push(TargetEntry {
-                    logical_type: input_type.as_ref().map(|(ty, _)| ty.clone()),
+                    sql_type: input_type.as_ref().map(|(ty, _)| ty.clone()),
                     expression: set_output(
                         index,
                         input_type,
@@ -143,7 +143,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
-                column.logical_type = merged.as_ref().map(|(ty, _)| ty.clone());
+                column.sql_type = merged.as_ref().map(|(ty, _)| ty.clone());
                 let nullable =
                     column.expression.nullable() || set_nullable(&input.expression, pull_up);
                 column.expression = set_output(index, merged, nullable);
@@ -179,12 +179,12 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     .map(|branch| &mut branch.query.projection[index].expression);
                 let ty = crate::overload::common(builtins, expressions, construct)?;
                 for branch in &mut branches {
-                    branch.query.projection[index].logical_type = Some(ty.logical_type.clone());
+                    branch.query.projection[index].sql_type = Some(ty.sql_type.clone());
                 }
                 ty
             };
-            column.logical_type = Some(ty.logical_type.clone());
-            column.expression = set_output(index, Some((ty.logical_type, ColumnWidth::Default)), ty.nullable);
+            column.sql_type = Some(ty.sql_type.clone());
+            column.expression = set_output(index, Some((ty.sql_type, ColumnWidth::Default)), ty.nullable);
         }
     }
     let input = if values {

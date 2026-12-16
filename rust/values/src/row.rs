@@ -39,7 +39,7 @@ pub trait RowAccess {
             .iter()
             .enumerate()
             .map(|(slot, column)| {
-                self.value(slot, &column.logical_type)
+                self.value(slot, &column.sql_type)
                     .map(ScalarValueView::into_owned)
             })
             .collect()
@@ -59,7 +59,7 @@ impl Row {
             return Err(Error::InvalidRow);
         }
         for (value, column) in values.iter().zip(layout.columns()) {
-            value.validate_type(&column.logical_type)?;
+            value.validate_type(&column.sql_type)?;
         }
         Ok(Self::from_values(values))
     }
@@ -85,7 +85,7 @@ impl Row {
             .iter()
             .enumerate()
             .map(|(slot, column)| {
-                row.value(slot, &column.logical_type)
+                row.value(slot, &column.sql_type)
                     .map(ScalarValueView::into_owned)
             })
             .collect::<Result<_, _>>()?;
@@ -108,7 +108,7 @@ impl Row {
         value: ScalarValue,
     ) -> Result<(), Error> {
         let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
-        let target = &layout.column(slot).ok_or(Error::MissingInput)?.logical_type;
+        let target = &layout.column(slot).ok_or(Error::MissingInput)?.sql_type;
         value.validate_type(target)?;
         *cell = value;
         Ok(())

@@ -120,10 +120,10 @@ impl Session {
                     })
                     .map_err(|_| sql_error::unsupported())?
                     .ok_or_else(sql_error::unsupported)?;
-                let logical_type = syntax
+                let sql_type = syntax
                     .integer_sql_type()
                     .ok_or_else(sql_error::unsupported)?;
-                let kind = if logical_type == sql_types::Oid::BOOL.sql_type() {
+                let kind = if sql_type == sql_types::Oid::BOOL.sql_type() {
                     ColumnKind::Boolean
                 } else {
                     ColumnKind::Signed(ty.integer_type)

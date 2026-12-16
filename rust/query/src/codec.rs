@@ -201,7 +201,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             _ => return Err(Error::InvalidDefinition),
         };
         let (id, declaration) = columns.get(&num).ok_or(Error::InvalidDefinition)?;
-        if num <= 0 || &var.column_type.logical_type != declaration {
+        if num <= 0 || &var.column_type.sql_type != declaration {
             return Err(Error::InvalidDefinition);
         }
         let oid = *oid;

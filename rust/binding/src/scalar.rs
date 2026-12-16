@@ -575,7 +575,7 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 }
                 let supports_default = |column: &crate::Var| {
-                    let declaration = &column.column_type.logical_type;
+                    let declaration = &column.column_type.sql_type;
                     !column.generated
                         && context.default_column_scope.allows_binding()
                         && (declaration.is_numeric() || declaration.is_text())
@@ -775,7 +775,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
-                    ParameterLookup::Prepare(logical_type) => BoundParameter::Prepare { index, logical_type },
+                    ParameterLookup::Prepare(sql_type) => BoundParameter::Prepare { index, sql_type },
                     ParameterLookup::Value(parameter_type) => BoundParameter::Value { index, parameter_type },
                     ParameterLookup::Missing if context.catalog_types && context.view_definition => {
                         return Err(sql_error::Diagnostic::error(
@@ -881,7 +881,7 @@ impl<'sql> OperandInput<'sql> {
                     match self {
                         Self::Coalesce(_) => {
                             let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
-                            return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.logical_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
+                            return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.sql_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
                         }
                         Self::NullIf(_, _) => {
                             return crate::overload::null_if(catalog, values).map(Some);
@@ -1298,12 +1298,12 @@ impl<'sql> OperandInput<'sql> {
                         precision, scale, ..
                     } => decimal_cast_type(precision, scale),
                     CastSyntax::Float { precision } => {
-                        let logical_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
+                        let sql_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
                             Oid::FLOAT4.sql_type()
                         } else {
                             Oid::FLOAT8.sql_type()
                         };
-                        (logical_type, ColumnWidth::declared(precision.into(), 0))
+                        (sql_type, ColumnWidth::declared(precision.into(), 0))
                     }
                     CastSyntax::Double => (Oid::FLOAT8.sql_type(), ColumnWidth::Default),
                     CastSyntax::String { length, .. } => {
@@ -1496,9 +1496,9 @@ fn string_length_type(
             Expr::Negate(value) => value.operand_type(),
             _ => None,
         })?;
-        let logical_type = input_type;
-        if !logical_type.is_binary_string()
-            && logical_type.text_collation().is_none()
+        let sql_type = input_type;
+        if !sql_type.is_binary_string()
+            && sql_type.text_collation().is_none()
             && !input_type.is_numeric()
         {
             return None;
@@ -2289,7 +2289,7 @@ pub(crate) fn unhex_declared_width(width: i32) -> i32 {
 fn string_integer_input(input: &Expr) -> Option<()> {
     if crate::set::is_null_output(input)
         || matches!(input, Expr::Parameter(BoundParameter::Prepare {
-            logical_type: Some(expected_type), ..
+            sql_type: Some(expected_type), ..
         }) if expected_type.is_integer())
     {
         return Some(());
@@ -2448,7 +2448,7 @@ fn integer_string_width(precision: i16, integer: IntegerWidth) -> i32 {
 
 fn string_result_type(input: &Expr, connection_collation: TextCollation) -> Option<StringBounds> {
     if let Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(expected),
+        sql_type: Some(expected),
         ..
     }) = input
     {

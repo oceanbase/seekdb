@@ -131,8 +131,8 @@ impl<'a> Lowering<'a> {
         };
         let node = match expression {
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
-            Expr::Parameter(BoundParameter::Prepare { index, logical_type }) => {
-                if let Some(declaration) = logical_type {
+            Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
+                if let Some(declaration) = sql_type {
                     self.parameter_types.insert(*index, declaration.clone());
                 }
                 PhysicalExprKind::Parameter { slot: *index }

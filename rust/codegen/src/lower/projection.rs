@@ -138,7 +138,7 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[C
         return Err(Error::InvalidRow);
     }
     if expressions.iter().zip(columns).enumerate().all(|(index, (expression, column))| {
-        expression.input_slot() == Some(InputSlot(index)) && expression.result_type() == &column.logical_type
+        expression.input_slot() == Some(InputSlot(index)) && expression.result_type() == &column.sql_type
     }) {
         return Ok(Projection::Prefix(expressions.len()));
     }

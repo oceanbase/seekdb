@@ -142,7 +142,7 @@ impl<'sql> CaseInput<'sql> {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
             let result = crate::overload::common(builtins, values, "CASE")?;
-            bound.return_type = Some(result.logical_type);
+            bound.return_type = Some(result.sql_type);
             bound.nullable = result.nullable;
             return Ok(Some(Expr::Case(Box::new(bound))));
         }

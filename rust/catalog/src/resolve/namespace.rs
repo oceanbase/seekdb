@@ -217,7 +217,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             {
                 return Err(Error::InvalidCatalog);
             }
-            column.definition.logical_type = Some(a.declaration(reader.resolver())?);
+            column.definition.sql_type = Some(a.declaration(reader.resolver())?);
         }
         if attrs.next().is_some() {
             return Err(Error::InvalidCatalog);

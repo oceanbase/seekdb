@@ -270,11 +270,11 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
         SqlType::blob(::sql_types::LobSize::Normal),
     ];
     columns.extend([varchar, binary]);
-    for logical_type in columns {
+    for sql_type in columns {
         let mut column = ColumnRef::Column(Var {
             relation: RelationIndex(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
-            column_type: ::sql_types::ColumnDesc::new(logical_type.clone(), false),
+            column_type: ::sql_types::ColumnDesc::new(sql_type.clone(), false),
             width: catalog_types::ColumnWidth::Default,
             generated: false,
         });
@@ -284,7 +284,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
             expression.collation_coercibility(),
             CollationCoercibility::Implicit
         );
-        assert_eq!(expression.return_type(), &logical_type);
+        assert_eq!(expression.return_type(), &sql_type);
         assert!(expression.nullable());
     }
 }
@@ -316,7 +316,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
     assert_eq!(null.return_type(), &SqlType::NULL);
     assert!(null.nullable());
     let unbound = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: None,
+        sql_type: None,
         index: 0,
     });
     assert!(unbound.try_return_type().is_none());
@@ -947,7 +947,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     assert_eq!(
         column_types
             .iter()
-            .map(|column| column.width.precision(&column.column_type.logical_type))
+            .map(|column| column.width.precision(&column.column_type.sql_type))
             .collect::<Vec<_>>(),
         [20, 20]
     );
@@ -1051,7 +1051,7 @@ fn generator_binds_numeric_literals_and_parameters_at_prepare() {
     let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
     assert!(matches!(integer, Expr::SignedInteger { value: -1, .. }));
     let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
-    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })));
+    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
 }
 
 #[test]
@@ -1116,7 +1116,7 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
             .column_type
             .as_ref()
             .unwrap()
-            .logical_type
+            .sql_type
             .integer_width(),
         Some(IntegerWidth::I32)
     );
@@ -1616,7 +1616,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             ref column_type,
             width: catalog_types::ColumnWidth::Numeric { precision: 11, .. },
             ..
-        })) if column_type.logical_type.integer_width() == Some(IntegerWidth::I32) && column_type.nullable
+        })) if column_type.sql_type.integer_width() == Some(IntegerWidth::I32) && column_type.nullable
     ));
 }
 
@@ -2217,7 +2217,7 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     .unwrap();
     assert!(matches!(
         bound.projection[0].expression,
-        Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })
+        Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })
     ));
     assert!(matches!(
         bound.projection[1].expression,
@@ -2286,7 +2286,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
             Predicate::Compare {
                 right: Expr::Parameter(BoundParameter::Prepare {
                     index: 0,
-                    logical_type: Some(expected),
+                    sql_type: Some(expected),
                 }),
                 ..
             },
@@ -2325,7 +2325,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 parameter,
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
-                    logical_type: Some(expected),
+                    sql_type: Some(expected),
                 }) if *index == slot && expected == &::sql_types::Oid::INT4.sql_type()
             ));
         }
@@ -2560,7 +2560,7 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     let limit = query.limit.unwrap();
     assert!(matches!(limit.count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
-    assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. })));
+    assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
     assert!(limit.count.cast_signed && offset.cast_signed);
 }
 
@@ -2597,7 +2597,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         &query.having[1],
         Predicate::Compare {
             left: Expr::OutputRef { index: OutputOrdinal(1), .. },
-            right: Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0, .. }),
+            right: Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. }),
             ..
         }
     ));
@@ -3010,7 +3010,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     assert!(matches!(
         &bound.projection[0].expression,
         Expr::Column(ColumnRef::Column(Var { column_type, .. }))
-            if column_type.logical_type.integer_width() == Some(IntegerWidth::I32) && column_type.nullable
+            if column_type.sql_type.integer_width() == Some(IntegerWidth::I32) && column_type.nullable
     ));
 }
 
@@ -3095,7 +3095,7 @@ fn keeps_row_width_for_compared_subquery_results() {
 fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
     use ::sql_types::SqlType;
     let prepared = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(Oid::INT4.sql_type()),
+        sql_type: Some(Oid::INT4.sql_type()),
         index: 0,
     });
     assert_eq!(prepared.try_return_type(), Some(&Oid::INT4.sql_type()));
@@ -3216,7 +3216,7 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
 #[test]
 fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
     use ::sql_types::{ColumnDesc, SqlType};
-    let prepare = |logical_type| Expr::Parameter(BoundParameter::Prepare { logical_type, index: 0 });
+    let prepare = |sql_type| Expr::Parameter(BoundParameter::Prepare { sql_type, index: 0 });
     assert!(prepare(None).projection_column().is_none());
     let parameter = prepare(Some(Oid::INT4.sql_type()));
     assert_eq!(parameter.try_return_type(), Some(&Oid::INT4.sql_type()));
@@ -3272,19 +3272,19 @@ fn encoded_result_widths_use_the_input_declaration() {
     }
     use crate::scalar::{base64_result_layout, encoding_input_width, encoding_unit_width};
     assert_eq!(encoding_input_width(&Expr::Null, C), Some(0));
-    let mut parameter = Expr::Parameter(BoundParameter::Prepare { logical_type: None, index: 0 });
+    let mut parameter = Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0 });
     assert_eq!(encoding_unit_width(&parameter), None);
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(4));
     let binary = SqlType::varbinary(4);
     let mut parameter = Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(binary.clone()),
+        sql_type: Some(binary.clone()),
         index: 0,
     });
     crate::type_rules::bind_string_parameter(&mut parameter, Some(C));
     assert_eq!(encoding_unit_width(&parameter), Some(1));
     assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare {
-        logical_type: Some(expected), ..
+        sql_type: Some(expected), ..
     }) if expected == binary));
     assert_eq!(base64_result_layout(16_383, 4, true), (65_532, false));
     assert_eq!(base64_result_layout(16_384, 4, true), (65_536, true));

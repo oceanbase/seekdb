@@ -248,7 +248,7 @@ fn stored_scopes_preserve_distinct_slots_for_one_relation() {
         let bytes = store(&instance, sql.as_bytes()).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         let tree = load(&instance, &bytes).unwrap();
         assert_eq!(tree.projection.len(), 1);
-        assert!(tree.projection[0].logical_type.is_some(), "{sql}");
+        assert!(tree.projection[0].sql_type.is_some(), "{sql}");
     }
 }
 

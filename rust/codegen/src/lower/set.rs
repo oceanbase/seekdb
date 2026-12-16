@@ -31,8 +31,8 @@ pub(crate) fn generate_set_values<T, I>(
         .map(|column| match &column.expression {
             Expr::OutputRef {
                 return_type: None, ..
-            } if column.logical_type.is_none() => Ok(ColumnDesc {
-                logical_type: SqlType::NULL,
+            } if column.sql_type.is_none() => Ok(ColumnDesc {
+                sql_type: SqlType::NULL,
                 nullable: true,
             }),
             _ => target_column(column),
@@ -45,10 +45,10 @@ pub(crate) fn generate_set_values<T, I>(
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
             super::check_projection(cell)?;
-            if target.logical_type == SqlType::NULL {
+            if target.sql_type == SqlType::NULL {
                 lowering.expression(cell)
             } else {
-                lowering.assignment(cell, target.logical_type.clone())
+                lowering.assignment(cell, target.sql_type.clone())
             }
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;

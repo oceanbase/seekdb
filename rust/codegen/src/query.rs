@@ -227,7 +227,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                                 .ok_or(Unsupported)?,
                     );
                     let primary = inner.origin.primary_key.ok_or(Unsupported)?;
-                    if primary == key && outer_key.column_type.logical_type.is_signed_integer() {
+                    if primary == key && outer_key.column_type.sql_type.is_signed_integer() {
                         probe = Some(slot);
                     }
                     index_probe = catalog.index(

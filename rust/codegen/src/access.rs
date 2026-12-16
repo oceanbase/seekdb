@@ -131,16 +131,16 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<PrimaryKeySelection> {
 pub(super) fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
-            if column.column_type.logical_type.is_signed_integer() => {
+            if column.column_type.sql_type.is_signed_integer() => {
             let value = ScalarValue::bigint(*value);
-            value.validate_type(&column.column_type.logical_type).ok()?;
+            value.validate_type(&column.column_type.sql_type).ok()?;
             Some(value)
         }
         Expr::Literal(literal)
-            if column.column_type.logical_type.oid() == sql_types::Oid::NAME
+            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
                 && matches!(literal.form, query::LiteralForm::Text) =>
         {
-            ScalarValue::from_bytes(&column.column_type.logical_type, &literal.bytes).ok()
+            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
         }
         _ => None,
     })
@@ -168,7 +168,7 @@ pub(super) fn join_keys(conditions: &[Predicate], inner: RelationIndex) -> Resul
     // The same payload layout can serve different SQL equality rules. Leave
     // the comparison as a filter unless an exact key probe is safe.
     match operator {
-        Comparison::Eq if outer_key.column_type.logical_type == inner_key.column_type.logical_type =>
+        Comparison::Eq if outer_key.column_type.sql_type == inner_key.column_type.sql_type =>
             Ok(Some((outer_key.clone(), inner_column.0))),
         Comparison::NullSafeEq => Err(Unsupported),
         _ => Ok(None),
@@ -197,7 +197,7 @@ mod tests {
                 })),
                 right: Expr::Literal(Box::new(Literal {
                     bytes: "É".as_bytes().into(),
-                    return_type: column_type.logical_type,
+                    return_type: column_type.sql_type,
                     form: LiteralForm::Text,
                 })),
             };

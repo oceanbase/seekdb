@@ -128,7 +128,7 @@ fn decode_definition(
     let not_null = flags & NOT_NULL != 0;
 
     Ok(ColumnDefinition {
-        logical_type: data_type.declared_type(size),
+        sql_type: data_type.declared_type(size),
         id,
         name,
         data_type,

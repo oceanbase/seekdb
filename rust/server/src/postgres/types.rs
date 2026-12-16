@@ -89,7 +89,7 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let ty = &column.descriptor.logical_type;
+            let ty = &column.descriptor.sql_type;
             let (data_type, len) = output_type(ty)?;
             let name =
                 String::from_utf8(column.name.clone()).map_err(|_| sql_error::invalid_row())?;
@@ -115,7 +115,7 @@ pub(super) fn encode(
         return Err(sql_error::invalid_row());
     }
     for (column, value) in columns.iter().zip(values) {
-        encode_value(encoder, &column.descriptor.logical_type, value)?;
+        encode_value(encoder, &column.descriptor.sql_type, value)?;
     }
     Ok(encoder.take_row())
 }

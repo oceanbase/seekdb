@@ -151,7 +151,7 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
         i64::from(slot == 0),
         false,
     );
-    c.logical_type = type_oid.map(Oid::sql_type);
+    c.sql_type = type_oid.map(Oid::sql_type);
     c.visible = type_oid.is_some();
     c
 }
@@ -491,7 +491,7 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
             let def = &column.definition;
             assert!(columns.insert(def.storage.id));
             assert_eq!(def.visible, !def.name.starts_with(b"_"));
-            assert_eq!(def.visible, def.logical_type.is_some());
+            assert_eq!(def.visible, def.sql_type.is_some());
         }
         for index in d.indexes {
             assert!((2..super::FIRST).contains(&index.oid.0));
@@ -499,7 +499,7 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
             assert!(!index.keys.is_empty());
             for key in index.keys {
                 assert!(schema.columns.iter().any(|c| {
-                    c.definition.name == key.as_bytes() && c.definition.logical_type.is_some()
+                    c.definition.name == key.as_bytes() && c.definition.sql_type.is_some()
                 }));
             }
         }

@@ -174,7 +174,7 @@ impl<'a> BindingContext<'a> {
                 set::is_null_output(expression).then(|| ::sql_types::Oid::TEXT.sql_type())
             })
         } else {
-            expression.projection_column().map(|column| column.logical_type)
+            expression.projection_column().map(|column| column.sql_type)
         }
     }
 
@@ -330,17 +330,17 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     }
     for column in &mut bound.projection {
-        if let Expr::Parameter(BoundParameter::Prepare { index, logical_type }) = &mut column.expression {
-            if logical_type.is_none() {
+        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type }) = &mut column.expression {
+            if sql_type.is_none() {
                 // A bare output contributes text at its own use site. A later
                 // cast to another type must report the conflicting inference.
                 let text = ::sql_types::Oid::TEXT.sql_type();
                 if let Some(builtins) = catalog.builtins() {
                     builtins.infer_parameter(*index, &text)?;
                 }
-                *logical_type = Some(text);
+                *sql_type = Some(text);
             }
-            column.logical_type = logical_type.clone();
+            column.sql_type = sql_type.clone();
         }
     }
     Ok(Some(bound))
@@ -590,7 +590,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(TargetEntry {
-                    logical_type: Some(::sql_types::Oid::INT4.sql_type()),
+                    sql_type: Some(::sql_types::Oid::INT4.sql_type()),
                     expression: Expr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     original_name: None,
@@ -734,7 +734,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             names.alias
         };
         projection.push(TargetEntry {
-            logical_type: context.projection_type(&expression),
+            sql_type: context.projection_type(&expression),
             expression,
             source_name: Cow::Borrowed(names.expression),
             original_name: column_name.map(Cow::Borrowed),
@@ -817,7 +817,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
 
 fn star_column(name: &[u8], value: ColumnRef) -> TargetEntry<'static> {
     TargetEntry {
-        logical_type: Some(value.descriptor().logical_type.clone()),
+        sql_type: Some(value.descriptor().sql_type.clone()),
         expression: Expr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
         original_name: Some(Cow::Owned(name.to_vec())),

@@ -26,7 +26,7 @@ use super::{Lowering, LoweringError};
 pub struct WriteColumn {
     pub primary: bool,
     pub id: u64,
-    pub logical_type: SqlType,
+    pub sql_type: SqlType,
     pub default: ColumnDefault,
 }
 
@@ -132,5 +132,5 @@ fn lower_default(
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
-    lowering.constant_assignment(value, column.logical_type.clone())
+    lowering.constant_assignment(value, column.sql_type.clone())
 }

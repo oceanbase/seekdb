@@ -82,7 +82,7 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(scalar::Error::MissingInput)?;
-                Ok(BoundSortKey { key, declaration: &column.logical_type })
+                Ok(BoundSortKey { key, declaration: &column.sql_type })
             })
             .collect()
     }
@@ -141,7 +141,7 @@ impl Projection {
             .into_iter()
             .zip(columns)
             .map(|(expr, column)| {
-                let result_type = &column.logical_type;
+                let result_type = &column.sql_type;
                 if !result_type.supports_value() {
                     return Err(scalar::Error::TypeMismatch);
                 }

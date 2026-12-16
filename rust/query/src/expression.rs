@@ -261,7 +261,7 @@ pub enum BitwiseOperator {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
-    pub logical_type: Option<SqlType>,
+    pub sql_type: Option<SqlType>,
     pub expression: Expr,
     pub source_name: Cow<'sql, [u8]>,
     pub original_name: Option<Cow<'sql, [u8]>>,
@@ -276,7 +276,7 @@ impl TargetEntry<'_> {
     pub fn reference(&self, index: super::OutputOrdinal) -> Expr {
         Expr::OutputRef {
             index,
-            return_type: self.logical_type.clone().or_else(|| self.expression.operand_type().cloned()),
+            return_type: self.sql_type.clone().or_else(|| self.expression.operand_type().cloned()),
             nullable: self.expression.nullable(),
             display_width: self.expression.width(),
         }
@@ -354,7 +354,7 @@ pub struct CaseExpr {
 pub enum BoundParameter {
     Prepare {
         index: usize,
-        logical_type: Option<SqlType>,
+        sql_type: Option<SqlType>,
     },
     Value {
         index: usize,
@@ -719,13 +719,13 @@ impl Expr {
         Some(match self {
             Self::Null => &NULL,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
-            Self::Parameter(BoundParameter::Prepare { logical_type, .. }) => logical_type.as_ref()?,
+            Self::Parameter(BoundParameter::Prepare { sql_type, .. }) => sql_type.as_ref()?,
             Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
             Self::Boolean(_) | Self::Predicate(_) => &BOOL,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
-                &value.descriptor().logical_type
+                &value.descriptor().sql_type
             }
-            Self::InsertedValue(column) => &column.column_type.logical_type,
+            Self::InsertedValue(column) => &column.column_type.sql_type,
             Self::DefaultColumn(column) => column.try_return_type()?,
             Self::SignedInteger { value, .. } if i32::try_from(*value).is_ok() => &I32,
             Self::SignedInteger { .. } => &I64,

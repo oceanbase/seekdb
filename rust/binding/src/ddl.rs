@@ -336,8 +336,8 @@ fn bind_column_definitions<'a>(
             let oid = match text {
                 TextCollation::C => ::sql_types::postgres::Oid::C_COLLATION,
             };
-            let ty = definition.logical_type.as_ref().ok_or(ColumnError::Unsupported)?;
-            definition.logical_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
+            let ty = definition.sql_type.as_ref().ok_or(ColumnError::Unsupported)?;
+            definition.sql_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
         }
         definition.storage.autoincrement = autoincrement;
         if let Some(bytes) = default.flatten() {
@@ -484,8 +484,8 @@ mod tests {
         assert!(matches!(columns[2].data_type, ColumnKind::Char(TextCollation::C)));
         assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::C)));
         use ::sql_types::postgres::Oid;
-        let implicit = columns[1].logical_type.as_ref().unwrap();
-        let explicit = columns[2].logical_type.as_ref().unwrap();
+        let implicit = columns[1].sql_type.as_ref().unwrap();
+        let explicit = columns[2].sql_type.as_ref().unwrap();
         assert_eq!((implicit.typmod(), implicit.collation_oid()), (8, Oid::DEFAULT_COLLATION));
         assert_eq!((explicit.typmod(), explicit.collation_oid()), (8, Oid::C_COLLATION));
     }
@@ -540,7 +540,7 @@ mod tests {
             .unwrap();
             let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
             assert_eq!(
-                columns[0].logical_type.as_ref().unwrap().oid(),
+                columns[0].sql_type.as_ref().unwrap().oid(),
                 oid,
                 "{name}"
             );

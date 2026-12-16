@@ -256,10 +256,12 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> Result<()> 
         .unwrap()
         .open()?;
     let read = engine.read(relation.leaf().base.tablet, &now, None)?;
+    let sort_order_type = &relation.codec().layout().column(2).unwrap().sql_type;
     let mut rows = relation.codec().scan(&read, None, None).unwrap();
     let mut orders = Vec::new();
     while let Some(row) = rows.advance().unwrap() {
-        orders.push(row.values()[2].view().to_double().unwrap());
+        let order = row.values()[2].view(sort_order_type).unwrap();
+        orders.push(order.to_double().unwrap());
     }
     assert_eq!(orders, [1.0, 2.0, 1.5]);
     Ok(())
@@ -359,7 +361,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         .unwrap()
         .with_collation_oid(Oid::C_COLLATION)
         .unwrap();
-    schema.columns[1].definition.logical_type = Some(label.clone());
+    schema.columns[1].definition.sql_type = Some(label.clone());
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
     let edit = db.edit(&tx, &view);
     let roots = edit.new_tablets(1)?;
@@ -376,10 +378,10 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
         .unwrap()
         .open()?;
     let columns = relation.codec().columns();
-    assert_eq!(columns[0].column_type.logical_type, Oid::INT2.sql_type());
-    assert_eq!(columns[1].column_type.logical_type, label);
-    let raw = &columns[2].column_type.logical_type;
-    let note = &columns[3].column_type.logical_type;
+    assert_eq!(columns[0].column_type.sql_type, Oid::INT2.sql_type());
+    assert_eq!(columns[1].column_type.sql_type, label);
+    let raw = &columns[2].column_type.sql_type;
+    let note = &columns[3].column_type.sql_type;
     assert_eq!((raw.oid(), raw.binary_width()), (Oid::BYTEA, Some(10)));
     assert_eq!(note.oid(), Oid::TEXT);
     assert_eq!(note.lob_size(), Some(::sql_types::LobSize::Tiny));
@@ -388,7 +390,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     for (i, column) in columns.iter().enumerate() {
         assert_eq!(
             restored.attributes[&(i as i16 + 1)].1,
-            column.column_type.logical_type
+            column.column_type.sql_type
         );
     }
 
@@ -407,7 +409,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> Result<()> {
     let table = db.find_table(&after, "items")?.unwrap();
     let history = &table.schema().columns[1];
     assert_eq!(history.lifetime.dropped, Some(1));
-    assert_eq!(history.definition.logical_type.as_ref(), Some(&label));
+    assert_eq!(history.definition.sql_type.as_ref(), Some(&label));
     let attrs = db.local(&after).attributes(table.oid)?;
     assert_eq!(attrs[1].atttypid, Oid::INVALID);
     let live = db.resolver(&after).relation_by_oid(table.oid)?;

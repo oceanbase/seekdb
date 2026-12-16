@@ -162,7 +162,7 @@ fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
     Ok(bound
         .projection
         .into_iter()
-        .map(|column| column.logical_type.expect("typed projection"))
+        .map(|column| column.sql_type.expect("typed projection"))
         .collect())
 }
 

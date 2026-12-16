@@ -84,7 +84,7 @@ impl WindowResultType for WindowFunction {
         arguments: &[Expr],
         context: BindingContext<'_>,
     ) -> Option<(SqlType, ColumnWidth)> {
-        let logical_type = match self {
+        let sql_type = match self {
             Self::PercentRank | Self::CumeDist => Oid::FLOAT8.sql_type(),
             Self::Ntile | Self::RowNumber | Self::Rank | Self::DenseRank => Oid::INT8.sql_type(),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
@@ -95,7 +95,7 @@ impl WindowResultType for WindowFunction {
                 return aggregate::result_type(function, arguments.first(), context);
             }
         };
-        Some((logical_type, ColumnWidth::Default))
+        Some((sql_type, ColumnWidth::Default))
     }
 }
 

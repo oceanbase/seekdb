@@ -33,7 +33,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            logical_type: bigint,
+            sql_type: bigint,
             nullable: true,
         }],
         0,
@@ -227,7 +227,7 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
             PhysicalExpr::constant(ScalarValue::bigint(100), bigint.clone()),
         ],
         &[false, true, false].map(|nullable| ColumnDesc {
-            logical_type: bigint.clone(),
+            sql_type: bigint.clone(),
             nullable,
         }),
         0,

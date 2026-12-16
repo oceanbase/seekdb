@@ -144,7 +144,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             loaded: false,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
-            signed: layout.columns().iter().all(|column| column.logical_type.is_signed_integer()),
+            signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
             check,
             sorted: Vec::new().into_iter(),
             memory: memory.reserve(),
@@ -417,7 +417,7 @@ mod budget_tests {
             assert_eq!(result, rows);
             for (actual, expected) in result.iter().zip(&rows) {
                 for ((actual, expected), column) in actual.iter().zip(expected).zip(layout.columns()) {
-                    assert_eq!(actual.view(&column.logical_type), expected.view(&column.logical_type));
+                    assert_eq!(actual.view(&column.sql_type), expected.view(&column.sql_type));
                 }
             }
         }

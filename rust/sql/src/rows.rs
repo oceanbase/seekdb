@@ -146,7 +146,7 @@ impl Access<'_> {
             .map(|(slot, column)| WriteColumn {
                 primary: slot == table.codec().primary_slot(),
                 id: column.id,
-                logical_type: column.column_type.logical_type.clone(),
+                sql_type: column.column_type.sql_type.clone(),
                 default: table
                     .codec()
                     .default_value(slot)

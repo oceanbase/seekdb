@@ -301,8 +301,8 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
     let mut diagnostic = assignment.diagnostic();
     diagnostic.table = Some(table.name.to_string());
     diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
-    if let (AssignmentIssue::TooLong, Some(length)) = (assignment.issue, column.column_type.logical_type.max_chars()) {
-        let type_name = match &column.column_type.logical_type {
+    if let (AssignmentIssue::TooLong, Some(length)) = (assignment.issue, column.column_type.sql_type.max_chars()) {
+        let type_name = match &column.column_type.sql_type {
             declaration if declaration.is_varchar() => Some("character varying"),
             declaration if declaration.is_char() => Some("character"),
             _ => None,

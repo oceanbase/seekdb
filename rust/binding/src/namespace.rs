@@ -260,7 +260,7 @@ pub(crate) fn bind_subquery<'sql>(
     }
     let projected = (width == 1).then(|| &query.projection[0]);
     let return_type = projected.and_then(|column| {
-        column.logical_type.clone().or_else(|| column.expression.operand_type().cloned())
+        column.sql_type.clone().or_else(|| column.expression.operand_type().cloned())
     });
     let display_width = projected.map_or(catalog_types::ColumnWidth::Default, |c| c.expression.width());
     let mut children = frame.subqueries.borrow_mut();

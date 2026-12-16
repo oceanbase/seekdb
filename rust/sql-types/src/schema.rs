@@ -17,14 +17,14 @@ use crate::SqlType;
 /// A catalog column or execution slot, independent of the value buffer.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnDesc {
-    pub logical_type: SqlType,
+    pub sql_type: SqlType,
     pub nullable: bool,
 }
 
 impl ColumnDesc {
-    pub const fn new(logical_type: SqlType, nullable: bool) -> Self {
+    pub const fn new(sql_type: SqlType, nullable: bool) -> Self {
         Self {
-            logical_type,
+            sql_type,
             nullable,
         }
     }

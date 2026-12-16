@@ -155,7 +155,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            logical_type: Oid::INT4.sql_type(),
+            sql_type: Oid::INT4.sql_type(),
             nullable: false,
         }]))
     }
@@ -377,14 +377,14 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     );
 
     let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
-    assert!(sum.columns()[0].descriptor.logical_type.is_decimal());
+    assert!(sum.columns()[0].descriptor.sql_type.is_decimal());
     let values = run(&sum, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
     let value=values[0][0].as_decimal().unwrap().unwrap();
     assert_eq!(value.to_sql_text(), "6");
     assert_eq!(run(&sum, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![ScalarValue::NULL]]);
 
     let count = compile(b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
-    assert!(count.columns()[3].descriptor.logical_type.is_decimal());
+    assert!(count.columns()[3].descriptor.sql_type.is_decimal());
     let values = run(&count, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
     assert_eq!(&values[0][..3], [ScalarValue::bigint(3),ScalarValue::bigint(3),ScalarValue::bigint(0)]);
     let total=values[0][3].as_decimal().unwrap().unwrap();
@@ -560,7 +560,7 @@ fn membership_uses_three_valued_logic_for_lists() {
     };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable membership plan"));
-    assert!(plan.columns().iter().all(|column| column.descriptor.logical_type.oid() == Oid::BOOL));
+    assert!(plan.columns().iter().all(|column| column.descriptor.sql_type.oid() == Oid::BOOL));
     plan.execute(
         &[],
         &PointReader::default(),
@@ -596,8 +596,8 @@ fn searched_case_converts_only_the_selected_result() {
             .unwrap_or_else(|_| panic!("expected executable SQL"))
     };
     let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
-    assert_eq!(plan.columns()[0].descriptor.logical_type, Oid::INT8.sql_type());
-    assert_eq!(plan.columns()[1].descriptor.logical_type, Oid::INT4.sql_type());
+    assert_eq!(plan.columns()[0].descriptor.sql_type, Oid::INT8.sql_type());
+    assert_eq!(plan.columns()[1].descriptor.sql_type, Oid::INT4.sql_type());
     plan.execute(
         &[],
         &PointReader::default(),
@@ -750,7 +750,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
-        assert_eq!(plan.columns()[0].descriptor.logical_type, Oid::INT4.sql_type());
+        assert_eq!(plan.columns()[0].descriptor.sql_type, Oid::INT4.sql_type());
         let mut output = None;
         plan.execute(
             &[],
@@ -891,7 +891,7 @@ fn composed_projections_evaluate_the_child_output() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
-        logical_type: Oid::INT8.sql_type(),
+        sql_type: Oid::INT8.sql_type(),
         nullable: false,
     }]);
     let project = |input, expression| PhysicalNode::Projection {
@@ -946,11 +946,11 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
     let text = TextCollation::C;
     let int = ColumnDesc {
-        logical_type: Oid::INT8.sql_type(),
+        sql_type: Oid::INT8.sql_type(),
         nullable: false,
     };
     let string = ColumnDesc {
-        logical_type: SqlType::varchar(8, text),
+        sql_type: SqlType::varchar(8, text),
         nullable: true,
     };
     let binary = Oid::BYTEA.sql_type();
@@ -960,7 +960,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
         input: PhysicalExpr::input(InputSlot(0), binary),
         target: text,
-    }, string.logical_type.clone())
+    }, string.sql_type.clone())
     .unwrap();
     let warn = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::Values { rows }),
@@ -968,9 +968,9 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     };
     let overflow = PhysicalExpr::try_new(Kind::Binary(
         BinaryOp::MulSigned,
-        PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.logical_type.clone()),
-        PhysicalExpr::constant(ScalarValue::bigint(2), int.logical_type.clone()),
-    ), int.logical_type.clone())
+        PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.sql_type.clone()),
+        PhysicalExpr::constant(ScalarValue::bigint(2), int.sql_type.clone()),
+    ), int.sql_type.clone())
     .unwrap();
     let plan = PhysicalPlan {
         root: PhysicalNode::Projection {
@@ -1082,7 +1082,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
         panic!("expected one row")
     };
     let view = |slot: usize| {
-        result[slot].view(&plan.columns()[slot].descriptor.logical_type).unwrap()
+        result[slot].view(&plan.columns()[slot].descriptor.sql_type).unwrap()
     };
     assert!(matches!(view(0), ScalarValueView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
     assert!(
@@ -1127,14 +1127,14 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
             .zip(["utf8mb4", "C", "binary", "binary"])
     {
         assert!(
-            matches!(label.view(&column.descriptor.logical_type).unwrap(), ScalarValueView::Text { bytes, collation: text_type, .. }
+            matches!(label.view(&column.descriptor.sql_type).unwrap(), ScalarValueView::Text { bytes, collation: text_type, .. }
             if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT)
         );
     }
     assert!(row[4..7]
         .iter()
         .zip(&columns[4..7])
-        .all(|(value, column)| value.is_null() && column.descriptor.logical_type.max_chars().is_some()));
+        .all(|(value, column)| value.is_null() && column.descriptor.sql_type.max_chars().is_some()));
     assert_eq!(&row[7..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
@@ -1164,14 +1164,14 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
             assert_eq!(
                 plan.columns()[8].descriptor,
                 ColumnDesc {
-                    logical_type: bigint.clone(),
+                    sql_type: bigint.clone(),
                     nullable: true
                 }
             );
             assert_eq!(
                 plan.columns()[9].descriptor,
                 ColumnDesc {
-                    logical_type: SqlType::NULL,
+                    sql_type: SqlType::NULL,
                     nullable: true
                 }
             );
@@ -1211,9 +1211,9 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let logical_type = Oid::BOOL.sql_type();
+    let sql_type = Oid::BOOL.sql_type();
     let expected = [false, false, false, true].map(|nullable| ColumnDesc {
-        logical_type: logical_type.clone(),
+        sql_type: sql_type.clone(),
         nullable,
     });
     let mut values = Vec::new();

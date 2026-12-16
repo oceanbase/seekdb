@@ -120,7 +120,7 @@ impl WriteTarget<'_> {
                     for (column, value) in insert.columns.iter().zip(assignments) {
                         row.push(bind_assignment(
                             catalog, crate::CatalogColumnId(column.id),
-                            column.column_type.logical_type.clone(), value,
+                            column.column_type.sql_type.clone(), value,
                         )?);
                     }
                     rows.push(row);
@@ -135,7 +135,7 @@ impl WriteTarget<'_> {
                 for assignment in update.assignments {
                     let Some(id) = assignment.target.catalog_id() else {return Ok(None)};
                     assignments.push(bind_assignment(
-                        catalog, id, assignment.target.column_type.logical_type, assignment.value,
+                        catalog, id, assignment.target.column_type.sql_type, assignment.value,
                     )?);
                 }
                 BoundWrite::Update {

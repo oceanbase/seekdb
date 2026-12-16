@@ -163,7 +163,7 @@ impl SortRow {
             position += payload.len as u64;
             let column = layout.column(payload.slot).ok_or(Error::InvalidRow)?;
             let slot = &mut values[payload.slot];
-            *slot = ScalarValue::bytes(&column.logical_type, bytes.into())?;
+            *slot = ScalarValue::bytes(&column.sql_type, bytes.into())?;
         }
         Ok(())
     }

@@ -65,7 +65,7 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
         .iter()
         .chain(plan.columns().iter().map(|c| &c.descriptor))
     {
-        let declaration = &column.logical_type;
+        let declaration = &column.sql_type;
         row_bytes = row_bytes.saturating_add(size_of::<ScalarValue>());
         if declaration.is_text() || declaration.is_binary_string() {
             let Some(payload) = declaration.max_bytes() else {
@@ -642,7 +642,7 @@ impl Session {
                 return Err(sql_error::invalid_row());
             }
             for (value, column) in row.iter().zip(&columns) {
-                value.validate_type(&column.descriptor.logical_type)
+                value.validate_type(&column.descriptor.sql_type)
                     .map_err(|_| sql_error::invalid_row())?;
             }
         }

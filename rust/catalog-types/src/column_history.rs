@@ -90,7 +90,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerWidth>
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
-    pub logical_type: Option<::sql_types::SqlType>,
+    pub sql_type: Option<::sql_types::SqlType>,
     pub data_type: ColumnKind,
     pub size: u32,
     pub key_position: i64,
@@ -120,7 +120,7 @@ pub struct ColumnStorage {
 
 impl ColumnDefinition {
     pub fn change_type(&mut self, kind: ColumnKind, size: u32) {
-        self.logical_type = kind.declared_type(size);
+        self.sql_type = kind.declared_type(size);
         self.data_type = kind;
         self.size = size;
     }
@@ -136,7 +136,7 @@ impl ColumnDefinition {
         Self {
             id,
             name,
-            logical_type: data_type.declared_type(size),
+            sql_type: data_type.declared_type(size),
             data_type,
             size,
             key_position,

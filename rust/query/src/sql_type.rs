@@ -130,7 +130,7 @@ mod tests {
         ] {
             assert_eq!(expression.sql_type().unwrap().oid(), expected);
             assert_eq!(
-                expression.projection_column().unwrap().logical_type.oid(),
+                expression.projection_column().unwrap().sql_type.oid(),
                 expected
             );
         }

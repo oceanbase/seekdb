@@ -390,13 +390,13 @@ mod tests {
         let layout = Relation::FileSettings.layout();
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
-        assert_eq!(setting.logical_type, Oid::TEXT.sql_type());
-        assert_eq!(layout.column(1).unwrap().logical_type, Oid::INT4.sql_type());
-        assert_eq!(layout.column(5).unwrap().logical_type, Oid::BOOL.sql_type());
+        assert_eq!(setting.sql_type, Oid::TEXT.sql_type());
+        assert_eq!(layout.column(1).unwrap().sql_type, Oid::INT4.sql_type());
+        assert_eq!(layout.column(5).unwrap().sql_type, Oid::BOOL.sql_type());
         let setting_layout = RowLayout::new(vec![setting.clone()]);
         for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
             let row = Row::new(&setting_layout, vec![value.clone()]).unwrap();
-            assert_eq!(row.value(0, &setting.logical_type).unwrap().into_owned(), value);
+            assert_eq!(row.value(0, &setting.sql_type).unwrap().into_owned(), value);
         }
     }
 }

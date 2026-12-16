@@ -90,10 +90,10 @@ fn char_and_varchar_preserve_kind_length_and_collation() {
 #[test]
 fn precision_and_scale_select_registered_types() {
     let decimal = SqlType::declare_decimal(38, 10).unwrap();
-    let logical_type = decimal;
-    assert!(logical_type.is_decimal());
-    assert_eq!(logical_type.decimal_parts(), Some((38, 10)));
-    assert_ne!(logical_type, SqlType::declare_decimal(38, 9).unwrap());
+    let sql_type = decimal;
+    assert!(sql_type.is_decimal());
+    assert_eq!(sql_type.decimal_parts(), Some((38, 10)));
+    assert_ne!(sql_type, SqlType::declare_decimal(38, 9).unwrap());
     assert_eq!(
         SqlType::declare_floating(Oid::FLOAT4.sql_type(), 24, None),
         Ok(Oid::FLOAT4.sql_type())
