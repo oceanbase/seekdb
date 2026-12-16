@@ -43,8 +43,8 @@ enum RowWrite<'a> {
 struct IndexKeys {
     tablet: TabletId,
     unique: bool,
-    before: Option<storage_row::IndexRow>,
-    after: Option<storage_row::IndexRow>,
+    before: storage_row::IndexRows,
+    after: storage_row::IndexRows,
 }
 
 impl<W: StatementWrite> RowWriter<W> {
@@ -70,27 +70,31 @@ impl<W: StatementWrite> RowWriter<W> {
 
         for keys in indexes {
             let keys = keys?;
-            if keys.before == keys.after {
-                continue;
-            }
-            if let (Some(old), Some(new)) = (&keys.before, &keys.after) {
-                if old.key == new.key {
-                    self.stage_row(keys.tablet.into(),
-                        Mutation::update(&new.key, new.value_or(primary), old.value_or(primary)))?;
-                    continue;
-                }
-            }
-            if let Some(old) = &keys.before {
-                self.stage_row(
-                    keys.tablet.into(),
-                    Mutation::delete_row(&old.key, Some(&old.key), old.value_or(primary)),
-                )?;
-            }
-            if let Some(new) = &keys.after {
-                let mutation = if keys.unique {
-                    Mutation::insert(&new.key, new.value_or(primary))
-                } else {
-                    Mutation::put(&new.key, new.value_or(primary))
+            // Merge ordered keys so that common postings never get deleted
+            // and reinserted. Covering payloads can change at a stable key.
+            let (mut before, mut after) = (keys.before.as_slice(), keys.after.as_slice());
+            while !before.is_empty() || !after.is_empty() {
+                let mutation = match (before, after) {
+                    ([old, rest @ ..], [new, next @ ..]) if old.key == new.key => {
+                        (before, after) = (rest, next);
+                        if old.value == new.value {
+                            continue;
+                        }
+                        Mutation::update(&new.key, new.value_or(primary), old.value_or(primary))
+                    }
+                    ([old, rest @ ..], _) if after.first().is_none_or(|new| old.key < new.key) => {
+                        before = rest;
+                        Mutation::delete_row(&old.key, Some(&old.key), old.value_or(primary))
+                    }
+                    (_, [new, rest @ ..]) => {
+                        after = rest;
+                        if keys.unique {
+                            Mutation::insert(&new.key, new.value_or(primary))
+                        } else {
+                            Mutation::put(&new.key, new.value_or(primary))
+                        }
+                    }
+                    _ => unreachable!(),
                 };
                 self.stage_row(keys.tablet.into(), mutation)?;
             }
@@ -114,13 +118,13 @@ fn index_keys<'a>(
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| {
-            index.entry(&table.codec, primary, row)
+            index.entries(&table.codec, primary, row)
         };
         Ok(IndexKeys {
             tablet: index.tablet,
             unique: index.unique,
-            before: before.map(encode).transpose()?.flatten(),
-            after: after.map(encode).transpose()?.flatten(),
+            before: before.map(encode).transpose()?.unwrap_or_default(),
+            after: after.map(encode).transpose()?.unwrap_or_default(),
         })
     })
 }
@@ -135,7 +139,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            if let Some(entry) = index.entry(&table.codec, &primary, row)? {
+            for entry in index.entries(&table.codec, &primary, row)? {
                 let value = entry.value_or(&primary);
                 let mutation = if index.unique {
                     Mutation::insert(&entry.key, value)

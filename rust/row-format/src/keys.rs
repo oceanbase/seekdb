@@ -80,27 +80,27 @@ impl IndexTarget {
         codec: &RowCodec,
         primary: &[u8],
         data: &[u8],
-    ) -> Result<Option<storage_row::IndexRow>, Error> {
+    ) -> Result<storage_row::IndexRows, Error> {
         let row = codec.decode(primary, data, None)?;
-        self.entry(codec, primary, row.values())
+        self.entries(codec, primary, row.values())
     }
 
-    pub fn entry(
+    pub fn entries(
         &self,
         codec: &RowCodec,
         primary: &[u8],
         row: &[ScalarValue],
-    ) -> Result<Option<storage_row::IndexRow>, Error> {
+    ) -> Result<storage_row::IndexRows, Error> {
         if let Some(predicate) = &self.predicate {
             match predicate.evaluate(row).map_err(Error::Engine)?.as_i64() {
-                Ok(None | Some(0)) => return Ok(None),
+                Ok(None | Some(0)) => return Ok(Default::default()),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
             }
         }
         if self.parts.is_empty() {
             return Ok(codec.index_key(self.column, self.unique, primary, row)?
-                .map(storage_row::IndexRow::key_only));
+                .map(storage_row::IndexRow::key_only).into_iter().collect());
         }
         let mut key = Vec::new();
         let mut included = Vec::new();
@@ -133,7 +133,7 @@ impl IndexTarget {
             image.extend(codec.encode_projection(row, &included)?);
             Some(image)
         };
-        Ok(Some(storage_row::IndexRow { key, value }))
+        Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow { key, value }]))
     }
 }
 
@@ -468,11 +468,12 @@ mod tests {
                     value.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into())),
                 ];
                 let primary = crate::key(i64::from(id));
-                let encoded = index.entry(&codec, &primary, &row).unwrap().unwrap();
+                let encoded = index.entries(&codec, &primary, &row).unwrap();
                 let image = codec.encode(&row, None).unwrap();
-                let rebuilt = index.backfill(&codec, &primary, &image).unwrap().unwrap();
-                assert_eq!(encoded.key, rebuilt.key);
-                entries.push((encoded.key, id));
+                let rebuilt = index.backfill(&codec, &primary, &image).unwrap();
+                assert!(encoded == rebuilt);
+                assert_eq!(encoded.len(), 1);
+                entries.push((encoded[0].key.clone(), id));
             }
             entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(

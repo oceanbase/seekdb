@@ -296,7 +296,7 @@ impl NewIndex for StagedTablet<'_> {
         table: TabletId,
         revision: NonZeroU64,
         unique: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
         let tx = self.tx;
@@ -316,7 +316,7 @@ impl NewIndex for StagedTablet<'_> {
             .run_statement(|statement| {
                 for row in rows {
                     let (primary, row) = row?;
-                    if let Some(entry) = project(&primary, &row.value)? {
+                    for entry in project(&primary, &row.value)? {
                         let value = entry.value_or(&primary);
                         let mutation = if unique {
                             Mutation::insert(&entry.key, value)

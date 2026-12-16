@@ -228,7 +228,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
-            |key, row| Ok(project(key, row)?.map(storage_row::IndexRow::key_only)),
+            |key, row| Ok(project(key, row)?.map(storage_row::IndexRow::key_only).into_iter().collect()),
         )
     }
 
@@ -260,7 +260,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;

@@ -1036,7 +1036,7 @@ impl Reader<'_> {
         for index in &table.indexes {
             let mut keys = BTreeMap::new();
             records(table.tablet).range(&[], None, |key, row| -> Result<()> {
-                if let Some(encoded) = descriptor
+                for encoded in descriptor
                     .index_target(index.oid)?
                     .backfill(descriptor.codec(), key, row)
                     .map_err(|_| Error::InvalidCatalog)?
