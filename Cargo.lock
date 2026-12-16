@@ -898,7 +898,6 @@ version = "0.1.0"
 dependencies = [
  "peg",
  "psm",
- "query",
  "sql-types",
 ]
 

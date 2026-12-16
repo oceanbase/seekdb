@@ -72,7 +72,7 @@ const CRATES: &[Crate] = &[
         .used_by(&["kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
-        .used_by(&["executor", "optimizer", "parser", "rewrite", "row_store", "sql"])
+        .used_by(&["executor", "optimizer", "rewrite", "row_store", "sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format"]),
     member("row_format")
         .used_by(&["sql"])
@@ -82,7 +82,7 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["codegen", "executor", "row_format", "row_store", "scalar", "sql"]),
     member("query")
         .used_by(&["sql"])
-        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "parser", "rewrite"]),
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
         .used_by(&["rewrite", "row_store", "server"])
         .used_and_exposed_by(&[

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use ::query::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
+pub use sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
 };
 
 use crate::ast::{

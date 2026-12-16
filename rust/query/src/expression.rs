@@ -15,14 +15,14 @@
 use std::borrow::Cow;
 
 use ::sql_types::cast::{CastSyntax, CastTarget};
+use ::sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
+};
 use ::sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
 use ::sql_types::{Oid, SqlType};
 use charset::TextCollation;
 
-use super::function::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
-    StringLengthKind, TrimFunction,
-};
 use super::{Literal, Var, ColumnRef};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
