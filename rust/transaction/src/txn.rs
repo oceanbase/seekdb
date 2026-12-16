@@ -578,13 +578,18 @@ impl Snapshot {
         self.view.version
     }
 
-    /// Only the creating transaction can read a root before installation.
-    pub fn owns_pending_tablet(&self, tablet: TabletId) -> bool {
-        let Some(own) = self.view.transaction else { return false };
+    /// A creation effect can name an already published root. Only a genuinely
+    /// new tablet has no physical rows outside the creating transaction.
+    pub fn owns_unpublished_tablet(&self, tablet: TabletId) -> Result<bool> {
+        let Some(own) = self.view.transaction else { return Ok(false) };
         let state = self.handles.reader.state.read().unwrap();
-        state.transactions.get(&own.tx).is_some_and(|entry| {
+        let creating = state.transactions.get(&own.tx).is_some_and(|entry| {
             entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
-        })
+        });
+        Ok(creating
+            && !state.live_tablets.contains(&tablet)
+            && !state.retired_tablets.contains_key(&tablet)
+            && !state.pages.contains_live(tablet)?)
     }
 
     /// A latest-only cache may serve this view only if the key hasn't

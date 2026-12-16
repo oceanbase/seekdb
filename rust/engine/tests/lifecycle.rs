@@ -20,7 +20,10 @@ use std::{
     ops::Bound,
     path::Path,
     process::Command,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -44,6 +47,13 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
         KVStore::open_existing(root.join("kv"))
     }
     .map_err(kv_api::Error::from)?;
+    open_with_metadata(dir, kv_api::Store::new(metadata))
+}
+
+fn open_with_metadata(
+    dir: StorageDirectory,
+    metadata: kv_api::Store,
+) -> Result<StorageEngine, engine::Error> {
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
@@ -52,7 +62,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     StorageEngine::open_directory(
         dir,
         options,
-        kv_api::Store::new(metadata),
+        metadata,
         &mut Default::default(),
     )
 }
@@ -750,7 +760,12 @@ fn a_write_blocks_retirement_and_rollback_revokes_private_roots() {
     db.savepoint_named(&tx, b"before").unwrap();
     let private = db.stage_create_tablet(&tx).unwrap().id();
     db.write(&tx, private, Mutation::put(b"k", b"private")).unwrap();
+    assert_eq!(read(&db, private, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
     db.rollback_to_named(&tx, b"before").unwrap();
+    assert!(matches!(
+        db.read(private, &db.snapshot(Some(&tx)).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
     assert!(matches!(
         db.write(&tx, private, Mutation::put(b"k", b"stale")),
         Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
@@ -921,4 +936,89 @@ fn idle_retirement_batches_share_a_completion_checkpoint() {
     let db = open(dir.path(), false);
     assert!(!test_support::retirement_pending(&db));
     assert!(db.live_tablets().unwrap().is_empty());
+}
+
+struct CountingMetadata {
+    store: kv_api::Store,
+    snapshots: Arc<AtomicUsize>,
+}
+
+impl kv_api::Backend for CountingMetadata {
+    fn check_health(&self) -> kv_api::Result<()> {
+        self.store.check_health()
+    }
+
+    fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        self.store.snapshot()
+    }
+
+    fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        self.store.begin()
+    }
+}
+
+#[test]
+fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
+    let dir = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let db = open_with_metadata(
+        StorageDirectory::open(dir.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let before = snapshots.load(Ordering::Relaxed);
+    db.write(&tx, id, Mutation::insert(b"k", b"private")).unwrap();
+    for i in 0u64..32 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert!(matches!(
+        db.read(id, &db.snapshot(None).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+    db.commit(&tx).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"private");
+
+    // A warmed, published tablet also reuses its view across ordinary inserts.
+    let tx = begin(&db);
+    let before = snapshots.load(Ordering::Relaxed);
+    for i in 32u64..64 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    db.commit(&tx).unwrap();
+}
+
+#[test]
+fn staged_creation_cannot_hide_a_published_root_after_restart() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"published");
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    db.stage_roots(&tx, &[id]).unwrap();
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"published");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    db.abort(&tx).unwrap();
 }
