@@ -73,16 +73,13 @@ impl CatalogEdit<'_> {
     }
 
     pub fn inherited_requirement(&self, target: ColumnTarget<'_>, column: &[u8]) -> Result<bool, Error> {
-        Ok(self.writer().read.requirements(target.oid())?.iter()
-            .any(|(a, c)| a.attname.as_bytes() == column && c.coninhcount != 0))
+        Ok(self.column_requirement(target, column)?.is_some_and(|c| c.coninhcount != 0))
     }
 
     pub fn local_requirement(
         &self, target: ColumnTarget<'_>, column: &[u8],
     ) -> Result<Option<bool>, Error> {
-        Ok(self.writer().read.requirements(target.oid())?.into_iter()
-            .find(|(a, _)| a.attname.as_bytes() == column)
-            .map(|(_, c)| c.conislocal != 0))
+        Ok(self.column_requirement(target, column)?.map(|c| c.conislocal != 0))
     }
 
     pub fn not_null_inheritance(&self, target: ColumnTarget<'_>, name: &[u8], local: bool)
@@ -115,10 +112,68 @@ impl CatalogEdit<'_> {
     }
 
     pub fn check_not_null_inheritance(&self, target: ColumnTarget<'_>, declaration: &NotNullName) -> Result<(), Error> {
-        let read = self.writer().read;
-        for (column, row) in read.requirements(target.oid())? {
-            if column.attname.as_bytes() == declaration.column && (row.connoinherit != 0) != declaration.no_inherit {
+        if let Some(row) = self.column_requirement(target, &declaration.column)? {
+            if (row.connoinherit != 0) != declaration.no_inherit {
                 return Err(Error::NotNullInheritance(row.conname, target.name().into()));
+            }
+            if declaration.validated && row.convalidated == 0 {
+                return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn column_requirement(
+        &self, target: ColumnTarget<'_>, column: &[u8],
+    ) -> Result<Option<Constraint>, Error> {
+        Ok(self.writer().read.requirements(target.oid())?.into_iter()
+            .find(|(attr, _)| attr.attname.as_bytes() == column)
+            .map(|(_, row)| row))
+    }
+
+    /// Only a direct SET NOT NULL can request validation of an existing
+    /// local constraint. A parent cannot assume the child has validated it.
+    pub fn pending_not_null(
+        &self, target: ColumnTarget<'_>, column: &[u8],
+    ) -> Result<Option<Oid>, Error> {
+        let Some(row) = self.column_requirement(target, column)? else { return Ok(None) };
+        if row.connoinherit != 0 {
+            return Err(Error::SetNotNullInheritance(row.conname, target.name().into()));
+        }
+        if row.convalidated != 0 {
+            return Ok(None);
+        }
+        if target.inherited() {
+            return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
+        }
+        Ok(Some(row.oid))
+    }
+
+    pub fn check_identity_requirement(
+        &self, target: ColumnTarget<'_>, column: &[u8],
+    ) -> Result<(), Error> {
+        if let Some(row) = self.column_requirement(target, column)?.filter(|c| c.convalidated == 0) {
+            return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
+        }
+        Ok(())
+    }
+
+    pub fn check_primary_requirements(
+        &self, target: ColumnTarget<'_>, keys: &[Vec<u8>],
+    ) -> Result<(), Error> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        for (attr, row) in self.writer().read.requirements(target.oid())? {
+            if (row.connoinherit != 0 || row.convalidated == 0)
+                && keys.iter().any(|key| key.as_slice() == attr.attname.as_bytes())
+            {
+                return Err(Error::PrimaryNotNull {
+                    column: attr.attname,
+                    table: target.name().into(),
+                    constraint: row.conname,
+                    no_inherit: row.connoinherit != 0,
+                });
             }
         }
         Ok(())

@@ -185,6 +185,12 @@ pub enum Error {
     OnlyPartitionConstraint,
     #[error(r#"cannot change NO INHERIT status of NOT NULL constraint "{0}" on relation "{1}""#)]
     NotNullInheritance(String, String),
+    #[error(r#"incompatible NOT VALID constraint "{0}" on relation "{1}""#)]
+    UnvalidatedNotNull(String, String),
+    #[error(r#"cannot create primary key on column "{column}""#)]
+    PrimaryNotNull { column: String, table: String, constraint: String, no_inherit: bool },
+    #[error(r#"cannot change NO INHERIT status of NOT NULL constraint "{0}" on relation "{1}""#)]
+    SetNotNullInheritance(String, String),
     #[error("cannot {action} a {child_kind} relation as partition of {parent_kind} relation \"{name}\"")]
     PartitionPersistence {
         action: &'static str,

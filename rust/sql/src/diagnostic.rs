@@ -221,7 +221,25 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::PartitionNotNullChange(..) | Catalog::PartitionNotNull => Some(SqlState::FEATURE_NOT_SUPPORTED),
-            Catalog::NotNullInheritance(..) | Catalog::CheckNotEnforced => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+            Catalog::SetNotNullInheritance(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::CheckNotEnforced => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+            Catalog::NotNullInheritance(..) | Catalog::UnvalidatedNotNull(..) | Catalog::PrimaryNotNull { .. } => {
+                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let inherit = matches!(catalog,
+                    Catalog::NotNullInheritance(..) | Catalog::PrimaryNotNull { no_inherit: true, .. });
+                if let Catalog::PrimaryNotNull { column, constraint, table, .. } = catalog {
+                    let status = if inherit { "NO INHERIT" } else { "NOT VALID" };
+                    report.detail = Some(format!(
+                        r#"The constraint "{constraint}" on column "{column}" of table "{table}", marked {status}, is incompatible with a primary key."#,
+                    ));
+                }
+                report.hint = Some(if inherit {
+                    "You might need to make the existing constraint inheritable using ALTER TABLE ... ALTER CONSTRAINT ... INHERIT."
+                } else {
+                    "You might need to validate it using ALTER TABLE ... VALIDATE CONSTRAINT."
+                }.into());
+                return Ok(report);
+            }
             Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),

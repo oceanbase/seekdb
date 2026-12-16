@@ -423,6 +423,11 @@ impl LockedTable<'_> {
         Ok(self.catalog.check_attribute_type(self.target, oid)?)
     }
 
+    pub fn check_identity_requirement(&self, column: &[u8]) -> error::Result<()> {
+        self.catalog.check_identity_requirement(self.target, column)?;
+        Ok(())
+    }
+
     pub fn inherited_requirement(&self, column: &[u8]) -> error::Result<bool> {
         Ok(self.catalog.inherited_requirement(self.target, column)?)
     }

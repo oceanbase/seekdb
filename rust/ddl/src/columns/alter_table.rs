@@ -52,6 +52,13 @@ impl<'a> Alteration<'a> {
         self.relation.timings.push((name, timing));
     }
 
+    pub fn check_set_not_null(&mut self, table: &LockedTable<'_>, name: &[u8]) -> error::Result<()> {
+        if let Some(id) = table.catalog.pending_not_null(table.target, name)? {
+            self.relation.required_validations.push(id);
+        }
+        Ok(())
+    }
+
     pub fn validate_constraint(&mut self, table: &LockedTable<'_>, name: &'a [u8]) -> error::Result<()> {
         // A preceding ADD in the same command is not yet visible in pg_constraint.
         if let Some(key) = self.relation.foreign_keys.iter_mut().find(|k| k.name.map(str::as_bytes) == Some(name)) {
@@ -175,6 +182,7 @@ impl<'bind> PreparedAlter<'bind> {
                 .get(&target.oid())
                 .and_then(|&i| plans[i].as_ref())
                 .map(|p| &p.schema);
+            catalog.check_primary_requirements(target, &required_by_primary)?;
             if only_primary {
                 for key in &required_by_primary {
                     if target.schema().columns.iter().any(|c| c.lifetime.contains(target.schema().generation)
@@ -200,6 +208,7 @@ impl<'bind> PreparedAlter<'bind> {
                             required_by_primary.push(key.definition.name.clone());
                         }
                     }
+                    catalog.check_primary_requirements(target, &required_by_primary)?;
                 }
                 if index == 0 && !parents.is_empty() {
                     partition_keys.append(&mut plan.unique);

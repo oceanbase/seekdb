@@ -457,6 +457,13 @@ fn apply_column<'a, 'eval>(
         }
         plan.replace_row_id(name)?;
     }
+    match &change {
+        ColumnChange::NotNull(name, true) => plan.check_set_not_null(locked, name)?,
+        ColumnChange::Identity { name, change: parser::IdentityChange::Add(_) } => {
+            locked.check_identity_requirement(name)?;
+        }
+        _ => {}
+    }
     let schema = &mut plan.schema;
     let generation = schema.generation;
     let column_name = match &change {
