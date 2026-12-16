@@ -176,3 +176,13 @@ pub fn resident_row_bytes(db: &StorageEngine) -> usize {
 pub fn reclaim_retired(db: &StorageEngine) {
     db.maintenance.lock().unwrap().reclaim_retired(db, None).unwrap();
 }
+
+/// Pause between acquiring the physical root and registering its transaction lease.
+pub fn read_during_retirement(
+    db: &StorageEngine, id: TabletId, snapshot: &Snapshot,
+) -> Result<crate::TabletRead, crate::TabletError> {
+    db.tablets.pin_read_during(id, &snapshot.view, || {
+        reclaim_retired(db);
+        reclaim_retired(db);
+    })
+}

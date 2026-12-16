@@ -49,7 +49,7 @@ use std::{
     num::NonZeroUsize,
     ops::Bound,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering as AtomicOrdering}},
 };
 
 use metadata::Key;
@@ -179,6 +179,7 @@ impl TabletStore {
 pub(crate) struct TabletStore {
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
+    retirement_epoch: AtomicU64,
     tables: sstable_manifest::Store,
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
@@ -860,6 +861,7 @@ impl TabletStore {
         Ok(Self {
             store,
             recovery_publisher: Mutex::new(()),
+            retirement_epoch: AtomicU64::new(0),
             layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
@@ -1077,15 +1079,40 @@ impl TabletStore {
         Ok(read)
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pin_read_during(
+        &self, id: TabletId, snapshot: &transaction::Snapshot, action: impl FnOnce(),
+    ) -> Result<TabletRead, Error> {
+        let mut action = Some(action);
+        self.pin_read_with(snapshot, || {
+            let root = self.tables.pin(id)?;
+            if let Some(action) = action.take() {
+                action();
+            }
+            Ok((root, ()))
+        }).map(|(read, ())| read)
+    }
+
     fn pin_read_with<T>(
         &self,
         snapshot: &transaction::Snapshot,
         mut pin: impl FnMut() -> Result<(Arc<TabletView>, T), Error>,
     ) -> Result<(TabletRead, T), Error> {
+        // A root can disappear between the physical lookup and lease registration.
+        // Once registered, the lease prevents the transaction owner from forgetting
+        // the retirement. Retry only if removal raced with this lookup.
+        let mut epoch = self.retirement_epoch.load(AtomicOrdering::Acquire);
         let (mut physical, mut metadata) = pin()?;
         loop {
             match physical.pin_overlay(snapshot) {
                 Ok(overlay) => {
+                    let current = self.retirement_epoch.load(AtomicOrdering::Acquire);
+                    if current != epoch {
+                        drop(overlay);
+                        epoch = current;
+                        (physical, metadata) = pin()?;
+                        continue;
+                    }
                     return Ok((TabletRead {
                         columns: None,
                         physical,

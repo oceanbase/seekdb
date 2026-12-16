@@ -200,6 +200,7 @@ impl TabletStore {
         }
         if !changes.is_empty() {
             self.tables.publish_group(changes)?;
+            self.retirement_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
 
         let snapshot = self.store.snapshot()?;

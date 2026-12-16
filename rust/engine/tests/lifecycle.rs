@@ -840,3 +840,54 @@ fn retirement_retries_after_restart_and_drains_a_batch() {
     assert!(!test_support::retirement_pending(&db));
     assert!(db.live_tablets().unwrap().is_empty());
 }
+
+#[test]
+fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let before = test_support::resident_row_bytes(&db);
+    let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
+    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
+    let tx = begin(&db);
+    write(&db, &tx, id, &rows);
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    let reader = db.read(id, &snapshot, None).unwrap();
+    assert_eq!(&*reader.get_many(&[&keys[0]]).unwrap()[0].as_ref().unwrap().value, b"data");
+    drop(reader);
+    drop(snapshot);
+
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::resident_row_bytes(&db) > before);
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_row_bytes(&db), before);
+    assert!(!test_support::retirement_pending(&db));
+}
+
+#[test]
+fn a_physical_root_pinned_during_retirement_cannot_expose_dropped_rows() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"obsolete");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    test_support::advance_history_floor(&db, snapshot.version());
+    db.checkpoint().unwrap();
+    match test_support::read_during_retirement(&db, id, &snapshot) {
+        Ok(read) => assert!(read.get_many(&[b"k"]).unwrap()[0].is_none()),
+        Err(engine::TabletError::UnregisteredTablet(missing)) => assert_eq!(missing, id),
+        Err(err) => panic!("{err}"),
+    }
+}

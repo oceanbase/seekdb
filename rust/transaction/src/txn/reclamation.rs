@@ -35,6 +35,10 @@ struct PhysicalReadPinState {
 }
 
 impl PhysicalReadPinState {
+    fn has_lease(&self, tablet: TabletId) -> bool {
+        self.leases.range((tablet, None)..).next().is_some_and(|((id, _), _)| *id == tablet)
+    }
+
     fn blocks(&self, root: TabletPublication) -> bool {
         self.leases.range((root.tablet, None)..)
             .take_while(|((tablet, _), _)| *tablet == root.tablet)
@@ -480,7 +484,7 @@ impl Engine {
                 return Ok(false);
             }
             let mut pins = self.reader.physical_read_pins.shard(tablet).write().unwrap();
-            if pins.leases.range((tablet, None)..).next().is_some_and(|((id, _), _)| *id == tablet) {
+            if pins.has_lease(tablet) {
                 return Ok(false);
             }
             let Some(detached) = state.rows.detach_retired(tablet) else { return Ok(false) };
@@ -504,6 +508,12 @@ impl Engine {
             || version > state.live.selected_read_floor || state.rows.contains_tablet(tablet)
         {
             return Err(Error::InvalidCheckpoint);
+        }
+        // A lease may have been acquired after prepare but before physical
+        // removal. Its overlay must keep reporting an empty tablet until drop.
+        let pins = self.reader.physical_read_pins.shard(tablet).read().unwrap();
+        if pins.has_lease(tablet) {
+            return Ok(());
         }
         state.retired_tablets.remove(&tablet);
         state.live.retirement_floors.remove(&(version, tablet));
