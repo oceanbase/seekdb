@@ -390,7 +390,7 @@ pub fn call_name(call: &Node) -> &str {
     }
     match call.kind {
         Kind::GroupConcat => "group_concat",
-        Kind::ArrayLiteral => "array",
+        Kind::ArrayLiteral | Kind::ArrayConstructor => "array",
         Kind::ArrayMembership => "array_contains",
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
@@ -527,6 +527,17 @@ impl Node {
         parameters.iter().enumerate().any(|(index, parameter)| {
             parameters[..index].iter().any(|previous| previous.as_text() == parameter.as_text())
         })
+    }
+
+    pub fn array_constructor_elements(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayConstructor).then(|| call_arguments(call))
+    }
+
+    pub fn array_comparison(&self) -> Option<(&str, bool, &[Node])> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayComparison)
+            .then(|| (call.text.as_str(), call.value != 0, call_arguments(call)))
     }
 
     pub fn array_membership_operands(&self) -> Option<&[Node]> {

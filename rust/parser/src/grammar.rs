@@ -217,6 +217,7 @@ enum Tail {
     In(bool, Node, usize),
     Member(Node, usize),
     ArrayMember(Node, usize),
+    ArrayComparison(String, bool, Node, usize),
     Is(bool, Node),
     Distinct(bool, Node),
 }
@@ -249,6 +250,9 @@ impl Tail {
             Tail::Between(negated, low, high) => { let end=high.end; Node::new(Kind::Between, vec![value, low, high]).value(u64::from(negated)).expression(start, end) },
             Tail::In(negated, right, end) => Node::new(Kind::In, vec![value, right]).value(u64::from(negated)).expression(start, end),
             Tail::Member(right,end) => Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_MEMBER_OF".into()),vec![value,right]).expression(start,end),
+            Tail::ArrayComparison(symbol, all, right, end) =>
+                Node::callable(Kind::ArrayComparison, vec![value, right])
+                    .text(symbol.into()).value(all.into()).expression(start, end),
             Tail::ArrayMember(right,end) => Node::callable(Kind::ArrayMembership,vec![value,right]).expression(start,end),
             Tail::Is(negated, test) => { let end=test.end; Node::new(Kind::Is, vec![value, test]).value(u64::from(negated)).expression(start, end) },
         }
@@ -531,6 +535,8 @@ peg::parser! {
                     None => Node::new(Kind::GetUserVariable,vec![value]),
                 }.expression(start,end)
             }
+            / enabled(mode.postgres) depth(level) start:position!() kw("array") "[" _ args:expr_list(level+1) "]" end:position!() _
+                {? Node::callable(Kind::ArrayConstructor, args).expression(start, end) }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::callable(Kind::ArrayLiteral,vec![query]).expression(start,end) }
             / depth(level) start:position!() "(" _ query:select(level+1) ")" end:position!() _
@@ -832,7 +838,7 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -884,6 +890,9 @@ peg::parser! {
                     }
                     / enabled(op=="=") (kw("any") / kw("some")) "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayMember(value,end) }
                     / right:predicate(level) { Tail::Compare(op.into(),right) }) { tail }
+            / enabled(mode.postgres) op:syntax_text(<$("!~*" / "!~" / "~*" / "~")>) _
+                all:(kw("all") { true } / (kw("some") / kw("any")) { false })
+                "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end) }
             / enabled(mode.postgres) kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
             }

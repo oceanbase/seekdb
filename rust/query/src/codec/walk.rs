@@ -369,6 +369,22 @@ impl<C: Catalog> Context<'_, C> {
                     Function::Cast | Function::AssignmentCast | Function::TypeOf(_) if operands.len() != 1 => {
                         return Err(Error::InvalidDefinition)
                     }
+                    Function::ArrayConstructor => {
+                        let element = result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                        if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(element)) {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
+                    Function::ArrayComparison { procedure, .. } => {
+                        let [_, array] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                        if result.oid() != Oid::BOOL || procedure.operator.is_none()
+                            || array.sql_type().map(|ty| ty.oid()) != Some(Oid::TEXT_ARRAY)
+                            || !matches!(Function::Procedure(procedure).implementation(),
+                                Some(sql_types::postgres::routines::Implementation::Regex { .. }))
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
                     Function::ArrayElement | Function::ArrayMember => {
                         let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                         let element = array.sql_type().and_then(|t| t.oid().array_element())

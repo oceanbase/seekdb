@@ -186,6 +186,8 @@ pub enum NodeKind {
     StringConcat,
     CollectionType,
     ArrayLiteral,
+    ArrayConstructor,
+    ArrayComparison,
     ArrayMembership,
     MapLiteral,
     ArrayAgg,

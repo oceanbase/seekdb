@@ -517,6 +517,36 @@ pub(crate) fn negate(catalog: &dyn Builtins, value: Expr) -> error::Result<Expr>
     bind(catalog, None, CallName::Operator("-"), vec![value])
 }
 
+pub(crate) fn array_comparison(
+    catalog: &dyn Builtins,
+    symbol: &str,
+    all: bool,
+    operands: Vec<Expr>,
+) -> error::Result<Expr> {
+    let [left, array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
+    let element = array.sql_type().and_then(|ty| ty.oid().array_element())
+        .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+            "op ANY/ALL (array) requires array on right side"))?;
+    // Resolve the scalar operator once, retaining its coercion of the left operand.
+    let probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
+    let Expr::Call { function: Function::Procedure(procedure), operands, .. } =
+        operator(catalog, symbol, left, probe)? else { return Err(sql_error::unsupported()) };
+    let [left, pattern] = <[_; 2]>::try_from(operands.into_vec()).map_err(|_| sql_error::unsupported())?;
+    if element != Oid::TEXT || pattern.sql_type().map(|ty| ty.oid()) != Some(element)
+        || !matches!(Function::Procedure(procedure).implementation(),
+            Some(Implementation::Regex { .. }))
+    {
+        return Err(sql_error::unsupported());
+    }
+    Ok(Expr::Call {
+        function: Function::ArrayComparison { procedure, all },
+        operands: Box::new([left, array]),
+        return_type: Oid::BOOL.sql_type(),
+        nullable: true,
+        sql: None,
+    })
+}
+
 pub(crate) fn operator(catalog: &dyn Builtins, name: &str, left: Expr, right: Expr) -> error::Result<Expr> {
     bind(catalog, None, CallName::Operator(name), vec![left, right])
 }

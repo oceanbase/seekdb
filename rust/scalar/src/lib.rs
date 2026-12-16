@@ -731,6 +731,13 @@ impl FunctionNotice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputSlot(pub usize);
 
+#[derive(Clone, Copy, Debug)]
+pub enum PatternMode {
+    Single,
+    Any,
+    All,
+}
+
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
@@ -743,6 +750,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         pattern: T,
         insensitive: bool,
         negate: bool,
+        mode: PatternMode,
         cache: std::sync::OnceLock<regex::Regex>,
     },
     /// The body has its own input slots and projection scope. Only the
@@ -791,6 +799,10 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         slot: usize,
         ty: SqlType,
+    },
+    Array {
+        inputs: Vec<T>,
+        element: Oid,
     },
     Record {
         inputs: Vec<T>,
@@ -901,8 +913,8 @@ impl<T> PhysicalExprKind<T> {
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::Random => PhysicalExprKind::Random,
-            Self::Regex { input, pattern, insensitive, negate, cache } => PhysicalExprKind::Regex {
-                input: map(input)?, pattern: map(pattern)?, insensitive, negate, cache,
+            Self::Regex { input, pattern, insensitive, negate, mode, cache } => PhysicalExprKind::Regex {
+                input: map(input)?, pattern: map(pattern)?, insensitive, negate, mode, cache,
             },
             Self::SqlCall { arguments, body, returns_set, strict, notices } => PhysicalExprKind::SqlCall {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -961,6 +973,10 @@ impl<T> PhysicalExprKind<T> {
                 input: map(input)?,
                 slot,
                 ty,
+            },
+            Self::Array { inputs, element } => PhysicalExprKind::Array {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                element,
             },
             Self::Record { inputs, types } => PhysicalExprKind::Record {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -1112,6 +1128,7 @@ impl<T> PhysicalExprKind<T> {
                 members.iter().for_each(&mut visit);
             }
             Self::FirstNonNull { inputs, .. }
+            | Self::Array { inputs, .. }
             | Self::Record { inputs, .. }
             | Self::Concat { inputs, .. } => {
                 inputs.iter().for_each(&mut visit);
@@ -1487,25 +1504,48 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
-            PhysicalExprKind::Regex { input, pattern, insensitive, negate, cache } => {
-                let (input,pattern)=(child(input)?,child(pattern)?);
-                let (Some(input),Some(pattern))=(input.as_bytes()?,pattern.as_bytes()?) else{return Ok(ScalarValue::NULL)};
-                let input = std::str::from_utf8(input).map_err(|_| Error::InvalidText)?;
-                let pattern = std::str::from_utf8(pattern).map_err(|_| Error::InvalidText)?;
-                // Keep one compiled pattern per expression, even for a column of patterns.
-                let compiled;
-                let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
-                    re
-                } else {
-                    compiled = regex::RegexBuilder::new(pattern).case_insensitive(*insensitive)
-                        .dot_matches_new_line(true).build().map_err(|_| Error::Function(Box::new(
-                            sql_error::Diagnostic::error(sql_error::SqlState::INVALID_REGULAR_EXPRESSION,
-                                "invalid regular expression")
-                        )))?;
-                    cache.get_or_init(|| compiled.clone());
-                    &compiled
+            PhysicalExprKind::Regex { input, pattern, insensitive, negate, mode, cache } => {
+                let (input, pattern) = (child(input)?, child(pattern)?);
+                let Some(bytes) = pattern.as_bytes()? else { return Ok(ScalarValue::NULL) };
+                let pattern = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                let input = input.as_bytes()?.map(std::str::from_utf8).transpose().map_err(|_| Error::InvalidText)?;
+                let test = |input: &str, pattern: &str| -> Result<bool, Error> {
+                    // Bound memory to one cached pattern per expression, even for dynamic arrays.
+                    let compiled;
+                    let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
+                        re
+                    } else {
+                        compiled = regex::RegexBuilder::new(pattern).case_insensitive(*insensitive)
+                            .dot_matches_new_line(true).build().map_err(|_| Error::Function(Box::new(
+                                sql_error::Diagnostic::error(sql_error::SqlState::INVALID_REGULAR_EXPRESSION,
+                                    "invalid regular expression")
+                            )))?;
+                        cache.get_or_init(|| compiled.clone());
+                        &compiled
+                    };
+                    Ok(regex.is_match(input) != *negate)
                 };
-                Ok(ScalarValue::bigint((regex.is_match(input) != *negate).into()))
+                let all = match mode {
+                    PatternMode::Single => return match input {
+                        Some(input) => Ok(ScalarValue::bigint(test(input, pattern)?.into())),
+                        None => Ok(ScalarValue::NULL),
+                    },
+                    PatternMode::Any => false,
+                    PatternMode::All => true,
+                };
+                let array = sql_types::postgres::Array::parse(pattern, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)?;
+                let mut result = ScalarValue::bigint(all.into());
+                for pattern in array.elements {
+                    match (input, pattern) {
+                        (Some(input), Some(pattern)) => {
+                            if test(input, &pattern)? != all {
+                                return Ok(ScalarValue::bigint((!all).into()));
+                            }
+                        }
+                        _ => result = ScalarValue::NULL,
+                    }
+                }
+                Ok(result)
             }
             PhysicalExprKind::SqlCall { arguments, body, strict, notices, .. } => {
                 let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
@@ -1678,6 +1718,13 @@ impl PhysicalExpr {
                 Ok(ScalarValue::NULL)
             }
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
+            PhysicalExprKind::Array { inputs, element } => {
+                let elements = inputs.iter().map(|expr| {
+                    let value = child(expr)?;
+                    (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
+                }).collect::<Result<_, _>>()?;
+                Ok(postgres::text(sql_types::postgres::Array { lower: 1, elements }.to_string()))
+            }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
                 types,
