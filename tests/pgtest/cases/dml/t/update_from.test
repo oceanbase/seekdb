@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE uf_target (id int primary key, v int NOT NULL CHECK (v > 0), old_v int);
+CREATE TABLE uf_source (k int, n int);
+INSERT INTO uf_target VALUES (1,10,1),(2,20,2),(3,30,3);
+INSERT INTO uf_source VALUES (1,2),(1,2),(2,3),(4,0);
+UPDATE uf_target AS t SET v=t.v+s.n, old_v=t.v FROM uf_source AS s WHERE t.id=s.k;
+SELECT * FROM uf_target ORDER BY id;
+UPDATE uf_target t SET v=s.v, old_v=NULL FROM uf_target s WHERE t.id=s.id+1;
+SELECT * FROM uf_target ORDER BY id;
+--error 23514
+UPDATE uf_target t SET v=2-s.k FROM uf_source s WHERE s.k=t.id;
+SELECT * FROM uf_target ORDER BY id;
+BEGIN;
+UPDATE uf_target SET v=99 FROM uf_source WHERE k=id;
+SELECT * FROM uf_target ORDER BY id;
+ROLLBACK;
+SELECT * FROM uf_target ORDER BY id;
+DROP TABLE uf_target,uf_source;
+CREATE TABLE uf_parent (id uuid PRIMARY KEY, ref uuid);
+CREATE TABLE uf_child (id uuid PRIMARY KEY, payload jsonb);
+INSERT INTO uf_parent(id) VALUES ('00000000-0000-0000-0000-000000000001');
+INSERT INTO uf_child VALUES ('00000000-0000-0000-0000-000000000002','{"parent":"00000000-0000-0000-0000-000000000001"}');
+UPDATE uf_parent p SET ref=c.id FROM uf_child c WHERE c.payload->>'parent'=p.id::text;
+SELECT * FROM uf_parent;
+DROP TABLE uf_parent,uf_child;

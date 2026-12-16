@@ -173,6 +173,7 @@ pub enum NodeKind {
     Alias,
     StringAlias,
     FromList,
+    UpdateFrom,
     Relation,
     Table,
     Ident,

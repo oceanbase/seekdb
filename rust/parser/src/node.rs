@@ -479,39 +479,47 @@ impl Node {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
-    /// A NOT MATCHED INSERT consumes one row from the source anti join.
-    /// DEFAULT belongs to the action and must never become a projected NULL.
-    pub(crate) fn merge_insert(
-        target: Self,
-        join: Self,
-        filter: Option<Self>,
-        columns: Vec<Self>,
-        values: Vec<Self>,
-        overriding: u64,
-    ) -> Result<Self, &'static str> {
-        let mut candidates = Box::<Select>::default();
-        candidates.from.push(join);
-        candidates.filter = filter;
-        let mut assignments = Vec::with_capacity(values.len());
-        for value in values {
-            if value.kind == Kind::Default {
-                assignments.push(value);
-            } else {
-                assignments.push(Self::new(Kind::MergeInput, vec![]));
-                candidates.projection.push(Self::projection(value, None));
-            }
+    pub fn update_from_target(&self) -> Option<crate::query::NamedTable<'_>> {
+        if self.kind != Kind::Update || !self.children.iter().any(|n| n.kind == Kind::UpdateFrom)
+            || !self.children.iter().all(|n| matches!(n.kind,
+                Kind::FromList | Kind::AssignList | Kind::UpdateFrom | Kind::Where)) {
+            return None;
         }
-        // An all-default action still needs one invocation per candidate.
-        if candidates.projection.is_empty() {
-            candidates.projection.push(Self::projection(Self::new(Kind::Null, vec![]), None));
+        let [target] = crate::query::query_sources(self) else { return None };
+        target.as_named_table()
+    }
+
+    /// Project the old target key and all RHS expressions from the same join
+    /// row. Internal parameters belong only to the single-row write plan.
+    pub fn update_from_plans(&self, key: &str) -> Option<(Self, Self)> {
+        let table = self.update_from_target()?;
+        let ident = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
+        let key_column = Self::new(Kind::Column, vec![
+            table.alias.unwrap_or(table.name).copy_subtree(), ident,
+        ]);
+        let parameter = |i: usize| Self::new(Kind::Parameter, vec![])
+            .text(format!("${}", i + 1)).value(i as u64);
+        let mut read = Box::<Select>::default();
+        read.projection.push(Self::projection(key_column.copy_subtree(), None));
+        let mut assignments = Vec::new();
+        for (i, assignment) in self.children.iter().find(|n| n.kind == Kind::AssignList)?
+            .children.iter().enumerate() {
+            let [column, value] = assignment.children.as_slice() else { return None };
+            read.projection.push(Self::projection(value.copy_subtree(), None));
+            assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + 1)]));
         }
-        let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
-        let row = Self::new(Kind::ValueVector, assignments);
-        let insert = Self::insert(
-            false, false, Self::table(target, None)?, columns,
-            Self::new(Kind::ValueList, vec![row]), None, Vec::new(), Vec::new(),
-        )?.value(overriding);
-        Ok(Self::new(Kind::Merge, vec![query, insert]))
+        let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
+        let sources = self.children.iter().find(|n| n.kind == Kind::UpdateFrom)?;
+        read.from.extend(target.children.iter().chain(&sources.children).map(Self::copy_subtree));
+        if crate::query::query_has_filter(self) {
+            read.filter = Some(crate::query::query_filter(self).copy_subtree());
+        }
+        let condition = Self::binary("=".into(), key_column, parameter(0)).ok()?;
+        let update = Self::new(Kind::Update, vec![
+            target.copy_subtree(), Self::new(Kind::AssignList, assignments),
+            Self::new(Kind::Where, vec![condition]),
+        ]);
+        Some((Self::select(read).ok()?, update))
     }
 
     /// Reuse the VALUES assignment path for one row produced by a SELECT.

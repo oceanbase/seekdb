@@ -25,8 +25,8 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
-/// SELECT owns the user's parameters. The INSERT consumes one typed row
-/// at a time, using the same defaults, coercions and constraints as VALUES.
+/// When a query feeds a write it owns the user parameters. Projected rows
+/// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
@@ -39,6 +39,19 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
+        if let Some(target) = write.node.update_from_target() {
+            let table = access.write_target((&target).into(), &crate::WriteKind::Update, None)?;
+            let relation = access.resolve(&table.handle)?;
+            let key = update_key(&relation)?;
+            let (select, update) = write.node.update_from_plans(key).ok_or_else(sql_error::unsupported)?;
+            let source = super::compile_read(access, crate::QuerySource {
+                node: &select, source: write.source, settings: write.settings,
+            }, types)?;
+            let inputs = source_types(&select, &source);
+            let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &update, ..write },
+                crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
+            return Ok(Self { target, source: Some(source), children: Vec::new() });
+        }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
@@ -71,18 +84,8 @@ impl WritePlan {
         let source = super::compile_read(access, crate::QuerySource {
             node: query, source: write.source, settings: write.settings,
         }, types)?;
-        let columns = source.columns();
-        let mut types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
-        // A bare NULL acquires its target type on assignment. The standalone
-        // SELECT descriptor would otherwise have already resolved it to text.
-        if let Some(select) = query.as_query().filter(|q| q.set_query().is_none() && q.projections().len() == columns.len()) {
-            for (ty, projection) in types.iter_mut().zip(select.projections()) {
-                if projection.expression().literal().is_some_and(|v| v.kind == parser::LiteralKind::Null) {
-                    *ty = None;
-                }
-            }
-        }
-        let node = write.node.insert_parameter_row(columns.len()).ok_or_else(sql_error::unsupported)?;
+        let types = source_types(query, &source);
+        let node = write.node.insert_parameter_row(types.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
             crate::catalog::Parameters::Prepared(&types))?;
         Ok(Self {target, source: Some(source), children: Vec::new()})
@@ -108,18 +111,72 @@ impl WritePlan {
             return self.target.execute(writer, table, parameters, eval, control)
                 .map(|counts| self.target.affected(counts));
         };
+        // A join can emit the same target more than once. Finish the scan
+        // before changing its inputs, including for self joins.
+        let update = matches!(self.target.kind, crate::WriteKind::Update);
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
+                    if update {
+                        let key = row_store::equality_key(&row[..1])?.ok_or_else(sql_error::invalid_row)?;
+                        if seen.insert(key) {
+                            pending.push(row);
+                        }
+                        continue;
+                    }
                     let (_, n) = self.target.execute(writer, table, &row, eval, control)?;
                     changed += n;
                 }
             }
             Ok(())
         })?;
+        for row in pending {
+            let (matched, _) = self.target.execute(writer, table, &row, eval, control)?;
+            changed += matched;
+        }
         Ok(changed)
     }
+}
+
+fn update_key(table: &catalog::Relation) -> error::Result<&str> {
+    if table.has_descendants() || table.is_partitioned() {
+        return Err(sql_error::unsupported());
+    }
+    let leaf = table.leaf()?;
+    // Non-integral primary keys may live in a separate unique index.
+    let keys = std::iter::once(leaf.codec.primary_slot()).chain(leaf.indexes.iter()
+        .filter(|i| i.unique && i.predicate.is_none())
+        .filter_map(|i| {
+            let (_, slots) = table.unique_key(i.tablet)?;
+            let slots = slots?;
+            let [slot] = slots.as_slice() else { return None };
+            Some(*slot)
+        }));
+    for slot in keys {
+        let column = &leaf.codec.columns()[slot];
+        if column.visibility == catalog_types::ColumnVisibility::Visible && column.not_null_for_read {
+            return std::str::from_utf8(&column.name).map_err(|_| sql_error::invalid_row());
+        }
+    }
+    Err(sql_error::unsupported())
+}
+
+fn source_types(query: &parser::Node, source: &super::ReadPlan) -> Vec<Option<sql_types::SqlType>> {
+    let columns = source.columns();
+    let mut types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
+    // A bare NULL acquires its target type on assignment. The standalone
+    // SELECT descriptor would otherwise have already resolved it to text.
+    if let Some(select) = query.as_query().filter(|q| q.set_query().is_none() && q.projections().len() == columns.len()) {
+        for (ty, projection) in types.iter_mut().zip(select.projections()) {
+            if projection.expression().literal().is_some_and(|v| v.kind == parser::LiteralKind::Null) {
+                *ty = None;
+            }
+        }
+    }
+    types
 }
 
 #[derive(Clone, Copy)]

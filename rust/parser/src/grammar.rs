@@ -1726,10 +1726,12 @@ peg::parser! {
             }
         rule update() -> Node = with:with_clause(0)? keyword("update") hints:hint_slot() kw("low_priority")? ignore:kw("ignore")?
             tables:(table(0) ++ ("," _)) kw("set") values:assignments()
+            source:(enabled(mode.postgres) kw("from") items:(table(0) ++ ("," _)) { items })?
             filter:(kw("where") value:expr(0) { value })?
             order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
             limit:limit()? {
                 let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
+                if let Some(items) = source { children.push(Node::new(Kind::UpdateFrom, items)); }
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
                 if let Some(order)=order { children.push(Node::new(Kind::Order,order)); }
