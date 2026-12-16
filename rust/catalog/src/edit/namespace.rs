@@ -49,7 +49,7 @@ impl CatalogEdit<'_> {
             }
             return Ok(ns);
         }
-        if exclusive && !self.superuser()? && self.actor != ns.nspowner {
+        if exclusive && !r.role_privilege(self.actor, ns.nspowner, "USAGE")? {
             return Err(Error::NotOwner("schema", ns.nspname));
         }
         let object = catalog_storage::LockObject {
@@ -107,11 +107,7 @@ impl CatalogEdit<'_> {
             nspacl: None,
             nspowner: if temporary_schema(name) { role::SUPERUSER } else { self.actor },
         };
-        w.insert(&namespace)?;
-        if let Some(edge) = namespace.owner_dependency(Oid(w.read.db.0)) {
-            w.insert(&edge)?;
-        }
-        Ok(())
+        w.change_owned(None, Some(&namespace))
     }
 
     pub fn rename_schema(&self, name: &str, dest: &str) -> Result<(), Error> {

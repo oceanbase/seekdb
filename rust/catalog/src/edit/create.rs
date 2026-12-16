@@ -40,7 +40,7 @@ impl CatalogEdit<'_> {
         self.require_vacant_table(name)?;
         self.validate_and_lock_columns(None, schema)?;
         let w = self.writer();
-        let class = Class::relation(
+        let mut class = Class::relation(
             w.oid()?,
             name.table,
             w.read
@@ -51,6 +51,7 @@ impl CatalogEdit<'_> {
             w.oid()?,
             schema.columns.len(),
         );
+        class.relowner = self.actor;
         w.insert_relation(&class)?;
         self.attributes(&class, schema, &[])
     }
@@ -140,8 +141,7 @@ impl CatalogEdit<'_> {
 
 impl Writer<'_> {
     pub(super) fn insert_relation(self, class: &Class) -> Result<(), Error> {
-        self.insert(class)?;
-        self.change_owner_dependency(None, Some(class))?;
+        self.change_owned(None, Some(class))?;
         self.insert_type_pair(class.row_type())?;
         let relation = ObjectAddress::relation(class.oid);
         self.record_dependency(

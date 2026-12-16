@@ -85,7 +85,7 @@ impl Writer<'_> {
         self.reserve_type_name(&element.typname, element.typnamespace)?;
         element.typarray = self.oid()?;
         let array = element.array_row(self.array_name(&element.typname, element.typnamespace)?);
-        self.insert(&element)?;
+        self.change_owned(None, Some(&element))?;
         self.insert(&array)?;
         self.record_dependency(
             ObjectAddress::row_type(array.oid),

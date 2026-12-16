@@ -43,11 +43,11 @@ impl CatalogEdit<'_> {
         } else {
             w.oid()?
         };
-        let row = Proc {
+        let mut row = Proc {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
             prolang: Proc::PLPGSQL,
             prorettype: Oid::TRIGGER,
             pronargs: 0,
@@ -61,9 +61,14 @@ impl CatalogEdit<'_> {
             _body: serde_json::to_vec(commands).map_err(|_| Error::InvalidCatalog)?,
         };
         if let Some(old) = previous {
+            if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
+                return Err(Error::NotOwner("function", old.proname));
+            }
+            row.proowner = old.proowner;
+            row.proacl = old.proacl.clone();
             return w.change(Some(&old), Some(&row));
         }
-        w.insert(&row)?;
+        w.change_owned(None, Some(&row))?;
         w.record_dependency(
             ObjectAddress::procedure(oid),
             ObjectAddress::namespace(ns.oid),

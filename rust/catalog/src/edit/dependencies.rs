@@ -26,7 +26,7 @@ pub use catalog_types::change::DropBehavior;
 /// objects that disappear automatically with their owning relation.
 fn relation_dependents(
     read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
-    dropping: impl Fn(ObjectAddress) -> bool,
+    roots: &[ObjectAddress], dropping: impl Fn(ObjectAddress) -> bool,
 ) -> Result<Vec<String>, Error> {
     if root.class_id != Class::DEF.oid || root.sub_id != 0 {
         return Ok(Vec::new());
@@ -54,7 +54,7 @@ fn relation_dependents(
             }
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
-                if rule.ev_type != "1" || rule.ev_class == root.object_id { continue; }
+                if rule.ev_type != "1" || roots.contains(&ObjectAddress::relation(rule.ev_class)) { continue; }
                 format!("view {}", name(rule.ev_class)?)
             }
             oid if oid == Class::DEF.oid && object.sub_id == 0 => {
@@ -100,11 +100,12 @@ impl CatalogEdit<'_> {
 
     pub fn describe_blockers(
         &self, roots: &[ObjectAddress], path: crate::SearchPath<'_>,
-    ) -> Result<Option<(String, Vec<crate::Dependent>)>, Error> {
+    ) -> Result<Option<Error>, Error> {
         let read = self.writer().read;
         let resolver = read.resolver().with_search_path(path);
+        let mut blockers = Vec::new();
         for &root in roots {
-            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
+            let dependents = relation_dependents(read, root, path, roots, |id| roots.contains(&id))?;
             if !dependents.is_empty() {
                 let class = read.require::<Class>(root.object_id)?;
                 let kind = match class.relkind.as_str() {
@@ -113,11 +114,18 @@ impl CatalogEdit<'_> {
                     _ => "table",
                 };
                 let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
-                let blockers = dependents.into_iter().map(crate::Dependent::from).collect();
-                return Ok(Some((format!("{kind} {name}"), blockers)));
+                let source = format!("{kind} {name}");
+                if roots.len() == 1 {
+                    return Ok(Some(Error::ObjectInUse(source, dependents.into_iter().map(crate::Dependent::from).collect())));
+                }
+                for object in dependents {
+                    if !blockers.iter().any(|d: &crate::Dependent| d.object == object) {
+                        blockers.push(crate::Dependent { object, via: Some(source.clone()) });
+                    }
+                }
             }
         }
-        Ok(None)
+        Ok((!blockers.is_empty()).then_some(Error::ObjectsInUse(blockers)))
     }
 
     /// Each ALTER subcommand owns its drop policy. Build one closure so
@@ -203,8 +211,7 @@ impl CatalogEdit<'_> {
                 let rule = writer.read.require::<Rewrite>(address.object_id)?;
                 if matches!(rule.ev_type.as_str(), "2" | "3") && !order.contains(&ObjectAddress::relation(rule.ev_class)) {
                     let view = writer.read.require::<Class>(rule.ev_class)?;
-                    let ns = writer.read.require::<Namespace>(view.relnamespace)?;
-                    self.lock_view_for_drop(TableName { schema: &ns.nspname, table: &view.relname })?;
+                    self.lock_relation_path(view, catalog_storage::ObjectLockMode::AccessExclusive)?;
                 }
             }
             if let Some(kind) = SupportKind::from_class(address.class_id) {
@@ -222,9 +229,7 @@ impl CatalogEdit<'_> {
             if address.class_id == Trigger::DEF.oid && !roots.contains_key(address) {
                 let trigger = writer.read.require::<Trigger>(address.object_id)?;
                 let owner = writer.read.require::<Class>(trigger.tgrelid)?;
-                let ns = writer.read.require::<Namespace>(owner.relnamespace)?;
-                self.lock_definition(TableName { schema: &ns.nspname, table: &owner.relname },
-                    &["r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
+                self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
             if address.class_id == Proc::DEF.oid && !roots.contains_key(address) {
                 self.lock_procedure(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -242,23 +247,10 @@ impl CatalogEdit<'_> {
                 continue;
             }
             let class = writer.read.require::<Class>(address.object_id)?;
-            if matches!(class.relkind.as_str(), "p" | "c" | "S") {
-                let ns = writer.read.require::<Namespace>(class.relnamespace)?;
-                self.lock_class(
-                    TableName {
-                        schema: &ns.nspname,
-                        table: &class.relname,
-                    },
-                    &class.relkind,
-                    catalog_storage::ObjectLockMode::AccessExclusive,
-                )?;
-            }
-            if class.relkind == "v" {
-                let ns = writer.read.require::<Namespace>(class.relnamespace)?;
-                self.lock_view_for_drop(TableName {
-                    schema: &ns.nspname,
-                    table: &class.relname,
-                })?;
+            // Authorization belongs to explicit roots. A dependent view can
+            // belong to another role even when the source is ours to drop.
+            if matches!(class.relkind.as_str(), "p" | "c" | "S" | "v") {
+                self.lock_relation_path(class, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
         }
         let selected: BTreeSet<_> = order.iter().copied().collect();
@@ -432,7 +424,7 @@ impl DependencyClosure<'_> {
         let read = self.writer.read;
         let resolver = read.resolver().with_search_path(path);
         for &root in roots {
-            for label in relation_dependents(read, root, path, |id| self.selected.contains(&id))? {
+            for label in relation_dependents(read, root, path, roots, |id| self.selected.contains(&id))? {
                 if !tables.contains(&label) {
                     tables.push(label);
                 }
@@ -446,7 +438,8 @@ impl DependencyClosure<'_> {
             order.sort_by_key(|o| o.object_id);
         }
         for object in order {
-            if object.class_id == Constraint::DEF.oid && !roots.contains(object) {
+            if roots.contains(object) { continue; }
+            if object.class_id == Constraint::DEF.oid {
                 let key = read.require::<Constraint>(object.object_id)?;
                 if self.selected.contains(&ObjectAddress::relation(key.conrelid)) {
                     continue;
@@ -463,7 +456,7 @@ impl DependencyClosure<'_> {
                 }
             }
             if let Some(kind) = SupportKind::from_class(object.class_id) {
-                if !roots.contains(object) { tables.push(kind.describe(read, object.object_id)?); }
+                tables.push(kind.describe(read, object.object_id)?);
             }
             if dropping_schema && object.class_id == Operator::DEF.oid {
                 let op = read.require::<Operator>(object.object_id)?;
@@ -492,13 +485,13 @@ impl DependencyClosure<'_> {
                     tables.push(format!("type {}", resolver.format_type(ty.oid, None)?));
                 }
             }
-            if object.class_id == Rewrite::DEF.oid && !roots.contains(object) {
+            if object.class_id == Rewrite::DEF.oid {
                 let rule = self.writer.read.require::<Rewrite>(object.object_id)?;
                 if matches!(rule.ev_type.as_str(), "2" | "3") && !self.selected.contains(&ObjectAddress::relation(rule.ev_class)) {
                     tables.push(self.writer.insert_rule_description(&rule)?);
                 }
             }
-            if object.class_id != Class::DEF.oid || object.sub_id != 0 || roots.contains(object) {
+            if object.class_id != Class::DEF.oid || object.sub_id != 0 {
                 continue;
             }
             let row = self.writer.read.require::<Class>(object.object_id)?;
@@ -558,10 +551,7 @@ impl DependencyClosure<'_> {
                 if class.relkind == "p" {
                     catalog.lock_parent(name)?;
                 } else {
-                    let mut edit = catalog.table(name)?;
-                    if edit.table.oid != id {
-                        return Err(Error::InvalidCatalog);
-                    }
+                    let mut edit = self.dependent_table(catalog, name, id)?;
                     edit.advance_revision()?;
                     revisions.push((edit, TableChange::Storage));
                 }
@@ -593,11 +583,8 @@ impl DependencyClosure<'_> {
             if class.relkind != "r" {
                 return Err(Error::DependentObjects);
             }
-            let mut edit = catalog.table(name)?;
+            let mut edit = self.dependent_table(catalog, name, id)?;
             edit.inherited = inherited;
-            if edit.table.oid != id {
-                return Err(Error::InvalidCatalog);
-            }
             let mut schema = edit.table.schema.clone();
             schema.generation = schema.generation.checked_add(1).ok_or(Error::IdExhausted)?;
             self.apply_column_drops(id, &mut schema)?;
@@ -656,11 +643,12 @@ impl DependencyClosure<'_> {
 
     /// Only whole ordinary tables retire a base tablet. Secondary tablets
     /// follow the locked table descriptor, including on a schema cascade.
-    pub fn additional_tables(
+    pub fn retire_additional_tables(
         &self,
+        catalog: &CatalogEdit<'_>,
         locked: &[TableEdit],
         retired: &mut Vec<TabletId>,
-    ) -> Result<Vec<(String, String, Oid)>, Error> {
+    ) -> Result<(), Error> {
         let read = self.writer.read;
         let known: BTreeSet<_> = locked
             .iter()
@@ -703,7 +691,19 @@ impl DependencyClosure<'_> {
             }
         }
         tables.sort_unstable();
-        Ok(tables)
+        for (schema, table, oid) in tables {
+            let edit = self.dependent_table(catalog, TableName { schema: &schema, table: &table }, oid)?;
+            retired.extend(edit.table().tablets());
+        }
+        Ok(())
+    }
+
+    fn dependent_table(&self, catalog: &CatalogEdit<'_>, name: TableName<'_>, oid: Oid) -> Result<TableEdit, Error> {
+        let class = catalog.lock_checked(name, &["r"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
+        if class.oid != oid {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        catalog.open_locked(class, name.schema)
     }
 
     pub fn apply(self) -> Result<(), Error> {
@@ -833,8 +833,7 @@ impl Writer<'_> {
                         self.remove(&edge)?;
                     }
                 }
-                self.change_owner_dependency(Some(&class), None)?;
-                self.remove(&class)?;
+                self.change_owned(Some(&class), None)?;
             }
             id if id == Rewrite::DEF.oid => {
                 let rule = self.read.require::<Rewrite>(oid)?;
@@ -845,21 +844,18 @@ impl Writer<'_> {
             }
             id if id == Namespace::DEF.oid => {
                 let ns = self.read.require::<Namespace>(oid)?;
-                if let Some(edge) = ns.owner_dependency(Oid(self.read.db.0)) {
-                    self.remove(&edge)?;
-                }
-                self.remove(&ns)?;
+                self.change_owned(Some(&ns), None)?;
             }
             id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
             id if id == AccessOperator::DEF.oid => self.remove(&self.read.require::<AccessOperator>(oid)?)?,
-            id if id == Publication::DEF.oid => self.remove(&self.read.require::<Publication>(oid)?)?,
+            id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
-            id if id == Proc::DEF.oid => self.remove(&self.read.require::<Proc>(oid)?)?,
+            id if id == Proc::DEF.oid => self.change_owned(Some(&self.read.require::<Proc>(oid)?), None)?,
             id if id == TypeDefinition::DEF.oid => {
                 let ty = self.read.require::<TypeDefinition>(oid)?;
                 if ty.typtype == "e" {
@@ -867,7 +863,7 @@ impl Writer<'_> {
                         self.remove(&label)?;
                     }
                 }
-                self.remove(&ty)?;
+                self.change_owned(Some(&ty), None)?;
             }
             id if id == DefaultExpr::DEF.oid => {
                 self.remove(&self.read.require::<DefaultExpr>(oid)?)?

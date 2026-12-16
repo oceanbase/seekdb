@@ -318,8 +318,7 @@ impl CatalogEdit<'_> {
         change: PrivilegeChange,
         explicit: bool,
     ) -> Result<Option<String>, Error> {
-        let writer = self.writer();
-        let read = writer.read;
+        let read = self.writer().read;
         let class = self
             .relation_target(read, name)?
             .ok_or(Error::TableNotFound)?;
@@ -355,7 +354,20 @@ impl CatalogEdit<'_> {
             catalog_storage::ObjectLockMode::ShareRowExclusive,
             None,
         )?;
-        let mut acl = Acl::relation(read, &class)?;
+        if !self.apply_privileges(&class, grantees, requested, change)? {
+            return Err(class.permission_denied());
+        }
+        Ok(warning)
+    }
+
+    /// DROP OWNED issues REVOKE ALL as the invoker. In particular a role
+    /// cannot use it to remove another grantor's entry from the same ACL.
+    fn apply_privileges(
+        &self, class: &Class, grantees: &[&str], requested: Privileges, change: PrivilegeChange,
+    ) -> Result<bool, Error> {
+        let writer = self.writer();
+        let read = writer.read;
+        let mut acl = Acl::relation(read, class)?;
         let mut actor = acl.owner.clone();
         let mut modes = requested;
         if !self.superuser()? && self.actor != class.relowner {
@@ -376,10 +388,10 @@ impl CatalogEdit<'_> {
             }
         }
         if requested.is_empty() {
-            return Ok(warning);
+            return Ok(true);
         }
         if modes.is_empty() {
-            return Err(class.permission_denied());
+            return Ok(false);
         }
         for &name in grantees {
             acl.apply(&actor, name, modes, change)?;
@@ -387,17 +399,28 @@ impl CatalogEdit<'_> {
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade)?;
         }
-        let mut next = class.clone();
-        next.relacl = Some(encode_text_array(acl.items.iter().map(ToString::to_string)));
-        if next != class {
-            writer.sync_acl_roles(&class, &acl)?;
-            writer.change(Some(&class), Some(&next))?;
-        }
-        Ok(warning)
+        writer.publish_acl(class, &acl)?;
+        Ok(true)
+    }
+
+    pub(super) fn remove_role_grants(&self, class: &Class, roles: &[&str]) -> Result<(), Error> {
+        let revoke = PrivilegeChange::Revoke { option_only: false, cascade: true };
+        self.apply_privileges(class, roles, class.all_privileges(), revoke)?;
+        Ok(())
     }
 }
 
 impl Writer<'_> {
+    fn publish_acl(self, class: &Class, acl: &Acl) -> Result<(), Error> {
+        let mut next = class.clone();
+        next.relacl = Some(encode_text_array(acl.items.iter().map(ToString::to_string)));
+        if &next != class {
+            self.sync_acl_roles(class, acl)?;
+            self.change(Some(class), Some(&next))?;
+        }
+        Ok(())
+    }
+
     /// Ownership changes move grantor and grantee references together.
     /// Combine grants that now have the same pair of roles.
     pub(super) fn transfer_acl(self, before: &Class, after: &mut Class) -> Result<(), Error> {

@@ -53,7 +53,7 @@ impl CatalogEdit<'_> {
             return Err(Error::PublicationExists(name.into()));
         }
         let oid = w.oid()?;
-        w.insert(&Publication {
+        w.change_owned(None, Some(&Publication {
             oid,
             pubname: name.into(),
             pubowner: self.actor,
@@ -65,7 +65,7 @@ impl CatalogEdit<'_> {
             pubtruncate: options.truncate.into(),
             pubviaroot: options.via_root.into(),
             pubgencols: "n".into(),
-        })?;
+        }))?;
         let publication = ObjectAddress::whole(Publication::DEF.oid, oid);
         let mut members = BTreeSet::new();
         let mut record = |address, target, kind, label: &str| {

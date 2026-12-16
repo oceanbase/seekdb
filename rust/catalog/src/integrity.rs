@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::edit::OwnedRecord;
 mod opclass;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,12 +71,23 @@ impl Reader<'_> {
                 ensure(local.acl_roles(&class)?.contains(&edge.refobjid))?;
                 continue;
             }
-            let expected = if edge.classid == Namespace::DEF.oid {
-                local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid)
-            } else {
-                local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid)
+            let expected = match edge.classid {
+                id if id == Namespace::DEF.oid => local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == TypeDefinition::DEF.oid => local.require::<TypeDefinition>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Publication::DEF.oid => local.require::<Publication>(edge.objid)?.owner_dependency(edge.dbid),
+                _ => return Err(Error::InvalidCatalog),
             };
             ensure(expected == Some(edge))?;
+        }
+        Ok(())
+    }
+
+    fn verify_owner(self, row: &impl OwnedRecord) -> Result<()> {
+        if let Some(edge) = row.owner_dependency(Oid(self.db.0)) {
+            self.require::<Role>(edge.refobjid)?;
+            ensure(self.require::<SharedDependency>(edge._key)? == edge)?;
         }
         Ok(())
     }
@@ -84,10 +96,10 @@ impl Reader<'_> {
     /// single-column constraints require a unique owning column.
     pub(super) fn verify_dependencies(self) -> Result<()> {
         for namespace in self.all::<Namespace>()? {
-            if let Some(edge) = namespace.owner_dependency(Oid(self.db.0)) {
-                self.require::<Role>(namespace.nspowner)?;
-                ensure(self.require::<SharedDependency>(edge._key)? == edge)?;
-            }
+            self.verify_owner(&namespace)?;
+        }
+        for publication in self.all::<Publication>()? {
+            self.verify_owner(&publication)?;
         }
         use DependencyKind::{Auto, Internal, Normal};
         use ObjectAddress as Address;
@@ -512,6 +524,7 @@ impl Reader<'_> {
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
         }
         for p in self.all::<Proc>()?.into_iter().filter(Proc::user_defined) {
+            self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
             if p.prorettype == sql_types::postgres::Oid::TRIGGER {
@@ -544,6 +557,8 @@ impl Reader<'_> {
             if ty.typtype == "e" {
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = TypeDefinition::enumeration(ty.oid, &ty.typname, ty.typnamespace);
+                self.verify_owner(&ty)?;
+                expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
                 ensure(ty == expected && edges.remove(&edge(
                     Address::row_type(ty.oid), Address::namespace(ty.typnamespace), Normal,
@@ -554,6 +569,8 @@ impl Reader<'_> {
                 let base = self.require::<TypeDefinition>(ty.typbasetype)?;
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = base.domain(ty.oid, &ty.typname, ty.typnamespace, ty.typtypmod);
+                self.verify_owner(&ty)?;
+                expected.typowner = ty.typowner;
                 expected.typarray = ty.typarray;
                 ensure(base.typtype == "b" && ty == expected)?;
                 if base.oid >= first {

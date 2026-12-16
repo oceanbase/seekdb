@@ -221,6 +221,23 @@ impl Reader<'_> {
         let local = self.database(&db.datname)?;
         let object = if edge.classid == Namespace::DEF.oid {
             format!("schema {}", local.require::<Namespace>(edge.objid)?.nspname)
+        } else if edge.classid == Proc::DEF.oid {
+            let name = local
+                .resolver()
+                .with_search_path(path)
+                .object_name(Oid::REGPROCEDURE, edge.objid)?;
+            format!("function {name}")
+        } else if edge.classid == TypeDefinition::DEF.oid {
+            let name = local
+                .resolver()
+                .with_search_path(path)
+                .format_type(edge.objid, None)?;
+            format!("type {name}")
+        } else if edge.classid == Publication::DEF.oid {
+            format!(
+                "publication {}",
+                local.require::<Publication>(edge.objid)?.pubname
+            )
         } else {
             let class = local.require::<Class>(edge.objid)?;
             let kind = match class.relkind.as_str() {
@@ -295,78 +312,47 @@ impl CatalogEdit<'_> {
         if !w.read.role_privilege(self.actor, owner, "SET")? {
             return Err(Error::CannotSetRole(to.into()));
         }
-        for entry in w.read.children::<IndexEntry>(Oid(2678), before.oid)? {
-            let old = w.read.require::<Class>(entry.indexrelid)?;
+        let sequences = self.lock_owned_sequences(std::iter::once(before.oid))?;
+        w.transfer_relation(before, owner)?;
+        for sequence in sequences {
+            w.transfer_relation(sequence, owner)?;
+        }
+        Ok(())
+    }
+}
+
+impl Writer<'_> {
+    pub(super) fn transfer_type(self, id: Oid, owner: Oid) -> Result<(), Error> {
+        let row = self.read.require::<TypeDefinition>(id)?;
+        let array = self.read.require::<TypeDefinition>(row.typarray)?;
+        for old in [row, array] {
+            let next = TypeDefinition {
+                typowner: owner,
+                ..old.clone()
+            };
+            self.change_owned(Some(&old), Some(&next))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn transfer_relation(self, before: Class, owner: Oid) -> Result<(), Error> {
+        for entry in self.read.children::<IndexEntry>(Oid(2678), before.oid)? {
+            let old = self.read.require::<Class>(entry.indexrelid)?;
             let new = Class {
                 relowner: owner,
                 ..old.clone()
             };
-            w.change(Some(&old), Some(&new))?;
+            self.change(Some(&old), Some(&new))?;
         }
         let mut after = Class {
             relowner: owner,
             ..before.clone()
         };
         if after.reltype != Oid::INVALID {
-            let row = w.read.require::<TypeDefinition>(after.reltype)?;
-            for id in [row.oid, row.typarray] {
-                let old = w.read.require::<TypeDefinition>(id)?;
-                let new = TypeDefinition {
-                    typowner: owner,
-                    ..old.clone()
-                };
-                w.change(Some(&old), Some(&new))?;
-            }
+            self.transfer_type(after.reltype, owner)?;
         }
-        w.transfer_acl(&before, &mut after)?;
-        w.sync_toast_owner(&after)?;
-        w.change_owner_dependency(Some(&before), Some(&after))?;
-        w.change(Some(&before), Some(&after))
-    }
-}
-
-impl Class {
-    /// Index ownership follows the base relation. Bootstrap objects and
-    /// objects owned by the pinned administrator need no removable edge.
-    pub(crate) fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
-        if self.relowner == SUPERUSER || matches!(self.relkind.as_str(), "i" | "I" | "t") {
-            return None;
-        }
-        Some(ownership(db, Class::DEF.oid, self.oid, self.relowner))
-    }
-}
-
-impl Namespace {
-    pub(crate) fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
-        (self.nspowner != SUPERUSER)
-            .then(|| ownership(db, Namespace::DEF.oid, self.oid, self.nspowner))
-    }
-}
-
-fn ownership(db: Oid, classid: Oid, objid: Oid, owner: Oid) -> SharedDependency {
-    SharedDependency {
-        _key: (i64::from(db) << 32) | i64::from(objid),
-        dbid: db,
-        classid,
-        objid,
-        refclassid: Role::DEF.oid,
-        refobjid: owner,
-        deptype: "o".into(),
-    }
-}
-
-impl Writer<'_> {
-    pub(super) fn change_owner_dependency(
-        self,
-        old: Option<&Class>,
-        new: Option<&Class>,
-    ) -> Result<(), Error> {
-        let edge = |row: &Class| row.owner_dependency(Oid(self.read.db.0));
-        let before = old.and_then(edge);
-        let after = new.and_then(edge);
-        if before != after {
-            self.change(before.as_ref(), after.as_ref())?;
-        }
-        Ok(())
+        self.transfer_acl(&before, &mut after)?;
+        self.sync_toast_owner(&after)?;
+        self.change_owned(Some(&before), Some(&after))
     }
 }

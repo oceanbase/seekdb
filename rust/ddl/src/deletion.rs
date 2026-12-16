@@ -29,10 +29,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         if roots.is_empty() { return Ok(Vec::new()); }
         let plan = match catalog.dependency_closure(roots, behavior) {
             Err(catalog::Error::DependentObjects) => {
-                let error = match catalog.describe_blockers(roots, path)? {
-                    Some((name, blockers)) => catalog::Error::ObjectInUse(name, blockers),
-                    None => catalog::Error::DependentObjects,
-                };
+                let error = catalog.describe_blockers(roots, path)?.unwrap_or(catalog::Error::DependentObjects);
                 return Err(error.into());
             }
             result => result?,
@@ -67,7 +64,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         locked: &mut [TableEdit],
     ) -> error::Result<()> {
         let mut retired = Vec::new();
-        let additional = plan.additional_tables(locked, &mut retired)?;
+        plan.retire_additional_tables(catalog, locked, &mut retired)?;
         for (mut edit, change) in plan.table_revisions(catalog, locked)? {
             retired.extend(plan.detach_indexes(&mut edit));
             let table = edit.table();
@@ -88,18 +85,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             } else {
                 retired.extend(plan.detach_indexes(edit));
             }
-        }
-        // A schema cascade discovers its members through the graph. Root
-        // tables and owners of explicitly selected indexes are already locked.
-        for (schema, table, oid) in additional {
-            let edit = catalog.table(TableName {
-                schema: &schema,
-                table: &table,
-            })?;
-            if edit.table().oid != oid {
-                return Err(error::transaction::Failure::StaleSchema.into());
-            }
-            retired.extend(edit.table().tablets());
         }
         self.retire(&retired)?;
         plan.apply()?;

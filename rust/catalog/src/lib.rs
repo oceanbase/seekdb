@@ -306,6 +306,10 @@ pub enum Error {
     RoleDependencies(String, String),
     #[error("cannot drop role {0} because it is required by the database system")]
     PinnedRole(String),
+    #[error("cannot {0} objects owned by role {1} because they are required by the database system")]
+    PinnedOwnership(&'static str, String),
+    #[error("cannot drop desired object(s) because other objects depend on them")]
+    ObjectsInUse(Vec<Dependent>),
     #[error("permission denied to {0}")]
     RolePermission(String, String),
     #[error(r#"role "{0}" is a member of role "{1}""#)]

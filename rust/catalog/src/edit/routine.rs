@@ -44,7 +44,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::FunctionExists(name.table.into()));
             }
             self.lock_procedure(old.oid, ObjectLockMode::AccessExclusive)?;
-            if !self.superuser()? && self.actor != old.proowner {
+            if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
                 return Err(Error::NotOwner("function", old.proname.clone()));
             }
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
@@ -76,7 +76,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
@@ -107,7 +107,7 @@ impl CatalogEdit<'_> {
             }
             self.invalidate_function_users(oid)?;
         } else {
-            w.insert(&row)?;
+            w.change_owned(None, Some(&row))?;
         }
         for dep in DependencyEdge::references(ObjectAddress::procedure(oid), &refs, None)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
@@ -133,6 +133,9 @@ impl CatalogEdit<'_> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
+        if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
+            return Err(Error::NotOwner("function", old.proname));
+        }
         if old.proisstrict == i64::from(strict) {
             return Ok(());
         }
@@ -163,6 +166,11 @@ impl CatalogEdit<'_> {
 
     pub fn function_for_drop(&self, oid: Oid) -> Result<ObjectAddress, Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
+        let read = self.writer().read;
+        let row = read.require::<Proc>(oid)?;
+        if !read.role_privilege(self.actor, row.proowner, "USAGE")? {
+            return Err(Error::NotOwner("function", row.proname));
+        }
         Ok(ObjectAddress::procedure(oid))
     }
 }

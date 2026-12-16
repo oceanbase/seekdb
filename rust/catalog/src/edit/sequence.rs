@@ -589,8 +589,7 @@ impl Writer<'_> {
             seqcache: options.cache,
             seqcycle: options.cycle.into(),
         };
-        self.insert(&class)?;
-        self.change_owner_dependency(None, Some(&class))?;
+        self.change_owned(None, Some(&class))?;
         self.insert(&sequence)?;
         for attr in class.system_attributes().chain(sequence.attributes()?) {
             self.insert(&attr)?;

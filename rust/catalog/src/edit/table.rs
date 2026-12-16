@@ -226,7 +226,11 @@ impl CatalogEdit<'_> {
             return Err(Error::WrongObjectType);
         }
         check(&before)?;
-        let parents = r.partition_parents(&before)?;
+        self.lock_relation_path(before, mode)
+    }
+
+    pub(super) fn lock_relation_path(&self, before: Class, mode: catalog_storage::ObjectLockMode) -> Result<Class, Error> {
+        let parents = self.writer().read.partition_parents(&before)?;
         for parent in parents.iter().rev() {
             self.catalog
                 .lock_relation(self.tx, parent.oid, mode, false)?;

@@ -266,13 +266,17 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::DuplicateEnumLabel(_) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::TypeNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::ObjectInUse(name, objects) => {
+            Catalog::ObjectInUse(_, objects) | Catalog::ObjectsInUse(objects) => {
+                let name = match catalog {
+                    Catalog::ObjectInUse(name, _) => name.as_str(),
+                    _ => "desired object(s)",
+                };
                 let mut report =
                     Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
                 report.detail = Some(
                     objects
                         .iter()
-                        .map(|dep| format!("{} depends on {}", dep.object, dep.via.as_ref().unwrap_or(name)))
+                        .map(|dep| format!("{} depends on {}", dep.object, dep.via.as_deref().unwrap_or(name)))
                         .collect::<Vec<_>>()
                         .join("\n"),
                 );
@@ -318,7 +322,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Use ALTER ... CASCADE to alter the typed tables too.".into());
                 return Ok(report);
             }
-            Catalog::DependentObjects | Catalog::PinnedRole(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)

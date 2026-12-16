@@ -81,7 +81,8 @@ impl CatalogEdit<'_> {
         if row.typtype != "b" || row.typcollation != base.collation_oid() {
             return Err(Error::UnsupportedConstraint);
         }
-        let domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
+        let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
+        domain.typowner = self.actor;
         w.insert_type_pair(domain.clone())?;
         for (n, expr) in checks.into_iter().enumerate() {
             let oid = w.oid()?;
@@ -150,6 +151,9 @@ impl CatalogEdit<'_> {
         let row = self.bound_type(oid)?;
         if row.typtype != if domain { "d" } else { "e" } {
             return Err(Error::WrongObjectType);
+        }
+        if !self.writer().read.role_privilege(self.actor, row.typowner, "USAGE")? {
+            return Err(Error::NotOwner(if domain { "domain" } else { "type" }, row.typname));
         }
         self.lock_scalar_type(&row, ObjectLockMode::AccessExclusive)?;
         Ok(ObjectAddress::row_type(oid))
