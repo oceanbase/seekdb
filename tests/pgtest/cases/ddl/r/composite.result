@@ -11,6 +11,8 @@ cid
 20
 c
 (99,"two words")
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
 id	addr
 1	(31,here)
 2	NULL

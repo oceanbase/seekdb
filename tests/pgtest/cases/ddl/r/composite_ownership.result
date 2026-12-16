@@ -1,0 +1,25 @@
+src	dst	deptype
+pg_type	pg_type	i
+pg_type	pg_namespace	n
+pg_class	pg_type	i
+src	dst	deptype
+pg_type	pg_type	i
+pg_type	pg_class	i
+pg_class	pg_namespace	n
+kind	deptype
+pg_type	o
+pg_class	o
+ns
+away
+typname	holder
+_ctag2	recnext
+_rtag	recnext
+ctag2	recnext
+rtag	recnext
+relname	holder
+ctag2	recnext
+rtag	recnext
+ns
+away
+remaining
+0

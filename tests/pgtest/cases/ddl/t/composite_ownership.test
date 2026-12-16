@@ -1,0 +1,38 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE ROLE recmaker;
+CREATE ROLE recnext;
+SET ROLE recmaker;
+CREATE TYPE ctag AS (n int);
+CREATE TABLE rtag (n int);
+RESET ROLE;
+--kill
+--start
+SELECT classid::regclass AS src,refclassid::regclass AS dst,deptype FROM pg_depend WHERE (classid='pg_class'::regclass AND objid='ctag'::regclass) OR (classid='pg_type'::regclass AND objid='ctag'::regtype) OR (refclassid='pg_type'::regclass AND refobjid='ctag'::regtype) ORDER BY classid,refclassid;
+SELECT classid::regclass AS src,refclassid::regclass AS dst,deptype FROM pg_depend WHERE (classid='pg_class'::regclass AND objid='rtag'::regclass) OR (classid='pg_type'::regclass AND objid='rtag'::regtype) OR (refclassid='pg_type'::regclass AND refobjid='rtag'::regtype) ORDER BY classid,refclassid;
+SELECT classid::regclass AS kind,deptype FROM pg_shdepend WHERE refobjid='recmaker'::regrole AND deptype='o' AND (classid='pg_type'::regclass OR classid='pg_class'::regclass) ORDER BY classid;
+CREATE SCHEMA away;
+BEGIN;
+ALTER TYPE ctag SET SCHEMA away;
+SELECT refobjid::regnamespace AS ns FROM pg_depend WHERE classid='pg_type'::regclass AND objid='away.ctag'::regtype AND refclassid='pg_namespace'::regclass;
+ROLLBACK;
+ALTER TYPE ctag SET SCHEMA away;
+ALTER TYPE away.ctag RENAME TO ctag2;
+REASSIGN OWNED BY recmaker TO recnext;
+--kill
+--start
+SELECT typname,typowner::regrole AS holder FROM pg_type WHERE typname IN ('ctag2','_ctag2','rtag','_rtag') ORDER BY typname;
+SELECT relname,relowner::regrole AS holder FROM pg_class WHERE relname IN ('ctag2','rtag') ORDER BY relname;
+SELECT refobjid::regnamespace AS ns FROM pg_depend WHERE classid='pg_type'::regclass AND objid='away.ctag2'::regtype AND refclassid='pg_namespace'::regclass;
+DROP OWNED BY recnext;
+--kill
+--start
+SELECT count(*) AS remaining FROM pg_type WHERE typname IN ('ctag2','_ctag2','rtag','_rtag');
+DROP SCHEMA away;
+DROP ROLE recmaker;
+DROP ROLE recnext;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die type lifecycle leaked catalog rows
+}
