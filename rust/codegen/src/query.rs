@@ -218,10 +218,16 @@ fn join_inputs<C: PlanCatalog>(
         }
         let null_width = preserve_left.then_some(inner.slots.len());
         slots.push(inner.slots);
-        let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+        let mut lowering = Lowering::correlated(
+            outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(),
+            outer_slots.len(),
+        );
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
-        let condition = executor::plan::JoinCondition { predicates, null_width, lookup };
+        let condition = executor::plan::JoinCondition {
+            predicates, null_width, lookup,
+            parent_width: outer_slots.iter().map(Vec::len).sum(),
+        };
         root = match (inner.source, index_probe) {
             (Inner::Table(table), Some((index, outer_slot))) =>
                 PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {

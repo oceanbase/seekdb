@@ -10,6 +10,13 @@ SELECT a.id FROM scope_outer a WHERE a.id NOT IN (SELECT b.key_id FROM scope_inn
 SELECT a.id FROM scope_outer a WHERE EXISTS (SELECT 1 FROM scope_inner b WHERE b.key_id=id AND b.v<a.v) ORDER BY a.id;
 SELECT a.id FROM scope_outer a WHERE EXISTS (SELECT 1 FROM scope_inner a WHERE a.key_id=1) ORDER BY a.id;
 SELECT a.id FROM scope_outer a WHERE EXISTS (SELECT 1 FROM scope_outer b WHERE b.id>a.id) ORDER BY a.id;
+-- An outer reference in ON must preserve unmatched left rows.
+SELECT a.id,
+       (SELECT count(*) FROM scope_inner b LEFT JOIN scope_outer c
+        ON c.id = b.key_id AND c.id = a.id) AS all_rows,
+       (SELECT count(c.id) FROM scope_inner b LEFT JOIN scope_outer c
+        ON c.id = b.key_id AND c.id = a.id) AS matches
+FROM scope_outer a ORDER BY a.id;
 --error 42703
 SELECT a.id FROM scope_outer a WHERE EXISTS (SELECT 1 FROM scope_inner a WHERE a.id=1);
 --error 42P01

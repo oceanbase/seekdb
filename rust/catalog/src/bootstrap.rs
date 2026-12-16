@@ -409,6 +409,8 @@ trait Seed: Copy {
                 Oid(10000 + d.oid.0),
                 visible.len(),
             );
+            // System catalogs use REPLICA IDENTITY NOTHING even when indexed.
+            class.relreplident = "n".into();
             class.relisshared = d.shared.into();
             class.relhasindex = (!d.indexes.is_empty()).into();
             self.accept(&class)?;
