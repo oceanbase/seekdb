@@ -57,8 +57,12 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. There is no outer table for a semi-join in that case.
-        if targets.iter().all(Option::is_some) && !(query.relations.len() == 1 && targets.len() == 1
-            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }))) {
+        // The semi-join accepts a single input on each side. An EXISTS
+        // over a join needs its complete inner plan before testing a row.
+        let simple_exists = query.relations.len() == 1
+            && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
+            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
+        if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
             if !query.filter.is_empty() {
                 outer = LogicalPlan::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };
