@@ -242,6 +242,7 @@ pub enum SessionFunction {
     CurrentSchemas,
     Block { oid: Oid, strict: bool, returns_set: bool },
     ToJson(Option<Oid>),
+    ToJsonb(Option<Oid>),
     JsonKey(Oid),
     JsonBuildObject,
     JsonBuildArray,
@@ -425,6 +426,7 @@ pub enum Implementation {
     ColumnSize,
     StoredColumnSize,
     Encode,
+    JsonbConcat,
     JsonbExists,
     JsonbContains,
     JsonbContained,
@@ -612,6 +614,7 @@ routines! {
     3273: jsonb_build_object(ANY) -> JSONB, Session(JsonBuildObject);
     3274: jsonb_build_object() -> JSONB, Session(JsonBuildObject);
     3176: to_json(ANYELEMENT) -> JSON, Session(ToJson(None));
+    3787: to_jsonb(ANYELEMENT) -> JSONB, Session(ToJsonb(None));
     875: ltrim(TEXT,TEXT) -> TEXT, Session(TrimLeft);
     876: rtrim(TEXT,TEXT) -> TEXT, Session(TrimRight);
     881: ltrim(TEXT) -> TEXT, Session(TrimLeft);
@@ -1117,6 +1120,11 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
         .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
         .chain([
+            (Oid(3284), "||", Routine {
+                operator: None, oid: Oid(3301), name: "jsonb_concat",
+                args: &[Oid::JSONB, Oid::JSONB], result: Oid::JSONB,
+                implementation: Implementation::JsonbConcat,
+            }),
             (Oid(3246), "@>", Routine {
                 operator: None, oid: Oid(4046), name: "jsonb_contains",
                 args: &[Oid::JSONB, Oid::JSONB], result: Oid::BOOL,

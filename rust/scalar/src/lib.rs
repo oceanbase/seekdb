@@ -359,6 +359,7 @@ pub enum BinaryOp {
     ExtractEpoch,
     TimestampShift { zoned: bool, subtract: bool },
     Encode,
+    JsonbConcat,
     JsonbExists,
     JsonbContains,
     JsonField { subscript: sql_types::Oid, text: bool, jsonb: bool },
@@ -523,7 +524,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayPush(ty, prepend)=>postgres::array_push(ty,prepend,&left,&right),
@@ -542,6 +543,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonbContains => postgres::jsonb_contains(&left, &right),
                     Encode => postgres::encode(&left, &right),
+                    JsonbConcat => postgres::jsonb_concat(&left, &right),
                     JsonbExists => postgres::jsonb_exists(&left, &right),
                     JsonField { subscript, text, jsonb } => postgres::json_field(&left, &right, subscript, text, jsonb),
                     LikePattern=>postgres::like_pattern(&left,&right),

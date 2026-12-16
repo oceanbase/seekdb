@@ -467,6 +467,8 @@ impl<'a> Lowering<'a> {
                         BinaryOp::JsonbContains, self.expression(document)?, self.expression(query)?),
                     (Implementation::Encode, [data, format]) => PhysicalExprKind::Binary(
                         BinaryOp::Encode, self.expression(data)?, self.expression(format)?),
+                    (Implementation::JsonbConcat, [left, right]) => PhysicalExprKind::Binary(
+                        BinaryOp::JsonbConcat, self.expression(left)?, self.expression(right)?),
                     (Implementation::JsonbExists, [document, key]) => PhysicalExprKind::Binary(
                         BinaryOp::JsonbExists, self.expression(document)?, self.expression(key)?),
                     (Implementation::JsonField { subscript, text, jsonb }, [document, key]) => PhysicalExprKind::Binary(
@@ -511,6 +513,9 @@ impl<'a> Lowering<'a> {
                     }
                     (Implementation::Session(function), arguments) => PhysicalExprKind::SessionCall {
                         function: match function {
+                            SessionFunction::ToJsonb(_) => {
+                                SessionFunction::ToJsonb(arguments[0].sql_type().map(|t| t.base_type().oid()))
+                            }
                             sql_types::postgres::routines::SessionFunction::ToJson(_) => {
                                 sql_types::postgres::routines::SessionFunction::ToJson(
                                     arguments[0].sql_type().map(|t| t.base_type().oid()),

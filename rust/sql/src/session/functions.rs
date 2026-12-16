@@ -303,6 +303,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
+            (ToJsonb(Some(ty)), [value]) => {
+                Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
+            }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuildObject, args) => json::build_jsonb(args, true),

@@ -149,6 +149,26 @@ pub fn normalize(input: &str) -> Result<String, Error> {
     render(input, false)
 }
 
+/// Concatenation merges only the top level. Keep the raw numeric tokens
+/// and let the JSONB renderer apply rightmost-key precedence and ordering.
+pub fn concat(left: &str, right: &str) -> Result<String, Error> {
+    let left = serde_json::from_str::<&RawValue>(left)?.get();
+    let right = serde_json::from_str::<&RawValue>(right)?.get();
+    let objects = left.starts_with('{') && right.starts_with('{');
+    let (open, close) = if objects { ('{', '}') } else { ('[', ']') };
+    let mut joined = String::with_capacity(left.len() + right.len() + 3);
+    joined.push(open);
+    for raw in [left, right] {
+        let item = if raw.starts_with(open) { raw[1..raw.len() - 1].trim() } else { raw };
+        if !item.is_empty() {
+            if joined.len() > 1 { joined.push(','); }
+            joined.push_str(item);
+        }
+    }
+    joined.push(close);
+    normalize(&joined)
+}
+
 pub fn strip_nulls(input: &str) -> Result<String, Error> {
     render(input, true)
 }

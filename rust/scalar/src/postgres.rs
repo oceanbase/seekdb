@@ -863,12 +863,18 @@ pub(super) fn encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarV
     Ok(text(output))
 }
 
+fn json_input(value: &ScalarValue) -> Result<&str, Error> {
+    std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)
+}
+
+pub(super) fn jsonb_concat(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarValue, Error> {
+    json::postgres::concat(json_input(left)?, json_input(right)?)
+        .map(text).map_err(|_| Error::InvalidText)
+}
+
 pub(super) fn jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
-    fn input(value: &ScalarValue) -> Result<&str, Error> {
-        std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-            .map_err(|_| Error::InvalidText)
-    }
-    json::postgres::contains(input(document)?, input(query)?)
+    json::postgres::contains(json_input(document)?, json_input(query)?)
         .map(ScalarValue::boolean).map_err(|_| Error::InvalidText)
 }
 
