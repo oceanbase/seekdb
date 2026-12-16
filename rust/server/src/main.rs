@@ -29,6 +29,10 @@ use variables::{instance::Config, Key};
 use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
