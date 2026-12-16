@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Dirty generations are created only by confirmed WAL writes. The caller
-//! serializes rotation with visibility changes and checkpoint selection.
+//! Outstanding WAL coverage is independent of physical memory generations.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +37,7 @@ impl RedoRange {
         self.last_scn = self.last_scn.max(other.last_scn);
     }
 
-    fn after(mut self, through: u64, replay_lsn: u64) -> Option<Self> {
+    pub fn remaining(mut self, through: u64, replay_lsn: u64) -> Option<Self> {
         if self.last_scn <= through {
             return None;
         }
@@ -54,35 +53,8 @@ impl RedoRange {
     }
 }
 
-/// Concurrent exports can overlap. Keep their combined redo until durable
-/// coverage is selected. The next generation starts at its actual first redo.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Generations {
-    frozen: Option<RedoRange>,
-    active: Option<RedoRange>,
-}
-
-impl Generations {
-    pub fn remaining(self, through: u64, replay_lsn: u64) -> Option<RedoRange> {
-        [self.frozen, self.active]
-            .into_iter()
-            .flatten()
-            .filter_map(|range| range.after(through, replay_lsn))
-            .reduce(|mut earlier, later| {
-                earlier.include(later);
-                earlier
-            })
-    }
-
-    fn trim(&mut self, through: u64, replay_lsn: u64) {
-        for pending in [&mut self.frozen, &mut self.active] {
-            *pending = pending.and_then(|range| range.after(through, replay_lsn));
-        }
-    }
-}
-
 #[derive(Default)]
-pub(crate) struct DirtyTablets(BTreeMap<TabletId, Generations>);
+pub(crate) struct DirtyTablets(BTreeMap<TabletId, RedoRange>);
 
 impl DirtyTablets {
     pub fn record(&mut self, tablet: TabletId, lsn: u64, scn: u64, last_scn: u64) {
@@ -90,35 +62,14 @@ impl DirtyTablets {
             first: RedoStart { lsn, scn },
             last_scn,
         };
-        let active = &mut self.0.entry(tablet).or_default().active;
-        match active {
-            None => *active = Some(range),
-            Some(pending) => pending.include(range),
-        }
+        self.0
+            .entry(tablet)
+            .and_modify(|r| r.include(range))
+            .or_insert(range);
     }
 
-    /// An incomplete prefix cannot seal this tablet. A cancelled export
-    /// leaves both the resident versions and their WAL dependency intact.
-    pub fn freeze(&mut self, tablet: TabletId, through: u64) -> bool {
-        let Some(generation) = self.0.get_mut(&tablet) else {
-            return true;
-        };
-        if generation
-            .active
-            .is_some_and(|range| range.last_scn > through)
-            || generation
-                .frozen
-                .is_some_and(|range| range.last_scn > through)
-        {
-            return false;
-        }
-        if let Some(active) = generation.active.take() {
-            match &mut generation.frozen {
-                None => generation.frozen = Some(active),
-                Some(frozen) => frozen.include(active),
-            }
-        }
-        true
+    pub fn covered_by(&self, tablet: TabletId, through: u64) -> bool {
+        self.0.get(&tablet).is_none_or(|r| r.last_scn <= through)
     }
 
     pub fn last_tablet(&self) -> Option<TabletId> {
@@ -132,7 +83,7 @@ impl DirtyTablets {
             .map(|(&id, _)| id)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (TabletId, Generations)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (TabletId, RedoRange)> + '_ {
         self.0.iter().map(|(&tablet, &pending)| (tablet, pending))
     }
 
@@ -142,8 +93,11 @@ impl DirtyTablets {
             let Some((through, replay_lsn)) = coverage(tablet) else {
                 return false;
             };
-            pending.trim(through, replay_lsn);
-            pending.frozen.is_some() || pending.active.is_some()
+            let Some(range) = pending.remaining(through, replay_lsn) else {
+                return false;
+            };
+            *pending = range;
+            true
         });
     }
 }

@@ -9,6 +9,8 @@ tracing = { workspace = true }
 error = { workspace = true }
 thiserror = { workspace = true }
 storage-row = { workspace = true }
+tablet-memory = { workspace = true }
+smallvec = "1.16.2"
 checksum = { workspace = true }
 wal = { workspace = true }
 

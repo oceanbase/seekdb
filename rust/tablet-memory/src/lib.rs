@@ -1,0 +1,306 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Physical tablet generations. Only the active index accepts reservations.
+//! The caller serializes view changes with snapshot and WAL cut selection.
+use smallvec::{smallvec, SmallVec};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    ops::{Bound, Deref, RangeBounds},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, RwLock, RwLockReadGuard,
+    },
+};
+
+type Slot<C> = (Arc<[u8]>, C);
+
+#[derive(Default)]
+pub struct MemTable<C> {
+    rows: RwLock<Rows<C>>,
+    writers: AtomicUsize,
+    exports: AtomicUsize,
+}
+
+impl<C> Deref for MemTable<C> {
+    type Target = RwLock<Rows<C>>;
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+/// Outlives the admission latch until the batch is either installed or cancelled.
+pub struct WritePin<C>(Arc<MemTable<C>>);
+
+impl<C> Drop for WritePin<C> {
+    fn drop(&mut self) {
+        self.0.writers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+pub struct Tablet<C> {
+    frozen: Vec<Arc<MemTable<C>>>,
+    active: Arc<MemTable<C>>,
+}
+
+impl<C> Tablet<C> {
+    pub fn active(&self) -> &Arc<MemTable<C>> {
+        &self.active
+    }
+    pub fn frozen(&self) -> &[Arc<MemTable<C>>] {
+        &self.frozen
+    }
+    pub fn sources(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
+        self.frozen.iter().chain(std::iter::once(&self.active))
+    }
+
+    pub fn write_pin(&self) -> WritePin<C> {
+        self.active.writers.fetch_add(1, Ordering::Relaxed);
+        WritePin(self.active.clone())
+    }
+
+    pub fn writing(&self) -> bool {
+        self.active.writers.load(Ordering::Acquire) != 0
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.sources()
+            .any(|m| m.exports.load(Ordering::Acquire) != 0)
+    }
+
+    pub fn prune(&mut self) -> bool {
+        self.frozen.retain(|m| !m.read().unwrap().slots.is_empty());
+        self.frozen.is_empty() && !self.writing() && self.active.read().unwrap().slots.is_empty()
+    }
+
+    pub fn read(&self) -> Read<'_, C> {
+        Read::new(self.sources())
+    }
+
+    pub fn pin(&self) -> Option<Cursor<C>> {
+        Cursor::new(self.sources())
+    }
+}
+
+impl<C: Default> Tablet<C> {
+    pub fn freeze(&mut self) -> Result<Option<Cursor<C>>, Busy> {
+        if self.writing() {
+            return Err(Busy);
+        }
+        if !self.active.read().unwrap().slots.is_empty() {
+            self.frozen.push(std::mem::take(&mut self.active));
+        }
+        Ok(Cursor::new(self.frozen.iter()))
+    }
+}
+
+#[derive(Debug)]
+pub struct Busy;
+
+pub struct Read<'a, C>(SmallVec<[RwLockReadGuard<'a, Rows<C>>; 1]>);
+pub type Chains<'a, C> = SmallVec<[&'a C; 1]>;
+
+impl<'a, C> Read<'a, C> {
+    fn new(sources: impl Iterator<Item = &'a Arc<MemTable<C>>>) -> Self {
+        Self(sources.map(|m| m.read().unwrap()).collect())
+    }
+
+    pub fn get(&self, key: &[u8]) -> Chains<'_, C> {
+        self.0.iter().filter_map(|r| r.get(key)).collect()
+    }
+
+    /// Emit equal keys once. Their chains always run oldest to newest, including
+    /// in reverse scans. Memory is proportional to source count, independent of limit.
+    pub fn range<'b>(
+        &'b self,
+        bounds: (Bound<&'b [u8]>, Bound<&'b [u8]>),
+        reverse: bool,
+    ) -> impl Iterator<Item = (&'b Arc<[u8]>, Chains<'b, C>)> + use<'a, 'b, C> {
+        let mut inputs: SmallVec<[_; 1]> = self
+            .0
+            .iter()
+            .map(|rows| {
+                let mut iter = rows.range(bounds);
+                std::iter::from_fn(move || {
+                    if reverse {
+                        iter.next_back()
+                    } else {
+                        iter.next()
+                    }
+                })
+                .peekable()
+            })
+            .collect();
+        std::iter::from_fn(move || {
+            if let [single] = inputs.as_mut_slice() {
+                return single.next().map(|(k, c)| (k, smallvec![c]));
+            }
+            let heads = inputs.iter_mut().filter_map(|i| i.peek().map(|&(k, _)| k));
+            let key = if reverse { heads.max() } else { heads.min() }?;
+            let chains = inputs
+                .iter_mut()
+                .filter_map(|i| i.next_if(|(k, _)| *k == key).map(|(_, c)| c))
+                .collect();
+            Some((key, chains))
+        })
+    }
+}
+
+pub struct Cursor<C> {
+    sources: Vec<Arc<MemTable<C>>>,
+    last: Arc<[u8]>,
+    next: Option<Arc<[u8]>>,
+}
+
+impl<C> Drop for Cursor<C> {
+    fn drop(&mut self) {
+        for table in &self.sources {
+            table.exports.fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
+pub type Page<C> = Vec<(Arc<[u8]>, SmallVec<[C; 1]>)>;
+
+impl<C> Cursor<C> {
+    fn new<'a>(sources: impl Iterator<Item = &'a Arc<MemTable<C>>>) -> Option<Self>
+    where
+        C: 'a,
+    {
+        let sources: Vec<_> = sources.cloned().collect();
+        let rows = Read::new(sources.iter());
+        let first = rows
+            .0
+            .iter()
+            .filter_map(|r| r.by_key.first_key_value().map(|(k, _)| k))
+            .min()?
+            .clone();
+        let last = rows.0.iter().filter_map(|r| r.last_key()).max()?.clone();
+        for m in &sources {
+            m.exports.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(rows);
+        Some(Self {
+            sources,
+            last,
+            next: Some(first),
+        })
+    }
+
+    pub fn page(&mut self, max_keys: usize) -> Option<Page<C>>
+    where
+        C: Clone,
+    {
+        assert!(max_keys > 0);
+        let start = self.next.take()?;
+        let rows = Read::new(self.sources.iter());
+        let mut keys = rows.range(
+            (Bound::Included(&start), Bound::Included(&self.last)),
+            false,
+        );
+        let batch = keys
+            .by_ref()
+            .take(max_keys)
+            .map(|(k, c)| (k.clone(), c.into_iter().cloned().collect()))
+            .collect();
+        self.next = keys.next().map(|(key, _)| key.clone());
+        Some(batch)
+    }
+}
+/// Slot numbers are stable until removal. Keys and slot numbers always move together.
+#[derive(Default)]
+pub struct Rows<C> {
+    writes_since_sample: AtomicBool,
+    by_key: BTreeMap<Arc<[u8]>, usize>,
+    slots: Vec<Slot<C>>,
+}
+
+impl<C> Rows<C> {
+    pub fn slots(&self) -> &[Slot<C>] {
+        &self.slots
+    }
+    pub fn slot_mut(&mut self, n: usize) -> (&Arc<[u8]>, &mut C) {
+        let (key, chain) = &mut self.slots[n];
+        (key, chain)
+    }
+    pub fn take_activity(&self) -> bool {
+        self.writes_since_sample.swap(false, Ordering::Relaxed)
+    }
+    pub fn last_key(&self) -> Option<&Arc<[u8]>> {
+        self.by_key.last_key_value().map(|(key, _)| key)
+    }
+    pub fn get(&self, key: &[u8]) -> Option<&C> {
+        Some(&self.slots[*self.by_key.get(key)?].1)
+    }
+
+    /// Return the chain and whether the reservation also owns a new key.
+    pub fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool)
+    where
+        C: Default + Clone,
+    {
+        *self.writes_since_sample.get_mut() = true;
+        if !likely_new {
+            if let Some(chain) = self.get(key) {
+                return (chain.clone(), false);
+            }
+        }
+        match self.by_key.entry(Arc::from(key)) {
+            Entry::Occupied(slot) => (self.slots[*slot.get()].1.clone(), false),
+            Entry::Vacant(entry) => {
+                let chain = C::default();
+                self.slots.push((Arc::clone(entry.key()), chain.clone()));
+                entry.insert(self.slots.len() - 1);
+                (chain, true)
+            }
+        }
+    }
+
+    pub fn remove(&mut self, key: &[u8]) -> Slot<C> {
+        let slot = self.by_key.remove(key).unwrap();
+        self.remove_slot(slot)
+    }
+
+    fn remove_slot(&mut self, slot: usize) -> Slot<C> {
+        let removed = self.slots.swap_remove(slot);
+        if let Some((moved_key, _)) = self.slots.get(slot) {
+            *self.by_key.get_mut(moved_key).unwrap() = slot;
+        }
+        if self.slots.len() >= 16 && self.slots.len() == self.slots.capacity() / 4 {
+            self.slots.shrink_to_fit();
+        }
+        removed
+    }
+
+    /// Detach in descending order. Destructors can run outside the latch.
+    pub fn unlink(&mut self, slots: &[usize], detached: &mut Vec<Slot<C>>) -> bool {
+        debug_assert!(slots.windows(2).all(|pair| pair[0] > pair[1]));
+        detached.reserve(slots.len());
+        for &slot in slots {
+            let removed = self.remove_slot(slot);
+            self.by_key.remove(&removed.0);
+            detached.push(removed);
+        }
+        self.slots.is_empty()
+    }
+
+    pub fn range<R: RangeBounds<[u8]>>(
+        &self,
+        bounds: R,
+    ) -> impl DoubleEndedIterator<Item = (&Arc<[u8]>, &C)> {
+        self.by_key
+            .range::<[u8], _>(bounds)
+            .map(|(key, &slot)| (key, &self.slots[slot].1))
+    }
+}

@@ -1398,7 +1398,7 @@ struct TabletWriteReservation {
 #[derive(Default)]
 pub(crate) struct State {
     pub rows: Rows,
-    pub(crate) redo: crate::memtable::DirtyTablets,
+    pub(crate) redo: crate::redo::DirtyTablets,
     pub discarded_versions: BTreeMap<TabletId, u64>,
     pub(crate) pages: Arc<crate::checkpoint::Pages>,
     pub physical_dependencies: BTreeMap<TabletId, crate::TabletPublication>,
@@ -3207,14 +3207,15 @@ impl Engine {
         }
         let writers = Arc::new(crate::mvcc::FrozenWriters::capture(&state.transactions));
         inputs.iter().map(|&(tablet, lower)| {
-            if lower > position.prev_scn || !state.redo.freeze(tablet, position.prev_scn) {
+            if lower > position.prev_scn || !state.redo.covered_by(tablet, position.prev_scn) {
                 return Ok(None);
             }
             let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
-            let mut export = if state.can_export_tablet(tablet, lower, upper, !writers.is_empty())? {
-                state.rows.committed_export(tablet)
-            } else {
-                None
+            let eligible = state.can_export_tablet(tablet, lower, upper, !writers.is_empty())?;
+            let mut export = match state.rows.freeze(tablet) {
+                Ok(cursor) => cursor.filter(|_| eligible),
+                Err(Error::Wal(wal::Error::ApplyPending)) => return Ok(None),
+                Err(e) => return Err(e),
             };
             let pending = export.as_mut().filter(|_| !writers.is_empty()).map(|cursor|
                 cursor.include_pending(Arc::clone(&writers), state.published_writes(tablet)));
@@ -3982,6 +3983,7 @@ impl Engine {
         };
         let last_part = part.checked_add((records - 1) as u64).ok_or(Error::Exhausted)?;
         let dml_counts = DmlCounts::for_batch(mutations);
+        let _write_pin;
         if can_buffer {
             self.check_append(self.wal.check_local_append_enabled())?;
         }
@@ -4048,7 +4050,8 @@ impl Engine {
                     continue;
                 }
             };
-            let mut guards = match chains.try_lock() {
+            let pin = chains.pin;
+            let mut guards = match chains.active.try_lock() {
                 Ok(guards) => guards,
                 Err(busy) => {
                     // A row latch can outlive State. Sleeping under State would block
@@ -4088,9 +4091,10 @@ impl Engine {
             drop(state);
 
             let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
-            let stage = guards.stage(first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
+            let stage = guards.stage(&chains.frozen, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);
-            drop(chains);
+            drop(chains.active);
+            drop(chains.frozen);
             if let (Some(redo), Ok(count)) = (&buffered, &stage) {
                 if !self.reader.fenced.load(Ordering::Acquire) {
                     let mut redo = redo.lock().unwrap();
@@ -4144,6 +4148,7 @@ impl Engine {
                     return Err(error);
                 }
             }
+            _write_pin = pin;
             drop(state);
             break;
         }

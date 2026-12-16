@@ -177,6 +177,7 @@ impl TabletStore {
 }
 
 pub(crate) struct TabletStore {
+    pub(crate) memory: transaction::TabletMemory,
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
@@ -858,6 +859,7 @@ impl TabletStore {
         )?;
         Ok(Self {
             store,
+            memory: Default::default(),
             recovery_publisher: Mutex::new(()),
             layout,
             tables,

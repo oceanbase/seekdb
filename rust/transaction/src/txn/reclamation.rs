@@ -393,7 +393,7 @@ impl Engine {
                 ..
             } = &mut *state;
             index = if through > installed.from_exclusive {
-                rows.reclaim_index(installed.tablet)
+                rows.reclaim_index(installed)
             } else {
                 None
             };

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod records;
-pub(crate) use crate::memtable::{RedoRange, RedoStart};
+pub(crate) use crate::redo::{RedoRange, RedoStart};
 pub use records::{CheckpointDirectory, CheckpointRecords, RestoredCheckpoint, PageSource};
 pub(crate) use records::Pages;
 pub(crate) use records::{PAGE_BITS, page_range};
@@ -208,7 +208,7 @@ impl CommittedTablet {
     }
 }
 
-/// Fixed membership over the shared resident index. New writes remain
+/// Fixed membership over sealed tablet indexes. New writes remain
 /// visible to live readers but cannot enter this publication.
 pub struct FrozenMemtable {
     pub boundary: TabletFreezeBoundary,
@@ -333,7 +333,7 @@ impl State {
                 dependencies.insert(tablet, prior);
             }
         }
-        for (tablet, generations) in self.redo.iter() {
+        for (tablet, outstanding) in self.redo.iter() {
             if self.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
                 continue;
             }
@@ -350,7 +350,7 @@ impl State {
                 return Err(Error::CheckpointRowsPending);
             }
             let (through, lsn) = root.map_or((0, 0), |r| (r.through, r.replay_lsn));
-            let Some(range) = generations.remaining(through, lsn) else { continue };
+            let Some(range) = outstanding.remaining(through, lsn) else { continue };
             if range.first.lsn == 0 || range.first.lsn >= position.curr_lsn || range.last_scn > position.prev_scn {
                 return Err(Error::CheckpointRowsPending);
             }
