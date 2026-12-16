@@ -1003,7 +1003,7 @@ fn decode_transaction(reader: &mut Decoder<'_>, id: u64, latest: u64, scn: u64) 
     };
     if outcome != Outcome::Active {
         entry.end_scn = NonZeroU64::new(version);
-        entry.visibility.publish(outcome);
+        entry.visibility.publish(outcome, entry.end_scn);
     }
     if entry.part == 0 && entry.sequence != 0 {
         return Err(Error::InvalidCheckpoint);

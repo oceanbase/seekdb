@@ -94,6 +94,29 @@ fn write(
 }
 
 #[test]
+fn pinned_decisions_are_stable_at_an_applied_boundary() {
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    for commit in [false, true] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+        let pin = engine.reader().pin_pending_transaction(tx.id(), 1).unwrap();
+        let before = engine.decision_boundary().unwrap();
+        assert_eq!(pin.outcome_at(before), Outcome::Active);
+        let expected = if commit {
+            Outcome::Committed { version: engine.commit(&tx).unwrap() }
+        } else {
+            engine.abort(&tx).unwrap();
+            Outcome::Aborted
+        };
+        let after = engine.decision_boundary().unwrap();
+        assert!(after.scn() > before.scn());
+        assert_eq!(pin.outcome_at(before), Outcome::Active);
+        assert_eq!(pin.outcome_at(after), expected);
+    }
+}
+
+#[test]
 fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage() {
     let (_dir, wal) = new_wal();
     let engine = recover(wal.clone());

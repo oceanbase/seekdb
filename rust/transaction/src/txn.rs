@@ -1119,7 +1119,7 @@ pub(crate) struct TxVisibility {
     id: TxId,
     handle_live: AtomicBool,
     state: AtomicU8,
-    commit_version: AtomicU64,
+    decision_scn: AtomicU64,
     buffered_rows: AtomicU64,
     pub(crate) resident_rows: AtomicUsize,
     pub(crate) physical_refs: AtomicUsize,
@@ -1132,7 +1132,7 @@ impl TxVisibility {
             id,
             state: AtomicU8::new(0),
             handle_live: AtomicBool::new(false),
-            commit_version: AtomicU64::new(0),
+            decision_scn: AtomicU64::new(0),
             buffered_rows: AtomicU64::new(0),
             resident_rows: AtomicUsize::new(0),
             physical_refs: AtomicUsize::new(0),
@@ -1153,21 +1153,29 @@ impl TxVisibility {
             Self::ACTIVE => Outcome::Active,
             Self::ABORTED => Outcome::Aborted,
             Self::COMMITTED => Outcome::Committed {
-                version: self.commit_version.load(Ordering::Relaxed),
+                version: self.decision_scn.load(Ordering::Relaxed),
             },
             _ => unreachable!(),
         }
     }
 
-    pub(crate) fn publish(&self, outcome: Outcome) {
-        let state = match outcome {
+    fn outcome_at(&self, boundary: DecisionBoundary) -> Outcome {
+        // Publication is one-way. Observe state before the SCN stored under
+        // its release, including for aborts that occurred after this cut.
+        let outcome = self.outcome();
+        if outcome != Outcome::Active && self.decision_scn.load(Ordering::Relaxed) > boundary.0 {
+            return Outcome::Active;
+        }
+        outcome
+    }
+
+    pub(crate) fn publish(&self, outcome: Outcome, end_scn: Option<NonZeroU64>) {
+        let (state, scn) = match outcome {
             Outcome::Active => panic!("cannot republish an active transaction"),
-            Outcome::Aborted => Self::ABORTED,
-            Outcome::Committed { version } => {
-                self.commit_version.store(version, Ordering::Relaxed);
-                Self::COMMITTED
-            }
+            Outcome::Aborted => (Self::ABORTED, end_scn.map_or(0, NonZeroU64::get)),
+            Outcome::Committed { version } => (Self::COMMITTED, version),
         };
+        self.decision_scn.store(scn, Ordering::Relaxed);
         assert_eq!(self.state.swap(state, Ordering::Release), Self::ACTIVE);
     }
 
@@ -1961,6 +1969,15 @@ pub struct Reader {
     fenced: AtomicBool,
 }
 
+/// A continuous, durable and locally applied WAL prefix. This bounds
+/// transaction decisions, never the redo coverage of an individual tablet.
+#[derive(Clone, Copy, Debug)]
+pub struct DecisionBoundary(u64);
+
+impl DecisionBoundary {
+    pub fn scn(self) -> u64 { self.0 }
+}
+
 /// Keeps a transaction decision and its savepoint undo ranges until the last
 /// immutable table that references the transaction is released.
 pub struct PhysicalTxPin(Arc<TxVisibility>);
@@ -1981,6 +1998,10 @@ impl PhysicalTxPin {
     }
 
     pub fn transaction_outcome(&self) -> Outcome { self.0.outcome() }
+
+    pub fn outcome_at(&self, boundary: DecisionBoundary) -> Outcome {
+        self.0.outcome_at(boundary)
+    }
 
     pub fn outcome(&self, sequence: u64) -> Outcome {
         let outcome = self.0.outcome();
@@ -3128,6 +3149,12 @@ impl Engine {
         frozen.boundary.complete_prefix = state.latest_version <= position.prev_scn
             && !state.transactions.active_entries().any(|(_, entry)| entry.checkpoint_sequence() != 0);
         Ok(frozen)
+    }
+
+    /// Later applications can only publish decisions beyond this prefix.
+    pub fn decision_boundary(&self) -> Result<DecisionBoundary> {
+        self.reader.state.read().unwrap().running()?;
+        Ok(DecisionBoundary(self.wal.applied_boundary().map_err(Error::Wal)?.prev_scn))
     }
 
     /// Read one applied WAL boundary for a future storage effect.
@@ -4539,7 +4566,7 @@ impl Engine {
                     }
                     let version = state.latest_version;
                     *entry.read_state() = TransactionReadState::default();
-                    entry.visibility.publish(Outcome::Committed { version });
+                    entry.visibility.publish(Outcome::Committed { version }, None);
                     state.live.undecided.fetch_sub(1, Ordering::Relaxed);
                     drop(state);
                     if let Some(deadline) = tx.deadline {
