@@ -803,6 +803,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Parameter {
         slot: usize,
     },
+    ClockTimestamp,
     RandomUuid,
     Random,
     Regex {
@@ -975,6 +976,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
+            Self::ClockTimestamp => PhysicalExprKind::ClockTimestamp,
             Self::RandomUuid => PhysicalExprKind::RandomUuid,
             Self::Random => PhysicalExprKind::Random,
             Self::Regex { input, pattern, insensitive, negate, mode, cache } => PhysicalExprKind::Regex {
@@ -1111,6 +1113,7 @@ impl<T> PhysicalExprKind<T> {
         match self {
             Self::Input(_)
             | Self::Parameter { .. }
+            | Self::ClockTimestamp
             | Self::RandomUuid
             | Self::Random
             | Self::StatementTimestamp { .. }
@@ -1579,6 +1582,12 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
+            }
+            PhysicalExprKind::ClockTimestamp => {
+                let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| Error::TemporalFieldOverflow)?;
+                let micros = i64::try_from(elapsed.as_micros()).map_err(|_| Error::TemporalFieldOverflow)?;
+                Ok(ScalarValue::bigint(micros))
             }
             PhysicalExprKind::RandomUuid => {
                 let id = uuid_generator::generate_v4().map_err(|_| Error::RandomSourceUnavailable)?;

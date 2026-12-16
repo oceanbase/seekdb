@@ -345,7 +345,7 @@ impl Implementation {
         match self {
             Self::Session(function) => function.volatility(),
             Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::JsonbAgg => Volatility::Stable,
-            Self::ReferentialTrigger | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
+            Self::ReferentialTrigger | Self::ClockTimestamp | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
         }
@@ -441,6 +441,7 @@ pub enum Implementation {
     ConcatWithCast,
     NextValue,
     SerialSequence,
+    ClockTimestamp,
     RandomUuid,
     Random,
     ViewDefinition,
@@ -584,6 +585,7 @@ routines! {
     2505: pg_get_viewdef(TEXT,BOOL) -> TEXT, ViewDefinition;
     2506: pg_get_viewdef(OID,BOOL) -> TEXT, ViewDefinition;
     3159: pg_get_viewdef(OID,INT4) -> TEXT, ViewDefinition;
+    2649: clock_timestamp() -> TIMESTAMPTZ, ClockTimestamp;
     3432: gen_random_uuid() -> UUID, RandomUuid;
     1598: random() -> FLOAT8, Random;
     6339: random(INT4,INT4) -> INT4, Random;
