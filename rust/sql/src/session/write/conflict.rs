@@ -36,7 +36,8 @@ impl Conflict {
             || table.is_partitioned()
             // The insert path runs its own triggers before arbitration.
             // An UPDATE action also needs its own statement-trigger phases.
-            || table.row_triggers(catalog::TriggerEvent::Update).next().is_some()
+            || table.row_triggers(catalog::TriggerEvent::Update).any(|trigger|
+                trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
             || [true, false].into_iter().any(|before|
                 table.statement_triggers(catalog::TriggerEvent::Update, before).next().is_some())
             || !table.generated_columns().is_empty()

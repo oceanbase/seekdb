@@ -355,6 +355,7 @@ impl Session {
             notice: &notice,
             references: Default::default(),
             row_actions: Vec::new(),
+            after_rows: Vec::new(),
             returned: None, transitions: Vec::new(),
             statement: &statement,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
@@ -429,6 +430,7 @@ impl Session {
                 };
                 result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
             })?;
+            writer.fire_after_rows(relation)?;
             self.finish_writes(access, writer, pending)?;
         }
         self.fire_triggers(writer, &table, event, false)?;
@@ -477,6 +479,7 @@ impl Session {
                 catalog.key_relation(&snapshot, action.child())?
             };
             action.apply(&mut nested, catalog, &snapshot, &child)?;
+            nested.fire_after_rows(&child)?;
             pending.append(std::mem::take(&mut nested.trigger_checks));
             work.append(nested.take_references());
             if let Some(event) = event {
@@ -528,6 +531,7 @@ impl Session {
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),
+                    after_rows: Vec::new(),
                     returned: None, transitions: Vec::new(),
                     statement: &statement,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),

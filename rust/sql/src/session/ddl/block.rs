@@ -586,10 +586,10 @@ impl Session {
         Ok(matches)
     }
 
-    /// BEFORE row blocks see typed transition records and can keep the
-    /// proposed row, restore OLD or cancel the operation by returning NULL.
-    pub(crate) fn before_row<'a>(
-        &self, tx: &engine::Transaction, table: &catalog::Relation,
+    /// BEFORE may rewrite or cancel the operation. AFTER runs against
+    /// captured images at statement end and ignores the returned value.
+    pub(crate) fn row_blocks<'a>(
+        &self, tx: &engine::Transaction, table: &catalog::Relation, before: bool,
         old: Option<&'a [ScalarValue]>, new: Option<&'a [ScalarValue]>, assigned: &[u64],
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
@@ -602,12 +602,12 @@ impl Session {
             (None, None) => return Err(sql_error::invalid_row()),
         };
         let mut candidate = Cow::Borrowed(input);
-        for trigger in table.row_triggers(event).filter(|trigger| trigger.before()) {
+        for trigger in table.row_triggers(event).filter(|trigger| trigger.before() == before) {
             if old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
             }
             let TriggerProgram::Block(source) = &trigger.program else {
-                if new.is_none() { return Ok(None); }
+                if before && new.is_none() { return Ok(None); }
                 continue;
             };
             let depth = self.block_depth.get();
@@ -628,7 +628,7 @@ impl Session {
             define("tg_table_name".into(), &table.name);
             define("tg_table_schema".into(), &table.schema_name);
             define("tg_level".into(), "ROW");
-            define("tg_when".into(), "BEFORE");
+            define("tg_when".into(), if before { "BEFORE" } else { "AFTER" });
             for (i, arg) in trigger.arguments.iter().enumerate() {
                 define(format!("tg_argv[{i}]"), arg);
             }
@@ -638,7 +638,9 @@ impl Session {
             let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, Some(pending));
             self.block_depth.set(depth);
             self.notices.borrow_mut().extend(notices.0);
-            match result? {
+            let returned = result?;
+            if !before { continue; }
+            match returned {
                 Some(Datum::ReturnedRow { old: false, .. }) if new.is_none() => return Ok(None),
                 Some(Datum::ReturnedRow { old: restore, changes }) => {
                     if restore {

@@ -242,6 +242,7 @@ impl Session {
                             .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
                     })
                 })?;
+                writer.fire_after_rows(table)?;
                 session.finish_writes(access, writer, pending)?;
                 session.fire_triggers(writer, table, TriggerEvent::Insert, false)?;
                 Ok((count, functions.changes()))

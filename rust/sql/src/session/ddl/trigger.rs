@@ -143,7 +143,7 @@ impl Session {
         let mut inserts_to_run = Vec::new();
         for trigger in source.row_triggers(event) {
             if matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
-                if !trigger.before() || matches!(event, catalog::TriggerEvent::Truncate) {
+                if matches!(event, catalog::TriggerEvent::Truncate) {
                     return Err(sql_error::unsupported());
                 }
                 continue;

@@ -18,6 +18,17 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
+pub(crate) enum AfterRow {
+    Insert(Vec<ScalarValue>),
+    Delete(Vec<ScalarValue>),
+    Update { old: Vec<ScalarValue>, new: Vec<ScalarValue>, assigned: Vec<u64> },
+}
+
+fn needs_after_row(table: &Relation, event: catalog::TriggerEvent) -> bool {
+    table.row_triggers(event).any(|trigger|
+        !trigger.before() && matches!(trigger.program, catalog::TriggerProgram::Block(_)))
+}
+
 pub(crate) struct Writer<'a> {
     pub(crate) session: &'a crate::Session,
     pub(crate) trigger_checks: super::DeferredChecks,
@@ -30,8 +41,7 @@ pub(crate) struct Writer<'a> {
     pub statement: &'a engine::Statement,
     pub(crate) references: super::references::References,
     pub snapshot: &'a engine::Snapshot,
-    pub(crate) resolver: catalog::Resolver<'a, 'a>,
-    pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
+    pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) returned: Option<Vec<Row>>,
@@ -60,10 +70,24 @@ pub(crate) struct TransitionReport {
 impl Writer<'_> {
     // BEFORE INSERT runs before conflict arbitration. Its result is also
     // the EXCLUDED image for DO UPDATE.
+    // Enqueue only successful writes. Every callback sees all changes
+    // from this statement, including rows written later in a batch.
+    pub(crate) fn fire_after_rows(&mut self, table: &Relation) -> error::Result<()> {
+        for event in self.after_rows.drain(..) {
+            let (old, new, assigned): (_, _, &[u64]) = match &event {
+                AfterRow::Insert(row) => (None, Some(row.as_slice()), &[]),
+                AfterRow::Delete(row) => (Some(row.as_slice()), None, &[]),
+                AfterRow::Update { old, new, assigned } => (Some(old.as_slice()), Some(new.as_slice()), assigned),
+            };
+            self.session.row_blocks(self.tx, table, false, old, new, assigned, &mut self.trigger_checks)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        self.session.before_row(self.tx, table, None, Some(row), &[], &mut self.trigger_checks)
+        self.session.row_blocks(self.tx, table, true, None, Some(row), &[], &mut self.trigger_checks)
     }
 
     fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -79,6 +103,7 @@ impl Writer<'_> {
     pub(crate) fn insert_with_arbiters(
         &mut self, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<bool> {
+        let target = storage;
         let storage = storage.route(row)
             .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
         let values = storage.leaf_values(row)?;
@@ -106,6 +131,9 @@ impl Writer<'_> {
         }
         let image = storage.parent_values(row)?;
         self.references.record(None, Some(&image))?;
+        if needs_after_row(target, catalog::TriggerEvent::Insert) {
+            self.after_rows.push(AfterRow::Insert(image.to_vec()));
+        }
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(image.into_owned()));
         }
@@ -128,6 +156,7 @@ impl Writer<'_> {
             statement: self.statement,
             references: Default::default(),
             row_actions: Vec::new(),
+            after_rows: Vec::new(),
             transitions: Vec::new(),
             returned: None,
             snapshot: self.snapshot,
@@ -330,16 +359,20 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.session.before_row(self.tx, storage, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
+        if self.session.row_blocks(self.tx, storage, true, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
             return Ok(false);
         }
-        self.writer.capture_old(row)?;
+        self.capture_old(row)?;
+        let target = storage;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
         self.reserve_old_key(storage, &values)?;
         self.references.record(Some(row), None)?;
         self.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
+        if needs_after_row(target, catalog::TriggerEvent::Delete) {
+            self.after_rows.push(AfterRow::Delete(row.to_vec()));
+        }
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(row.to_vec()));
         }
@@ -353,7 +386,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.session.before_row(self.tx, storage, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
+        let Some(candidate) = self.session.row_blocks(self.tx, storage, true, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and
@@ -418,6 +451,11 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
         self.capture_old(old)?;
+        if needs_after_row(storage, catalog::TriggerEvent::Update) {
+            self.after_rows.push(AfterRow::Update {
+                old: old.to_vec(), new: dest.parent_values(after)?.into_owned(), assigned: target_columns.to_vec(),
+            });
+        }
         if let Some(rows) = &mut self.returned {
             rows.push(Row::from_values(dest.parent_values(after)?.into_owned()));
         }

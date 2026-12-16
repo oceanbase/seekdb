@@ -51,7 +51,7 @@ impl Proc {
         let program = self.trigger_program()?;
         // A bare RETURN NULL also matches the statement trigger grammar
         // with no EXECUTEs. In a BEFORE row trigger it cancels the write.
-        if event & 3 == 3 && matches!(&program, crate::TriggerProgram::Statement(commands) if commands.is_empty()) {
+        if event & 1 != 0 && matches!(&program, crate::TriggerProgram::Statement(commands) if commands.is_empty()) {
             return Ok(crate::TriggerProgram::Block(self.prosrc.clone()));
         }
         Ok(program)
