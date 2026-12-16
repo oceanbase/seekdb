@@ -447,6 +447,7 @@ impl CatalogEdit<'_> {
                         _ => 0,
                     };
                     edit.add_index(Index {
+                        access: crate::IndexAccess::Btree,
                         exclusion: false,
                         primary: definition.primary(),
                         parts: definition.parts.clone(),
@@ -476,6 +477,7 @@ impl CatalogEdit<'_> {
                 let refs = w.write_tuple_index(
                     &base,
                     TupleIndex {
+                        access: crate::IndexAccess::Btree,
                         exclusion: false,
                         valid: !incomplete,
                         constraint,

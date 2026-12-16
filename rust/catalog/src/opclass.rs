@@ -18,8 +18,40 @@ use super::*;
 
 pub(crate) const BTREE: Oid = Oid(403);
 const HASH: Oid = Oid(405);
+const GIST: Oid = Oid(783);
+const SPGIST: Oid = Oid(4000);
+
+/// Access methods that can own a stored index. All use native tablet
+/// storage. The catalog method determines legal keys and operator classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexAccess {
+    Btree,
+    Gist,
+    Spgist,
+}
+
+impl IndexAccess {
+    pub(crate) fn oid(self) -> Oid {
+        match self {
+            Self::Btree => BTREE,
+            Self::Gist => GIST,
+            Self::Spgist => SPGIST,
+        }
+    }
+
+    pub(crate) fn from_oid(oid: Oid) -> Result<Self> {
+        match oid {
+            BTREE => Ok(Self::Btree),
+            GIST => Ok(Self::Gist),
+            SPGIST => Ok(Self::Spgist),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+}
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
+    (2593, GIST, "box_ops"),
+    (5000, SPGIST, "box_ops"),
     (397, BTREE, "array_ops"),
     (2099, BTREE, "money_ops"),
     (424, BTREE, "bool_ops"),
@@ -48,6 +80,8 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 ];
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+    (10062, GIST, "box_ops", 2593, Oid::BOX, true),
+    (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
     (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),
     (1979, BTREE, "int2_ops", 1976, Oid::INT2, true),

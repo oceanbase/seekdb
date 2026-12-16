@@ -195,6 +195,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             index_name,
             column,
             kind,
+            catalog::IndexAccess::Btree,
             Vec::new(),
             None,
             |key, row| Ok(project(key, row)?.map(storage_row::IndexRow::key_only)),
@@ -207,13 +208,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         expected: RelationVersion,
         index_name: &[u8],
         kind: IndexKind,
+        access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
         target: &row_store::IndexTarget,
         codec: &row_store::RowCodec,
     ) -> error::Result<()> {
         self.build_projected_index(
-            name, expected, index_name, target.column, kind, parts, predicate,
+            name, expected, index_name, target.column, kind, access, parts, predicate,
             |primary, row| Ok(target.backfill(codec, primary, row)?),
         )
     }
@@ -225,6 +227,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         index_name: &[u8],
         column: u64,
         kind: IndexKind,
+        access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
@@ -243,6 +246,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let (oid, tablet, index_name) = catalog.allocate_index(&edit, index_name, false, false)?;
             let target = self.storage.stage_index(tablet)?;
             let index = Index {
+                access,
                 exclusion: kind == IndexKind::Exclusion,
                 nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
                 primary: false,

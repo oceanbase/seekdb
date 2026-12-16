@@ -34,6 +34,7 @@ impl CatalogEdit<'_> {
         let class = read.require::<Class>(entry.indexrelid)?;
         edit.table.primary_name = None;
         edit.add_index(Index {
+            access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
             parts: vec![IndexPart::Column(column)], primary: true, unique: true, nulls_not_distinct: false,
@@ -190,6 +191,7 @@ impl Writer<'_> {
             parts.clear();
         }
         Ok(Index {
+            access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: root.oid,
             name,

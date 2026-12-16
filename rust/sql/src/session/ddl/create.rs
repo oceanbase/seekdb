@@ -264,6 +264,37 @@ impl Session {
                 super::opclass::check_index_class(access.resolver()?, class, ty)?;
             }
         }
+        use parser::IndexMethod;
+        let method = match index.method {
+            IndexMethod::Default => catalog::IndexAccess::Btree,
+            IndexMethod::Hash | IndexMethod::Gin | IndexMethod::Brin => {
+                let method = match index.method {
+                    IndexMethod::Hash => "hash",
+                    IndexMethod::Gin => "gin",
+                    _ => "brin",
+                };
+                if !index.include.is_empty() {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        format!(r#"access method "{method}" does not support included columns"#)).into());
+                }
+                return Err(sql_error::unsupported());
+            }
+            IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree => {
+                if index.method == IndexMethod::Rtree {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        r#"substituting access method "gist" for obsolete method "rtree""#.into()));
+                }
+                if index.unique || table.is_partitioned() || index.keys.len() != 1 {
+                    return Err(sql_error::unsupported());
+                }
+                let key = &index.keys[0];
+                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
+                if def.column_type.sql_type.builtin() != Some(sql_types::Oid::BOX) {
+                    return Err(sql_error::unsupported());
+                }
+                if index.method == IndexMethod::Spgist { catalog::IndexAccess::Spgist } else { catalog::IndexAccess::Gist }
+            }
+        };
         let exclusion = kind == ::ddl::IndexKind::Exclusion;
         if exclusion && table.is_partitioned() {
             return Err(sql_error::unsupported());
@@ -279,7 +310,7 @@ impl Session {
             generated = ddl.choose_index_name(name, &fields, exclusion)?;
             generated.as_bytes()
         };
-        let result = if index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
+        let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
@@ -342,6 +373,7 @@ impl Session {
                     table.version(),
                     index_name,
                     kind,
+                    method,
                     parts,
                     predicate,
                     &target,

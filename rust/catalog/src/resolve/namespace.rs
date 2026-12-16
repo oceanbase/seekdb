@@ -477,6 +477,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 _ => row_store::IndexEncoding::BigEndianPrefix,
             };
             indexes.push(Index {
+                access: crate::IndexAccess::Btree,
                 exclusion: false,
                 primary: index.primary,
                 parts: Vec::new(),

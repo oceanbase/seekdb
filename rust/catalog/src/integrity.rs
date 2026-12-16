@@ -201,7 +201,8 @@ impl Reader<'_> {
                         || c.relispartition == i64::from(c.relpartbound.is_some())),
             )?;
             if matches!(c.relkind.as_str(), "i" | "I") {
-                ensure(c.relpartbound.is_none() && c.relam == Oid(403)
+                crate::IndexAccess::from_oid(c.relam)?;
+                ensure(c.relpartbound.is_none()
                     && (c.relkind != "I" || c.relfilenode.0 == 0))?;
                 ensure(c.reltype == Oid::INVALID && c.relnatts >= 1 && indexes.insert(c.oid))?;
                 continue;
@@ -735,7 +736,7 @@ impl Reader<'_> {
             }
             let attributes = self.attributes(id)?;
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
-            ensure(entry.indclass == IndexEntry::btree_classes(keys.iter().map(|a| a.atttypid)))?;
+            ensure(entry.indclass == IndexEntry::classes(idx.relam, keys.iter().map(|a| a.atttypid)))?;
             ensure(idx.relpersistence == base.relpersistence && (idx.relkind == "I") == (base.relkind == "p"))?;
             if idx.relispartition != 0 {
                 let link = self.partition_link(idx.oid)?;

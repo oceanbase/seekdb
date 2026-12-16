@@ -63,6 +63,7 @@ pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<
     }
     Ok(Some(super::CreateIndex {
         concurrently: false,
+        method: IndexMethod::Default,
         include, keys, name, predicate, schema: None, table, column: Vec::new(),
         unique: true, nulls_not_distinct: false, if_not_exists: false,
     }))

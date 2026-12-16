@@ -140,6 +140,7 @@ pub enum NodeKind {
     IndexScope,
     StoringColumns,
     UsingHash,
+    PgIndexMethod,
     CreateIndex,
     DropIndex,
     PartitionOption,

@@ -97,13 +97,17 @@ impl IndexEntry {
     /// Only search keys select an operator class. For types without a
     /// registered PG class keep an invalid OID, never another type's class.
     pub(crate) fn btree_classes(types: impl IntoIterator<Item = Oid>) -> String {
+        Self::classes(crate::opclass::BTREE, types)
+    }
+
+    pub(crate) fn classes(method: Oid, types: impl IntoIterator<Item = Oid>) -> String {
         let classes = types.into_iter().map(|ty| {
             let input = match ty {
                 Oid::CSTRING => Oid::NAME,
                 Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
                 _ => ty,
             };
-            OperatorClass::default_oid(crate::opclass::BTREE, input).unwrap_or(Oid::INVALID)
+            OperatorClass::default_oid(method, input).unwrap_or(Oid::INVALID)
         }).collect::<Vec<_>>();
         crate::records::argument_vector(&classes)
     }
@@ -273,6 +277,7 @@ pub(crate) struct KeyConstraint {
 }
 
 pub(crate) struct TupleIndex<'a> {
+    pub access: crate::IndexAccess,
     pub exclusion: bool,
     pub valid: bool,
     pub constraint: Option<KeyConstraint>,
@@ -360,7 +365,8 @@ impl Writer<'_> {
 
     pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
         let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
-        let indclass = IndexEntry::btree_classes(keys.iter().map(|attr| attr.atttypid));
+        let method = self.read.require::<Class>(entry.indexrelid)?.relam;
+        let indclass = IndexEntry::classes(method, keys.iter().map(|attr| attr.atttypid));
         if indclass != entry.indclass {
             self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
         }
@@ -407,6 +413,7 @@ impl Writer<'_> {
 
     pub(crate) fn insert_tuple_index(self, base: &Class, index: &Index, name: &str) -> Result<codec::References> {
         self.write_tuple_index(base, TupleIndex {
+            access: index.access,
             exclusion: index.exclusion,
             valid: true,
             constraint: None,
@@ -458,6 +465,7 @@ impl Writer<'_> {
             Oid::INVALID,
             keys.len(),
         );
+        class.relam = index.access.oid();
         class.relowner = base.relowner;
         class.relpersistence.clone_from(&base.relpersistence);
         if let Some(parent) = parent {
@@ -484,7 +492,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: IndexEntry::btree_classes(attrs.iter().take(key_count).map(|a| a.atttypid)),
+            indclass: IndexEntry::classes(class.relam, attrs.iter().take(key_count).map(|a| a.atttypid)),
             indoption: vec!["0"; key_count].join(" "),
             indkey: keys
                 .iter()

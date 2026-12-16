@@ -2972,7 +2972,11 @@ peg::parser! {
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
                 method:index_method()? kw("on") table:relation_name()
-                pg_method:(enabled(mode.postgres && method.is_none()) value:index_method() { value })?
+                pg_method:(enabled(mode.postgres && method.is_none()) value:(index_method()
+                    / kw("using") name:(kw("brin") { "brin" } / kw("gin") { "gin" } / kw("gist") { "gist" }
+                        / kw("spgist") { "spgist" } / kw("rtree") { "rtree" }) {
+                        Node::new(Kind::PgIndexMethod, vec![]).text(name.into())
+                    }) { value })?
                 "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
                 predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {

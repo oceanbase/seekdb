@@ -22,6 +22,7 @@ use storage_row::TabletId;
 
 #[derive(Clone)]
 pub struct Index {
+    pub access: crate::IndexAccess,
     pub exclusion: bool,
     pub primary: bool,
     pub predicate: Option<Box<query::Expr>>,

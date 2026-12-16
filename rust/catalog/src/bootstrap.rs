@@ -369,7 +369,9 @@ trait Seed: Copy {
                 laninline: Oid::INVALID, lanvalidator: Oid::INVALID, lanacl: None,
             })?;
         }
-        for (oid, name, kind, handler) in [(2, "heap", "t", 3), (403, "btree", "i", 330), (405, "hash", "i", 331)] {
+        for (oid, name, kind, handler) in [(2, "heap", "t", 3), (403, "btree", "i", 330), (405, "hash", "i", 331),
+            (783, "gist", "i", 332), (2742, "gin", "i", 333),
+            (4000, "spgist", "i", 334), (3580, "brin", "i", 335)] {
             self.accept(&AccessMethod { oid: Oid(oid), amname: name.into(), amtype: kind.into(), amhandler: Oid(handler) })?;
         }
         for family in opclass::families() {

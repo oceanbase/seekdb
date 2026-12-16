@@ -41,7 +41,7 @@ mod edit;
 mod records;
 pub use records::TypeDefinition;
 mod opclass;
-pub use opclass::IndexMethod;
+pub use opclass::{IndexAccess, IndexMethod};
 mod resolve;
 pub use resolve::{Resolver, SearchPath, ResolvedRelation};
 mod storage;

@@ -665,6 +665,11 @@ pub enum IndexKind {
 pub enum IndexMethod {
     Default,
     Hash,
+    Brin,
+    Gin,
+    Gist,
+    Spgist,
+    Rtree,
 }
 
 struct IndexDefinition<'a> {
@@ -689,7 +694,16 @@ fn index_definition(node: &Node) -> IndexDefinition<'_> {
             6 => IndexKind::Vector,
             _ => unreachable!(),
         },
-        method: if child(node, Kind::UsingHash).is_some() {
+        method: if let Some(method) = child(node, Kind::PgIndexMethod) {
+            match method.as_text() {
+                b"brin" => IndexMethod::Brin,
+                b"gin" => IndexMethod::Gin,
+                b"gist" => IndexMethod::Gist,
+                b"spgist" => IndexMethod::Spgist,
+                b"rtree" => IndexMethod::Rtree,
+                _ => unreachable!(),
+            }
+        } else if child(node, Kind::UsingHash).is_some() {
             IndexMethod::Hash
         } else {
             IndexMethod::Default

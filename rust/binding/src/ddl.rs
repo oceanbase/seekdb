@@ -40,6 +40,7 @@ pub enum ColumnError {
 
 pub struct CreateIndex<'a> {
     pub concurrently: bool,
+    pub method: IndexMethod,
     pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
     pub keys: Vec<parser::IndexColumnSyntax<'a>>,
@@ -57,7 +58,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let keys: Vec<_> = index.columns().collect();
     let key_name = keys.first()?.plain_name.unwrap_or_default();
     if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
-        || index.method != IndexMethod::Default || index.partition.is_some()
+        || index.partition.is_some()
         || !index.hints.is_empty() || !index.options().is_empty() || index.name.as_ref().is_some_and(|name| name.schema.is_some())
         || keys.iter().any(|k|k.prefix.is_some() || k.explicit_direction)
     {
@@ -65,6 +66,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     }
     Some(CreateIndex {
         concurrently: index.concurrently,
+        method: index.method,
         include: index.include,
         predicate: index.predicate,
         schema: index.table.schema.map(Node::as_text),
