@@ -326,7 +326,7 @@ impl Reader<'_> {
         let namespaces = self.all::<Namespace>()?;
         if namespaces.iter().filter(|n| n.oid < first).count() != NAMESPACES.len()
             || namespaces.iter().any(|n| {
-                n.nspowner != Oid(10)
+                (n.oid < first && n.nspowner != Oid(10))
                     || n.nspname.is_empty()
                     || (n.oid >= first && n.nspname.starts_with("pg_") && !temporary_schema(&n.nspname))
             })

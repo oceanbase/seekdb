@@ -760,7 +760,13 @@ impl Writer<'_> {
                     self.invalidate_relation(rule.ev_class)?;
                 }
             }
-            id if id == Namespace::DEF.oid => self.remove(&self.read.require::<Namespace>(oid)?)?,
+            id if id == Namespace::DEF.oid => {
+                let ns = self.read.require::<Namespace>(oid)?;
+                if let Some(edge) = ns.owner_dependency(Oid(self.read.db.0)) {
+                    self.remove(&edge)?;
+                }
+                self.remove(&ns)?;
+            }
             id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,

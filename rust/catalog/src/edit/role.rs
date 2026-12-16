@@ -133,15 +133,25 @@ impl Class {
         if self.relowner == SUPERUSER || matches!(self.relkind.as_str(), "i" | "I" | "t") {
             return None;
         }
-        Some(SharedDependency {
-            _key: (i64::from(db) << 32) | i64::from(self.oid),
-            dbid: db,
-            classid: Class::DEF.oid,
-            objid: self.oid,
-            refclassid: Role::DEF.oid,
-            refobjid: self.relowner,
-            deptype: "o".into(),
-        })
+        Some(ownership(db, Class::DEF.oid, self.oid, self.relowner))
+    }
+}
+
+impl Namespace {
+    pub(crate) fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
+        (self.nspowner != SUPERUSER).then(|| ownership(db, Namespace::DEF.oid, self.oid, self.nspowner))
+    }
+}
+
+fn ownership(db: Oid, classid: Oid, objid: Oid, owner: Oid) -> SharedDependency {
+    SharedDependency {
+        _key: (i64::from(db) << 32) | i64::from(objid),
+        dbid: db,
+        classid,
+        objid,
+        refclassid: Role::DEF.oid,
+        refobjid: owner,
+        deptype: "o".into(),
     }
 }
 

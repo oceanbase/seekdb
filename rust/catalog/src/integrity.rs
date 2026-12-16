@@ -60,8 +60,12 @@ impl Reader<'_> {
         for edge in owners {
             let database = self.require::<Database>(edge.dbid)?;
             let local = self.database(&database.datname)?;
-            let class = local.require::<Class>(edge.objid)?;
-            ensure(class.owner_dependency(edge.dbid) == Some(edge))?;
+            let expected = if edge.classid == Namespace::DEF.oid {
+                local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid)
+            } else {
+                local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid)
+            };
+            ensure(expected == Some(edge))?;
         }
         Ok(())
     }
@@ -69,6 +73,12 @@ impl Reader<'_> {
     /// Consume complete edges, including subobject identity. Only the current
     /// single-column constraints require a unique owning column.
     pub(super) fn verify_dependencies(self) -> Result<()> {
+        for namespace in self.all::<Namespace>()? {
+            if let Some(edge) = namespace.owner_dependency(Oid(self.db.0)) {
+                self.require::<Role>(namespace.nspowner)?;
+                ensure(self.require::<SharedDependency>(edge._key)? == edge)?;
+            }
+        }
         use DependencyKind::{Auto, Internal, Normal};
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();

@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE maker;
+SET ROLE maker;
+CREATE SCHEMA kept;
+RESET ROLE;
+--error 2BP01
+DROP ROLE maker;
+--kill
+--start
+SELECT nspname,pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname='kept';
+CREATE ROLE visitor;
+SET ROLE visitor;
+--error 42501
+ALTER SCHEMA kept RENAME TO stolen;
+--error 42501
+DROP SCHEMA kept;
+RESET ROLE;
+DROP ROLE visitor;
+SET ROLE maker;
+ALTER SCHEMA kept RENAME TO renamed;
+DROP SCHEMA renamed;
+RESET ROLE;
+DROP ROLE maker;
