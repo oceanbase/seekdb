@@ -163,9 +163,21 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
                 }
                 SubqueryTest::Exists { negated }
             }
-            Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
-                if matches!(*query, Expr::Subquery { index: 0, width: 1, .. }) => {
-                let right = child.projection.pop().ok_or(Unsupported)?.expression;
+            Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } => {
+                // Substitute the projected value, preserving any implicit cast
+                // selected for the right operand of ANY or ALL.
+                let mut right = *query;
+                let mut input = &mut right;
+                while let Expr::Call {
+                    function: query::Function::CatalogCast(_) | query::Function::Cast, operands, ..
+                } = input {
+                    let [operand] = operands.as_mut() else { return Err(Unsupported) };
+                    input = operand;
+                }
+                if !matches!(input, Expr::Subquery { index: 0, width: 1, .. }) {
+                    return Err(Unsupported);
+                }
+                *input = child.projection.pop().ok_or(Unsupported)?.expression;
                 SubqueryTest::Quantified { left, operator, right, any }
             }
             other => { remaining.push(other); continue; }

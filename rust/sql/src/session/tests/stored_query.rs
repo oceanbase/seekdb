@@ -478,3 +478,29 @@ fn view_lookup_keeps_the_snapshot_and_invalidates_reused_names() {
     assert_eq!(read(&snapshot).unwrap().relations[0].visible_name(), b"src");
     assert!(read(&current).unwrap().relations.is_empty());
 }
+
+#[test]
+fn quantified_comparisons_preserve_coercions_in_views_and_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql).unwrap();
+    run("CREATE TABLE t (id INT PRIMARY KEY, c CHAR(3), v VARCHAR(6))");
+    run("INSERT INTO t VALUES (1,'a','a '),(2,'b','x'),(3,NULL,NULL)");
+    for predicate in [
+        "c = ANY(SELECT v FROM t)",
+        "v IN (SELECT c FROM t)",
+        "c IN (SELECT v FROM t)",
+        "c <> ALL(SELECT v FROM t WHERE id=2) AND id=1",
+        "id = ANY(SELECT 1.0 FROM t)",
+        "id::numeric IN (SELECT id FROM t WHERE id=1)",
+    ] {
+        let sql = format!("SELECT id FROM t WHERE {predicate}");
+        let bytes = store(&instance, sql.as_bytes()).unwrap();
+        load(&instance, &bytes).unwrap();
+        assert_eq!(run(&sql), [vec![values::ScalarValue::integer(1)]], "{sql}");
+    }
+    assert!(run("SELECT id FROM t WHERE c NOT IN (SELECT v FROM t)").is_empty());
+}

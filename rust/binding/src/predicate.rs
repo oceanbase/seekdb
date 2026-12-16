@@ -300,13 +300,18 @@ impl<'sql> PredicateInput<'sql> {
                 Predicate::Exists { query, negated: false }
             }
             Self::QueryComparison(operator, subject, syntax, any) => {
-                let Some(left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
+                let Some(mut left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                let Some(query) = crate::namespace::bind_subquery(
+                let Some(mut query) = crate::namespace::bind_subquery(
                     syntax, scope, context, location, parameters, crate::QueryUse::Set, Some(left.value_width()),
                 )? else { return Ok(None); };
-                let operator = crate::comparison::resolve(parameters, *operator, &left, &query)?;
+                let operator = match parameters.builtins() {
+                    Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
+                        crate::overload::comparison(catalog, *operator, &mut left, &mut query)?
+                    }
+                    _ => crate::comparison::resolve(parameters, *operator, &left, &query)?,
+                };
                 Predicate::Compare {
                     operator,
                     comparison_type: query::ComparisonType::Value,
