@@ -250,7 +250,7 @@ impl CatalogEdit<'_> {
             }
             if address.class_id == TypeDefinition::DEF.oid && !roots.contains_key(address) {
                 let row = writer.read.require::<TypeDefinition>(address.object_id)?;
-                if matches!(row.typtype.as_str(), "d" | "e") {
+                if row.is_declared_scalar() || row.typtype == "m" {
                     self.lock_scalar_type(&row, catalog_storage::ObjectLockMode::AccessExclusive)?;
                 }
             }
@@ -502,7 +502,7 @@ impl DependencyClosure<'_> {
             }
             if dropping_schema && object.class_id == TypeDefinition::DEF.oid {
                 let ty = read.require::<TypeDefinition>(object.object_id)?;
-                if matches!(ty.typtype.as_str(), "d" | "e") {
+                if ty.is_declared_scalar() {
                     tables.push(format!("type {}", resolver.format_type(ty.oid, None)?));
                 }
             }
@@ -888,6 +888,9 @@ impl Writer<'_> {
             }
             id if id == TypeDefinition::DEF.oid => {
                 let ty = self.read.require::<TypeDefinition>(oid)?;
+                if ty.typtype == "r" {
+                    self.remove(&self.read.require::<RangeDefinition>(oid)?)?;
+                }
                 if ty.typtype == "e" {
                     for label in self.read.children::<EnumMember>(Oid(3503), oid)? {
                         self.remove(&label)?;

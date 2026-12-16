@@ -150,7 +150,7 @@ impl Writer<'_> {
             TypeOrigin::Declared
         } else {
             self.insert_with_defaults(class, class.relnamespace)?;
-            TypeOrigin::RelationRow
+            TypeOrigin::Internal
         };
         self.insert_type_pair(class.row_type(), origin)?;
         let relation = ObjectAddress::relation(class.oid);

@@ -76,7 +76,7 @@ impl CatalogEdit<'_> {
             if ty.typacl.is_some() && !reader.has_acl(&ty, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())? {
                 return Err(Error::RelationPermission("type", reader.resolver().format_type(oid, None)?));
             }
-            if matches!(ty.typtype.as_str(), "d" | "e") {
+            if ty.is_declared_scalar() || ty.typtype == "m" {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
                 if ty.typbasetype != Oid::INVALID { pending.insert(ty.typbasetype); }
                 continue;

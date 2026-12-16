@@ -246,6 +246,11 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
+    pub fn multirange_owner(self, oid: Oid) -> Result<Option<Oid>> {
+        let key = i64::from(oid).to_be_bytes();
+        Ok(self.reader.lookup::<RangeDefinition>(Oid(2228), &key)?.map(|r| r.rngtypid))
+    }
+
     pub fn is_enum(self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<TypeDefinition>(oid)?.typtype == "e")
     }

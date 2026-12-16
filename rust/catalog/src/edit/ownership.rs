@@ -44,7 +44,7 @@ impl OwnedRecord for Class {
 
 impl OwnedRecord for TypeDefinition {
     fn owner(&self) -> Option<Oid> {
-        matches!(self.typtype.as_str(), "e" | "d").then_some(self.typowner)
+        self.is_declared_scalar().then_some(self.typowner)
     }
 }
 
@@ -190,6 +190,10 @@ impl CatalogEdit<'_> {
             kind if kind == TypeDefinition::DEF.oid => {
                 let row = read.require::<TypeDefinition>(id)?;
                 self.lock_record(&row, ObjectLockKind::Type, AccessExclusive)?;
+                if row.typtype == "r" {
+                    let multi = read.require::<RangeDefinition>(id)?.rngmultitypid;
+                    self.lock_scalar_type(&self.bound_type(multi)?, AccessExclusive)?;
+                }
                 if let Some(owner) = target {
                     writer.transfer_type(id, owner)?;
                 }

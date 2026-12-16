@@ -687,6 +687,15 @@ relations! {
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
 
+    table RangeDefinition pg_range 3541 false {
+        rngtypid: OID, rngsubtype: OID, rngmultitypid: OID, rngcollation: OID, rngsubopc: OID,
+        rngconstruct2: REGPROC, rngconstruct3: REGPROC,
+        rngmltconstruct0: REGPROC, rngmltconstruct1: REGPROC, rngmltconstruct2: REGPROC,
+        rngcanonical: REGPROC, rngsubdiff: REGPROC,
+    }
+    primary 3542 pg_range_rngtypid_index (rngtypid);
+    index 2228 pg_range_rngmultitypid_index (rngmultitypid) true;
+
     table EnumMember pg_enum 3501 false {
         oid: OID, enumtypid: OID, enumsortorder: FLOAT4, enumlabel: NAME,
     }

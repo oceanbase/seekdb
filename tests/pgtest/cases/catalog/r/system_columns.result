@@ -426,6 +426,21 @@ prqual	0	0	194	-1	0	-1	0
 prattrs	0	0	22	-1	0	-1	0
 prexcept	0	0	16	1	0	-1	0
 oid	prpubid	prrelid	prqual	prattrs	prexcept
+pg_range
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+rngtypid	0	0	26	4	0	-1	0
+rngsubtype	0	0	26	4	0	-1	0
+rngmultitypid	0	0	26	4	0	-1	0
+rngcollation	0	0	26	4	0	-1	0
+rngsubopc	0	0	26	4	0	-1	0
+rngconstruct2	0	0	24	4	0	-1	0
+rngconstruct3	0	0	24	4	0	-1	0
+rngmltconstruct0	0	0	24	4	0	-1	0
+rngmltconstruct1	0	0	24	4	0	-1	0
+rngmltconstruct2	0	0	24	4	0	-1	0
+rngcanonical	0	0	24	4	0	-1	0
+rngsubdiff	0	0	24	4	0	-1	0
+rngtypid	rngsubtype	rngmultitypid	rngcollation	rngsubopc	rngconstruct2	rngconstruct3	rngmltconstruct0	rngmltconstruct1	rngmltconstruct2	rngcanonical	rngsubdiff
 pg_rewrite
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

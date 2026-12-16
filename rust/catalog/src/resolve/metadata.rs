@@ -30,8 +30,16 @@ impl Resolver<'_, '_> {
                 .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
         }
         if kind == AclKind::Type {
-            return self.reader.get::<TypeDefinition>(oid)?
-                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+            let Some(mut row) = self.reader.get::<TypeDefinition>(oid)? else { return Ok(None) };
+            // An array of multiranges goes through both ownership links.
+            if row.typelem != Oid::INVALID && row.typcategory == "A" {
+                row = self.reader.require::<TypeDefinition>(row.typelem)?;
+            }
+            if row.typtype == "m" {
+                let owner = self.multirange_owner(row.oid)?.ok_or(Error::InvalidCatalog)?;
+                row = self.reader.require::<TypeDefinition>(owner)?;
+            }
+            return self.reader.has_acl(&row, role, modes, options).map(Some);
         }
         if kind == AclKind::Database {
             return self.reader.get::<Database>(oid)?

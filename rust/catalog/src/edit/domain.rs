@@ -12,13 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Domains and enum types have a pg_type identity and no owning pg_class row. Protect
+//! Declared scalar types have a pg_type identity and no owning pg_class row. Protect
 //! their use by columns with a type lock independent of relation locks.
 use super::*;
 use catalog_storage::ObjectLockMode;
 use sql_types::SqlType;
 
 impl TypeDefinition {
+    pub(crate) fn is_declared_scalar(&self) -> bool {
+        matches!(self.typtype.as_str(), "e" | "d" | "r")
+    }
+
     pub(crate) fn enumeration(oid: Oid, name: &str, ns: Oid) -> Self {
         Self {
             oid,
@@ -148,14 +152,22 @@ impl CatalogEdit<'_> {
     }
 
     pub fn scalar_type_for_drop(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
+        let row = self.owned_scalar_type(oid, domain)?;
+        if row.typtype == "m" {
+            return Err(Error::DependentObjects);
+        }
+        Ok(ObjectAddress::row_type(oid))
+    }
+
+    pub(super) fn owned_scalar_type(&self, oid: Oid, domain: bool) -> Result<TypeDefinition, Error> {
         let row = self.bound_type(oid)?;
-        if row.typtype != if domain { "d" } else { "e" } {
+        if !(row.is_declared_scalar() || row.typtype == "m") || (domain && row.typtype != "d") {
             return Err(Error::WrongObjectType);
         }
         if !self.writer().read.role_privilege(self.actor, row.typowner, "USAGE")? {
             return Err(Error::NotOwner(if domain { "domain" } else { "type" }, row.typname));
         }
         self.lock_scalar_type(&row, ObjectLockMode::AccessExclusive)?;
-        Ok(ObjectAddress::row_type(oid))
+        Ok(row)
     }
 }

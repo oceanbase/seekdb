@@ -40,7 +40,7 @@ impl TypeDefinition {
 
 pub(super) enum TypeOrigin {
     Declared,
-    RelationRow,
+    Internal,
 }
 
 impl Writer<'_> {

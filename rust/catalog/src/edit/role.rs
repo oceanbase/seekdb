@@ -345,6 +345,14 @@ impl CatalogEdit<'_> {
 impl Writer<'_> {
     pub(super) fn transfer_type(self, id: Oid, owner: Oid) -> Result<(), Error> {
         let row = self.read.require::<TypeDefinition>(id)?;
+        if row.typtype == "r" {
+            let multi = self.read.require::<RangeDefinition>(id)?.rngmultitypid;
+            self.transfer_type_pair(self.read.require::<TypeDefinition>(multi)?, owner)?;
+        }
+        self.transfer_type_pair(row, owner)
+    }
+
+    fn transfer_type_pair(self, row: TypeDefinition, owner: Oid) -> Result<(), Error> {
         let array = self.read.require::<TypeDefinition>(row.typarray)?;
         for old in [row, array] {
             let mut next = TypeDefinition {

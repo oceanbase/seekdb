@@ -118,6 +118,9 @@ impl CatalogEdit<'_> {
             if row.typelem != Oid::INVALID {
                 return Err(Error::ArrayPrivilege);
             }
+            if row.typtype == "m" {
+                return Err(Error::MultirangePrivilege);
+            }
             if id < Oid(crate::FIRST) {
                 return Err(Error::UnsupportedConstraint);
             }

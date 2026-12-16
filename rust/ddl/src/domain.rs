@@ -26,6 +26,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_domain(name, base, checks)?))
     }
 
+    pub fn create_range(&self, name: TableName<'_>, spec: catalog::RangeSpec<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_range(name, spec)?))
+    }
+
     pub fn create_enum(&self, name: TableName<'_>, labels: &[&str]) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_enum(name, labels)?))
     }

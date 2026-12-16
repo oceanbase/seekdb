@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind};
+pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -410,6 +410,12 @@ pub enum Error {
     DuplicateConstraint(String, String),
     #[error("cannot set privileges of array types")]
     ArrayPrivilege,
+    #[error("cannot set privileges of multirange types")]
+    MultirangePrivilege,
+    #[error(r#"duplicate key value violates unique constraint "pg_type_typname_nsp_index""#)]
+    ConflictingTypeName(String, Oid),
+    #[error(r#"schema "{0}" does not exist"#)]
+    MissingSchema(String),
     #[error(r#""{0}" is not a domain"#)]
     NotDomain(String),
     #[error("relation has the wrong type")]

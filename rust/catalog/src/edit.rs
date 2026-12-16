@@ -51,6 +51,8 @@ mod composite;
 mod comment;
 pub use comment::CommentTarget;
 mod domain;
+mod range;
+pub use range::RangeSpec;
 mod attribute_settings;
 pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
 mod type_name;

@@ -588,6 +588,30 @@ impl Reader<'_> {
                 && position.is_finite()
                 && self.require::<TypeDefinition>(label.enumtypid)?.typtype == "e")?;
         }
+        for range in self.all::<RangeDefinition>()? {
+            let main = self.require::<TypeDefinition>(range.rngtypid)?;
+            let multi = self.require::<TypeDefinition>(range.rngmultitypid)?;
+            let base = self.require::<TypeDefinition>(range.rngsubtype)?;
+            let class = self.require::<OperatorClass>(range.rngsubopc)?;
+            ensure(main.typtype == "r" && multi.typtype == "m" && multi.typacl.is_none() && main.typowner == multi.typowner)?;
+            let input = if base.typtype == "d" { base.typbasetype } else { base.oid };
+            ensure(class.opcmethod == crate::opclass::BTREE && class.accepts(input))?;
+            ensure((range.rngcollation == Oid::INVALID) == (base.typcollation == Oid::INVALID))?;
+            if range.rngcollation != Oid::INVALID {
+                self.require::<Collation>(range.rngcollation)?;
+            }
+            for routine in [range.rngconstruct2, range.rngconstruct3, range.rngmltconstruct0,
+                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical, range.rngsubdiff] {
+                ensure(routine == Oid::INVALID)?;
+            }
+            if base.oid >= first {
+                ensure(edges.remove(&edge(Address::row_type(main.oid), Address::row_type(base.oid), Normal)))?;
+            }
+            if class.oid >= first {
+                ensure(edges.remove(&edge(Address::row_type(main.oid), Address::opclass(class.oid), Normal)))?;
+            }
+            ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+        }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {
             if ty.typelem != Oid::INVALID {
                 let element = self.require::<TypeDefinition>(ty.typelem)?;
@@ -599,9 +623,20 @@ impl Reader<'_> {
                 continue;
             }
             ensure(ty.typarray >= first && self.require::<TypeDefinition>(ty.typarray)?.typelem == ty.oid)?;
-            if ty.typtype == "e" {
+            if matches!(ty.typtype.as_str(), "e" | "r" | "m") {
                 self.require::<Namespace>(ty.typnamespace)?;
-                let mut expected = TypeDefinition::enumeration(ty.oid, &ty.typname, ty.typnamespace);
+                let mut expected = if ty.typtype == "e" {
+                    TypeDefinition::enumeration(ty.oid, &ty.typname, ty.typnamespace)
+                } else {
+                    let multi = ty.typtype == "m";
+                    if multi {
+                        let key = i64::from(ty.oid).to_be_bytes();
+                        ensure(self.lookup::<RangeDefinition>(Oid(2228), &key)?.is_some_and(|r| r.rngmultitypid == ty.oid))?;
+                    } else {
+                        self.require::<RangeDefinition>(ty.oid)?;
+                    }
+                    TypeDefinition::range(ty.oid, &ty.typname, ty.typnamespace, ty.typowner, multi)
+                };
                 self.verify_owner(&ty)?;
                 self.verify_acl(&ty)?;
                 expected.typacl.clone_from(&ty.typacl);

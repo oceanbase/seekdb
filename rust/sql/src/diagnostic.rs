@@ -167,9 +167,15 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::ArrayPrivilege => {
+            Catalog::ArrayPrivilege | Catalog::MultirangePrivilege => {
                 let mut report = Diagnostic::error(SqlState::INVALID_GRANT_OPERATION, catalog.to_string());
-                report.hint = Some("Set the privileges of the element type instead.".into());
+                let owner = if matches!(catalog, Catalog::ArrayPrivilege) { "element" } else { "range" };
+                report.hint = Some(format!("Set the privileges of the {owner} type instead."));
+                return Ok(report);
+            }
+            Catalog::ConflictingTypeName(name, ns) => {
+                let mut report = Diagnostic::error(SqlState::UNIQUE_VIOLATION, catalog.to_string());
+                report.detail = Some(format!("Key (typname, typnamespace)=({name}, {}) already exists.", ns.0));
                 return Ok(report);
             }
             Catalog::NotDomain(_) => Some(SqlState::WRONG_OBJECT_TYPE),
@@ -203,7 +209,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
-            Catalog::SchemaNotFound => Some(SqlState::INVALID_SCHEMA_NAME),
+            Catalog::SchemaNotFound | Catalog::MissingSchema(_) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::ProtectedCreation(..) => {
                 let mut report = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, catalog.to_string());
                 report.detail = Some("System catalog modifications are currently disallowed.".into());

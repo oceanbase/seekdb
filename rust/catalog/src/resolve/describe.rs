@@ -671,8 +671,14 @@ impl Resolver<'_, '_> {
         let mut tables = BTreeSet::new();
         let mut dependents = BTreeSet::new();
         let mut views = BTreeSet::new();
+        let mut objects = Vec::new();
         for row in r.incoming(ObjectAddress::row_type(oid))? {
-            let column = row.edge()?.dependent;
+            let edge = row.edge()?;
+            let column = edge.dependent;
+            if column.class_id == TypeDefinition::DEF.oid && edge.kind == DependencyKind::Normal {
+                objects.push(format!("type {}", self.format_type(column.object_id, None)?));
+                continue;
+            }
             if column.class_id == Rewrite::DEF.oid {
                 let rule = r.require::<Rewrite>(column.object_id)?;
                 if rule.ev_type == "1" {
@@ -695,7 +701,6 @@ impl Resolver<'_, '_> {
             }
             dependents.insert(column);
         }
-        let mut objects = Vec::new();
         for view in views {
             let name = self.relation_label(view)?.ok_or(Error::InvalidCatalog)?;
             objects.push(format!("view {name}"));
