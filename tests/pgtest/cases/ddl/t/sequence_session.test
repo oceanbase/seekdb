@@ -1,0 +1,36 @@
+--disable_query_log
+--connect observer
+--switch default
+CREATE SEQUENCE sq;
+--error 55000
+SELECT currval('sq');
+--error 55000
+SELECT lastval();
+BEGIN;
+SELECT nextval('sq');
+ROLLBACK;
+SELECT currval('sq'),lastval();
+ALTER SEQUENCE sq CACHE 3;
+SELECT nextval('sq');
+--switch observer
+--error 55000
+SELECT currval('sq');
+SELECT nextval('sq');
+--switch default
+SELECT nextval('sq');
+SELECT currval('sq'),lastval();
+SELECT cache_size,last_value FROM pg_sequences WHERE sequencename='sq';
+ALTER SEQUENCE sq RESTART WITH 10;
+--switch observer
+SELECT nextval('sq');
+--switch default
+SELECT nextval('sq');
+CREATE TABLE t(i int GENERATED ALWAYS AS IDENTITY (START WITH 42 CACHE 2));
+INSERT INTO t DEFAULT VALUES;
+SELECT currval('t_i_seq'),lastval();
+CREATE TABLE d(i int DEFAULT nextval('sq'),j int DEFAULT -currval('sq'));
+INSERT INTO d DEFAULT VALUES;
+SELECT * FROM d;
+DROP SEQUENCE sq CASCADE;
+--error 55000
+SELECT lastval();

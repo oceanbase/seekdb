@@ -224,9 +224,18 @@ impl Edit for CatalogTransaction<'_> {
         count: NonZeroU64,
         end: u64,
     ) -> error::Result<Option<Range<u64>>> {
-        Ok(self
-            .engine
-            .reserve_bounded_ids(tablet, count, end, self.tx.deadline())?)
+        match self.engine.reserve_bounded_ids(tablet, count, end, self.tx.deadline()) {
+            Err(crate::tablet::Error::UnregisteredTablet(_)) => {
+                // A newly created root is private to this transaction.
+                let used = self.allocated_row_ids(tablet)?;
+                if used.checked_add(count.get()).is_some_and(|last| last < end) {
+                    Ok(Some(self.reserve_row_ids(tablet, count)?))
+                } else {
+                    Ok(None)
+                }
+            }
+            result => Ok(result?),
+        }
     }
     fn invalidate(&self, slots: &[u16]) -> error::Result<()> {
         Ok(self.engine.invalidate_on_commit(self.tx, slots)?)

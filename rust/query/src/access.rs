@@ -21,7 +21,9 @@ impl Expr {
         matches!(self, Self::Call { sql: Some(def), .. } if matches!(def.body, crate::FunctionBody::Block(_)))
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
-                Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId))))
+                Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |
+                    sql_types::postgres::routines::SessionFunction::CurrentValue |
+                    sql_types::postgres::routines::SessionFunction::LastValue))))
             || self.any_operand(Self::requires_transaction)
     }
 }

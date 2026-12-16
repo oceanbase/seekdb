@@ -154,7 +154,7 @@ impl Resolver<'_, '_> {
                                 Some(tx) => tx.allocated_row_ids(root)?,
                                 None => reader.snapshot.sequence_allocations(root)?,
                             };
-                            crate::SequenceCounter::new(c.relname.clone(), root, seq.specification()).last_value(count)?
+                            crate::SequenceCounter::new(c.oid, c.relname.clone(), root, seq.specification()).last_value(count)?
                         } else {
                             None
                         };

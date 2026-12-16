@@ -284,6 +284,7 @@ impl Session {
                 };
                 let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
+                    sequences: &self.sequences,
                     notice: &notice,
                     references: Default::default(),
                     row_actions: Vec::new(),

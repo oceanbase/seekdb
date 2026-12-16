@@ -684,11 +684,7 @@ pub fn sequence_changes(
         };
         if repeated { return Err(ColumnError::ConflictingAttributes); }
     }
-    match changes.cache.unwrap_or(1) {
-        1 => Ok(changes),
-        n if n < 1 => Err(ColumnError::IdentityOptions),
-        _ => Err(ColumnError::Unsupported),
-    }
+    Ok(changes)
 }
 
 pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {

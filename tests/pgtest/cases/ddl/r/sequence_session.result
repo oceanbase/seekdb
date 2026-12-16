@@ -1,0 +1,22 @@
+nextval
+1
+currval	lastval
+1	1
+nextval
+2
+nextval
+5
+nextval
+3
+currval	lastval
+3	3
+cache_size	last_value
+3	7
+nextval
+10
+nextval
+13
+currval	lastval
+42	42
+i	j
+14	-14

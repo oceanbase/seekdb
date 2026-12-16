@@ -101,7 +101,7 @@ impl CatalogEdit<'_> {
             if allocated != 0 {
                 // Anchor the new counter at the last value produced using the old
                 // increment. The next call advances using the new increment.
-                let counter = crate::SequenceCounter::new(class.relname.clone(), root, old);
+                let counter = crate::SequenceCounter::new(class.oid, class.relname.clone(), root, old);
                 old.first = counter.last_value(allocated)?.ok_or(Error::InvalidCatalog)?;
                 called = true;
             }
@@ -115,6 +115,7 @@ impl CatalogEdit<'_> {
             seqmin: options.min,
             seqmax: options.max,
             seqcycle: options.cycle.into(),
+            seqcache: options.cache,
             _first: options.first,
             _reset_count: i64::from(called && class.relpersistence == "u"),
             ..before.clone()
@@ -374,7 +375,7 @@ impl CatalogEdit<'_> {
             )?;
             created.push((
                 def.storage.id,
-                crate::SequenceCounter::new(name, tablet, identity.options),
+                crate::SequenceCounter::new(oid, name, tablet, identity.options),
             ));
             w.record_dependency(
                 ObjectAddress::relation(oid),
@@ -532,7 +533,7 @@ impl Writer<'_> {
             seqincrement: options.increment,
             seqmin: options.min,
             seqmax: options.max,
-            seqcache: 1,
+            seqcache: options.cache,
             seqcycle: options.cycle.into(),
         };
         self.insert(&class)?;

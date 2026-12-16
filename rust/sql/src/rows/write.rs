@@ -19,6 +19,7 @@ use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
+    pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
     pub engine: &'a engine::StorageEngine,
@@ -54,6 +55,7 @@ impl Writer<'_> {
     pub(crate) fn nested(&self) -> Self {
         Self {
             notice: self.notice,
+            sequences: self.sequences,
             rows: self.rows,
             engine: self.engine,
             tx: self.tx,
@@ -174,7 +176,7 @@ impl StatementWriter for Writer<'_> {
 
     fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
         let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
-        Ok(ScalarValue::bigint(sequence.next(&self.engine.catalog_transaction(self.tx))?))
+        Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
     }
 
     fn visit(

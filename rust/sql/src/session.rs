@@ -173,6 +173,7 @@ pub struct Session {
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     deferred: crate::rows::DeferredChecks,
+    sequences: std::cell::RefCell<catalog::SequenceSession>,
     transaction_timestamp: i64,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
@@ -214,6 +215,7 @@ impl Session {
             config,
             active: None,
             deferred: Default::default(),
+            sequences: Default::default(),
             transaction_timestamp: 0,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),

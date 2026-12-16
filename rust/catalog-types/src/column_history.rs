@@ -176,6 +176,7 @@ pub struct SequenceOptions {
     pub min: i64,
     pub max: i64,
     pub cycle: bool,
+    pub cache: i64,
 }
 
 /// Missing fields preserve the current value on ALTER. A present field
@@ -208,7 +209,8 @@ impl SequenceChanges {
         let start = self.start.or(old.map(|s| s.start)).unwrap_or(if increment > 0 { min } else { max });
         let first = self.restart.unwrap_or(old.map(|s| s.first)).unwrap_or(start);
         let cycle = self.cycle.or(old.map(|s| s.cycle)).unwrap_or(false);
-        let spec = SequenceOptions { start, first, increment, min, max, cycle };
+        let cache = self.cache.or(old.map(|s| s.cache)).unwrap_or(1);
+        let spec = SequenceOptions { start, first, increment, min, max, cycle, cache };
         spec.valid(kind).then_some(spec)
     }
 }
@@ -234,7 +236,7 @@ impl SequenceOptions {
 
     pub fn valid(&self, kind: ColumnKind) -> bool {
         Self::bounds(kind).is_some_and(|(low, high)| {
-            self.increment != 0 && self.min < self.max && self.min >= low && self.max <= high
+            self.cache > 0 && self.increment != 0 && self.min < self.max && self.min >= low && self.max <= high
                 && (self.min..=self.max).contains(&self.start)
                 && (self.min..=self.max).contains(&self.first)
         })

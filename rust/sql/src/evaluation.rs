@@ -26,6 +26,7 @@ impl Access<'_> {
     pub(crate) fn evaluate<T>(
         &self,
         timestamp: i64,
+        sequences: &RefCell<catalog::SequenceSession>,
         run: impl FnOnce(&RelationNames<'_>, scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         let names = RelationNames::new(self);
@@ -43,7 +44,7 @@ impl Access<'_> {
                     entry.insert(self.instance.catalog()?.sequence(&self.instance.engine().catalog_transaction(tx), oid)?)
                 }
             };
-            Ok(counter.next(&self.instance.engine().catalog_transaction(tx))?)
+            Ok(sequences.borrow_mut().next(counter, &self.instance.engine().catalog_transaction(tx))?)
         };
         let report = |error| {
             failure.set(Some(error));

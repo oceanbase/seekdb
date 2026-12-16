@@ -253,6 +253,8 @@ pub enum SessionFunction {
     ExpressionDef,
     CurrentSchema,
     CurrentXactId,
+    CurrentValue,
+    LastValue,
     EnumInput(Oid),
     BackendPid,
     CurrentSetting,
@@ -306,7 +308,7 @@ impl SessionFunction {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
-            Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            Self::CurrentValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
             _ => Volatility::Stable,
         }
     }
@@ -564,6 +566,8 @@ routines! {
     2558: int4(BOOL) -> INT4, Convert;
     1079: regclass(TEXT) -> REGCLASS, RelationOid;
     1574: nextval(REGCLASS) -> INT8, NextValue;
+    1575: currval(REGCLASS) -> INT8, Session(CurrentValue);
+    2559: lastval() -> INT8, Session(LastValue);
     1665: pg_get_serial_sequence(TEXT,TEXT) -> TEXT, SerialSequence;
     1287: oid(INT8) -> OID, Convert;
     1288: int8(OID) -> INT8, Convert;

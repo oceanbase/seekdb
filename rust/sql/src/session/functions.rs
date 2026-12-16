@@ -137,7 +137,7 @@ impl<'a> Calls<'a> {
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         let zone = crate::temporal::StatementClock::new(self.session.time_zone());
-        self.access.evaluate(self.session.transaction_timestamp, |_, eval| {
+        self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
             run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
         })
     }
@@ -433,6 +433,27 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
+            }
+            (CurrentValue, [id]) => {
+                let oid = oid_arg(id)?;
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let sequence = self.access.instance.catalog()?.sequence(
+                    &self.access.instance.engine().catalog_transaction(tx), oid)?;
+                let current = self.session.sequences.borrow().current(oid).ok_or_else(|| Diagnostic::error(
+                    SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                    format!(r#"currval of sequence "{}" is not yet defined in this session"#, sequence.name()),
+                ))?;
+                Ok(ScalarValue::bigint(current))
+            }
+            (LastValue, []) => {
+                let cache = self.session.sequences.borrow();
+                if let Some(oid) = cache.last() {
+                    if self.access.resolver()?.relation_label(oid)?.is_some() {
+                        return Ok(ScalarValue::bigint(cache.current(oid).ok_or_else(sql_error::invalid_row)?));
+                    }
+                }
+                Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                    "lastval is not yet defined in this session").into())
             }
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
