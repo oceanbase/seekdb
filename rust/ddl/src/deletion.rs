@@ -65,16 +65,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<()> {
         let mut retired = Vec::new();
         plan.retire_additional_tables(catalog, locked, &mut retired)?;
+        let mut indexes = catalog::RecordIndexes::default();
         for (mut edit, change) in plan.table_revisions(catalog, locked)? {
             retired.extend(plan.detach_indexes(&mut edit));
             let table = edit.table();
             self.storage
                 .stage_revision(table.tablet, table.revision)?;
             if matches!(change, catalog::TableChange::Columns { .. }) {
-                self.project_records(
+                indexes.merge(self.project_records(
                     catalog,
                     catalog.table_record_change(edit.columns(), table.schema(), |_| false)?,
-                )?;
+                )?);
                 self.stage_layout(table.tablet, table.schema())?;
             }
             catalog.stage_table(edit, change)?;
@@ -88,7 +89,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         self.retire(&retired)?;
         plan.apply()?;
-        Ok(())
+        self.rebuild_record_indexes(indexes)
     }
 }
 

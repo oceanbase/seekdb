@@ -26,7 +26,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let change = catalog.stage_create_view(name, query, replace, options)?;
-            self.project_records(&catalog, change)
+            self.rebuild_record_indexes(self.project_records(&catalog, change)?)
         })
     }
 

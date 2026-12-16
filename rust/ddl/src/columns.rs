@@ -607,6 +607,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         plans: &mut [Option<Alteration<'bind>>],
         inherited: Option<&[NotNullName]>,
         merged: &mut Vec<String>,
+        record_indexes: &mut catalog::RecordIndexes,
     ) -> error::Result<Option<Vec<NotNullName>>> {
         let affected = if mode == AlterMode::Definition {
             self.with_catalog(|catalog| {
@@ -617,12 +618,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 } else {
                     catalog::AffectedExpressions::default()
                 };
-                self.project_records(
+                record_indexes.merge(self.project_records(
                     &catalog,
                     catalog.table_record_change(parent.columns(), &plan.schema, |name| {
                         plan.expressions.generated.iter().any(|g| g.name == name)
                     })?,
-                )?;
+                )?);
                 catalog.stage_parent_columns(
                     parent,
                     &plan.schema,
@@ -731,16 +732,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         inherited: Option<&[NotNullName]>,
         merged: &mut Vec<String>,
         check_names: &mut Vec<String>,
+        record_indexes: &mut catalog::RecordIndexes,
     ) -> error::Result<Option<RowWork<'a>>> {
         let layout_changed = plan.schema.generation != edit.table().schema().generation;
         if layout_changed {
             self.revise_identities(catalog, edit.columns(), &plan)?;
-            self.project_records(
+            record_indexes.merge(self.project_records(
                 catalog,
                 catalog.table_record_change(edit.columns(), &plan.schema, |name| {
                         plan.expressions.generated.iter().any(|g| g.name == name)
                     })?,
-            )?;
+            )?);
         }
         let action = plan.storage_action(edit.table());
         let mut affected = if action == StorageAction::Rewrite || !plan.regenerated.is_empty()

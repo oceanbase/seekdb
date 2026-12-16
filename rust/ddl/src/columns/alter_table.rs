@@ -120,6 +120,7 @@ struct RowPhase<'a> {
     foreign_keys: Vec<catalog::ForeignKey>,
     rows: Vec<RowWork<'a>>,
     indexes: Vec<catalog::IndexBuild>,
+    record_indexes: catalog::RecordIndexes,
     merged: Vec<String>,
 }
 
@@ -400,6 +401,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             self.apply_deletions(catalog, closure, &mut tables)?;
         }
+        let mut record_indexes = catalog::RecordIndexes::default();
         let mut requirements: Vec<Option<Vec<NotNullName>>> = Vec::with_capacity(parents.len());
         for (i, parent) in parents.iter().enumerate() {
             let inherited = owners
@@ -414,6 +416,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     &mut plans[i + 1..],
                     inherited,
                     &mut merged,
+                    &mut record_indexes,
                 )?
             } else {
                 Some(catalog.inherited_requirements(parent)?)
@@ -433,12 +436,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let next = if mode != AlterMode::Definition {
                 self.stage_validation(edit, plan)?
             } else if !refresh && serials.is_empty() {
-                self.stage_alteration(catalog, edit, plan, None, &mut merged, &mut check_names)?
+                self.stage_alteration(catalog, edit, plan, None, &mut merged, &mut check_names, &mut record_indexes)?
             } else {
                 // See our own deletes and prior targets before reconciling
                 // constraint and index names.
                 self.with_catalog(|catalog| {
-                    self.stage_alteration(&catalog, edit, plan, inherited, &mut merged, &mut check_names)
+                    self.stage_alteration(&catalog, edit, plan, inherited, &mut merged, &mut check_names, &mut record_indexes)
                 })?
             };
             work.extend(next);
@@ -474,6 +477,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             foreign_keys,
             rows: work,
             indexes,
+            record_indexes,
             merged,
         })
     }
@@ -483,6 +487,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             self.apply_rows(task)?;
         }
         self.populate_indexes(work.indexes)?;
+        self.rebuild_record_indexes(work.record_indexes)?;
         for fk in work.foreign_keys {
             self.validate_foreign_key(fk)?;
         }

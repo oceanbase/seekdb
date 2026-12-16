@@ -16,7 +16,10 @@ use super::*;
 mod layout;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use layout::RecordIndexes;
+
 pub struct RecordChange {
+    pub indexes: RecordIndexes,
     pub width: usize,
     pub projection: Vec<Option<usize>>,
     pub tables: Vec<(TableEdit, values::record::RecordPaths)>,
@@ -197,13 +200,19 @@ impl CatalogEdit<'_> {
             }
             width += usize::from(old.is_some());
         }
-        if !retyped.is_empty() {
-            self.validate_record_layout(class, schema, deps, &retyped)?;
-        }
+        let indexes = if retyped.is_empty() {
+            RecordIndexes::default()
+        } else {
+            self.validate_record_layout(class, schema, deps, &retyped)?
+        };
         if !requires_value && projection.iter().copied().eq((0..width).map(Some)) {
-            return Ok(None);
+            return Ok((!indexes.is_empty()).then_some(RecordChange {
+                indexes, width, projection, tables: Vec::new(),
+            }));
         }
-        self.plan_records(class, width, projection, requires_value)
+        let mut change = self.plan_records(class, width, projection, requires_value)?;
+        change.indexes = indexes;
+        Ok(Some(change))
     }
 
     pub(super) fn plan_records(
@@ -212,7 +221,7 @@ impl CatalogEdit<'_> {
         width: usize,
         projection: Vec<Option<usize>>,
         requires_value: bool,
-    ) -> Result<Option<RecordChange>, Error> {
+    ) -> Result<RecordChange, Error> {
         let r = self.writer().read;
         let mut owners = BTreeMap::<Oid, values::record::RecordPaths>::new();
         let mut pending = vec![(class.reltype, Vec::<usize>::new())];
@@ -317,11 +326,12 @@ impl CatalogEdit<'_> {
             }
             tables.push((table, paths));
         }
-        Ok(Some(RecordChange {
+        Ok(RecordChange {
+            indexes: RecordIndexes::default(),
             width,
             projection,
             tables,
-        }))
+        })
     }
 }
 

@@ -62,7 +62,7 @@ mod opclass;
 mod operator;
 pub use opclass::OperatorClassDefinition;
 pub use routine::FunctionDefinition;
-pub use composite::RecordChange;
+pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;
 pub use catalog_types::change::{InlineIndex, RelationOption, TableDefinition};

@@ -54,7 +54,7 @@ pub use edit::{
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
-    PersistenceChange, RecordChange, SequenceReplacement, TruncateTargets, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
+    PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
 mod relation;

@@ -81,13 +81,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             // Dropped constraints must no longer be compiled when the
             // descriptors for old row projection are opened.
-            self.with_catalog(|catalog| {
+            let indexes = self.with_catalog(|catalog| {
                 let change = catalog.revise_composite(oid, schema)?;
                 self.project_records(&catalog, change)
             })?;
             for (schema, table) in &tables {
                 propagate(TableName { schema, table })?;
             }
+            self.rebuild_record_indexes(indexes)?;
             Ok(notices)
         })
     }
@@ -96,8 +97,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         catalog: &CatalogEdit<'_>,
         change: Option<catalog::RecordChange>,
-    ) -> error::Result<()> {
-        let Some(change) = change else { return Ok(()) };
+    ) -> error::Result<catalog::RecordIndexes> {
+        let Some(change) = change else { return Ok(Default::default()) };
         for (edit, paths) in change.tables {
             let target = edit.table().clone().into_descriptor()?;
             let read = self.storage.read(edit.table().tablet)?;
@@ -113,6 +114,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             })?;
             self.publish_revision(catalog, edit)?;
         }
-        Ok(())
+        Ok(change.indexes)
     }
 }

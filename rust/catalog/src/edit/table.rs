@@ -50,17 +50,26 @@ impl TableEdit {
         Ok(())
     }
 
-    pub fn replace_index_root(&mut self, index: Option<Oid>, new: TabletId) -> Result<TabletId, Error> {
+    pub fn replace_index_roots(
+        &mut self, ids: &[Oid], roots: &[TabletId],
+    ) -> Result<Vec<TabletId>, Error> {
+        if ids.is_empty() || ids.len() != roots.len() {
+            return Err(Error::InvalidCatalog);
+        }
         self.advance_revision()?;
-        let target = if let Some(id) = index {
-            &mut self.table.indexes.iter_mut().find(|i| i.oid == id).ok_or(Error::IndexNotFound)?.tablet
-        } else {
-            if self.table.schema.primary_key().is_none() {
-                return Err(Error::InvalidCatalog);
-            }
-            &mut self.table.tablet
-        };
-        Ok(std::mem::replace(target, new))
+        ids.iter().zip(roots).map(|(&oid, &root)| {
+            let index = self.table.indexes.iter_mut().find(|index| index.oid == oid)
+                .ok_or(Error::IndexNotFound)?;
+            Ok(std::mem::replace(&mut index.tablet, root))
+        }).collect()
+    }
+
+    pub fn replace_primary_root(&mut self, new: TabletId) -> Result<TabletId, Error> {
+        if self.table.schema.primary_key().is_none() {
+            return Err(Error::InvalidCatalog);
+        }
+        self.advance_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, new))
     }
 
     pub fn rewrite(
