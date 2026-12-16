@@ -295,7 +295,9 @@ macro_rules! relations {
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
                 let $field = <stored!($ty)>::parse(raw.ok_or_else(bad)?).ok_or_else(bad)?;)+
-                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..]))) || fields.next() != Some(None) {
+                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
+                    || fields.next_encoded_field() != Some(None)
+                {
                     return Err(bad());
                 }
                 Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })

@@ -84,11 +84,14 @@ impl Encoder {
     }
 }
 
+type DecodedField<'a> = (u32, Option<&'a [u8]>);
+
 impl<'a> Fields<'a> {
-    /// Outer None signals malformed input. A field with no payload is NULL.
-    pub fn next_value(&mut self) -> Option<Option<(u32, Option<&'a [u8]>)>> {
+    /// Outer None signals malformed input, and Some(None) marks the end.
+    /// A decoded field with no payload is NULL.
+    pub fn next_value(&mut self) -> Option<Option<DecodedField<'a>>> {
         Some(
-            self.next()?
+            self.next_encoded_field()?
                 .map(|(id, field)| (id, (field[4..8] != [0; 4]).then_some(&field[8..]))),
         )
     }
