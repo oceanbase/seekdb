@@ -45,7 +45,25 @@ pub(super) fn project(row: &[ScalarValue], slots: &[usize]) -> Vec<ScalarValue> 
     slots.iter().map(|&i| row[i].clone()).collect()
 }
 
+pub(super) fn missing_reference(
+    resolver: catalog::Resolver<'_, '_>, fk: &ForeignKey, child: &Relation, parent: &Relation,
+    slots: &[usize], values: Vec<ScalarValue>,
+) -> error::Result<error::Error> {
+    if resolver.can_read_columns(fk.child, &fk.columns)? {
+        return Ok(fk.missing_reference(child, parent, slots, values).into());
+    }
+    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FOREIGN_KEY_VIOLATION,
+        format!(r#"insert or update on table "{}" violates foreign key constraint "{}""#,
+            child.name, fk.name));
+    report.detail = Some(format!(r#"Key is not present in table "{}"."#, parent.name));
+    report.constraint = Some(fk.name.clone());
+    report.table = Some(child.name.clone());
+    report.schema = Some(child.schema_name.to_string());
+    Ok(report.into())
+}
+
 pub(super) fn still_referenced(
+    resolver: catalog::Resolver<'_, '_>,
     fk: &ForeignKey,
     parent: &Relation,
     child: &Relation,
@@ -54,9 +72,14 @@ pub(super) fn still_referenced(
     let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FOREIGN_KEY_VIOLATION,
         format!(r#"update or delete on table "{}" violates foreign key constraint "{}" on table "{}""#,
             parent.name, fk.name, child.name));
-    let values = fk.slots(parent, true)?.into_iter().zip(values);
-    report.detail = crate::diagnostic::key_description(parent, values)
-        .map(|key| format!(r#"{key} is still referenced from table "{}"."#, child.name));
+    let key = if resolver.can_read_columns(fk.parent, &fk.referenced)? {
+        let values = fk.slots(parent, true)?.into_iter().zip(values);
+        crate::diagnostic::key_description(parent, values)
+    } else {
+        None
+    };
+    report.detail = Some(format!(r#"{} is still referenced from table "{}"."#,
+        key.as_deref().unwrap_or("Key"), child.name));
     report.constraint = Some(fk.name.clone());
     report.table = Some(child.name.clone());
     report.schema = Some(child.schema_name.to_string());
@@ -204,7 +227,7 @@ impl References {
                 if !contains(&values)? {
                     let child = catalog.key_relation(&snapshot, check.key.child)?;
                     let slots = check.key.slots(&child, false)?;
-                    return Err(check.key.missing_reference(&child, &parent, &slots, values).into());
+                    return Err(missing_reference(writer.resolver, &check.key, &child, &parent, &slots, values)?);
                 }
             }
         }
@@ -256,7 +279,7 @@ impl Action {
                 if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
                     let values = project(old, &slots);
                     let parent = catalog.key_relation(snapshot, fk.parent)?;
-                    return Err(still_referenced(&fk, &parent, child, &values)?);
+                    return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
                 }
                 if rule == ReferenceAction::Cascade && next.is_none() {
                     writer.delete(child, old)?;

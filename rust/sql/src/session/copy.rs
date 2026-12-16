@@ -39,6 +39,7 @@ pub struct CopyRequest {
     fields: Vec<Field>,
     csv: bool,
     header: bool,
+    details: crate::diagnostic::RowDetails,
     insert: Option<WriteOperation>,
     path: Option<String>,
     implicit: bool,
@@ -161,6 +162,9 @@ impl Session {
                 columns.require(table.codec().columns()[field.slot].id, required)?;
             }
         }
+        let details = write.as_ref().map(|write| {
+            write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id))
+        }).unwrap_or_default();
         let insert = if let Some(write) = write {
             let assignments = fields
                 .iter()
@@ -190,6 +194,7 @@ impl Session {
             _ => None,
         };
         Ok(CopyRequest {
+            details,
             csv: syntax.csv,
             header: syntax.header,
             table,
@@ -217,6 +222,7 @@ impl Session {
                 source.rewind()?;
                 let plan = copy.insert.as_ref().ok_or_else(sql_error::invalid_row)?;
                 let table = &copy.table;
+                writer.details.clone_from(&copy.details);
                 let functions = super::functions::Calls::new(session, access);
                 let catalog = session.instance.catalog()?;
                 writer.prepare_references(catalog, table)?;

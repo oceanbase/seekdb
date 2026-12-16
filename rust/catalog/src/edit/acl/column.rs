@@ -39,12 +39,14 @@ pub struct ColumnAccess {
 }
 
 impl ColumnAccess {
-    pub fn require(&self, id: u64, right: Privileges) -> Result<(), Error> {
-        if self
-            .table
+    pub fn allows(&self, id: u64, right: Privileges) -> bool {
+        self.table
             .union(self.columns.get(&id).copied().unwrap_or_default())
             .contains(right)
-        {
+    }
+
+    pub fn require(&self, id: u64, right: Privileges) -> Result<(), Error> {
+        if self.allows(id, right) {
             Ok(())
         } else {
             Err(Error::RelationPermission(self.kind, self.name.clone()))

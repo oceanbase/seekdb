@@ -184,6 +184,7 @@ impl Session {
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
+            details: Default::default(),
             date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
             sequences: &self.sequences,
             notice: &notice,
@@ -222,6 +223,7 @@ impl Session {
             return Err(TxFailure::ReadOnly.into());
         }
         let table = access.resolve(&plan.target.table)?;
+        writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
             crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
                 (catalog::TriggerEvent::Insert, "MERGE")
@@ -344,6 +346,7 @@ impl Session {
                 };
                 let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
+                    details: Default::default(),
                     date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
                     sequences: &self.sequences,
                     notice: &notice,
@@ -432,7 +435,7 @@ impl Session {
 
         if implicit && result.is_ok() {
             let pending = std::mem::take(&mut self.deferred);
-            if let Err(error) = pending.validate(&instance, &txn) {
+            if let Err(error) = pending.validate(&instance, &txn, self.search_path()) {
                 let _ = engine.abort(&txn);
                 return Err(error);
             }

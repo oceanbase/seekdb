@@ -38,6 +38,15 @@ impl Resolver<'_, '_> {
         })
     }
 
+    /// A constraint error can expose a whole key only when every part
+    /// of the key is readable, including at deferred validation time.
+    pub fn can_read_columns(self, oid: Oid, columns: &[u64]) -> Result<bool> {
+        use sql_types::postgres::acl::Privileges;
+        let class = self.reader.require::<Class>(oid)?;
+        let access = self.reader.column_access(&class, self.current_role()?, Privileges::default(), true)?;
+        Ok(access.is_none_or(|a| columns.iter().all(|&id| a.allows(id, Privileges::SELECT))))
+    }
+
     pub fn has_column_privilege(
         self, oid: Oid, column: Option<crate::AttributeColumn<'_>>, role: Oid,
         modes: sql_types::postgres::acl::Privileges, options: sql_types::postgres::acl::Privileges,

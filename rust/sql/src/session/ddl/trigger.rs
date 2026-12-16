@@ -158,6 +158,9 @@ impl Session {
         }
         for (before, target, input) in inserts_to_run {
             let mut nested = writer.nested();
+            if let InsertInput::Record { plan, .. } = &input {
+                nested.details.clone_from(&plan.details);
+            }
             nested.prepare_references(self.instance.catalog()?, &target)?;
             writer.row_actions.push(RowInsert { before, input, target, writer: nested });
         }

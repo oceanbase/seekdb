@@ -94,6 +94,7 @@ impl DeferredChecks {
         &self,
         store: &crate::RowStore,
         tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>,
     ) -> error::Result<()> {
         if self.events.is_empty() {
             return Ok(());
@@ -101,6 +102,7 @@ impl DeferredChecks {
         let engine = store.engine();
         let catalog = store.catalog()?;
         let snapshot = engine.catalog_snapshot(tx)?;
+        let resolver = catalog.resolver(&snapshot).with_search_path(path);
         let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
         for event in &self.events {
             affected
@@ -130,10 +132,10 @@ impl DeferredChecks {
                     if fk.needs_probe(&values, &child.name)? && !contains(&values)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
-                                &fk, &parent, &child, &values,
+                                resolver, &fk, &parent, &child, &values,
                             )?);
                         }
-                        return Err(fk.missing_reference(&child, &parent, &slots, values).into());
+                        return Err(super::references::missing_reference(resolver, &fk, &child, &parent, &slots, values)?);
                     }
                 }
             }

@@ -475,17 +475,59 @@ fn transaction(failure: Failure) -> Diagnostic {
     Diagnostic::error(state, message)
 }
 
+/// Map visible names to whether the actor may also read the old value.
+/// A failing input can show a supplied value, but unique-key diagnostics
+/// require SELECT on the entire key. Column IDs may differ on a partition.
+#[derive(Clone, Default)]
+pub(crate) enum RowDetails {
+    #[default]
+    Hidden,
+    All,
+    Columns(std::sync::Arc<std::collections::BTreeMap<Vec<u8>, bool>>),
+}
+
+impl RowDetails {
+    pub(crate) fn restricted(
+        access: &catalog::ColumnAccess, columns: &[catalog_types::Column],
+        modified: impl Iterator<Item = u64>,
+    ) -> Self {
+        let modified = modified.collect::<std::collections::BTreeSet<_>>();
+        let visible = columns.iter().filter_map(|column| {
+            let read = access.allows(column.id, sql_types::postgres::acl::Privileges::SELECT);
+            (read || modified.contains(&column.id)).then(|| (column.name.clone(), read))
+        }).collect();
+        Self::Columns(std::sync::Arc::new(visible))
+    }
+
+    fn can_read(&self, name: &[u8]) -> bool {
+        match self {
+            Self::All => true,
+            Self::Hidden => false,
+            Self::Columns(columns) => columns.get(name) == Some(&true),
+        }
+    }
+}
+
 /// A partition can have a different physical column order. Describe the
 /// tuple in the statement target's order, keeping the leaf in the error.
-fn failing_row(style: sql_types::postgres::DateStyle, table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
+fn failing_row(details: &RowDetails, style: sql_types::postgres::DateStyle, table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
     let columns = table.codec().columns();
     let slots: Vec<_> = (0..columns.len()).collect();
     let order = table.leaf_slots(&slots).ok()?;
     let mut values = Vec::new();
+    let mut names = Vec::new();
     for &slot in order.iter() {
         let column = columns.get(slot)?;
         if column.visibility != catalog_types::ColumnVisibility::Visible {
             continue;
+        }
+        match details {
+            RowDetails::Hidden => return None,
+            RowDetails::Columns(columns) => {
+                if !columns.contains_key(&column.name) { continue; }
+                names.push(String::from_utf8_lossy(&column.name));
+            }
+            RowDetails::All => {}
         }
         let value = row.get(slot)?;
         let text = if table.virtual_columns().contains(column.id) {
@@ -501,10 +543,13 @@ fn failing_row(style: sql_types::postgres::DateStyle, table: &catalog::Relation,
         };
         values.push(text);
     }
-    Some(format!("Failing row contains ({}).", values.join(", ")))
+    if values.is_empty() { return None; }
+    let prefix = if names.is_empty() { String::new() } else { format!("({}) = ", names.join(", ")) };
+    Some(format!("Failing row contains {prefix}({}).", values.join(", ")))
 }
 
 pub(crate) fn check_failure(
+    details: &RowDetails,
     style: sql_types::postgres::DateStyle,
     error: error::Error,
     table: &catalog::Relation,
@@ -521,7 +566,7 @@ pub(crate) fn check_failure(
             format!(r#"new row for relation "{}" violates partition constraint"#, table.name)),
         _ => return error,
     };
-    report.detail = failing_row(style, table, row);
+    report.detail = failing_row(details, style, table, row);
     report.schema = Some(table.schema_name.to_string());
     report.table = Some(table.name.clone());
     report.into()
@@ -548,6 +593,7 @@ pub(crate) fn key_description<'a>(
 }
 
 pub(crate) fn write_failure(
+    details: &RowDetails,
     style: sql_types::postgres::DateStyle,
     error: crate::RowStoreError,
     table: &catalog::Relation,
@@ -565,7 +611,7 @@ pub(crate) fn write_failure(
                     ),
                 );
             report.column = Some(column.into_owned());
-            report.detail = failing_row(style, table, row);
+            report.detail = failing_row(details, style, table, row);
             report
         }
         RowStoreError::DuplicateKey { tablet } => {
@@ -581,7 +627,9 @@ pub(crate) fn write_failure(
                     format!(r#"duplicate key value violates unique constraint "{constraint}""#))
             };
             report.constraint = Some(constraint);
-            if let Some(slots) = slots {
+            if let Some(slots) = slots.filter(|slots| slots.iter().all(|&i| {
+                details.can_read(&table.codec().columns()[i].name)
+            })) {
                 report.detail = key_description(table, slots.into_iter().map(|i| (i, &row[i])))
                     .map(|key| if exclusion {
                         format!("{key} conflicts with existing key {}.", key.trim_start_matches("Key "))

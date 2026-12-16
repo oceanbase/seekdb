@@ -705,7 +705,7 @@ impl Session {
             })?;
             if implicit {
                 if let Some(tx) = access.owner {
-                    checks.borrow().validate(&session.instance, tx)?;
+                    checks.borrow().validate(&session.instance, tx, session.search_path())?;
                 }
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
@@ -1055,7 +1055,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
+                pending.validate(&self.instance, &tx, self.search_path()).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {

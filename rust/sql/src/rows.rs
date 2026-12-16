@@ -297,7 +297,7 @@ impl Access<'_> {
         let mut actions = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
             if let Some(required) = required {
-                access = relation.column_access(self.actor()?, None, required, !insert)?;
+                access = relation.column_access(self.actor()?, None, required, true)?;
             }
             if relation.is_view() && (insert || required == Some(Privileges::UPDATE)) {
                 let schema = relation.name().schema.as_bytes().to_vec();
@@ -357,6 +357,7 @@ impl Access<'_> {
             })
             .collect();
         let mut catalog = table.metadata();
+        let via_view = projection.is_some();
         if let Some((schema, fields, explicit_rule)) = projection {
             catalog.schema = schema;
             let mut visible = Vec::with_capacity(fields.len());
@@ -385,6 +386,7 @@ impl Access<'_> {
             catalog.columns = visible;
         }
         Ok(WriteTable {
+            via_view,
             access,
             virtuals: table.virtual_columns().clone(),
             catalog,

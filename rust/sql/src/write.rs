@@ -24,6 +24,7 @@ pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
+    pub via_view: bool,
     pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
     pub handle: T,
@@ -32,7 +33,19 @@ pub(crate) struct WriteTable<T> {
     pub columns: Vec<WriteColumn>,
 }
 
+impl<T> WriteTable<T> {
+    pub(crate) fn row_details<I: Iterator<Item = u64>>(&self, modified: impl FnOnce() -> I) -> crate::diagnostic::RowDetails {
+        use crate::diagnostic::RowDetails;
+        // A view can rename or hide destination columns. Its SELECT
+        // privilege cannot authorize disclosing an entire underlying row.
+        if self.via_view { return RowDetails::Hidden; }
+        let Some(access) = &self.access else { return RowDetails::All };
+        RowDetails::restricted(access, &self.catalog.columns, modified())
+    }
+}
+
 pub(crate) struct CompiledWrite<T> {
+    pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
@@ -64,6 +77,14 @@ pub fn prepare_write<T>(
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
     }
+    let details = table.row_details(|| {
+        let assignments = match &bound {
+            query::BoundWrite::Insert(rows) => rows.first().map(Vec::as_slice).unwrap_or_default(),
+            query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
+            query::BoundWrite::Delete { .. } => &[],
+        };
+        assignments.iter().map(|a| a.column.0)
+    });
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
         apply_identity_override(&table, &mut bound, node.identity_override())?;
     }
@@ -98,6 +119,7 @@ pub fn prepare_write<T>(
         }
     }
     Ok(CompiledWrite {
+        details,
         table: table.handle,
         kind: target.kind,
         operation,
