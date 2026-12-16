@@ -179,28 +179,9 @@ impl CatalogEdit<'_> {
                         // Stored row constructors encode the field types. Changing a
                         // field under a dependent expression makes it undecodable.
                         for dep in &deps {
-                            let object = if dep.classid == Rewrite::DEF.oid {
-                                let rule = r.require::<Rewrite>(dep.objid)?;
-                                let view = r.require::<Class>(rule.ev_class)?;
-                                format!("rule {} on view {}", rule.rulename, view.relname)
-                            } else if dep.classid == Constraint::DEF.oid {
-                                let key = r.require::<Constraint>(dep.objid)?;
-                                let table = r.require::<Class>(key.conrelid)?;
-                                format!("constraint {} on table {}", key.conname, table.relname)
-                            } else if dep.classid == Class::DEF.oid {
-                                let owner = r.require::<Class>(dep.objid)?;
-                                if matches!(owner.relkind.as_str(), "i" | "I") {
-                                    format!("index {}", owner.relname)
-                                } else if dep.objsubid > 0 {
-                                    let attr = r.require::<Attribute>((i64::from(owner.oid) << 16) | dep.objsubid)?;
-                                    format!(r#"column "{}.{}""#, owner.relname, attr.attname)
-                                } else {
-                                    continue;
-                                }
-                            } else {
-                                continue;
-                            };
-                            return Err(Error::RowTypeInUse(class.relname.clone(), object));
+                            if let Some(object) = r.record_user(dep)? {
+                                return Err(record_in_use(class, object));
+                            }
                         }
                         return Err(Error::DependentObjects);
                     }
@@ -258,8 +239,8 @@ impl CatalogEdit<'_> {
                     if requires_value {
                         let rule = r.require::<Rewrite>(dep.objid)?;
                         let view = r.require::<Class>(rule.ev_class)?;
-                        return Err(Error::RowTypeInUse(
-                            class.relname.clone(),
+                        return Err(record_in_use(
+                            class,
                             format!("rule {} on view {}", rule.rulename, view.relname),
                         ));
                     }
@@ -282,8 +263,8 @@ impl CatalogEdit<'_> {
                 match owner.relkind.as_str() {
                     "r" => {
                         if requires_value {
-                            return Err(Error::RowTypeInUse(
-                                class.relname.clone(),
+                            return Err(record_in_use(
+                                class,
                                 format!("column \"{}.{}\"", owner.relname, attr.attname),
                             ));
                         }
@@ -336,7 +317,57 @@ impl CatalogEdit<'_> {
     }
 }
 
+fn record_in_use(class: &Class, object: String) -> Error {
+    if class.relkind == "c" {
+        Error::CompositeTypeInUse(class.relname.clone(), object)
+    } else {
+        Error::RowTypeInUse(class.relname.clone(), object)
+    }
+}
+
 impl Reader<'_> {
+    // Resolve the dependent object from the same catalog snapshot used
+    // for the layout check. A whole relation may own a partition expression.
+    fn record_user(self, dep: &Dependency) -> Result<Option<String>, Error> {
+        let attribute = |table: Oid, number: i64| {
+            self.require::<Attribute>((i64::from(table) << 16) | number)
+        };
+        Ok(Some(match dep.classid {
+            id if id == Rewrite::DEF.oid => {
+                let rule = self.require::<Rewrite>(dep.objid)?;
+                let view = self.require::<Class>(rule.ev_class)?;
+                format!("rule {} on view {}", rule.rulename, view.relname)
+            }
+            id if id == Constraint::DEF.oid => {
+                let key = self.require::<Constraint>(dep.objid)?;
+                let table = self.require::<Class>(key.conrelid)?;
+                format!("constraint {} on table {}", key.conname, table.relname)
+            }
+            id if id == DefaultExpr::DEF.oid => {
+                let default = self.require::<DefaultExpr>(dep.objid)?;
+                let table = self.require::<Class>(default.adrelid)?;
+                let attr = attribute(table.oid, default.adnum)?;
+                let kind = if attr.attgenerated.is_empty() { "default value" } else { "generation expression" };
+                format!("{kind} for column {} of table {}", attr.attname, table.relname)
+            }
+            id if id == TypeDefinition::DEF.oid => {
+                format!("type {}", self.require::<TypeDefinition>(dep.objid)?.typname)
+            }
+            id if id == Class::DEF.oid => {
+                let owner = self.require::<Class>(dep.objid)?;
+                if dep.objsubid > 0 {
+                    let attr = attribute(owner.oid, dep.objsubid)?;
+                    format!(r#"column "{}.{}""#, owner.relname, attr.attname)
+                } else if matches!(owner.relkind.as_str(), "i" | "I") {
+                    format!("index {}", owner.relname)
+                } else {
+                    format!("table {}", owner.relname)
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {

@@ -279,6 +279,8 @@ pub enum Error {
     ColumnUsedByView,
     #[error("cannot alter table \"{0}\" because {1} uses its row type")]
     RowTypeInUse(String, String),
+    #[error("cannot alter type \"{0}\" because {1} uses it")]
+    CompositeTypeInUse(String, String),
     #[error("dependent objects still exist")]
     DependentObjects,
     #[error("cannot drop index {index} because constraint {constraint} on table {table} requires it")]
