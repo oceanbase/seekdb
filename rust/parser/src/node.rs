@@ -492,23 +492,31 @@ impl Node {
 
     /// Project the old target key and all RHS expressions from the same join
     /// row. Internal parameters belong only to the single-row write plan.
-    pub fn joined_write_plans(&self, key: &str) -> Option<(Self, Self)> {
+    pub fn joined_write_plans(&self, keys: &[&str]) -> Option<(Self, Self)> {
         let table = self.joined_write_target()?;
-        let ident = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
-        let key_column = Self::new(Kind::Column, vec![
-            table.alias.unwrap_or(table.name).copy_subtree(), ident,
-        ]);
         let parameter = |i: usize| Self::new(Kind::Parameter, vec![])
             .text(format!("${}", i + 1)).value(i as u64);
         let mut read = Box::<Select>::default();
         read.with = self.children.iter().find(|n| n.kind == Kind::WithClause).map(Self::copy_subtree);
-        read.projection.push(Self::projection(key_column.copy_subtree(), None));
+        let mut condition = None;
+        for (slot, key) in keys.iter().enumerate() {
+            let ident = Self::new(Kind::Ident, vec![]).text((*key).to_owned()).value(1);
+            let column = Self::new(Kind::Column, vec![
+                table.alias.unwrap_or(table.name).copy_subtree(), ident,
+            ]);
+            read.projection.push(Self::projection(column.copy_subtree(), None));
+            let test = Self::binary("=".into(), column, parameter(slot)).ok()?;
+            condition = Some(match condition {
+                None => test,
+                Some(left) => Self::binary("and".into(), left, test).ok()?,
+            });
+        }
         let mut assignments = Vec::new();
         let values = self.children.iter().find(|n| n.kind == Kind::AssignList);
         for (i, assignment) in values.into_iter().flat_map(|n| &n.children).enumerate() {
             let [column, value] = assignment.children.as_slice() else { return None };
             read.projection.push(Self::projection(value.copy_subtree(), None));
-            assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + 1)]));
+            assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + keys.len())]));
         }
         let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
         read.from.extend(target.children.iter().map(Self::copy_subtree));
@@ -518,7 +526,7 @@ impl Node {
         if crate::query::query_has_filter(self) {
             read.filter = Some(crate::query::query_filter(self).copy_subtree());
         }
-        let condition = Self::binary("=".into(), key_column, parameter(0)).ok()?;
+        let condition = condition?;
         let mut write = vec![target.copy_subtree()];
         if self.kind == Kind::Update {
             write.push(Self::new(Kind::AssignList, assignments));

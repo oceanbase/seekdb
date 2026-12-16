@@ -33,6 +33,7 @@ use conflict::Conflict;
 pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
+    key_width: usize,
     conflict: Option<Conflict>,
     returning: Option<Returning>,
     children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
@@ -95,14 +96,14 @@ impl WritePlan {
             let table = access.write_target((&target).into(), &kind, None)?;
             let relation = access.resolve(&table.handle)?;
             let key = write_key(&relation)?;
-            let (select, mutation) = write.node.joined_write_plans(key).ok_or_else(sql_error::unsupported)?;
+            let (select, mutation) = write.node.joined_write_plans(&key).ok_or_else(sql_error::unsupported)?;
             let source = super::compile_read(access, crate::QuerySource {
                 node: &select, source: write.source, settings: write.settings,
             }, types)?;
             let inputs = source_types(&select, &source);
             let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
-            return Ok(Self { target, conflict: None, returning: None, source: Some(source), children: Vec::new() });
+            return Ok(Self { target, conflict: None, returning: None, key_width: key.len(), source: Some(source), children: Vec::new() });
         }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -131,7 +132,7 @@ impl WritePlan {
                     children.push(plan);
                 }
             }
-            return Ok(Self { target: root, conflict: None, returning: None, source: None, children });
+            return Ok(Self { target: root, conflict: None, returning: None, key_width: 0, source: None, children });
         };
         let source = super::compile_read(access, crate::QuerySource {
             node: query, source: write.source, settings: write.settings,
@@ -140,7 +141,7 @@ impl WritePlan {
         let node = write.node.insert_parameter_row(types.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
             crate::catalog::Parameters::Prepared(&types))?;
-        Ok(Self {target, conflict: None, returning: None, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning: None, key_width: 0, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -175,15 +176,14 @@ impl WritePlan {
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let joined = !matches!(self.target.kind, crate::WriteKind::Insert);
         let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
-                    if joined {
-                        let key = row_store::equality_key(&row[..1])?.ok_or_else(sql_error::invalid_row)?;
+                    if self.key_width > 0 {
+                        let key = row_store::equality_key(&row[..self.key_width])?.ok_or_else(sql_error::invalid_row)?;
                         if seen.insert(key) {
                             pending.push(row);
                         }
@@ -203,24 +203,22 @@ impl WritePlan {
     }
 }
 
-fn write_key(table: &catalog::Relation) -> error::Result<&str> {
+fn write_key(table: &catalog::Relation) -> error::Result<Vec<&str>> {
     if table.has_descendants() || table.is_partitioned() {
         return Err(sql_error::unsupported());
     }
     let leaf = table.leaf()?;
-    // Non-integral primary keys may live in a separate unique index.
-    let keys = std::iter::once(leaf.codec.primary_slot()).chain(leaf.indexes.iter()
-        .filter(|i| i.unique && i.predicate.is_none())
-        .filter_map(|i| {
-            let (_, slots) = table.unique_key(i.tablet)?;
-            let slots = slots?;
-            let [slot] = slots.as_slice() else { return None };
-            Some(*slot)
-        }));
-    for slot in keys {
-        let column = &leaf.codec.columns()[slot];
-        if column.visibility == catalog_types::ColumnVisibility::Visible && column.not_null_for_read {
-            return std::str::from_utf8(&column.name).map_err(|_| sql_error::invalid_row());
+    // A primary key can be represented by a secondary unique index. Every
+    // component must be non-null and visible to identify one joined row.
+    let keys = std::iter::once(vec![leaf.codec.primary_slot()]).chain(leaf.indexes.iter()
+        .filter(|index| index.unique && index.predicate.is_none())
+        .filter_map(|index| table.unique_key(index.tablet)?.1));
+    for key in keys {
+        let columns = key.iter().map(|&slot| &leaf.codec.columns()[slot]);
+        if !key.is_empty() && columns.clone().all(|c| {
+            c.visibility == catalog_types::ColumnVisibility::Visible && c.not_null_for_read
+        }) {
+            return columns.map(|c| std::str::from_utf8(&c.name).map_err(|_| sql_error::invalid_row())).collect();
         }
     }
     Err(sql_error::unsupported())
