@@ -681,32 +681,39 @@ fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_v
 }
 
 #[test]
-fn closing_a_lock_cycle_releases_the_surviving_writer() {
+fn closing_a_lock_cycle_aborts_the_requester_regardless_of_age() {
+    for requester_is_older in [false, true] {
+        check_lock_cycle(requester_is_older);
+    }
+}
+
+fn check_lock_cycle(requester_is_older: bool) {
     let (dir, engine) = new_engine();
     let table = TabletId(1);
     let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let second = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    write(&engine, &first, table, &[Mutation::put(b"a", b"first")]).unwrap();
-    write(&engine, &second, table, &[Mutation::put(b"b", b"second")]).unwrap();
-    let a = engine.begin_statement(&first).unwrap();
-    let b = engine.begin_statement(&second).unwrap();
+    let (waiter, requester) = if requester_is_older { (second, first) } else { (first, second) };
+    write(&engine, &waiter, table, &[Mutation::put(b"a", b"first")]).unwrap();
+    write(&engine, &requester, table, &[Mutation::put(b"b", b"second")]).unwrap();
+    let a = engine.begin_statement(&waiter).unwrap();
+    let b = engine.begin_statement(&requester).unwrap();
     let waiting = engine
-        .watch_statement_write_blocker(&first, &a, table, &[b"b"])
+        .watch_statement_write_blocker(&waiter, &a, table, &[b"b"])
         .unwrap()
         .unwrap();
     assert!(!waiting.is_ready());
     assert!(matches!(
-        engine.watch_statement_write_blocker(&second, &b, table, &[b"a"]),
+        engine.watch_statement_write_blocker(&requester, &b, table, &[b"a"]),
         Err(Error::Outcome(TxFailure::Deadlock))
     ));
     assert!(waiting.is_ready());
-    assert_eq!(engine.transaction_outcome(&second), Ok(Outcome::Aborted));
+    assert_eq!(engine.transaction_outcome(&requester), Ok(Outcome::Aborted));
     engine
-        .write_statement_batch(&first, &a, table, &[Mutation::put(b"b", b"winner")])
+        .write_statement_batch(&waiter, &a, table, &[Mutation::put(b"b", b"winner")])
         .unwrap();
-    engine.end_statement(&first, &a, false).unwrap();
-    engine.commit(&first).unwrap();
-    drop((waiting, a, b, first, second, engine));
+    engine.end_statement(&waiter, &a, false).unwrap();
+    engine.commit(&waiter).unwrap();
+    drop((waiting, a, b, waiter, requester, engine));
     let engine = recover(Stream::open(dir.path()).unwrap());
     assert_eq!(
         engine

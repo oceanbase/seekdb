@@ -241,7 +241,6 @@ enum TransactionOperation {
     InstallingEffects,
     Committing,
     RollbackRequired,
-    DeadlockVictim,
     Parallel(Arc<ParallelScope>),
 }
 
@@ -289,7 +288,6 @@ impl Transaction {
     fn lock_operation(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
         let operation = self.lock_for_rollback()?;
         match *operation {
-            TransactionOperation::DeadlockVictim => Err(Error::Outcome(TxFailure::Deadlock)),
             TransactionOperation::RollbackRequired => Err(Error::Outcome(TxFailure::RollbackRequired)),
             _ => Ok(operation),
         }
@@ -3528,7 +3526,6 @@ impl Engine {
                 }
                 TransactionOperation::InstallingEffects => return Err(Error::EffectsPending),
                 TransactionOperation::Committing => return Err(Error::Finished),
-                TransactionOperation::DeadlockVictim => return Err(TxFailure::Deadlock.into()),
                 TransactionOperation::RollbackRequired => return Err(TxFailure::RollbackRequired.into()),
                 TransactionOperation::Parallel(_) => return Err(Error::InvalidStatement),
             }
@@ -3710,8 +3707,8 @@ impl Engine {
     // some of the holder's locks. A newer committed version still invalidates
     // an earlier statement snapshot. Neither case grants the caller a lock.
     // Keep the watch while waiting and drop it before trying another batch.
-    // One transaction may wait on one holder at a time. Closing a cycle
-    // durably aborts its youngest transaction, which observes `Error::Outcome(TxFailure::Deadlock)`.
+    // A transaction waits on at most one row holder. A request that closes
+    // a cycle aborts its own transaction before returning Deadlock.
     pub(crate) fn watch_write_blocker(
         &self,
         tx: &Transaction,

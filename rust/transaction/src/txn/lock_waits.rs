@@ -24,7 +24,7 @@ use std::{
 
 use super::{
     Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind,
-    ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, OperationHandle, Outcome, Result,
+    ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, Outcome, Result,
     SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, TransactionOperation, TxId,
 };
 
@@ -48,7 +48,6 @@ pub(super) enum WaitEnd {
 
 struct WaitEdge {
     holder: TxId,
-    waiter_operation: Arc<OperationHandle>,
     released: Arc<LockReleaseSignal>,
     cancelled: AtomicBool,
 }
@@ -215,7 +214,6 @@ impl LockWaits {
         });
         let edge = Arc::new(WaitEdge {
             holder,
-            waiter_operation: Arc::clone(&tx.operation),
             released,
             cancelled: AtomicBool::new(false),
         });
@@ -276,6 +274,22 @@ impl State {
     }
 
     fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
+        // Without queued object locks the live wait graph consists of acyclic
+        // chains. Follow the single blocker without allocating a traversal set.
+        if self.live.lock_waits.objects_idle() {
+            let mut id = first;
+            while id != target {
+                if let Some(child) = self.suspended_child(id) {
+                    id = child;
+                } else if let Some(edge) = self.live.lock_waits.waiting_edge(id) {
+                    id = edge.holder;
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         let mut pending = vec![first];
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -288,29 +302,6 @@ impl State {
             self.blockers(id, &mut pending);
         }
         false
-    }
-
-    fn deadlock_victim(
-        &self,
-        waiter: TxId,
-        mut holder: TxId,
-    ) -> Option<(TxId, Option<Arc<WaitEdge>>)> {
-        let mut victim = (waiter, None);
-        // Registered edges are acyclic. Transaction IDs follow admission order.
-        while holder != waiter {
-            if let Some(child) = self.suspended_child(holder) {
-                // The parent runs no statement while the child is active.
-                // A SQL worker can only unwind a transaction with a real wait.
-                holder = child;
-                continue;
-            }
-            let edge = self.live.lock_waits.waiting_edge(holder)?;
-            if holder > victim.0 {
-                victim = (holder, Some(Arc::clone(&edge)));
-            }
-            holder = edge.holder;
-        }
-        Some(victim)
     }
 
     fn suspended_child(&self, parent: TxId) -> Option<TxId> {
@@ -483,56 +474,26 @@ impl Engine {
     ) -> Result<Option<LockRelease>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        loop {
-            let mut state = self.reader.state.write().unwrap();
-            if state.suspended_child(tx.id).is_some() {
-                return Err(TxFailure::Conflict.into());
-            }
-            let Some(holder) = find_blocker(&state)? else {
-                return Ok(None);
-            };
-            if let Some(edge) = state.live.lock_waits.waiting_edge(tx.id) {
-                return if edge.holder == holder {
-                    Ok(Some(LockRelease(edge)))
-                } else {
-                    Err(Error::Outcome(TxFailure::Conflict))
-                };
-            }
-            match state.deadlock_victim(tx.id, holder) {
-                None if !state.live.lock_waits.objects_idle()
-                    && state.reaches_waiter(tx.id, holder) =>
-                {
-                    drop(state);
-                    self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
-                    return Err(Error::Outcome(TxFailure::Deadlock));
-                }
-                None => return Ok(Some(state.live.lock_waits.register(tx, holder))),
-                Some((victim, None)) => {
-                    drop(state);
-                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
-                    return Err(TxFailure::Deadlock.into());
-                }
-                Some((victim, Some(edge))) => {
-                    // The waiting transaction ordinarily has no operation in flight.
-                    // Do not wait for its operation lock while holding the state lock.
-                    let mut operation = edge
-                        .waiter_operation
-                        .state
-                        .try_lock()
-                        .map_err(|_| Error::Outcome(TxFailure::Conflict))?;
-                    if !matches!(
-                        *operation,
-                        TransactionOperation::Idle | TransactionOperation::Unmodified(_)
-                    ) {
-                        return Err(Error::Outcome(TxFailure::Conflict));
-                    }
-                    drop(state);
-                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
-                    *operation = TransactionOperation::DeadlockVictim;
-                    // The abort might have changed the keys and the wait graph.
-                }
-            }
+        let mut state = self.reader.state.write().unwrap();
+        if state.suspended_child(tx.id).is_some() {
+            return Err(TxFailure::Conflict.into());
         }
+        let Some(holder) = find_blocker(&state)? else {
+            return Ok(None);
+        };
+        if let Some(edge) = state.live.lock_waits.waiting_edge(tx.id) {
+            return if edge.holder == holder {
+                Ok(Some(LockRelease(edge)))
+            } else {
+                Err(Error::Outcome(TxFailure::Conflict))
+            };
+        }
+        if state.reaches_waiter(tx.id, holder) {
+            drop(state);
+            self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
+            return Err(TxFailure::Deadlock.into());
+        }
+        Ok(Some(state.live.lock_waits.register(tx, holder)))
     }
 
     // The shared state guard excludes a conflicting grant or queue change.
