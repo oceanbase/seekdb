@@ -177,17 +177,34 @@ impl Variable {
     }
 
     fn accepts_row(&self) -> bool {
-        self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_))
+        self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_) | Datum::Named(..))
+    }
+
+    // Preserve the physical slots of a named record until a write needs a
+    // mutable field list. ALTER TABLE can change the visible layout meanwhile.
+    fn prepare_fields(&mut self, resolver: Resolver<'_, '_>) -> error::Result<()> {
+        if let Datum::Named(oid, values) = &mut self.value {
+            let slots = resolver.composite_slots(*oid)?;
+            self.value = Datum::Row(slots.into_iter().enumerate().filter_map(|(i, field)| {
+                let (name, ty) = field?;
+                let value = values.get_mut(i).map(|v| std::mem::replace(v, Datum::Null)).unwrap_or(Datum::Null);
+                Some((name, ty, value))
+            }).collect());
+        }
+        Ok(())
     }
 
     fn assign(&mut self, value: Datum) -> error::Result<()> {
+        if matches!(&value, Datum::Named(oid, _) if *oid == self.ty) {
+            self.value = value;
+            return Ok(());
+        }
         // A named row or %ROWTYPE retains the relation's field names and
         // types across INTO assignments. RECORD takes the query's layout.
         if self.ty != Oid::RECORD {
             if let Datum::Row(fields) = &mut self.value {
                 let mut input = match value {
                     Datum::Row(row) => row.into_iter().map(|(_, _, value)| value).collect::<Vec<_>>(),
-                    Datum::Named(oid, values) if oid == self.ty => values,
                     Datum::Null => Vec::new(),
                     _ => return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
                         "record assignment has incompatible type").into()),
@@ -195,7 +212,9 @@ impl Variable {
                 let mut next = Vec::with_capacity(fields.len());
                 for (name, ty, _) in fields.iter() {
                     let value = input.next().unwrap_or(Datum::Null);
-                    if !matches!(value, Datum::Null) { value.bind(ty.oid())?; }
+                    if !matches!(value, Datum::Null) && !matches!(&value, Datum::Named(id, _) if *id == ty.oid()) {
+                        value.bind(ty.oid())?;
+                    }
                     next.push((name.clone(), ty.clone(), value));
                 }
                 *fields = next;
@@ -221,10 +240,11 @@ impl Variable {
     }
 }
 
-fn assign_into(variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
+fn assign_into(resolver: Resolver<'_, '_>, variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
     if let [name] = names {
         let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
         if target.accepts_row() {
+            target.prepare_fields(resolver)?;
             target.assign(value)?;
             return Ok(());
         }
@@ -268,8 +288,25 @@ impl Session {
         let mut parsed = parse(source, self.compile_settings())?;
         let mut names = Vec::new();
         let mut locals = Vec::new();
+        let mut layouts = BTreeMap::new();
+        for var in variables.values() {
+            if let Datum::Named(oid, _) = &var.value {
+                if let std::collections::btree_map::Entry::Vacant(entry) = layouts.entry(*oid) {
+                    entry.insert(resolver.composite_slots(*oid)?);
+                }
+            }
+        }
         for (name, var) in variables {
-            if let Datum::Row(fields) | Datum::AbsentRow(fields) = &var.value {
+            if let Datum::Named(oid, values) = &var.value {
+                names.push((name.as_str(), None));
+                locals.push((*oid, &var.value));
+                for (i, slot) in layouts[oid].iter().enumerate() {
+                    if let Some((field, ty)) = slot {
+                        names.push((name.as_str(), Some(field.as_str())));
+                        locals.push((ty.oid(), values.get(i).unwrap_or(&Datum::Null)));
+                    }
+                }
+            } else if let Datum::Row(fields) | Datum::AbsentRow(fields) = &var.value {
                 if var.ty != Oid::RECORD {
                     names.push((name.as_str(), None));
                     locals.push((var.ty, &var.value));
@@ -288,7 +325,7 @@ impl Session {
         for index in parsed.bind_locals(&names)? {
             let (oid, value) = locals[index];
             let (ty, value) = match value {
-                Datum::Row(_) | Datum::AbsentRow(_) => {
+                Datum::Named(..) | Datum::Row(_) | Datum::AbsentRow(_) => {
                     let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
                     let raw = if matches!(value, Datum::AbsentRow(_)) {
                         ScalarValue::NULL
@@ -789,7 +826,7 @@ impl Session {
                 Step::Rows(names, mut rows, body) => {
                     if let Some(values) = rows.rows.next() {
                         let value = rows.record(resolver, Some(values))?;
-                        assign_into(&mut frame.variables, names, value)?;
+                        assign_into(resolver, &mut frame.variables, names, value)?;
                         stack.push(Step::Rows(names, rows, body));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
@@ -897,7 +934,7 @@ impl Session {
                         let mut output = BlockRows { columns, rows: rows.into_iter() };
                         let values = output.rows.next();
                         let value = output.record(resolver, values)?;
-                        assign_into(&mut frame.variables, into, value)?;
+                        assign_into(resolver, &mut frame.variables, into, value)?;
                     } else if !into.is_empty() {
                         return Err(sql_error::syntax());
                     }
@@ -926,7 +963,7 @@ impl Session {
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
                     if rows.rows.len() == 0 {
                         frame.set_found(false);
-                        assign_into(&mut frame.variables, names, rows.record(resolver, None)?)?;
+                        assign_into(resolver, &mut frame.variables, names, rows.record(resolver, None)?)?;
                     } else {
                         stack.push(Step::Rows(names, rows, body));
                     }
@@ -954,11 +991,12 @@ impl Session {
                     frame.row_count = u64::from(first.is_some());
                     frame.set_found(first.is_some());
                     let value = rows.record(resolver, first)?;
-                    assign_into(&mut frame.variables, names, value)?;
+                    assign_into(resolver, &mut frame.variables, names, value)?;
                 }
                 BlockStatement::AssignField { name, field, query } => {
                     let value = self.block_query(&access, query, frame, control)?;
                     let variable = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+                    variable.prepare_fields(resolver)?;
                     let Datum::Row(fields) = &mut variable.value else {
                         return Err(sql_error::unsupported());
                     };
