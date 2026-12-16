@@ -915,3 +915,26 @@ fn read_committed_insert_checks_newly_flushed_keys_during_a_statement() {
     assert!(rows[0].is_none() && rows[1].is_none());
     assert_eq!(&*rows[2].as_ref().unwrap().value, b"concurrent");
 }
+
+#[test]
+fn pinned_root_keeps_two_sealed_indexes_and_releases_both_after_handoff() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let baseline = test_support::resident_bytes(&db);
+    put(&db, id, b"first");
+    let snapshot = db.snapshot(None).unwrap();
+    let pinned = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    assert_eq!(test_support::frozen_count(&db, id), 1);
+    put(&db, id, b"second");
+    flush(&db, id);
+    assert_eq!(test_support::frozen_count(&db, id), 2);
+    assert_eq!(pinned.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"first");
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    drop((pinned, snapshot));
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    assert_eq!(test_support::frozen_count(&db, id), 0);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+}

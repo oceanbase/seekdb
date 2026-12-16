@@ -337,6 +337,7 @@ impl Engine {
             return Err(Error::InvalidVersion);
         }
         let index;
+        let retired;
         let mut tablet_rows;
         let (mut result, more) = {
             let mut state = self.reader.state.write().unwrap();
@@ -392,6 +393,7 @@ impl Engine {
                 physical_dependencies,
                 ..
             } = &mut *state;
+            retired = rows.detach_decided(installed, through);
             index = if through > installed.from_exclusive {
                 rows.reclaim_index(installed)
             } else {
@@ -407,11 +409,14 @@ impl Engine {
                     ..Default::default()
                 }
             };
-            if result.removed_versions() > 0 {
+            if retired.is_some() {
+                result.discarded_through = through;
+            }
+            if retired.is_some() || result.removed_versions() > 0 {
                 let prior = discarded_versions.entry(installed.tablet).or_default();
                 *prior = (*prior).max(result.discarded_through);
             }
-            if !pending_images.is_empty() || result.removed_versions() > 0 {
+            if retired.is_some() || !pending_images.is_empty() || result.removed_versions() > 0 {
                 transactions.records.mark_storage(installed.tablet);
                 physical_dependencies.insert(installed.tablet, installed);
                 pins.dependencies.insert(installed.tablet, installed);
@@ -438,7 +443,8 @@ impl Engine {
         if empty {
             self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
         }
-        Ok((result.removed_versions(), more))
+        let detached = retired.map_or(0, crate::mvcc::RetiredTables::release);
+        Ok((detached + result.removed_versions(), more))
     }
 
     fn validate_tablet_publication(

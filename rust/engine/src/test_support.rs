@@ -176,3 +176,11 @@ pub fn write_statement_batch(
         .write_statement_batch(&tx.0, &statement.0, target, rows)
         .map_err(crate::TransactionError::classify)
 }
+
+pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
+    db.tablets.memory.frozen_count(id)
+}
+
+pub fn resident_bytes(db: &StorageEngine) -> usize {
+    db.engine.reader().retained_row_bytes()
+}

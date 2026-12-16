@@ -491,6 +491,33 @@ impl ScanBorrowTracker {
 
 type RowKey = (TabletId, Arc<[u8]>);
 
+/// Detached under State, accounted and destroyed after releasing all latches.
+/// No version is unlinked individually on the normal committed flush path.
+pub(crate) struct RetiredTables {
+    tables: Vec<Arc<TabletIndex>>,
+    bytes: Arc<AtomicUsize>,
+}
+
+impl RetiredTables {
+    pub(crate) fn release(self) -> usize {
+        let mut bytes = 0;
+        let mut count = 0;
+        for table in self.tables {
+            for (key, chain) in table.read().unwrap().slots() {
+                bytes += resident_key_bytes(key);
+                for row in chain.lock().unwrap().iter() {
+                    debug_assert_ne!(row.visibility.outcome(), Outcome::Active);
+                    row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
+                    bytes += version_bytes(&row.data);
+                    count += 1;
+                }
+            }
+        }
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        count
+    }
+}
+
 struct ReclaimCursor {
     root: crate::TabletPublication,
     sources: Vec<Arc<TabletIndex>>,
@@ -762,10 +789,10 @@ impl Rows {
         Ok(())
     }
 
-    pub(crate) fn freeze(&mut self, tablet: TabletId) -> Result<Option<TabletExport>> {
+    pub(crate) fn freeze(&mut self, tablet: TabletId, decided: Option<u64>) -> Result<Option<TabletExport>> {
         let mut tablets = self.tablets.0.write().unwrap();
         let Some(table) = tablets.get_mut(&tablet) else { return Ok(None) };
-        let cursor = table.freeze().map_err(|_| Error::Wal(wal::Error::ApplyPending))?;
+        let cursor = table.freeze(decided).map_err(|_| Error::Wal(wal::Error::ApplyPending))?;
         Ok(cursor.map(|cursor| TabletExport { cursor, pending: None }))
     }
 
@@ -1080,6 +1107,21 @@ impl Rows {
             Ordering::Relaxed,
         );
         images
+    }
+
+    pub(crate) fn detach_decided(
+        &mut self, root: crate::TabletPublication, through: u64,
+    ) -> Option<RetiredTables> {
+        if root.from_exclusive != 0 || through == 0 || self.has_pending_committed_reclaim(root) {
+            return None;
+        }
+        let mut tablets = self.tablets.0.write().unwrap();
+        let table = tablets.get_mut(&root.tablet)?;
+        self.committed_reclaim_remaining.remove(&root.tablet);
+        let detached = table.detach_decided(through);
+        if detached.is_empty() { return None; }
+        if table.prune() { tablets.remove(&root.tablet); }
+        Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
     pub(crate) fn reclaim_index(&mut self, root: crate::TabletPublication) -> Option<Arc<TabletIndex>> {

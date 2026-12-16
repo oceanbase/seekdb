@@ -3212,7 +3212,13 @@ impl Engine {
             }
             let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
             let eligible = state.can_export_tablet(tablet, lower, upper, !writers.is_empty())?;
-            let mut export = match state.rows.freeze(tablet) {
+            // A transaction with only private redo is absent from FrozenWriters.
+            // Its rows must survive publication until a later confirmed cut.
+            let decided = !state.transactions.active_entries().any(|(_, entry)| {
+                entry.workspace.get().is_some_and(|workspace|
+                    workspace.writer.lock().unwrap().tablets.contains_key(&tablet))
+            });
+            let mut export = match state.rows.freeze(tablet, decided.then_some(upper)) {
                 Ok(cursor) => cursor.filter(|_| eligible),
                 Err(Error::Wal(wal::Error::ApplyPending)) => return Ok(None),
                 Err(e) => return Err(e),

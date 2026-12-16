@@ -20,7 +20,7 @@ use std::{
     ops::{Bound, Deref, RangeBounds},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, RwLock, RwLockReadGuard,
+        Arc, OnceLock, RwLock, RwLockReadGuard,
     },
 };
 
@@ -31,6 +31,7 @@ pub struct MemTable<C> {
     rows: RwLock<Rows<C>>,
     writers: AtomicUsize,
     exports: AtomicUsize,
+    decided_through: OnceLock<u64>,
 }
 
 impl<C> Deref for MemTable<C> {
@@ -80,6 +81,17 @@ impl<C> Tablet<C> {
             .any(|m| m.exports.load(Ordering::Acquire) != 0)
     }
 
+    /// Only a full physical root can cover an entire generation. The caller
+    /// must also exclude leases on older roots and outstanding borrowed pages.
+    pub fn detach_decided(&mut self, through: u64) -> Vec<Arc<MemTable<C>>> {
+        debug_assert!(!self.pinned() && !self.writing());
+        self.frozen
+            .extract_if(.., |m| {
+                m.decided_through.get().is_some_and(|&end| end <= through)
+            })
+            .collect()
+    }
+
     pub fn prune(&mut self) -> bool {
         self.frozen.retain(|m| !m.read().unwrap().slots.is_empty());
         self.frozen.is_empty() && !self.writing() && self.active.read().unwrap().slots.is_empty()
@@ -95,11 +107,17 @@ impl<C> Tablet<C> {
 }
 
 impl<C: Default> Tablet<C> {
-    pub fn freeze(&mut self) -> Result<Option<Cursor<C>>, Busy> {
+    pub fn freeze(&mut self, decided_through: Option<u64>) -> Result<Option<Cursor<C>>, Busy> {
         if self.writing() {
             return Err(Busy);
         }
         if !self.active.read().unwrap().slots.is_empty() {
+            if let Some(end) = decided_through {
+                self.active
+                    .decided_through
+                    .set(end)
+                    .expect("only the active generation can be sealed");
+            }
             self.frozen.push(std::mem::take(&mut self.active));
         }
         Ok(Cursor::new(self.frozen.iter()))
