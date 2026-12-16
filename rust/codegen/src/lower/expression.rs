@@ -26,9 +26,8 @@ use types::{IntegerWidth, SqlType, Oid};
 use query::{
     ArithmeticOperator, Literal, BoundParameter,
     ComparisonType, ConcatSyntax, Expr, LiteralForm, LogicalOperator, Predicate,
-    RelationIndex, ColumnRef,
+    RelationIndex, ColumnRef, NumericFunction, StringEditFunction, StringLengthKind,
 };
-use types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
 pub enum LoweringError {

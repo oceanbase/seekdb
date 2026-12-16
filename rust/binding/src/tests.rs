@@ -253,8 +253,9 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use ::types::{CollationCoercibility, SqlType};
+    use ::types::SqlType;
     use charset::TextCollation;
+    use query::CollationCoercibility;
     let text = TextCollation::C;
     let varchar = SqlType::varchar(20, text);
     let binary = SqlType::varbinary(20);
@@ -3175,8 +3176,8 @@ fn bound_cast_keeps_only_irrecoverable_syntax() {
 
 #[test]
 fn explicit_collation_changes_priority_without_changing_the_declaration() {
-    use ::types::CollationCoercibility;
     use charset::TextCollation;
+    use query::CollationCoercibility;
     let sql = b"SELECT 'a', 'a' COLLATE C, CONCAT('b', 'x' COLLATE C)";
     let context = BindingContext {
         connection_collation: TextCollation::DEFAULT,

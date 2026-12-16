@@ -21,11 +21,12 @@ use std::borrow::Cow;
 use ::types::cast::{CastSyntax, CastTarget, StringCastKind};
 use ::types::SqlType;
 use charset::TextCollation;
-use parser::expression::{
-    JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction,
-    StringIntegerFunction, StringLengthKind, TrimFunction,
-};
+use parser::expression::ScalarFunction;
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
+use query::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
+};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -2540,8 +2541,8 @@ impl StringWidthClass {
 }
 
 fn string_collation_rank(operand: &Expr) -> Option<u8> {
-    use ::types::CollationCoercibility::{Explicit, Implicit, Coercible, Numeric};
-    if operand.collation_coercibility() == ::types::CollationCoercibility::Explicit {
+    use query::CollationCoercibility::{Coercible, Explicit, Implicit, Numeric};
+    if operand.collation_coercibility() == Explicit {
         return Some(Explicit as u8);
     }
     if matches!(

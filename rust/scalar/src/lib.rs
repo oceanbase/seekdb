@@ -29,7 +29,7 @@ pub use diagnostics::overflow_details;
 mod control;
 pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use types::{CollationCoercibility, IntegerWidth, SqlType};
+pub use types::{IntegerWidth, SqlType};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};

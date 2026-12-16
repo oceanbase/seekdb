@@ -17,7 +17,6 @@
 pub mod cast;
 mod ddl_history;
 pub mod declaration;
-pub mod expression;
 mod sql_type;
 pub mod postgres;
 pub mod query;
@@ -27,7 +26,6 @@ mod width;
 
 pub use ddl_history::is_table_ddl_operation;
 pub use declaration::FloatingDeclarationError;
-pub use expression::CollationCoercibility;
 pub use sql_type::{
     DecimalDeclarationError, EnumMembers, SqlType, NumericSpec, TypeInfo,
 };

@@ -14,12 +14,11 @@
 
 //! Comparison admissibility and prepared parameter types.
 
-use ::types::SqlType;
-use ::types::{postgres::Oid, CollationCoercibility};
+use ::types::{postgres::Oid, SqlType};
 use charset::TextCollation;
 use query::{
     same_comparison_type, Assignment, AssignmentValue, BoundParameter, ColumnRef, ComparisonType,
-    Expr,
+    CollationCoercibility, Expr,
 };
 
 pub(crate) fn bind_comparison(left: &mut Expr, right: &mut Expr) -> Option<ComparisonType> {

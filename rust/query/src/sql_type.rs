@@ -15,8 +15,7 @@
 //! SQL result identity is determined from bound operands and declarations.
 //! A runtime value or its slot layout cannot identify a PostgreSQL type.
 
-use crate::{Expr, LiteralForm};
-use ::types::expression::NumericFunction;
+use crate::{Expr, LiteralForm, NumericFunction};
 use ::types::{SqlType, Oid};
 
 impl Expr {

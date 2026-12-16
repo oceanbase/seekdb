@@ -15,14 +15,14 @@
 use std::borrow::Cow;
 
 use ::types::cast::{CastSyntax, CastTarget};
-use ::types::expression::{
+use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
+use ::types::SqlType;
+use charset::TextCollation;
+
+use super::function::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
 };
-use ::types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use ::types::{CollationCoercibility, SqlType};
-use charset::TextCollation;
-
 use super::{Literal, Var, ColumnRef};
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -571,6 +571,38 @@ impl ConcatSyntax<&str> {
             Self::Operator => ConcatSyntax::Operator,
             Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
         }
+    }
+}
+
+/// Priority of an operand's collation when an expression combines text.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
+#[repr(u8)]
+pub enum CollationCoercibility {
+    Explicit = 0,
+    None = 1,
+    Implicit = 2,
+    SystemConstant = 3,
+    Coercible = 4,
+    Numeric = 5,
+    Ignorable = 6,
+    Invalid = 7,
+}
+
+impl TryFrom<u8> for CollationCoercibility {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => Self::Explicit,
+            1 => Self::None,
+            2 => Self::Implicit,
+            3 => Self::SystemConstant,
+            4 => Self::Coercible,
+            5 => Self::Numeric,
+            6 => Self::Ignorable,
+            7 => Self::Invalid,
+            _ => return Err(()),
+        })
     }
 }
 
