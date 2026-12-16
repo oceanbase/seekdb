@@ -1,4 +1,5 @@
 --disable_query_log
+SELECT reverse('Aé中🙂Zß文🌱') AS mixed_widths;
 SELECT reverse('abcde') AS plain, pg_catalog.reverse('A中🙂') AS mixed, reverse('') AS empty_text, reverse(NULL) AS null_text;
 SELECT reverse('中'::bytea) AS raw, reverse(255::int2::bytea) AS bytes, reverse(''::bytea) AS empty_bytes, reverse(NULL::bytea) AS null_bytes;
 SELECT pg_typeof(reverse('abc')) AS text_type, pg_typeof(reverse('abc'::bytea)) AS binary_type;

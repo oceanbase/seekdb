@@ -348,11 +348,17 @@ pub(super) fn unary(
             Ok(ScalarValue::bigint(len as i64))
         }
         Implementation::Reverse => match view {
-            ScalarValueView::Text { bytes, .. } => {
-                let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-                let mut reversed = String::with_capacity(s.len());
-                reversed.extend(s.chars().rev());
-                Ok(text(reversed))
+            ScalarValueView::Text { bytes, collation, .. } => {
+                let mut reversed = vec![0; bytes.len()];
+                let mut remaining = bytes;
+                for width in collation.charset().char_widths(bytes) {
+                    let width = width.map_err(|_| Error::InvalidText)?;
+                    let (character, rest) = remaining.split_at(width);
+                    // The bytes after this character precede it in the result.
+                    reversed[rest.len()..remaining.len()].copy_from_slice(character);
+                    remaining = rest;
+                }
+                return Ok(ScalarValue::from_bytes(result, &reversed)?);
             }
             ScalarValueView::Binary { .. } => {
                 let mut bytes = value.into_bytes()?;

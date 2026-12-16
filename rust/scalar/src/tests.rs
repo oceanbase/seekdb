@@ -268,6 +268,8 @@ fn reverse_distinguishes_unicode_scalars_from_raw_bytes() {
         Ok(ScalarValue::binary(Arc::from([1, 0xff, 0]))),
     );
     assert_eq!(reverse(Oid::TEXT, bytes), Err(Error::InvalidText));
+    let truncated = ScalarValue::binary(Arc::from(&b"a\xe4\xb8"[..]));
+    assert_eq!(reverse(Oid::TEXT, truncated), Err(Error::InvalidText));
 
     let shared = ScalarValue::from_bytes(&BYTEA, b"0123456789abcdef").unwrap();
     let reversed = reverse(Oid::BYTEA, shared.clone()).unwrap();
