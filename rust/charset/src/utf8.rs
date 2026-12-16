@@ -49,16 +49,3 @@ pub(super) fn prefix(bytes: &[u8], limit: usize) -> Result<&[u8], EncodingError>
         }),
     }
 }
-
-pub(super) fn trim_end_spaces(mut bytes: &[u8]) -> &[u8] {
-    while let Some(rest) = bytes.strip_suffix(b" ") {
-        bytes = rest;
-    }
-    bytes
-}
-
-pub(super) fn append_spaces(out: &mut Vec<u8>, n: usize) -> Result<(), EncodingError> {
-    out.try_reserve(n).map_err(|_| EncodingError::Capacity)?;
-    out.resize(out.len() + n, b' ');
-    Ok(())
-}

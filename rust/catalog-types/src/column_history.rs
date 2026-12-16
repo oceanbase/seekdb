@@ -38,11 +38,19 @@ impl ColumnKind {
             Self::Float4 => Some(Oid::FLOAT4.sql_type()),
             Self::Varbinary => Some(SqlType::varbinary(size)),
             Self::Blob(tier) => Some(SqlType::blob(tier)),
-            Self::Varchar(_) => Oid::VARCHAR.declared(size),
-            Self::Char(_) => Oid::BPCHAR.declared(size),
-            Self::Text(tier, rule) => {
+            Self::Varchar(rule) | Self::Char(rule) => {
+                let oid = if matches!(self, Self::Char(_)) { Oid::BPCHAR } else { Oid::VARCHAR };
+                let ty = oid.declared(size)?;
+                if rule == charset::TextCollation::DEFAULT {
+                    Some(ty)
+                } else {
+                    ty.with_collation_oid(Oid::for_text_collation(rule))
+                }
+            }
+            Self::Text(tier, rule) if rule == charset::TextCollation::DEFAULT => {
                 SqlType::text(tier, rule).with_collation_oid(Oid::DEFAULT_COLLATION)
             }
+            Self::Text(tier, rule) => Some(SqlType::text(tier, rule)),
             _ => None,
         }
     }

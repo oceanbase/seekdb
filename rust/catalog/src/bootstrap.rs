@@ -316,14 +316,14 @@ trait Seed: Copy {
         for ty in builtin_types() {
             self.accept(&ty)?;
         }
-        for &(oid, name, provider) in COLLATIONS {
+        for &(oid, name, provider, encoding) in COLLATIONS {
             self.accept(&Collation {
                 oid,
                 collname: name.into(),
                 collnamespace: Oid(11),
                 collprovider: provider.into(),
                 collisdeterministic: 1,
-                collencoding: -1,
+                collencoding: encoding,
             })?;
         }
         for cast in CASTS {
@@ -402,9 +402,12 @@ trait Seed: Copy {
     }
 }
 
-// This database's default is C. Both SQL identities use byte ordering.
-pub(super) const COLLATIONS: &[(Oid, &str, &str)] =
-    &[(Oid::DEFAULT_COLLATION, "default", "d"), (Oid::C_COLLATION, "C", "c")];
+// LATIN1's rule uses PostgreSQL's encoding ID 8. The database default is UTF-8.
+pub(super) const COLLATIONS: &[(Oid, &str, &str, i64)] = &[
+    (Oid::DEFAULT_COLLATION, "default", "d", -1),
+    (Oid::C_COLLATION, "C", "c", -1),
+    (Oid::LATIN1_C_COLLATION, "latin1_c", "b", 8),
+];
 
 fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
     Oid::BUILTINS

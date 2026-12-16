@@ -18,6 +18,7 @@ use std::{borrow::Cow, ops::Range};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EncodingError {
     InvalidInput { valid_up_to: usize },
+    Unrepresentable { offset: usize },
     UnsupportedConversion,
     Capacity,
 }
@@ -26,12 +27,14 @@ pub enum EncodingError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CharacterSet {
     Utf8mb4,
+    Latin1,
 }
 
 impl CharacterSet {
     pub const fn sql_name(self) -> &'static str {
         match self {
             Self::Utf8mb4 => "utf8mb4",
+            Self::Latin1 => "latin1",
         }
     }
 
@@ -41,6 +44,8 @@ impl CharacterSet {
             || name.eq_ignore_ascii_case(b"utf8mb3")
         {
             Some(Self::Utf8mb4)
+        } else if name.eq_ignore_ascii_case(b"latin1") {
+            Some(Self::Latin1)
         } else {
             None
         }
@@ -49,24 +54,42 @@ impl CharacterSet {
     pub const fn max_bytes_per_char(self) -> u8 {
         match self {
             Self::Utf8mb4 => 4,
+            Self::Latin1 => 1,
         }
     }
 
     pub const fn default_collation(self) -> TextCollation {
         match self {
             Self::Utf8mb4 => TextCollation::C,
+            Self::Latin1 => TextCollation::Latin1C,
         }
     }
 
     pub fn validate(self, bytes: &[u8]) -> Result<(), EncodingError> {
         match self {
             Self::Utf8mb4 => utf8::decode(bytes).map(|_| ()),
+            Self::Latin1 => Ok(()),
+        }
+    }
+
+    pub fn decode(self, bytes: &[u8]) -> Result<Cow<'_, str>, EncodingError> {
+        match self {
+            Self::Utf8mb4 => utf8::decode(bytes).map(Cow::Borrowed),
+            Self::Latin1 => match self.convert_to(Self::Utf8mb4, bytes)? {
+                Cow::Borrowed(ascii) => utf8::decode(ascii).map(Cow::Borrowed),
+                Cow::Owned(encoded) => String::from_utf8(encoded)
+                    .map(Cow::Owned)
+                    .map_err(|e| EncodingError::InvalidInput {
+                        valid_up_to: e.utf8_error().valid_up_to(),
+                    }),
+            },
         }
     }
 
     pub fn char_count(self, bytes: &[u8]) -> Result<usize, EncodingError> {
         match self {
             Self::Utf8mb4 => Ok(utf8::decode(bytes)?.chars().count()),
+            Self::Latin1 => Ok(bytes.len()),
         }
     }
 
@@ -84,6 +107,7 @@ impl CharacterSet {
             }
             let width = match self {
                 Self::Utf8mb4 => utf8::first_width(tail),
+                Self::Latin1 => Some(1),
             };
             if let Some(width) = width {
                 tail = &tail[width..];
@@ -98,6 +122,10 @@ impl CharacterSet {
 
     /// (byte end, characters consumed). The unvisited suffix is not validated.
     pub fn prefix_by_chars(self, bytes: &[u8], n: usize) -> Result<(usize, usize), EncodingError> {
+        if self == Self::Latin1 {
+            let end = n.min(bytes.len());
+            return Ok((end, end));
+        }
         // For long inputs that fit even in the single-byte case, let the
         // encoding use its bulk validator and count implementation.
         if n >= bytes.len() && bytes.len() >= 32 {
@@ -111,6 +139,7 @@ impl CharacterSet {
     pub fn prefix_by_bytes(self, bytes: &[u8], limit: usize) -> Result<&[u8], EncodingError> {
         match self {
             Self::Utf8mb4 => utf8::prefix(bytes, limit),
+            Self::Latin1 => Ok(&bytes[..limit.min(bytes.len())]),
         }
     }
 
@@ -120,6 +149,10 @@ impl CharacterSet {
         start: usize,
         count: usize,
     ) -> Result<Range<usize>, EncodingError> {
+        if self == Self::Latin1 {
+            let offset = start.min(bytes.len());
+            return Ok(offset..offset.saturating_add(count).min(bytes.len()));
+        }
         let mut widths = self.char_widths(bytes);
         let offset = widths
             .by_ref()
@@ -132,22 +165,48 @@ impl CharacterSet {
     }
 
     pub fn trim_end_spaces(self, bytes: &[u8]) -> &[u8] {
-        match self {
-            Self::Utf8mb4 => utf8::trim_end_spaces(bytes),
+        let mut trimmed = bytes;
+        while let Some(rest) = trimmed.strip_suffix(b" ") {
+            trimmed = rest;
         }
+        trimmed
     }
 
     pub fn append_spaces(self, out: &mut Vec<u8>, n: usize) -> Result<(), EncodingError> {
-        match self {
-            Self::Utf8mb4 => utf8::append_spaces(out, n),
-        }
+        out.try_reserve(n).map_err(|_| EncodingError::Capacity)?;
+        out.resize(out.len() + n, b' ');
+        Ok(())
     }
 
     pub fn convert_to(self, dst: Self, bytes: &[u8]) -> Result<Cow<'_, [u8]>, EncodingError> {
         match (self, dst) {
-            (Self::Utf8mb4, Self::Utf8mb4) => {
+            (Self::Utf8mb4, Self::Utf8mb4) | (Self::Latin1, Self::Latin1) => {
                 self.validate(bytes)?;
                 Ok(Cow::Borrowed(bytes))
+            }
+            _ if bytes.is_ascii() => Ok(Cow::Borrowed(bytes)),
+            (Self::Latin1, Self::Utf8mb4) => {
+                let extra = bytes.iter().filter(|byte| !byte.is_ascii()).count();
+                let capacity = bytes.len().checked_add(extra).ok_or(EncodingError::Capacity)?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(capacity).map_err(|_| EncodingError::Capacity)?;
+                for &byte in bytes {
+                    if byte.is_ascii() {
+                        out.push(byte);
+                    } else {
+                        out.extend_from_slice(&[0xc0 | (byte >> 6), 0x80 | (byte & 0x3f)]);
+                    }
+                }
+                Ok(Cow::Owned(out))
+            }
+            (Self::Utf8mb4, Self::Latin1) => {
+                let text = utf8::decode(bytes)?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(bytes.len()).map_err(|_| EncodingError::Capacity)?;
+                for (offset, ch) in text.char_indices() {
+                    out.push(u8::try_from(ch).map_err(|_| EncodingError::Unrepresentable { offset })?);
+                }
+                Ok(Cow::Owned(out))
             }
         }
     }

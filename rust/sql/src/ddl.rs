@@ -242,8 +242,11 @@ pub(crate) fn prepare_ddl<'a>(
             };
             // All databases in this catalog use UTF-8 with C collation.
             // Validate explicit declarations before the catalog edit.
-            binding::ddl::default_text_collation(definition.options())
+            let collation = binding::ddl::default_text_collation(definition.options())
                 .map_err(|_| sql_error::unsupported())?;
+            if collation.is_some_and(|rule| rule != charset::TextCollation::DEFAULT) {
+                return Err(sql_error::unsupported());
+            }
             DdlStatement::CreateDatabase {
                 name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
                 if_not_exists,

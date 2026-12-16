@@ -333,9 +333,7 @@ fn bind_column_definitions<'a>(
         if declared {
             // The database default and explicit C select the same UTF-8
             // comparison implementation, but pg_attribute distinguishes them.
-            let oid = match text {
-                TextCollation::C => ::sql_types::postgres::Oid::C_COLLATION,
-            };
+            let oid = Oid::for_text_collation(text);
             let ty = definition.sql_type.as_ref().ok_or(ColumnError::Unsupported)?;
             definition.sql_type = Some(ty.with_collation_oid(oid).ok_or(ColumnError::Unsupported)?);
         }
@@ -423,11 +421,15 @@ pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<O
         {
             return Err(ColumnError::Unsupported);
         }
-        let count = rule.charset().char_count(literal.text).map_err(|_| ColumnError::Unsupported)?;
+        let charset = rule.charset();
+        let bytes = charset::CharacterSet::Utf8mb4
+            .convert_to(charset, literal.text)
+            .map_err(|_| ColumnError::Unsupported)?;
+        let count = charset.char_count(&bytes).map_err(|_| ColumnError::Unsupported)?;
         if count > size as usize {
             return Err(ColumnError::Unsupported);
         }
-        return Ok(Some(literal.text.to_vec()));
+        return Ok(Some(bytes.into_owned()));
     }
     let ColumnKind::Signed(width) = kind else {
         return Err(ColumnError::Unsupported);

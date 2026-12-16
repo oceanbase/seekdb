@@ -115,10 +115,10 @@ impl Collation {
     pub(super) fn validate(&self) -> Result<()> {
         // No fallback for a changed provider, encoding or determinism flag.
         if self.collnamespace != PG_CATALOG
-            || self.collencoding != -1
             || self.collisdeterministic != 1
-            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider)| {
+            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider, encoding)| {
                 self.oid == oid && self.collname == name && self.collprovider == provider
+                    && self.collencoding == encoding
             })
         {
             return Err(Error::InvalidCatalog);

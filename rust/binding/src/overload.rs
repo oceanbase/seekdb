@@ -184,7 +184,12 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
     if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. })) {
         value = coerce(catalog, value, &Oid::TEXT.sql_type(), Coercion::Implicit)?;
     }
-    let target = value.sql_type().and_then(|ty| ty.with_collation_oid(oid))
+    let target = value.sql_type().and_then(|ty| {
+        let target = ty.with_collation_oid(oid)?;
+        let same_charset = ty.text_collation().map(|rule| rule.charset())
+            == target.text_collation().map(|rule| rule.charset());
+        same_charset.then_some(target)
+    })
         .ok_or_else(|| Diagnostic::error(
             SqlState::DATATYPE_MISMATCH,
             "collations are not supported by this type",
@@ -533,7 +538,10 @@ fn bind(
     let operands = values
         .into_iter()
         .zip(proc.args)
-        .map(|(value, target)| coerce(catalog, value, &target.sql_type(), Coercion::Implicit))
+        .map(|(value, target)| {
+            let target = result_collation(target.sql_type(), std::iter::once(&value))?;
+            coerce(catalog, value, &target, Coercion::Implicit)
+        })
         .collect::<error::Result<_>>()?;
     Ok(call(Function::from(proc), operands, result))
 }

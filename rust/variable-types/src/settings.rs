@@ -293,8 +293,15 @@ impl Kind {
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
-            Self::Charset => Value::Charset(Some(CharacterSet::from_sql_name(text.as_bytes())?)),
-            Self::Collation => Value::Collation(TextCollation::from_sql_name(text.as_bytes())?),
+            // The PostgreSQL connection and database use UTF-8.
+            Self::Charset => Value::Charset(Some(
+                CharacterSet::from_sql_name(text.as_bytes())
+                    .filter(|charset| *charset == CharacterSet::Utf8mb4)?,
+            )),
+            Self::Collation => Value::Collation(
+                TextCollation::from_sql_name(text.as_bytes())
+                    .filter(|rule| rule.charset() == CharacterSet::Utf8mb4)?,
+            ),
             Self::Signed => Value::Signed(text.parse().ok()?),
             Self::Integer { min, max, bytes } => {
                 let value = if bytes {

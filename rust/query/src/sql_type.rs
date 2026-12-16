@@ -39,7 +39,7 @@ impl Expr {
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::DefaultColumn(expr) => expr.sql_type(),
             Self::Literal(literal) => Some(match literal.form {
-                LiteralForm::Text => Oid::TEXT.sql_type(),
+                LiteralForm::Text => text_result(Some(&literal.return_type)),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
@@ -57,7 +57,9 @@ impl Expr {
             | Self::Coalesce { operands, .. } => operands.first()?.sql_type(),
             Self::Round { .. } => Some(Oid::NUMERIC.sql_type()),
             Self::StringLength { .. } => Some(Oid::INT4.sql_type()),
-            Self::StringEdit { .. } | Self::Concat { .. } => Some(Oid::TEXT.sql_type()),
+            Self::StringEdit { .. } | Self::Concat { .. } => {
+                Some(text_result(self.try_return_type()))
+            }
             Self::Case(case) => {
                 let mut result = case.otherwise.sql_type();
                 for [_, value] in &case.arms {
@@ -68,6 +70,17 @@ impl Expr {
             // Leave NULL untyped until a context or output boundary fixes its type.
             _ => None,
         }
+    }
+}
+
+fn text_result(declaration: Option<&SqlType>) -> SqlType {
+    let text = Oid::TEXT.sql_type();
+    let collation = declaration.and_then(SqlType::text_collation);
+    match collation {
+        Some(rule) if rule.charset() != charset::TextCollation::DEFAULT.charset() => {
+            text.with_collation_oid(Oid::for_text_collation(rule)).unwrap_or(text)
+        }
+        _ => text,
     }
 }
 

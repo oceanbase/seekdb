@@ -14,14 +14,23 @@
 
 //! Built-in instructions selected at bind time. No catalog access on a row.
 use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
-use charset::TextCollation;
+use charset::{CharacterSet, TextCollation};
 use sql_types::postgres::routines::{Arithmetic, Implementation};
 use sql_types::postgres::Oid;
 use sql_types::SqlType;
 use values::decimal::{Decimal, DecimalError, MAX_PRECISION, MAX_SCALE};
 
-fn text(value: String) -> ScalarValue {
-    ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
+fn text(value: String, result: &SqlType) -> Result<ScalarValue, Error> {
+    let rule = result.text_collation().ok_or(Error::TypeMismatch)?;
+    let bytes = if rule.charset() == CharacterSet::Utf8mb4 {
+        value.into_bytes()
+    } else {
+        CharacterSet::Utf8mb4
+            .convert_to(rule.charset(), value.as_bytes())
+            .map_err(|_| Error::InvalidText)?
+            .into_owned()
+    };
+    ScalarValue::text(bytes.into(), rule).map_err(|_| Error::InvalidText)
 }
 
 fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
@@ -43,9 +52,10 @@ fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
         ScalarValueView::Float32 { value: n, .. } => n.to_string(),
         ScalarValueView::Float64 { value: n, .. } => n.to_string(),
         ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
-        ScalarValueView::Text { bytes, .. } => std::str::from_utf8(bytes)
+        ScalarValueView::Text { bytes, collation, .. } => collation.charset()
+            .decode(bytes)
             .map_err(|_| Error::InvalidText)?
-            .into(),
+            .into_owned(),
         ScalarValueView::Binary { bytes, .. } => {
             use std::fmt::Write;
             let mut s = String::from("\\x");
@@ -61,9 +71,9 @@ fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
 fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
     let flag = match value {
         ScalarValueView::Signed { value: n, .. } => n != 0,
-        ScalarValueView::Text { bytes, .. } => {
-            let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-            sql_types::postgres::parse_boolean(s).ok_or(Error::InvalidText)?
+        ScalarValueView::Text { bytes, collation, .. } => {
+            let s = collation.charset().decode(bytes).map_err(|_| Error::InvalidText)?;
+            sql_types::postgres::parse_boolean(&s).ok_or(Error::InvalidText)?
         }
         _ => return Err(Error::TypeMismatch),
     };
@@ -171,7 +181,7 @@ fn convert(
                     s.extend(std::iter::repeat_n(' ', width - s.chars().count()));
                 }
             }
-            Ok(text(s))
+            text(s, result)
         }
         Oid::BYTEA => match view {
             ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::INT2 | Oid::INT4 | Oid::INT8) => Ok(
@@ -333,27 +343,53 @@ pub(super) fn unary(
                 ScalarValueView::Text { bytes: b, .. } if function == Implementation::Octets => {
                     b.len()
                 }
-                ScalarValueView::Text { bytes: b, .. } => {
-                    let s = std::str::from_utf8(b).map_err(|_| Error::InvalidText)?;
-                    if source == Oid::BPCHAR {
-                        s.trim_end_matches(' ')
+                ScalarValueView::Text { bytes, collation, .. } => {
+                    let charset = collation.charset();
+                    let bytes = if source == Oid::BPCHAR {
+                        charset.trim_end_spaces(bytes)
                     } else {
-                        s
-                    }
-                    .chars()
-                    .count()
+                        bytes
+                    };
+                    charset.char_count(bytes).map_err(|_| Error::InvalidText)?
                 }
                 _ => return Err(Error::TypeMismatch),
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::Reverse => match view {
+            ScalarValueView::Text { bytes, collation, .. } => {
+                let mut reversed = vec![0; bytes.len()];
+                let mut remaining = bytes;
+                for width in collation.charset().char_widths(bytes) {
+                    let width = width.map_err(|_| Error::InvalidText)?;
+                    let (character, rest) = remaining.split_at(width);
+                    // The bytes after this character precede it in the result.
+                    reversed[rest.len()..remaining.len()].copy_from_slice(character);
+                    remaining = rest;
+                }
+                return Ok(ScalarValue::from_bytes(result, &reversed)?);
+            }
+            ScalarValueView::Binary { .. } => {
+                let mut bytes = value.into_bytes()?;
+                std::sync::Arc::make_mut(&mut bytes).reverse();
+                Ok(ScalarValue::binary(bytes))
+            }
+            _ => Err(Error::TypeMismatch),
+        },
         Implementation::Lower | Implementation::Upper => {
-            let s = render(view, source)?;
-            Ok(text(if function == Implementation::Lower {
-                s.to_lowercase()
+            let mut s = render(view, source)?;
+            if result.text_collation() == Some(TextCollation::Latin1C) {
+                if function == Implementation::Lower {
+                    s.make_ascii_lowercase();
+                } else {
+                    s.make_ascii_uppercase();
+                }
+            } else if function == Implementation::Lower {
+                s = s.to_lowercase();
             } else {
-                s.to_uppercase()
-            }))
+                s = s.to_uppercase();
+            }
+            text(s, result)
         }
         _ => Err(Error::InvalidProgram),
     }?;

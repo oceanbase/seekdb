@@ -1,0 +1,16 @@
+--disable_query_log
+SELECT collname, collencoding FROM pg_collation WHERE collname = 'latin1_c';
+SELECT CONVERT(X'E941' USING latin1) AS decoded,
+       reverse(CONVERT(X'C3A9' USING latin1)) AS reversed,
+       char_length(CONVERT(X'C3A9' USING latin1)) AS chars;
+SELECT CONVERT(X'C3A9' USING latin1) < CONVERT(X'E9' USING latin1) AS byte_order;
+--error 22P02
+SELECT CONVERT('€' USING latin1);
+CREATE TABLE latin1_input (id bigint PRIMARY KEY, v varchar(8) CHARACTER SET latin1 DEFAULT 'é');
+INSERT INTO latin1_input (id, v) VALUES (1, CONVERT('éA' USING latin1));
+INSERT INTO latin1_input (id) VALUES (2);
+SELECT id, v, octet_length(v) AS bytes, reverse(v) AS flipped FROM latin1_input ORDER BY id;
+--kill
+--start
+SELECT id, v, octet_length(v) AS bytes FROM latin1_input ORDER BY id;
+DROP TABLE latin1_input;

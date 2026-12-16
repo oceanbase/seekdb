@@ -1,0 +1,19 @@
+lower_utf8	upper_utf8	qualified_upper	empty_upper	null_lower
+école	STRASSE	中A		NULL
+lower_latin1	upper_latin1	case_collation
+Éa	ßA	latin1_c
+utf8_chars	utf8_bytes	latin1_length	latin1_chars	latin1_bytes
+1	2	2	2	2
+utf8_char_length	utf8_padded_bytes	latin1_char_length	latin1_padded_bytes	binary_length	binary_bytes
+1	4	1	3	2	2
+utf8_slice	utf8_alias	latin1_slice	slice_charset	slice_bytes
+é🙂	🙂	©	latin1	1
+utf8_concat	latin1_concat	concat_collation
+é中	éß	latin1_c
+latin1_operator	mixed_operator	mixed_bytes	mixed_collation
+éß	éß	2	latin1_c
+clipped	as_text	utf8_roundtrip	roundtrip_charset
+é	éA	éA	utf8mb4
+id	lowered	uppered	sliced	suffixed	upper_bytes
+1	Éa	ÉA	a	Éa!	2
+2	NULL	NULL	NULL	NULL	NULL

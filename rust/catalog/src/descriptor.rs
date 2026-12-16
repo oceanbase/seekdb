@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use catalog_types::column_history::ColumnDefinition;
+use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::native_table::{decode_kind, encode_kind, ColumnLifetime, VersionedColumn};
 
 impl Class {
@@ -144,6 +144,13 @@ impl Attribute {
 
     fn column(&self, r: Reader<'_>) -> Result<VersionedColumn> {
         let kind = decode_kind(self._kind.try_into()?).map_err(|_| Error::InvalidCatalog)?;
+        let declaration = self.declaration(r.resolver())?;
+        let kind = match (kind, declaration.text_collation()) {
+            (ColumnKind::Varchar(_), Some(rule)) => ColumnKind::Varchar(rule),
+            (ColumnKind::Char(_), Some(rule)) => ColumnKind::Char(rule),
+            (ColumnKind::Text(tier, _), Some(rule)) => ColumnKind::Text(tier, rule),
+            (kind, _) => kind,
+        };
         let mut definition = ColumnDefinition::for_create(
             self._id,
             self.attname.as_bytes().to_vec(),
@@ -154,7 +161,7 @@ impl Attribute {
         );
         // A dropped attribute publishes OID 0, but old rows still need the
         // original declaration to interpret this column in earlier layouts.
-        definition.sql_type = Some(self.declaration(r.resolver())?);
+        definition.sql_type = Some(declaration);
         let s = &mut definition.storage;
         s.precision = self._precision.try_into()?;
         s.scale = self._scale.try_into()?;

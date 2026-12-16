@@ -908,6 +908,7 @@ impl<'sql> OperandInput<'sql> {
                         Self::Round(name, _)
                         | Self::Numeric(NumericFunction::Abs | NumericFunction::Sign
                             | NumericFunction::Floor | NumericFunction::Ceil | NumericFunction::Ceiling, name, _)
+                        | Self::StringEdit(StringEditFunction::Reverse, name, _)
                         | Self::CaseConversion(_, name, _) | Self::StringLength(_, name, _) => {
                             return crate::overload::function(catalog, name, values).map(Some);
                         }

@@ -205,11 +205,23 @@ impl<'a> Lowering<'a> {
                         }
                         PhysicalExprKind::Binary(arithmetic(op, ty)?, lhs, rhs)
                     }
-                    (Implementation::Concat, [left, right]) => PhysicalExprKind::Concat {
-                        inputs: vec![self.expression(left)?,self.expression(right)?],
-                        text_type: Some(TextCollation::C),
-                        max_bytes: i32::MAX as usize,
-                    },
+                    (Implementation::Concat, [_, _]) => {
+                        let target = return_type.text_collation().ok_or(LoweringError::Unsupported)?;
+                        let inputs = operands.iter().map(|operand| {
+                            if operand.try_return_type().and_then(SqlType::text_collation)
+                                .is_some_and(|source| source.charset() == target.charset())
+                            {
+                                self.expression(operand)
+                            } else {
+                                self.string_operand(operand, Some(target))
+                            }
+                        }).collect::<Result<_, _>>()?;
+                        PhysicalExprKind::Concat {
+                            inputs,
+                            text_type: Some(target),
+                            max_bytes: i32::MAX as usize,
+                        }
+                    }
                     (Implementation::Trunc, [number, places]) =>
                         PhysicalExprKind::Binary(BinaryOp::TruncateDecimal, self.expression(number)?, self.expression(places)?),
                     (Implementation::Round, [number, places]) =>
@@ -406,7 +418,14 @@ impl<'a> Lowering<'a> {
         let input = self.expression(operand)?;
         match target {
             Some(target) => {
-                Self::build(PhysicalExprKind::ToText { input, target }, Oid::TEXT.sql_type())
+                let default_text_type = Oid::TEXT.sql_type();
+                let result_type = if target.charset() == TextCollation::DEFAULT.charset() {
+                    default_text_type
+                } else {
+                    default_text_type.with_collation_oid(Oid::for_text_collation(target))
+                        .ok_or(LoweringError::Unsupported)?
+                };
+                Self::build(PhysicalExprKind::ToText { input, target }, result_type)
             }
             None => Self::build(PhysicalExprKind::ToBinary(input), Oid::BYTEA.sql_type()),
         }
