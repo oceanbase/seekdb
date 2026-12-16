@@ -16,3 +16,7 @@ i	note	x
 NULL	42	9
 k
 3
+id	v	payload
+1	33	OLD
+2	44	OLD
+3	12	new

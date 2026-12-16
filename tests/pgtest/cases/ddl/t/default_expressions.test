@@ -48,3 +48,14 @@ CREATE TABLE r1 PARTITION OF r FOR VALUES IN(3);
 INSERT INTO r DEFAULT VALUES;
 SELECT * FROM r;
 DROP TABLE r;
+
+-- Existing rows keep the value from ADD even when the same ALTER changes the default.
+CREATE TABLE events(id int PRIMARY KEY, v int DEFAULT 42);
+INSERT INTO events VALUES(1,33),(2,44);
+ALTER TABLE events ADD payload text DEFAULT upper('old'),
+    ALTER payload SET DEFAULT lower('NEW'), ALTER v SET DEFAULT (5+7);
+--kill
+--start
+INSERT INTO events(id) VALUES(3);
+SELECT * FROM events ORDER BY id;
+DROP TABLE events;

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE events(id int PRIMARY KEY, v int);
+CREATE UNIQUE INDEX by_value ON events(v);
+INSERT INTO events VALUES(1,22);
+
+REINDEX INDEX events_pkey;
+--kill
+--start
+SELECT id FROM events WHERE v=22;
+INSERT INTO events VALUES(2,33);
+SELECT id FROM events WHERE v=33;
+SELECT v FROM events WHERE id=2;
+--error 23505
+INSERT INTO events VALUES(2,44);
+
+REINDEX INDEX by_value;
+--kill
+--start
+SELECT id FROM events WHERE v=22;
+INSERT INTO events VALUES(3,44);
+SELECT id FROM events WHERE v=44;
+SELECT v FROM events WHERE id=3;
+--error 23505
+INSERT INTO events VALUES(4,33);
+DROP TABLE events;
