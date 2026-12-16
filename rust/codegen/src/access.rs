@@ -240,9 +240,18 @@ fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u6
     } else {
         (right, left)
     };
+    // PostgreSQL resolves regproc and related identifiers through OID
+    // equality. Their physical key is the same integer. Keep the bound
+    // predicate as a residual check, as for same-type lookups.
+    let oid_key = |var: &Var| {
+        use sql_types::Oid;
+        matches!(var.column_type.sql_type.builtin(),
+            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR))
+    };
     if outer_key.relation.0 >= inner.0
         || inner_key.relation != inner
-        || outer_key.column_type.sql_type != inner_key.column_type.sql_type
+        || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
+            && !(oid_key(outer_key) && oid_key(inner_key)))
     {
         return None;
     }
