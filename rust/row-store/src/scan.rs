@@ -155,6 +155,8 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
             let (key, row) = row.map_err(Error::Engine)?;
             let locator: &[u8] = if self.encoding == IndexEncoding::PackedColumn {
                 key.as_ref()
+            } else if self.encoding == IndexEncoding::Tuple {
+                row.as_ref().get(..8).ok_or(Error::InvalidRow)?
             } else {
                 row.as_ref()
             };

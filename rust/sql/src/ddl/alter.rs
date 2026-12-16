@@ -210,6 +210,7 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             return Err(sql_error::unsupported());
         }
         return Ok(Exclude(super::CreateIndex {
+            include: &[],
             keys, name, predicate, schema: None, table, column: Vec::new(),
             unique: true, nulls_not_distinct: false, if_not_exists: false,
         }));
@@ -279,10 +280,11 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         }
         return Ok(Rename { to: to.table.as_text(), index });
     }
-    if let Some(parser::AlterIndexSyntax::AddPrimary(keys, name)) = action.alter_index() {
-        if keys.len() > 1 {
+    if let Some(parser::AlterIndexSyntax::AddPrimary(keys, name, include)) = action.alter_index() {
+        if keys.len() > 1 || !include.is_empty() {
+            let include = include.iter().map(|k| k.as_text().to_vec()).collect();
             let columns = keys.iter().map(|k| k.as_text().to_vec()).collect();
-            return Ok(AddIndex(super::definition::primary(table, columns, name)));
+            return Ok(AddIndex(super::definition::primary(table, columns, include, name)));
         }
     }
     if let Some(index) = action.index_addition() {
@@ -356,7 +358,7 @@ pub(super) fn attributes(actions: &[Node]) -> error::Result<Vec<AttributeAction<
 }
 
 fn column_change(action: &Node) -> error::Result<ColumnChange<'_>> {
-    if let Some(parser::AlterIndexSyntax::AddPrimary([key], name)) = action.alter_index() {
+    if let Some(parser::AlterIndexSyntax::AddPrimary([key], name, [])) = action.alter_index() {
         let name = name
             .map(std::str::from_utf8)
             .transpose()

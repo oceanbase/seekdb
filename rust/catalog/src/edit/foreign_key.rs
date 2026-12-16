@@ -147,6 +147,7 @@ impl CatalogEdit<'_> {
             let nums = idx
                 .indkey
                 .split_whitespace()
+                .take(usize::try_from(idx.indnkeyatts)?)
                 .map(|n| n.parse::<i64>().map_err(|_| Error::InvalidCatalog))
                 .collect::<Result<Vec<_>, _>>()?;
             if requested.is_empty() {

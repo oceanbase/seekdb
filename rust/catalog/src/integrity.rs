@@ -645,7 +645,7 @@ impl Reader<'_> {
                     ensure(triggers.iter().any(|t| *t == spec.row(&c, t.oid)))?;
                 }
                 let index = self.require::<IndexEntry>(c.conindid)?;
-                let keys = index.indkey.split_whitespace().map(|v| v.parse::<i64>().map_err(|_| Error::InvalidCatalog))
+                let keys = index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?).map(|v| v.parse::<i64>().map_err(|_| Error::InvalidCatalog))
                     .collect::<Result<BTreeSet<_>>>()?;
                 let target = crate::foreign_key::numbers(c.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
                 ensure(index.indrelid == fk.parent && index.indisunique == 1 && index.indpred.is_none()
@@ -670,7 +670,8 @@ impl Reader<'_> {
                 ensure(index.indrelid == rel && index.indisunique == 1
                     && index.indisprimary == i64::from(c.contype == "p")
                     && index.indpred.is_none() && index.indexprs.is_none()
-                    && c.conkey == format!("{{{}}}", index.indkey.replace(' ', ","))
+                    && c.conkey == format!("{{{}}}", index.indkey.split_whitespace()
+                        .take(usize::try_from(index.indnkeyatts)?).collect::<Vec<_>>().join(","))
                     && classes.get(&rel).is_some_and(|base| base.relnamespace == c.connamespace))?;
                 if c.contype == "p" {
                     ensure(primary_owners.insert(rel))?;
@@ -680,10 +681,11 @@ impl Reader<'_> {
                     let num = key.parse::<i64>().map_err(|_| Error::InvalidCatalog)?;
                     ensure(num > 0 && edges.remove(&edge(address, Address::column(rel, num)?, Auto)))?;
                     let attr = self.require::<Attribute>((i64::from(rel) << 16) | num)?;
-                    ensure(attr.attisdropped == 0 && (c.contype != "p" || attr.attnotnull == 1))?;
+                    ensure(attr.attisdropped == 0
+                        && (c.contype != "p" || keys.len() >= usize::try_from(index.indnkeyatts)? || attr.attnotnull == 1))?;
                     keys.push(num);
                 }
-                ensure(index.indnkeyatts == keys.len() as i64 && index.indnatts == index.indnkeyatts)?;
+                ensure(index.indnatts == keys.len() as i64 && (1..=index.indnatts).contains(&index.indnkeyatts))?;
                 let first = *keys.first().ok_or(Error::InvalidCatalog)?;
                 ensure(owned.insert(c.conindid, (c, first)).is_none())?;
                 continue;
@@ -844,7 +846,7 @@ impl Reader<'_> {
                     .backfill(descriptor.codec(), key, row)
                     .map_err(|_| Error::InvalidCatalog)?
                 {
-                    ensure(keys.insert(encoded, key.to_vec()).is_none())?;
+                    ensure(keys.insert(encoded.key, encoded.value.unwrap_or_else(|| key.to_vec())).is_none())?;
                 }
                 Ok(())
             })?;

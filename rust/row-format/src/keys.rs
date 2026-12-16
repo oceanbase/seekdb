@@ -19,6 +19,7 @@ use values::ScalarValue;
 
 pub enum KeyPart {
     Column(usize),
+    Included(u64),
     Expression(super::RowExpression),
 }
 
@@ -47,7 +48,7 @@ impl IndexTarget {
                 .parts
                 .iter()
                 .map(|part| match part {
-                    KeyPart::Column(_) => 0,
+                    KeyPart::Column(_) | KeyPart::Included(_) => 0,
                     KeyPart::Expression(expr) => expr.heap_bytes(),
                 })
                 .sum::<usize>()
@@ -58,16 +59,17 @@ impl IndexTarget {
         codec: &RowCodec,
         primary: &[u8],
         data: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<storage_row::IndexRow>, Error> {
         let row = codec.decode(primary, data, None)?;
-        self.key(codec, primary, row.values())
+        self.entry(codec, primary, row.values())
     }
-    pub fn key(
+
+    pub fn entry(
         &self,
         codec: &RowCodec,
         primary: &[u8],
         row: &[ScalarValue],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<storage_row::IndexRow>, Error> {
         if let Some(predicate) = &self.predicate {
             match predicate.evaluate(row).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(None),
@@ -76,13 +78,19 @@ impl IndexTarget {
             }
         }
         if self.parts.is_empty() {
-            return codec.index_key(self.column, self.unique, primary, row);
+            return Ok(codec.index_key(self.column, self.unique, primary, row)?
+                .map(storage_row::IndexRow::key_only));
         }
         let mut key = Vec::new();
+        let mut included = Vec::new();
         let mut has_null = false;
         for part in &self.parts {
             let value;
             let field = match part {
+                KeyPart::Included(id) => {
+                    included.push(*id);
+                    continue;
+                }
                 KeyPart::Column(slot) => row.get(*slot).ok_or(Error::InvalidRow)?,
                 KeyPart::Expression(eval) => {
                     value = eval.evaluate(row).map_err(Error::Engine)?;
@@ -95,7 +103,14 @@ impl IndexTarget {
         if !self.unique || (has_null && !self.nulls_not_distinct) {
             key.extend_from_slice(primary);
         }
-        Ok(Some(key))
+        let value = if included.is_empty() {
+            None
+        } else {
+            let mut image = primary.to_vec();
+            image.extend(codec.encode_projection(row, &included)?);
+            Some(image)
+        };
+        Ok(Some(storage_row::IndexRow { key, value }))
     }
 }
 
@@ -221,6 +236,9 @@ impl super::LeafStorage {
         }
         let mut order = Vec::new();
         for part in &index.parts {
+            if matches!(part, KeyPart::Included(_)) {
+                continue;
+            }
             let KeyPart::Column(slot) = part else {
                 return Err(Error::InvalidRow);
             };

@@ -464,9 +464,9 @@ impl Relation {
         }
         let index = self.index_for_tablet(tablet)?;
         let slots = match self.index_target(index.oid) {
-            Ok(target) if !target.parts.is_empty() => target.parts.iter().map(|part| match part {
+            Ok(target) if !target.parts.is_empty() => target.parts.iter().take_while(|part| !matches!(part, row_store::KeyPart::Included(_))).map(|part| match part {
                 row_store::KeyPart::Column(i) => Some(*i),
-                row_store::KeyPart::Expression(_) => None,
+                row_store::KeyPart::Expression(_) | row_store::KeyPart::Included(_) => None,
             }).collect(),
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
         };

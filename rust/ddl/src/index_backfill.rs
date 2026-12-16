@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 use storage_row::TabletId;
 use super::Ddl;
 
-type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>> + 'a;
+type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>> + 'a;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(super) fn backfill_index(

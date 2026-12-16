@@ -119,6 +119,7 @@ pub enum NodeKind {
     PctFree,
     Index,
     IndexColumns,
+    IndexInclude,
     IndexColumn,
     ParserName,
     ParserProperties,

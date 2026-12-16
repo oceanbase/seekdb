@@ -121,7 +121,7 @@ pub trait NewIndex {
         table: TabletId,
         revision: NonZeroU64,
         unique: bool,
-        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;
 }

@@ -56,16 +56,18 @@ impl CatalogEdit<'_> {
         if entry.indpred.is_some() || entry.indexprs.is_some() || entry.indisvalid == 0 {
             return Err(Error::UnsupportedConstraint);
         }
-        let columns = attributes(&entry)?
+        let mut columns = attributes(&entry)?
             .into_iter()
             .map(|n| {
                 let attr = r.require::<Attribute>((i64::from(table.oid()) << 16) | i64::from(n))?;
                 Ok(attr.attname.into_bytes())
             })
             .collect::<Result<Vec<_>, Error>>()?;
+        let include = columns.split_off(usize::try_from(entry.indnkeyatts)?);
         Ok((
             entry.indexrelid,
             InlineIndex {
+                include,
                 only: false,
                 columns,
                 primary,
@@ -133,6 +135,7 @@ impl CatalogEdit<'_> {
             &base,
             &class,
             &attributes(&entry)?,
+            usize::try_from(entry.indnkeyatts)?,
             crate::index_keys::KeyConstraint {
                 oid: w.oid()?,
                 primary: key.primary,

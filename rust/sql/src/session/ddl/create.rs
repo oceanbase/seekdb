@@ -131,7 +131,7 @@ impl Session {
             if let Some(key) = columns.columns.iter_mut().find(|c| c.key_position != 0) {
                 key.key_position = 0;
                 columns.indexes.push(crate::ddl::definition::primary(
-                    table.target.name, vec![key.name.clone()], columns.primary_name.take().as_deref().map(str::as_bytes),
+                    table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
                 ));
             }
         }
@@ -260,11 +260,12 @@ impl Session {
         } else {
             let fields = index.keys.iter().map(|key| {
                 std::str::from_utf8(key.plain_name.unwrap_or(b"expr"))
-            }).collect::<Result<Vec<_>, _>>()?;
+            }).chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
+                .collect::<Result<Vec<_>, _>>()?;
             generated = ddl.choose_index_name(name, &fields, exclusion)?;
             generated.as_bytes()
         };
-        let result = if !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
+        let result = if index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
@@ -283,6 +284,10 @@ impl Session {
                     )?;
                     parts.push(catalog::IndexPart::Expression(Box::new(expr)));
                 }
+            }
+            for node in index.include {
+                let def = column(node.as_text(), node)?;
+                parts.push(catalog::IndexPart::Included(def.id));
             }
             let column = match parts.first() {
                 Some(catalog::IndexPart::Column(id)) => *id,
@@ -322,11 +327,11 @@ impl Session {
                     name,
                     table.version(),
                     index_name,
-                    column,
                     kind,
                     parts,
                     predicate,
-                    |primary, row| Ok(target.backfill(table.codec(), primary, row)?),
+                    &target,
+                    table.codec(),
                 )
             }
         };

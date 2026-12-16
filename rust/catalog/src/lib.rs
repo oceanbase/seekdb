@@ -239,6 +239,8 @@ pub enum Error {
     NumberedTableColumn,
     #[error(r#"cannot alter statistics on non-expression column "{0}" of index "{1}""#)]
     IndexColumnStatistics(String, String),
+    #[error(r#"cannot alter statistics on included column "{0}" of index "{1}""#)]
+    IncludedColumnStatistics(String, String),
     #[error(r#"column "{0}" referenced in foreign key constraint does not exist"#)]
     MissingForeignColumn(String),
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]

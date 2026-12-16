@@ -116,7 +116,7 @@ impl CatalogEdit<'_> {
                 .iter()
                 .filter_map(|part| match part {
                     IndexPart::Expression(e) => Some(e.as_ref().clone()),
-                    IndexPart::Column(_) => None,
+                    IndexPart::Column(_) | IndexPart::Included(_) => None,
                 })
                 .chain(index.predicate.as_deref().cloned())
                 .collect();

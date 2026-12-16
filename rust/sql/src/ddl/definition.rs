@@ -103,13 +103,14 @@ impl<'a> TableElements<'a> {
             indexes.push(primary(
                 table,
                 constraints.composite_primary,
+                constraints.primary_include,
                 primary_name.take().as_deref(),
             ));
         }
         let inline = constraints
             .unique
             .into_iter()
-            .map(|(slot, name, nnd)| Ok(unique(table, vec![columns[slot].name.clone()], name, nnd)));
+            .map(|(slot, name, nnd)| Ok(unique(table, vec![columns[slot].name.clone()], Vec::new(), name, nnd)));
         let explicit = table_keys
             .into_iter()
             .map(|index| table_index(table, index));
@@ -128,7 +129,7 @@ impl<'a> TableElements<'a> {
             }
             // Identical UNIQUE declarations collapse into one index. Prefer
             // a primary key and retain the first explicitly requested name.
-            if index.unique && index.columns.len() == 1 && clustered {
+            if index.unique && index.include.is_empty() && index.columns.len() == 1 && clustered {
                 if !index.generated {
                     primary_name.get_or_insert(index.name);
                 }
@@ -136,7 +137,7 @@ impl<'a> TableElements<'a> {
             }
             if let Some(existing) = indexes
                 .iter_mut()
-                .find(|other| index.unique && other.unique && index.nulls_not_distinct == other.nulls_not_distinct && other.columns == index.columns)
+                .find(|other| index.unique && other.unique && index.nulls_not_distinct == other.nulls_not_distinct && other.include == index.include && other.columns == index.columns)
             {
                 if existing.generated && !index.generated {
                     existing.name = index.name;
@@ -162,9 +163,10 @@ impl<'a> TableElements<'a> {
     }
 }
 
-pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
+pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
     InlineIndex {
         only: false,
+        include,
         name: explicit.map_or_else(|| [table, b"_pkey"].concat(), <[u8]>::to_vec),
         columns,
         generated: explicit.is_none(),
@@ -174,14 +176,15 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8
     }
 }
 
-fn unique(table: &[u8], columns: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> InlineIndex {
+fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> InlineIndex {
     InlineIndex {
         only: false,
         name: explicit.map_or_else(
-            || [table, b"_", &columns.join(&b'_'), b"_key"].concat(),
+            || [table, b"_", &columns.iter().chain(&include).map(Vec::as_slice).collect::<Vec<_>>().join(&b'_'), b"_key"].concat(),
             <[u8]>::to_vec,
         ),
         columns,
+        include,
         generated: explicit.is_none(),
         unique: true,
         nulls_not_distinct,
@@ -207,8 +210,9 @@ pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::R
         columns.push(key.plain_name.ok_or_else(sql_error::unsupported)?.to_vec());
     }
     match index.kind {
-        IndexKind::Unique if !columns.is_empty() => Ok(unique(table, columns, index.name, index.nulls_not_distinct)),
+        IndexKind::Unique if !columns.is_empty() => Ok(unique(table, columns, index.include.iter().map(|n| n.as_text().to_vec()).collect(), index.name, index.nulls_not_distinct)),
         IndexKind::Normal if columns.len() == 1 => Ok(InlineIndex {
+            include: Vec::new(),
             only: false,
             columns,
             name: index.name.ok_or_else(sql_error::unsupported)?.to_vec(),

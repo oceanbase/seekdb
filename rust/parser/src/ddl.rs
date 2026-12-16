@@ -611,6 +611,7 @@ pub(crate) struct Index {
     pub name: Option<Node>,
     pub table: Option<Node>,
     pub columns: Vec<Node>,
+    pub include: Vec<Node>,
     pub options: Node,
     pub method: Option<Node>,
     pub partition: Option<Node>,
@@ -629,6 +630,9 @@ impl Index {
             children.push(Node::new(Kind::IndexTable, vec![table]));
         }
         children.push(Node::new(Kind::IndexColumns, self.columns));
+        if !self.include.is_empty() {
+            children.push(Node::new(Kind::IndexInclude, self.include));
+        }
         if let Some(predicate) = self.predicate {
             children.push(Node::new(Kind::IndexPredicate, vec![predicate]));
         }
@@ -713,6 +717,7 @@ fn index_column_prefix(node: &Node) -> u64 {
     node.children[1].value
 }
 pub struct TablePrimaryKey<'a> {
+    pub include: &'a [Node],
     pub names: &'a [Node],
     pub hash: bool,
     pub comment: Option<&'a [u8]>,
@@ -722,6 +727,7 @@ impl Node {
     pub fn table_primary_key(&self) -> Option<TablePrimaryKey<'_>> {
         (self.kind == Kind::PrimaryKey).then(|| TablePrimaryKey {
             names: primary_key_columns(self),
+            include: list(self, Kind::IndexInclude),
             hash: primary_key_method(self) == IndexMethod::Hash,
             comment: primary_key_has_comment(self).then(|| primary_key_comment(self).as_text()),
         })
@@ -1490,6 +1496,7 @@ impl<'a> TableNameSyntax<'a> {
 }
 
 pub struct CreateIndexSyntax<'a> {
+    pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
     pub name: Option<TableNameSyntax<'a>>,
     pub table: TableNameSyntax<'a>,
@@ -1525,6 +1532,7 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
 }
 
 pub struct TableIndexSyntax<'a> {
+    pub include: &'a [Node],
     pub name: Option<&'a [u8]>,
     pub kind: IndexKind,
     pub nulls_not_distinct: bool,
@@ -1576,6 +1584,7 @@ impl Node {
     fn table_index(&self) -> TableIndexSyntax<'_> {
         let definition = index_definition(self);
         TableIndexSyntax {
+            include: list(self, Kind::IndexInclude),
             name: definition.has_name.then(|| index_definition_name(self).as_text()),
             kind: definition.kind,
             nulls_not_distinct: self.value & 8 != 0,
@@ -1610,6 +1619,7 @@ impl Node {
         }
         let definition = index_definition(self);
         Some(CreateIndexSyntax {
+            include: list(self, Kind::IndexInclude),
             predicate: list(self, Kind::IndexPredicate).first(),
             name: definition.has_name.then(|| TableNameSyntax::from_relation(index_definition_name(self))),
             table: TableNameSyntax::from_relation(index_definition_table(self)),
@@ -2120,7 +2130,7 @@ pub enum AlterIndexSyntax<'a> {
     Rename { original: &'a [u8], replacement: &'a [u8] },
     Visibility { name: &'a [u8], visible: bool },
     Parallel { name: &'a [u8], degree: u64 },
-    AddPrimary(&'a [Node], Option<&'a [u8]>),
+    AddPrimary(&'a [Node], Option<&'a [u8]>, &'a [Node]),
     DropPrimary,
 }
 
@@ -2141,8 +2151,8 @@ impl Node {
                 name: name.as_text(),
                 degree: degree.value,
             }),
-            (Kind::PrimaryKey, [columns, options, name]) if options.children.is_empty() =>
-                Some(AddPrimary(&columns.children, (name.kind != Kind::Missing).then(|| name.as_text()))),
+            (Kind::PrimaryKey, [columns, options, name, ..]) if options.children.is_empty() =>
+                Some(AddPrimary(&columns.children, (name.kind != Kind::Missing).then(|| name.as_text()), list(self, Kind::IndexInclude))),
             (Kind::PrimaryKeyDrop, []) => Some(DropPrimary),
             _ => None,
         }

@@ -1953,8 +1953,10 @@ peg::parser! {
             / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
             / foreign_key()
             / constraint:primary_key_header() method:index_method()? "(" _ names:(ident() ++ ("," _)) ")" _
-                method_end:index_method()? comment:(kw("comment") value:string() { value })? {
-                Node::new(Kind::PrimaryKey, vec![Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect()), Node::optional(method_end.or(method)), Node::optional(comment)]).text(constraint)
+                include:index_include()? method_end:index_method()? comment:(kw("comment") value:string() { value })? {
+                let mut args = vec![Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect()), Node::optional(method_end.or(method)), Node::optional(comment)];
+                if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
+                Node::new(Kind::PrimaryKey, args).text(constraint)
             }
             / index_definition(false)
             / column_definition()
@@ -2147,16 +2149,20 @@ peg::parser! {
         rule fulltext_option() -> Node
             = kw("with") kw("parser") name:ident() { Node::new(Kind::ParserName,vec![Node::name(name)]) }
             / kw("parser_properties") ("=" _)? "(" _ values:(fulltext_property() ++ ("," _ / "")) ")" _ { Node::new(Kind::ParserProperties,values) }
+        rule index_include() -> Vec<Node>
+            = enabled(mode.postgres) kw("include") "(" _ names:(ident() ++ ("," _)) ")" _ {
+                names.into_iter().map(Node::name).collect()
+            }
         rule index_kind() -> u64 = kw("unique") { 1 } / kw("spatial") { 2 } / kw("fulltext") { 3 } / kw("vector") { 6 }
         rule index_definition(allow_constraint_partition: bool) -> Node
             = constraint:(kw("constraint") name:ident()? { name })?
             kind:(kind:index_kind() (enabled(kind!=6) (kw("key") / kw("index"))? / (kw("key") / kw("index"))) { kind }
                 / (kw("key") / kw("index")) { 0 }) enabled(constraint.is_none() || kind==1)
             nnd:(enabled(kind==1) x:nulls_not_distinct() { x })?
-            name:ident()? method:(enabled(kind!=6) value:index_method() { value })? "(" _ columns:(index_column(kind==3, false) ++ ("," _)) ")" _ options:index_options(kind==3)
+            name:ident()? method:(enabled(kind!=6) value:index_method() { value })? "(" _ columns:(index_column(kind==3, false) ++ ("," _)) ")" _ include:(enabled(kind==1) cols:index_include() {cols})? options:index_options(kind==3)
             partition:(enabled(kind<2 && (constraint.is_none() || allow_constraint_partition)) value:partition_option() { value })? {
                 ddl::Index {
-                    kind:kind | (u64::from(nnd.unwrap_or(false)) << 3), name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None,
+                    kind:kind | (u64::from(nnd.unwrap_or(false)) << 3), name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None, include:include.unwrap_or_default(),
                     if_not_exists:false, hints:vec![],
                 }.into_node()
             }
@@ -2294,8 +2300,10 @@ peg::parser! {
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
         rule alter_key_definition() -> Node
             = !kw("vector") value:index_definition(true) { value.with_kind(Kind::IndexAdd) }
-            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ options:index_options(false) {
-                Node::new(Kind::PrimaryKey,vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),options,Node::optional(constraint)])
+            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? options:index_options(false) {
+                let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),options,Node::optional(constraint)];
+                if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
+                Node::new(Kind::PrimaryKey,args)
             }
         rule alter_index() -> Node
             = kw("add") value:(alter_key_definition()
@@ -2944,11 +2952,11 @@ peg::parser! {
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
                 method:index_method()? kw("on") table:relation_name()
                 pg_method:(enabled(mode.postgres && method.is_none()) value:index_method() { value })?
-                "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
+                "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
                 predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
                     kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
-                    columns, options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
+                    columns, include:include.unwrap_or_default(), options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
                 }.into_node())
             }
             / kw("drop") kw("index") name:ident() kw("on") table:relation_name() {?

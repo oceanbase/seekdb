@@ -497,8 +497,10 @@ impl Resolver<'_, '_> {
             format!("{}.{}", identifier(&ns.nspname), identifier(&base.relname))
         };
         let only = if base.relkind == "p" { "ONLY " } else { "" };
+        let (keys, included) = keys.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+        let include = if included.is_empty() { String::new() } else { format!(" INCLUDE ({})", included.join(", ")) };
         Ok(Some(format!(
-            "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){nulls}{predicate}",
+            "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){include}{nulls}{predicate}",
             identifier(&class.relname),
             identifier(&method.amname),
             keys.join(", ")
@@ -609,7 +611,13 @@ impl Resolver<'_, '_> {
                 };
                 let index = self.reader.require::<IndexEntry>(c.conindid)?;
                 let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
-                format!("{kind}{nulls} ({})", self.index_keys(&index, false)?.join(", "))
+                let columns = self.index_keys(&index, false)?;
+                let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+                let mut sql = format!("{kind}{nulls} ({})", keys.join(", "));
+                if !included.is_empty() {
+                    sql.push_str(&format!(" INCLUDE ({})", included.join(", ")));
+                }
+                sql
             }
             "n" => {
                 let attr = self.reader.required_column(&c)?;

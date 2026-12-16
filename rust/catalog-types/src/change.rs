@@ -66,6 +66,7 @@ pub struct RelationOption<'a> {
 /// very statement. Resolve its storage ID only against the final layout.
 #[derive(Clone)]
 pub struct InlineIndex {
+    pub include: Vec<Vec<u8>>,
     pub only: bool,
     pub columns: Vec<Vec<u8>>,
     pub primary: bool,

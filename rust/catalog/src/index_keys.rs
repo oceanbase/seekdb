@@ -21,6 +21,7 @@ use row_store::{KeyPart, RowCodec};
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
     Column(u64),
+    Included(u64),
     Expression(Box<Expr>),
 }
 
@@ -47,6 +48,8 @@ pub fn compile_parts(
     parts
         .iter()
         .map(|part| match part {
+            IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
+            IndexPart::Included(_) => Err(Error::InvalidCatalog),
             IndexPart::Column(id) => Ok(KeyPart::Column(
                 ids.iter()
                     .position(|v| v == id)
@@ -138,7 +141,11 @@ impl Reader<'_> {
         };
         let mut exprs = exprs.into_iter();
         let mut parts = Vec::new();
-        for key in entry.indkey.split(' ') {
+        let key_count = usize::try_from(entry.indnkeyatts)?;
+        if key_count == 0 || entry.indnkeyatts > entry.indnatts {
+            return Err(Error::InvalidCatalog);
+        }
+        for (slot, key) in entry.indkey.split(' ').enumerate() {
             let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
             if num == 0 {
                 parts.push(IndexPart::Expression(Box::new(
@@ -150,10 +157,11 @@ impl Reader<'_> {
                     return Err(Error::InvalidCatalog);
                 }
                 refs.relations.entry(rel).or_default().insert(num);
-                parts.push(IndexPart::Column(attr._id.try_into()?));
+                let id = attr._id.try_into()?;
+                parts.push(if slot < key_count { IndexPart::Column(id) } else { IndexPart::Included(id) });
             }
         }
-        if exprs.next().is_some() || parts.is_empty() {
+        if exprs.next().is_some() || parts.len() != usize::try_from(entry.indnatts)? {
             return Err(Error::InvalidCatalog);
         }
         let predicate = if let Some(data) = &entry.indpred {
@@ -212,7 +220,7 @@ fn attributes(id: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec
         .enumerate()
         .map(|(slot, part)| {
             let mut attr = match part {
-                IndexPart::Column(column) => columns
+                IndexPart::Column(column) | IndexPart::Included(column) => columns
                     .iter()
                     .find(|a| a._id as u64 == *column && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
@@ -273,17 +281,18 @@ impl Writer<'_> {
         base: &Class,
         index: &Class,
         keys: &[i16],
+        key_count: usize,
         key: KeyConstraint,
     ) -> Result<()> {
-        self.insert_index_constraint(base, index, keys, key, None)
+        self.insert_index_constraint(base, index, keys, key_count, key, None)
     }
 
     fn insert_index_constraint(
-        self, base: &Class, index: &Class, keys: &[i16], key: KeyConstraint,
+        self, base: &Class, index: &Class, keys: &[i16], key_count: usize, key: KeyConstraint,
         exclusion: Option<(String, &codec::References)>,
     ) -> Result<()> {
         let local = key.parent == Oid::INVALID;
-        let numbers = keys.iter().map(i16::to_string).collect::<Vec<_>>();
+        let numbers = keys.iter().take(key_count).map(i16::to_string).collect::<Vec<_>>();
         let constraint = Constraint {
             conislocal: local.into(),
             coninhcount: (!local).into(),
@@ -384,11 +393,12 @@ impl Writer<'_> {
         let TupleIndex { id, name, tablet, parent, .. } = index;
         let rel = base.oid;
         let columns = self.read.attributes(rel)?;
+        let key_count = index.parts.iter().take_while(|p| !matches!(p, IndexPart::Included(_))).count();
         let mut exprs = Vec::new();
         let mut keys = Vec::new();
         for part in index.parts {
             match part {
-                IndexPart::Column(column) => {
+                IndexPart::Column(column) | IndexPart::Included(column) => {
                     let a = columns
                         .iter()
                         .find(|a| a._id as u64 == *column && a.attisdropped == 0)
@@ -443,11 +453,11 @@ impl Writer<'_> {
             indisready: 1,
             indislive: 1,
             indnatts: keys.len().try_into()?,
-            indnkeyatts: keys.len().try_into()?,
+            indnkeyatts: key_count.try_into()?,
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indoption: vec!["0"; keys.len()].join(" "),
+            indoption: vec!["0"; key_count].join(" "),
             indkey: keys
                 .iter()
                 .map(i16::to_string)
@@ -459,11 +469,11 @@ impl Writer<'_> {
         if index.exclusion {
             let key = KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID };
             let operators = self.read.exclusion_operators(&attrs)?;
-            self.insert_index_constraint(base, &class, &keys, key, Some((operators, &refs)))?;
+            self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;
             return Ok(refs);
         }
         if let Some(key) = index.constraint {
-            self.insert_key_constraint(base, &class, &keys, key)?;
+            self.insert_key_constraint(base, &class, &keys, key_count, key)?;
             return Ok(refs);
         }
         for edge in

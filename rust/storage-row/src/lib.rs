@@ -30,6 +30,24 @@ const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
 const HEADER: usize = 8;
 const INROW_LOB: u32 = 1 << 30;
 
+/// Secondary index entries point to the primary key. Covering indexes
+/// append a row image of their non-key columns to that locator.
+#[derive(PartialEq)]
+pub struct IndexRow {
+    pub key: Vec<u8>,
+    pub value: Option<Vec<u8>>,
+}
+
+impl IndexRow {
+    pub fn key_only(key: Vec<u8>) -> Self {
+        Self { key, value: None }
+    }
+
+    pub fn value_or<'a>(&'a self, primary: &'a [u8]) -> &'a [u8] {
+        self.value.as_deref().unwrap_or(primary)
+    }
+}
+
 pub struct Fields<'a> {
     bytes: &'a [u8],
     remaining: u32,

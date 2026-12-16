@@ -151,7 +151,7 @@ impl Writer<'_> {
             declaration.generated,
         )?;
         let mut parts = Vec::new();
-        for key in &declaration.columns {
+        for (i, key) in declaration.columns.iter().chain(&declaration.include).enumerate() {
             let column = schema
                 .columns
                 .iter()
@@ -169,6 +169,10 @@ impl Writer<'_> {
                 } else {
                     Error::VirtualIndex
                 });
+            }
+            if i >= declaration.columns.len() {
+                parts.push(IndexPart::Included(column.definition.storage.id));
+                continue;
             }
             if !column.definition.data_type.supports_index_key() {
                 return Err(Error::UnsupportedConstraint);
@@ -225,7 +229,13 @@ impl Writer<'_> {
         if index.parts.is_empty() {
             keys.push(column(index.column)?);
         }
+        let mut key_count = keys.len();
         for part in &index.parts {
+            if let IndexPart::Included(id) = part {
+                keys.push(column(*id)?);
+                continue;
+            }
+            key_count += 1;
             let IndexPart::Column(id) = part else {
                 return Err(Error::InvalidCatalog);
             };
@@ -250,7 +260,7 @@ impl Writer<'_> {
         } else {
             IndexRole::Ordinary
         };
-        self.add_index(class, relation, role, index.nulls_not_distinct, &keys)
+        self.add_index(class, relation, role, index.nulls_not_distinct, key_count, &keys)
     }
 
     pub(super) fn add_primary(
@@ -273,7 +283,7 @@ impl Writer<'_> {
             Oid::INVALID,
             1,
         );
-        self.add_index(class, index, IndexRole::Primary, false, &[(attnum, column)])
+        self.add_index(class, index, IndexRole::Primary, false, 1, &[(attnum, column)])
     }
 
     pub(super) fn add_index(
@@ -282,6 +292,7 @@ impl Writer<'_> {
         mut index: Class,
         role: IndexRole,
         nulls_not_distinct: bool,
+        key_count: usize,
         keys: &[(usize, &catalog_types::native_table::VersionedColumn)],
     ) -> Result<(), Error> {
         index.relowner = base.relowner;
@@ -312,11 +323,11 @@ impl Writer<'_> {
             indisready: 1,
             indislive: 1,
             indnatts: keys.len().try_into()?,
-            indnkeyatts: keys.len().try_into()?,
+            indnkeyatts: key_count.try_into()?,
             indimmediate: 1,
             indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
-            indoption: vec!["0"; keys.len()].join(" "),
+            indoption: vec!["0"; key_count].join(" "),
             indkey: numbers.join(" "),
             indexprs: None,
             _column: match keys {
@@ -335,6 +346,7 @@ impl Writer<'_> {
                 base,
                 &index,
                 &columns,
+                key_count,
                 crate::index_keys::KeyConstraint {
                     oid: self.oid()?,
                     primary: role == IndexRole::Primary,

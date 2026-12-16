@@ -71,6 +71,9 @@ impl CatalogEdit<'_> {
                     .ok_or_else(|| Error::UnknownAttributeNumber(n, name.table.into()))?,
             };
             if let Some(key) = &index {
+                if attr.attnum > key.indnkeyatts {
+                    return Err(Error::IncludedColumnStatistics(attr.attname.clone(), name.table.into()));
+                }
                 if key
                     .indkey
                     .split_ascii_whitespace()

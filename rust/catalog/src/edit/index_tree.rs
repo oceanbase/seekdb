@@ -63,6 +63,9 @@ impl Definition {
                     IndexPart::Column(id) => {
                         IndexPart::Column(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
                     }
+                    IndexPart::Included(id) => {
+                        IndexPart::Included(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
+                    }
                     IndexPart::Expression(expr) => IndexPart::Expression(project(expr)?),
                 })
             })
@@ -104,7 +107,7 @@ impl Definition {
         let mut fields = Vec::new();
         for part in &self.parts {
             fields.push(match part {
-                IndexPart::Column(id) => attributes
+                IndexPart::Column(id) | IndexPart::Included(id) => attributes
                     .iter()
                     .find(|a| a._id as u64 == *id && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
@@ -201,6 +204,7 @@ impl CatalogEdit<'_> {
                 columns.push(column.definition.name.clone());
             }
             if !changed || columns.is_empty() { continue; }
+            let include = columns.split_off(usize::try_from(index.indnkeyatts)?);
             let address = ObjectAddress::constraint(key.oid);
             let description = |object: ObjectAddress| -> Result<Option<String>, Error> {
                 Ok(read.get::<Description>(object.description_key())?.map(|row| row.description))
@@ -210,6 +214,7 @@ impl CatalogEdit<'_> {
                 constraint_comment: description(address)?,
                 index_comment: description(ObjectAddress::relation(key.conindid))?,
                 key: InlineIndex {
+                    include,
                     only: index.indisvalid == 0,
                     name: key.conname.into_bytes(),
                     columns,
@@ -298,6 +303,11 @@ impl CatalogEdit<'_> {
                 return Err(Error::DuplicateColumn);
             }
             parts.push(part);
+        }
+        for name in &key.include {
+            let attr = attributes.iter().find(|a| a.attisdropped == 0 && a.attname.as_bytes() == name)
+                .ok_or(Error::MissingColumn)?;
+            parts.push(IndexPart::Included(attr._id.try_into()?));
         }
         let requested = std::str::from_utf8(&key.name).map_err(|_| Error::InvalidCatalog)?;
         let requested = w.object_name(&root, requested, key.generated, NameScope::Both)?;

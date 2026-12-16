@@ -280,7 +280,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::InvalidViewReplacement | Catalog::RecursiveType(_) => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::MissingForeignColumn(_) | Catalog::UndefinedColumn(_) | Catalog::MissingColumn | Catalog::UnknownAttribute(..) | Catalog::UnknownAttributeNumber(..) =>
                 Some(SqlState::UNDEFINED_COLUMN),
-            Catalog::NumberedTableColumn => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::NumberedTableColumn | Catalog::IncludedColumnStatistics(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::IndexColumnStatistics(..) => {
                 let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
                 report.hint = Some("Alter statistics on table column instead.".into());

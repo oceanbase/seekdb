@@ -292,6 +292,10 @@ impl RowCodec {
         self.encode_image(values, assigned, true)
     }
 
+    pub(crate) fn encode_projection(&self, values: &[ScalarValue], included: &[u64]) -> Result<Vec<u8>, Error> {
+        self.encode_image(values, Some(included), false)
+    }
+
     fn encode_image(
         &self,
         values: &[ScalarValue],

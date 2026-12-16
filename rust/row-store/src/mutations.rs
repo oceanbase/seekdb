@@ -43,8 +43,8 @@ enum RowWrite<'a> {
 struct IndexKeys {
     tablet: TabletId,
     unique: bool,
-    before: Option<Vec<u8>>,
-    after: Option<Vec<u8>>,
+    before: Option<storage_row::IndexRow>,
+    after: Option<storage_row::IndexRow>,
 }
 
 impl<W: StatementWrite> RowWriter<W> {
@@ -73,17 +73,24 @@ impl<W: StatementWrite> RowWriter<W> {
             if keys.before == keys.after {
                 continue;
             }
-            if let Some(key) = &keys.before {
+            if let (Some(old), Some(new)) = (&keys.before, &keys.after) {
+                if old.key == new.key {
+                    self.stage_row(keys.tablet.into(),
+                        Mutation::update(&new.key, new.value_or(primary), old.value_or(primary)))?;
+                    continue;
+                }
+            }
+            if let Some(old) = &keys.before {
                 self.stage_row(
                     keys.tablet.into(),
-                    Mutation::delete_row(key, Some(key), primary),
+                    Mutation::delete_row(&old.key, Some(&old.key), old.value_or(primary)),
                 )?;
             }
-            if let Some(key) = &keys.after {
+            if let Some(new) = &keys.after {
                 let mutation = if keys.unique {
-                    Mutation::insert(key, primary)
+                    Mutation::insert(&new.key, new.value_or(primary))
                 } else {
-                    Mutation::put(key, primary)
+                    Mutation::put(&new.key, new.value_or(primary))
                 };
                 self.stage_row(keys.tablet.into(), mutation)?;
             }
@@ -107,7 +114,7 @@ fn index_keys<'a>(
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| {
-            index.key(&table.codec, primary, row)
+            index.entry(&table.codec, primary, row)
         };
         Ok(IndexKeys {
             tablet: index.tablet,
@@ -128,11 +135,12 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            if let Some(key) = index.key(&table.codec, &primary, row)? {
+            if let Some(entry) = index.entry(&table.codec, &primary, row)? {
+                let value = entry.value_or(&primary);
                 let mutation = if index.unique {
-                    Mutation::insert(&key, &primary)
+                    Mutation::insert(&entry.key, value)
                 } else {
-                    Mutation::put(&key, &primary)
+                    Mutation::put(&entry.key, value)
                 };
                 self.stage_row(index.tablet.into(), mutation)?;
             }

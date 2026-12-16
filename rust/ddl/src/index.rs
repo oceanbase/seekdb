@@ -187,9 +187,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         index_name: &[u8],
         column: u64,
         kind: IndexKind,
-        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
     ) -> error::Result<()> {
-        self.create_projected_index(
+        self.build_projected_index(
             name.into(),
             expected,
             index_name,
@@ -197,7 +197,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             kind,
             Vec::new(),
             None,
-            project,
+            |key, row| Ok(project(key, row)?.map(storage_row::IndexRow::key_only)),
         )
     }
 
@@ -206,11 +206,28 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         index_name: &[u8],
+        kind: IndexKind,
+        parts: Vec<catalog::IndexPart>,
+        predicate: Option<Box<query::Expr>>,
+        target: &row_store::IndexTarget,
+        codec: &row_store::RowCodec,
+    ) -> error::Result<()> {
+        self.build_projected_index(
+            name, expected, index_name, target.column, kind, parts, predicate,
+            |primary, row| Ok(target.backfill(codec, primary, row)?),
+        )
+    }
+
+    fn build_projected_index(
+        &self,
+        name: TableName<'_>,
+        expected: RelationVersion,
+        index_name: &[u8],
         column: u64,
         kind: IndexKind,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;

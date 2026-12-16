@@ -39,6 +39,7 @@ pub enum ColumnError {
 }
 
 pub struct CreateIndex<'a> {
+    pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
     pub keys: Vec<parser::IndexColumnSyntax<'a>>,
     pub schema: Option<&'a [u8]>,
@@ -62,6 +63,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         return None;
     }
     Some(CreateIndex {
+        include: index.include,
         predicate: index.predicate,
         schema: index.table.schema.map(Node::as_text),
         table: index.table.table.as_text(),
@@ -177,6 +179,7 @@ pub struct InlineConstraints<'a> {
     pub not_null: Vec<NotNullName>,
     pub foreign_keys: Vec<(usize, parser::ForeignKeySyntax<'a>)>,
     pub composite_primary: Vec<Vec<u8>>,
+    pub primary_include: Vec<Vec<u8>>,
     pub primary: Option<&'a [u8]>,
     pub unique: Vec<(usize, Option<&'a [u8]>, bool)>,
 }
@@ -396,6 +399,7 @@ fn bind_column_definitions<'a>(
         if let Some(key) = item.table_primary_key() {
             if let Some(output) = constraints.as_deref_mut() {
                 output.primary = (!item.as_text().is_empty()).then(|| item.as_text());
+                output.primary_include = key.include.iter().map(|node| node.as_text().to_vec()).collect();
             }
             if table_primary.replace(key.names).is_some() {
                 return Err(ColumnError::MultiplePrimaryKeys);
@@ -561,7 +565,7 @@ fn bind_column_definitions<'a>(
         for name in names {
             let slot = columns.iter().position(|c| catalog_types::name_matches(case_sensitive, &c.name, name.as_text()))
                 .ok_or(ColumnError::UnknownColumn)?;
-            if names.len() == 1 {
+            if names.len() == 1 && constraints.as_ref().is_none_or(|c| c.primary_include.is_empty()) {
                 columns[slot].key_position = 1;
             } else {
                 let keys = &mut constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?.composite_primary;
