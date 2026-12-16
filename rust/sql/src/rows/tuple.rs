@@ -27,18 +27,17 @@ pub(super) fn choose(
     if table.is_virtual() {
         return Ok(None);
     }
-    if let Some((column, document)) = filter.iter().find_map(path_probe) {
+    if let Some(probe) = filter.iter().find_map(path_probe) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
-            for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column.0) {
+            for index in relation.indexes().iter().filter(|i| !i.partial && i.column == probe.column.0) {
                 if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::JsonbPath {
                     continue;
                 }
                 // Any scalar path is necessary for containment. The executor
                 // rechecks the original predicate, including all other paths.
                 // Empty containers have no such bound and need a full scan.
-                let hash = json::postgres::normalize(document).ok()
-                    .and_then(|value| json::postgres::path_keys(&value).ok())
+                let hash = json::postgres::path_keys(&probe.document).ok()
                     .and_then(|keys| keys.first().copied());
                 if let Some(hash) = hash {
                     return Ok(Some((index.oid, TupleSearch {
@@ -183,25 +182,31 @@ pub(super) fn choose(
     Ok(None)
 }
 
-fn path_probe(predicate: &Predicate) -> Option<(CatalogColumnId, &str)> {
+pub(crate) struct PathProbe<'a> {
+    column: CatalogColumnId,
+    pub field: &'a Expr,
+    pub document: String,
+    pub reversed: bool,
+}
+
+pub(crate) fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
     use sql_types::postgres::routines::Implementation;
     let Predicate::Truth(Expr::Call { function, operands, .. }) = predicate else {
         return None;
     };
-    let (column, query) = match (function.implementation()?, &operands[..]) {
-        (Implementation::JsonbContains, [column, query])
-        | (Implementation::JsonbContained, [query, column]) => (column, query),
+    let (field, query, reversed) = match (function.implementation()?, &operands[..]) {
+        (Implementation::JsonbContains, [field, query]) => (field, query, false),
+        (Implementation::JsonbContained, [query, field]) => (field, query, true),
         _ => return None,
     };
-    let Expr::Column(ColumnRef::Column(var)) = column else { return None };
-    let input = match query {
-        Expr::Call { function: Function::Cast | Function::AssignmentCast, operands, .. }
-            if operands.len() == 1 => &operands[0],
-        value => value,
-    };
-    let Expr::Literal(literal) = input else { return None };
-    if literal.form != query::LiteralForm::Text {
-        return None;
-    }
-    Some((var.catalog_id()?, std::str::from_utf8(&literal.bytes).ok()?))
+    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
+    // Evaluate casts with the same immutable expression evaluator as the
+    // executor. Bound parameters have no constant value at plan time.
+    let bytes = crate::select::constant_value(query)?.into_bytes().ok()?;
+    Some(PathProbe {
+        column: var.catalog_id()?,
+        field,
+        document: std::str::from_utf8(&bytes).ok()?.to_owned(),
+        reversed,
+    })
 }

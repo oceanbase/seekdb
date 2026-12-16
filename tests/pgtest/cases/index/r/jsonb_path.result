@@ -1,6 +1,16 @@
 id
 1
 2
+QUERY PLAN
+Bitmap Heap Scan on docs
+  Recheck Cond: (d @> '{"a": [1]}'::jsonb)
+  ->  Bitmap Index Scan on doc_paths
+        Index Cond: (d @> '{"a": [1]}'::jsonb)
+QUERY PLAN
+Bitmap Heap Scan on docs
+  Recheck Cond: ('{"a": [1]}'::jsonb <@ d)
+  ->  Bitmap Index Scan on doc_paths
+        Index Cond: (d @> '{"a": [1]}'::jsonb)
 definition
 CREATE INDEX doc_paths ON public.docs USING gin (d jsonb_path_ops)
 atttypid

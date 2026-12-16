@@ -80,6 +80,28 @@ pub(super) fn describe(
         } else { ("", "  ") };
         if key.bitmap {
             lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
+            let mut condition = condition;
+            if root.index_target(index.oid)?.encoding == row_store::IndexEncoding::JsonbPath {
+                if let Some((slot, probe)) = filters.iter().enumerate()
+                    .find_map(|(i, p)| crate::rows::path_probe(p).map(|probe| (i, probe)))
+                {
+                    let column = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
+                        .pop().ok_or_else(sql_error::invalid_row)?;
+                    let document = format!("'{}'::jsonb", probe.document.replace('\'', "''"));
+                    condition = format!("({column} @> {document})");
+                    let recheck = if probe.reversed {
+                        format!("({document} <@ {column})")
+                    } else {
+                        condition.clone()
+                    };
+                    lines.push(format!("{indent}Recheck Cond: {recheck}"));
+                    let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                        .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                    if !other.is_empty() {
+                        lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                    }
+                }
+            }
             if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
             lines.push(format!("{indent}->  Bitmap Index Scan on {name}"));
             lines.push(format!("{indent}      Index Cond: {condition}"));

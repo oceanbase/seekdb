@@ -24,6 +24,7 @@ use sql_types::postgres::acl::Privileges;
 mod exclusion;
 mod scan;
 mod tuple;
+pub(crate) use tuple::path_probe;
 mod write;
 mod views;
 mod references;

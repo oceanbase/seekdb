@@ -8,6 +8,10 @@ CREATE INDEX bad_idx ON docs USING gin (d no_such_class);
 --error 42804
 CREATE INDEX bad_idx ON docs USING gin (id jsonb_path_ops);
 CREATE INDEX doc_paths ON docs USING gin (d pg_catalog.jsonb_path_ops);
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM docs WHERE d @> '{"a":[1]}';
+EXPLAIN (COSTS OFF) SELECT id FROM docs WHERE '{"a":[1]}'::jsonb <@ d;
+RESET enable_seqscan;
 SELECT pg_get_indexdef('doc_paths'::regclass) AS definition;
 SELECT atttypid FROM pg_attribute WHERE attrelid='doc_paths'::regclass AND attnum=1;
 SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
@@ -26,6 +30,7 @@ UPDATE docs SET d = '{"a":[2,3],"b":"x"}' WHERE id = 1;
 DELETE FROM docs WHERE id = 2;
 UPDATE docs SET d = NULL WHERE id=6;
 UPDATE docs SET d = '{"a":[3]}' WHERE id=4;
+REINDEX INDEX doc_paths;
 --kill
 --start
 SELECT id FROM docs WHERE d @> '{"a":[1]}' ORDER BY id;
