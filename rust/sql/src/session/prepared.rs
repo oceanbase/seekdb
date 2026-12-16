@@ -60,31 +60,10 @@ impl Session {
         self.statements.get(name)?.clone()
     }
 
-    pub(super) fn prepare_named(
-        &mut self,
-        key: &[u8],
-        query: &[u8],
-        types: &[parser::Node],
-    ) -> error::Result<()> {
-        let declared = {
-            let access = self.read_access()?;
-            let resolver = access.resolver()?;
-            types
-                .iter()
-                .map(|ty| crate::ddl::signature_type(resolver, ty).map(Some))
-                .collect::<error::Result<Vec<_>>>()?
-        };
-        let mut metadata = self.describe_prepared(query, &declared)?;
-        // Declared but unused trailing parameters still belong to the signature.
-        metadata
-            .parameters
-            .extend(declared.into_iter().skip(metadata.parameters.len()));
-        if let Some(index) = metadata.parameters.iter().position(Option::is_none) {
-            return Err(Diagnostic::error(
-                SqlState::INDETERMINATE_DATATYPE,
-                format!("could not determine data type of parameter ${}", index + 1),
-            )
-            .into());
+    pub(super) fn prepare_select(&mut self, key: &[u8], query: &[u8]) -> error::Result<()> {
+        let metadata = self.describe_prepared(query, &[])?.ok_or_else(sql_error::unsupported)?;
+        if !metadata.parameters.is_empty() {
+            return Err(sql_error::unsupported());
         }
         let sql = name(query)?.to_owned();
         self.register_statement(

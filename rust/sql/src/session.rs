@@ -59,6 +59,7 @@ impl ObjectNames<'_> {
 }
 
 pub enum Reply {
+    Empty,
     Copy(Box<CopyRequest>),
     Deallocate(String),
     DeallocateAll(Vec<String>),
@@ -348,9 +349,12 @@ impl Session {
 
     pub fn describe_prepared(
         &mut self, source: &[u8], supplied: &[Option<SqlType>],
-    ) -> error::Result<PreparedMetadata> {
+    ) -> error::Result<Option<PreparedMetadata>> {
         self.reset_wait_limits();
         let parsed = parse(source, self.compile_settings())?;
+        if parsed.is_empty() {
+            return Ok(None);
+        }
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
             crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
@@ -398,10 +402,10 @@ impl Session {
                 slot.clone_from(hint);
             }
         }
-        Ok(PreparedMetadata {
+        Ok(Some(PreparedMetadata {
             parameters,
             columns,
-        })
+        }))
     }
 
     fn read_access<'s>(
@@ -458,6 +462,9 @@ impl Session {
             });
         }
         let parsed = parse(query, settings)?;
+        if parsed.is_empty() {
+            return Ok(Reply::Empty);
+        }
         if let Some((metadata, values)) = prepared {
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
             if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {

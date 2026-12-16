@@ -141,7 +141,7 @@ fn index_snapshot_survives_main_wal_recycling() {
 
         // Only progress on the main WAL proves the reader outlived its redo.
         let insert = b"INSERT INTO payloads VALUES (?, ?)";
-        let prepared = writer.describe_prepared(insert, &[]).unwrap();
+        let prepared = writer.describe_prepared(insert, &[]).unwrap().unwrap();
         for id in 1..=20 {
             let values = [ScalarValue::bigint(id), payload.clone()];
             writer
@@ -266,7 +266,7 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, r#"CREATE TABLE labels (id int, label varchar(20), c varchar(20) COLLATE "C")"#).unwrap();
-    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap();
+    let original = session.describe_prepared(b"SELECT id FROM labels", &[]).unwrap().unwrap();
     query(&mut session, "ALTER TABLE labels ALTER COLUMN id TYPE bigint").unwrap();
     assert_eq!(original.columns[0].descriptor.sql_type, Oid::INT4.sql_type());
     let mut empty_types = |sql: &[u8]| {
@@ -637,7 +637,7 @@ fn temporal_inputs_preserve_registered_types_and_reject_invalid_values() {
         ("SELECT TIMESTAMP '2026-12-09 13:45:51.123'", Oid::TIMESTAMP),
         ("SELECT NULL::timestamp", Oid::TIMESTAMP),
     ] {
-        let metadata = session.describe_prepared(sql.as_bytes(), &[]).unwrap();
+        let metadata = session.describe_prepared(sql.as_bytes(), &[]).unwrap().unwrap();
         assert_eq!(metadata.columns[0].descriptor.sql_type.oid(), expected);
         let rows = query(&mut session, sql).unwrap();
         assert_eq!(rows[0][0].is_null(), sql.contains("NULL"));
@@ -657,7 +657,7 @@ fn temporal_inputs_preserve_registered_types_and_reject_invalid_values() {
             "{sql}"
         );
     }
-    let metadata = session.describe_prepared(b"SELECT $1::timestamp", &[]).unwrap();
+    let metadata = session.describe_prepared(b"SELECT $1::timestamp", &[]).unwrap().unwrap();
     assert_eq!(metadata.parameters, [Some(Oid::TIMESTAMP.sql_type())]);
 }
 
@@ -748,7 +748,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     let sql = b"SELECT $1::numeric(9,2), $1::numeric(10,3)";
-    let metadata = session.describe_prepared(sql, &[]).unwrap();
+    let metadata = session.describe_prepared(sql, &[]).unwrap().unwrap();
     let numeric = Oid::NUMERIC.sql_type();
     assert_eq!(metadata.parameters, [Some(numeric.clone())]);
     let expected = [SqlType::numeric(9, 2).unwrap(), SqlType::numeric(10, 3).unwrap()];

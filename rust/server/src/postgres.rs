@@ -377,6 +377,7 @@ impl QueryHandler {
             output.notice(notice).map_err(errors::query_error)?;
         }
         match reply {
+            Ok(Reply::Empty) => Ok(Response::EmptyQuery),
             Ok(Reply::Copy(copy)) => self.start_copy(&mut session, *copy),
             Ok(Reply::Rows) => Ok(Response::Execution(
                 Tag::new("SELECT").with_rows(output.count()),
@@ -483,7 +484,9 @@ impl QueryParser for QueryHandler {
                     .map(Oid::sql_type)
             })
             .collect::<Vec<_>>();
-        let metadata = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)?;
+        let Some(metadata) = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)? else {
+            return Ok(None);
+        };
         if supplied.len() > metadata.parameters.len() {
             return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));
         }
@@ -543,6 +546,11 @@ input: self.input.clone(),
         self.start_query(client).await;
         types::check_parameter_oids(&message.type_oids)?;
         let parsed = StoredStatement::parse(client, &message, self.query_parser()).await?;
+        // Unlike a simple Query with no statements, an empty Parse cannot
+        // create a new prepared statement in a failed transaction.
+        if parsed.is_none() && client.transaction_status() == TransactionStatus::Error {
+            return Err(errors::error(SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted"));
+        }
         if let Some(name) = &message.name {
             self.session.lock().unwrap().register_statement(name,
                 parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;

@@ -286,9 +286,32 @@ peg::parser! {
         rule syntax_text(value: rule<&'input [u8]>) -> &'input str
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule space() = [b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c']
-        rule line_comment() = ("--" &(space() / ![_]) / "#" enabled(!mode.postgres)) (!"\n" [_])*
-        rule block_comment() = "/*" !"!" (!"*/" [_])* "*/"
-        rule _() = quiet!{(space() / block_comment() / line_comment())*}
+        rule block_comment() = "/*" (
+            enabled(mode.postgres) #{|input: &[u8], pos| {
+                // PostgreSQL block comments nest. Avoid using the parser stack
+                // for depth controlled entirely by the input.
+                let mut depth = 1;
+                let mut i = pos;
+                while let Some(pair) = input.get(i..i+2) {
+                    match pair {
+                        b"/*" => depth += 1,
+                        b"*/" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return peg::RuleResult::Matched(i+2, ());
+                            }
+                        }
+                        _ => { i += 1; continue; }
+                    }
+                    i += 2;
+                }
+                peg::RuleResult::Failed
+            }}
+            / enabled(!mode.postgres) !"!" (!"*/" [_])* "*/"
+        )
+        rule _() = quiet!{(space() / block_comment()
+            / "--" enabled(mode.postgres) (!("\n" / "\r") [_])*
+            / ("--" &(space() / ![_]) / "#") (!"\n" [_])*)*}
         rule hint_gap() = quiet!{(space() / !"/*+" block_comment())*}
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
         rule word() = [b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\x80'..=b'\xff'] cont()*

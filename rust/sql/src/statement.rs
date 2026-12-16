@@ -194,6 +194,10 @@ impl ParsedStatement<'_> {
         u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(&self.syntax, ParsedSyntax::Sql(parsed) if parsed.root().kind() == NodeKind::EmptyQuery)
+    }
+
     pub fn classify(&self) -> error::Result<Statement<'_>> {
         let node = match &self.syntax {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
