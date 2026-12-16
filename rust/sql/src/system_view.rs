@@ -195,8 +195,8 @@ pub(crate) fn select(
         Default::default(),
         Default::default(),
         |mut batches| {
-            while let Some(batch) = batches.next_chunk(NonZeroUsize::new(64).unwrap())? {
-                rows.extend(batch.into_rows());
+            while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                rows.extend(batch);
             }
             Ok(())
         },
@@ -392,14 +392,10 @@ mod tests {
         assert_eq!(setting.logical_type, SqlType::TEXT);
         assert_eq!(layout.column(1).unwrap().logical_type, SqlType::I32);
         assert_eq!(layout.column(5).unwrap().logical_type, SqlType::BOOL);
-        let mut writer = values::DataChunkWriter::with_types(3, std::iter::once(Some(&setting.logical_type)));
-        let output = writer.column(0).unwrap();
-        for (index, value) in [text("x"), text("a longer string"), ScalarValue::NULL].into_iter().enumerate() {
-            output.set(index, value).unwrap();
-        }
-        let result = writer.finish().unwrap();
-        for row in result.into_rows() {
-            assert_eq!(row[0].to_logical_type(), setting.logical_type);
+        let setting_layout = RowLayout::new(vec![setting.clone()]);
+        for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
+            let row = Row::new(&setting_layout, vec![value]).unwrap();
+            assert_eq!(row.values()[0].to_logical_type(), setting.logical_type);
         }
     }
 }

@@ -126,7 +126,7 @@ impl Projection {
             .zip(columns)
             .map(|(expr, column)| {
                 let result_type = column.logical_type.clone();
-                if !result_type.has_value_layout() {
+                if !result_type.supports_value() {
                     return Err(scalar::Error::TypeMismatch);
                 }
                 Ok(match expr.kind() {
@@ -170,12 +170,10 @@ impl<T, I> PhysicalPlan<T, I> {
                 } => return Some(table),
                 PhysicalNode::Projection { input, expressions } => {
                     if let Projection::Expressions { items, .. } = expressions {
-                        if items.iter().any(|item| {
-                            matches!(
-                                item,
-                                ProjectionItem::Compute { expr, .. } if !expr.has_batch_kernel()
-                            )
-                        }) {
+                        if items
+                            .iter()
+                            .any(|item| matches!(item, ProjectionItem::Compute { .. }))
+                        {
                             return None;
                         }
                     }

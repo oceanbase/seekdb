@@ -15,12 +15,11 @@
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::{BatchSource, MemoryLimit};
-use values::{DataChunk, DataChunkWriter, ScalarValue, Vector};
+use values::ScalarValue;
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
 
-/// Retain one outer row until the corresponding probe is exhausted. Its
-/// values are broadcast over each chunk of matches.
+/// Retain the outer row until its inner probe is exhausted.
 pub(super) fn join<S, E>(
     outer: &mut Pull<'_, E>,
     slot: Option<InputSlot>,
@@ -38,39 +37,36 @@ where
     run(&mut |max| loop {
         if let Some(source) = &mut inner {
             if let Some(rows) = source.next_batch(max)? {
-                let chunk = DataChunk::from_rows(rows).map_err(Error::from)?;
-                let n = chunk.row_count();
-                let mut out = DataChunkWriter::new(n, held.len() + chunk.column_count());
-                for (dst, value) in held.iter().enumerate() {
-                    out.attach(dst, Vector::constant(value.clone(), n))
-                        .map_err(Error::from)?;
-                }
-                for i in 0..chunk.column_count() {
-                    out.forward(held.len() + i, &chunk, i)
-                        .map_err(Error::from)?;
-                }
-                return Ok(Some(out.finish().map_err(Error::from)?));
+                return Ok(Some(
+                    rows.into_iter()
+                        .map(|inner| {
+                            let mut row = Vec::with_capacity(held.len() + inner.len());
+                            row.extend(held.iter().cloned());
+                            row.extend(inner);
+                            row
+                        })
+                        .collect(),
+                ));
             }
             inner = None;
             held = Vec::new();
             reservation.resize(0)?;
         }
-        let Some(chunk) = outer(NonZeroUsize::MIN)? else {
+        let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
             return Ok(None);
         };
-        let key = slot.map(|slot| {
-            chunk.column(slot.0).and_then(|col| col.get_value(0))
-        }).transpose().map_err(Error::from)?;
-        if key.as_ref().is_some_and(ScalarValue::is_null) {
+        if rows.len() != 1 {
+            return Err(Error::InvalidRow.into());
+        }
+        held = rows.pop().unwrap();
+        let key = slot
+            .map(|slot| held.get(slot.0).ok_or(Error::MissingInput))
+            .transpose()?;
+        if key.is_some_and(ScalarValue::is_null) {
             continue;
         }
-        held = chunk
-            .row(0)
-            .and_then(|row| row.to_owned_row())
-            .map_err(Error::from)?
-            .into_values();
         reservation.resize(row_bytes(&held))?;
-        inner = Some(probe(key.as_ref())?);
+        inner = Some(probe(key)?);
     })
 }
 
@@ -104,7 +100,7 @@ mod tests {
         let mut outer = |_| {
             Ok::<_, TestError>(
                 keys.next()
-                    .map(|v| DataChunk::from_rows(vec![vec![v]]).unwrap()),
+                    .map(|v| vec![vec![v]]),
             )
         };
         let mut result = Vec::new();
@@ -126,12 +122,13 @@ mod tests {
             &MemoryBudget::new(1 << 16, None),
             &mut |pull| {
                 for limit in [2, 1, 3, 1, 4] {
-                    let chunk = pull(NonZeroUsize::new(limit).unwrap())?.unwrap();
-                    assert!((1..=limit).contains(&chunk.row_count()));
-                    for row in 0..chunk.row_count() {
+                    let batch = pull(NonZeroUsize::new(limit).unwrap())?.unwrap();
+                    assert!((1..=limit).contains(&batch.len()));
+                    for row in batch {
+                        assert_eq!(row.len(), 2);
                         result.push((
-                            chunk.column(0).unwrap().read_i64(row).unwrap().unwrap(),
-                            chunk.column(1).unwrap().read_i64(row).unwrap().unwrap(),
+                            row[0].as_i64().unwrap().unwrap(),
+                            row[1].as_i64().unwrap().unwrap(),
                         ));
                     }
                 }

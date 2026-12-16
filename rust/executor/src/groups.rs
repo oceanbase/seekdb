@@ -12,23 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Ordered grouping and window operators compare bound slots in the incoming chunk.
+//! Ordered grouping and window operators compare bound slots in the incoming rows.
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
-use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView, ScalarValue};
+use values::{NullOrder, ScalarValue, ScalarValueView};
 use scalar::{Decimal, Error, InputSlot, SqlType};
 use std::cmp::Ordering;
 
 fn same_group(
     previous: &[ScalarValue],
-    chunk: &DataChunk,
-    row: usize,
+    row: &[ScalarValue],
     keys: &[SortKey],
 ) -> Result<bool, Error> {
     for (value, key) in previous.iter().zip(keys) {
-        let next = chunk.column(key.slot.0)?.get(row)?;
+        let next = row.get(key.slot.0).ok_or(Error::MissingInput)?.view();
         if value.view().compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
@@ -36,12 +35,10 @@ fn same_group(
     Ok(true)
 }
 
-fn group_keys(chunk: &DataChunk, row: usize, keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
-    let mut values = Vec::with_capacity(keys.len());
-    for key in keys {
-        values.push(chunk.column(key.slot.0)?.get_value(row)?);
-    }
-    Ok(values)
+fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
+    keys.iter()
+        .map(|key| row.get(key.slot.0).cloned().ok_or(Error::MissingInput))
+        .collect()
 }
 
 pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
@@ -53,26 +50,23 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| loop {
-        let Some(chunk) = child(max)? else {
+        let Some(rows) = child(max)? else {
             return Ok(None);
         };
         let mut keep = Vec::new();
-        for row in 0..chunk.row_count() {
+        for row in rows {
             if let Some(prior) = &previous {
-                if same_group(prior, &chunk, row, keys)? {
+                if same_group(prior, &row, keys)? {
                     continue;
                 }
             }
-            let key = group_keys(&chunk, row, keys)?;
+            let key = group_keys(&row, keys)?;
             memory.resize(row_bytes(&key))?;
             previous = Some(key);
             keep.push(row);
         }
-        if keep.len() == chunk.row_count() {
-            return Ok(Some(chunk));
-        }
         if !keep.is_empty() {
-            return Ok(Some(chunk.select(keep).map_err(Error::from)?));
+            return Ok(Some(keep));
         }
     })
 }
@@ -88,25 +82,18 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
-        let Some(chunk) = child(max)? else {
+        let Some(mut rows) = child(max)? else {
             return Ok(None);
         };
-        let mut out = DataChunkWriter::new(chunk.row_count(), chunk.column_count());
-        for slot in 0..chunk.column_count() {
-            if slot != output.0 {
-                out.forward(slot, &chunk, slot).map_err(Error::from)?;
-            }
-        }
-        let column = out.column(output.0).map_err(Error::from)?;
-        for row in 0..chunk.row_count() {
+        for row in &mut rows {
             if !keys.is_empty()
                 && !previous
                     .as_deref()
-                    .map(|p| same_group(p, &chunk, row, keys))
+                    .map(|prior| same_group(prior, row, keys))
                     .transpose()?
                     .unwrap_or(false)
             {
-                let key = group_keys(&chunk, row, keys)?;
+                let key = group_keys(row, keys)?;
                 memory.resize(row_bytes(&key))?;
                 previous = Some(key);
                 number = 0;
@@ -114,11 +101,9 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            column
-                .set(row, ScalarValue::bigint(number))
-                .map_err(Error::from)?;
+            *row.get_mut(output.0).ok_or(Error::MissingInput)? = ScalarValue::bigint(number);
         }
-        Ok(Some(out.finish().map_err(Error::from)?))
+        Ok(Some(rows))
     })
 }
 
@@ -129,12 +114,11 @@ struct Group {
 
 impl Group {
     fn new(
-        chunk: &DataChunk,
-        row: usize,
+        row: &[ScalarValue],
         keys: &[SortKey],
         expressions: &[AggregateExpr],
     ) -> Result<Self, Error> {
-        let key = group_keys(chunk, row, keys)?;
+        let key = group_keys(row, keys)?;
         Ok(Self {
             key,
             states: vec![None; expressions.len()],
@@ -151,19 +135,18 @@ impl Group {
 
     fn accumulate(
         &mut self,
-        chunk: &DataChunk,
-        row: usize,
+        row: &[ScalarValue],
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             let value = match expr {
                 AggregateExpr::GroupKey(_) => continue,
                 AggregateExpr::CountAll => 1,
-                AggregateExpr::Count(slot) => match chunk.column(slot.0)?.get(row)? {
+                AggregateExpr::Count(slot) => match row.get(slot.0).ok_or(Error::MissingInput)?.view() {
                     ScalarValueView::Null(_) => continue,
                     _ => 1,
                 },
-                AggregateExpr::Sum { slot, .. } => match chunk.column(slot.0)?.get(row)? {
+                AggregateExpr::Sum { slot, .. } => match row.get(slot.0).ok_or(Error::MissingInput)?.view() {
                     ScalarValueView::Null(_) => continue,
                     ScalarValueView::Signed { value: x, .. } => i128::from(x),
                     _ => return Err(Error::TypeMismatch),
@@ -181,12 +164,11 @@ impl Group {
 
     fn emit(
         self,
-        out: &mut DataChunkWriter,
-        row: usize,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
-    ) -> Result<(), Error> {
-        for (slot, (expr, state)) in expressions.iter().zip(self.states).enumerate() {
+    ) -> Result<Vec<ScalarValue>, Error> {
+        let mut row = Vec::with_capacity(expressions.len());
+        for (expr, state) in expressions.iter().zip(self.states) {
             let value = match expr {
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
@@ -194,8 +176,7 @@ impl Group {
                         .iter()
                         .position(|key| key.slot == *input)
                         .ok_or(Error::InvalidRow)?;
-                    out.column(slot)?.set_view(row, self.key[index].view())?;
-                    continue;
+                    self.key[index].clone()
                 }
                 AggregateExpr::CountAll | AggregateExpr::Count(_) => ScalarValue::bigint(
                     i64::try_from(state.unwrap_or_default())
@@ -212,9 +193,9 @@ impl Group {
                     None => ScalarValue::null(result_type.clone()),
                 },
             };
-            out.column(slot)?.set(row, value)?;
+            row.push(value);
         }
-        Ok(())
+        Ok(row)
     }
 }
 
@@ -226,8 +207,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut pending = DataChunk::empty_columns(0);
-    let mut next = 0;
+    let mut pending = Vec::new().into_iter();
     let mut group: Option<Group> = None;
     let mut end = false;
     let mut memory = budget.reserve();
@@ -235,14 +215,12 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
         if end {
             return Ok(None);
         }
-        let mut out = DataChunkWriter::new(max.get(), exprs.len());
-        let mut count = 0;
-        while count < max.get() {
-            if next == pending.row_count() {
+        let mut out = Vec::new();
+        while out.len() < max.get() {
+            let Some(row) = pending.next() else {
                 check()?;
-                if let Some(chunk) = child(max)? {
-                    pending = chunk;
-                    next = 0;
+                if let Some(batch) = child(max)? {
+                    pending = batch.into_iter();
                     continue;
                 }
                 end = true;
@@ -253,43 +231,35 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     });
                 }
                 if let Some(last) = group.take() {
-                    last.emit(&mut out, count, keys, exprs)?;
-                    count += 1;
+                    out.push(last.emit(keys, exprs)?);
                 }
                 memory.resize(0)?;
                 break;
-            }
+            };
             if !group
                 .as_ref()
-                .map(|g| same_group(&g.key, &pending, next, keys))
+                .map(|g| same_group(&g.key, &row, keys))
                 .transpose()?
                 .unwrap_or(false)
             {
-                let new = Group::new(&pending, next, keys, exprs)?;
+                let new = Group::new(&row, keys, exprs)?;
                 memory.resize(new.bytes())?;
                 if let Some(old) = group.replace(new) {
-                    old.emit(&mut out, count, keys, exprs)?;
-                    count += 1;
+                    out.push(old.emit(keys, exprs)?);
                 }
             }
-            group.as_mut().unwrap().accumulate(&pending, next, exprs)?;
-            next += 1;
+            group.as_mut().unwrap().accumulate(&row, exprs)?;
         }
-        if count == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(out.finish_rows(count).map_err(Error::from)?))
-        }
+        Ok((!out.is_empty()).then_some(out))
     })
 }
 
 #[test]
 fn integer_sum_uses_the_bound_integer_or_numeric_result() {
-    let input = DataChunk::from_rows(vec![
+    let input = [
         vec![ScalarValue::integer(2), ScalarValue::bigint(i64::MAX)],
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
-    ])
-    .unwrap();
+    ];
     let numeric = SqlType::NUMERIC;
     let expressions = [
         AggregateExpr::Sum {
@@ -301,18 +271,13 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
             result_type: numeric.clone(),
         },
     ];
-    let mut group = Group::new(&input, 0, &[], &expressions).unwrap();
-    for row in 0..input.row_count() {
-        group.accumulate(&input, row, &expressions).unwrap();
+    let mut group = Group::new(&input[0], &[], &expressions).unwrap();
+    for row in &input {
+        group.accumulate(row, &expressions).unwrap();
     }
-    let mut out = DataChunkWriter::new(1, expressions.len());
-    group.emit(&mut out, 0, &[], &expressions).unwrap();
-    let result = out.finish().unwrap();
-    assert_eq!(
-        result.column(0).unwrap().get_value(0).unwrap(),
-        ScalarValue::bigint(5)
-    );
-    let sum = result.column(1).unwrap().get_value(0).unwrap();
+    let result = group.emit(&[], &expressions).unwrap();
+    assert_eq!(result[0], ScalarValue::bigint(5));
+    let sum = &result[1];
     assert_eq!(sum.to_logical_type(), numeric);
     assert_eq!(
         sum.as_decimal().unwrap().unwrap().to_sql_text(),
@@ -330,13 +295,11 @@ fn group_projection_can_repeat_and_reorder_the_retained_keys() {
     let keys = [key(2), key(0)];
     let expressions = [0, 2, 0].map(|slot| AggregateExpr::GroupKey(InputSlot(slot)));
     let value = ScalarValue::bigint;
-    let input = DataChunk::from_rows(vec![vec![value(17), value(21), value(42)]]).unwrap();
-    let group = Group::new(&input, 0, &keys, &expressions).unwrap();
+    let input = [value(17), value(21), value(42)];
+    let group = Group::new(&input, &keys, &expressions).unwrap();
     drop(input);
-    let mut out = DataChunkWriter::new(1, expressions.len());
-    group.emit(&mut out, 0, &keys, &expressions).unwrap();
     assert_eq!(
-        out.finish().unwrap().into_rows(),
-        [vec![value(17), value(42), value(17)]]
+        group.emit(&keys, &expressions).unwrap(),
+        [value(17), value(42), value(17)]
     );
 }

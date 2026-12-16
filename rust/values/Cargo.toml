@@ -9,6 +9,3 @@ description = "SQL decimal arithmetic, scalar values, rows and vectors"
 types = { workspace = true }
 num-bigint = "0.4"
 charset = { workspace = true }
-arrow-array = { version = "60.1", default-features = false }
-arrow-buffer = { version = "60.1", default-features = false }
-arrow-schema = { version = "60.1", default-features = false }

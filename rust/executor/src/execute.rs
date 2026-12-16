@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
-use values::{DataChunk, DataChunkWriter, RowAccess, ScalarValueView, ScalarValue};
+use values::{RowAccess, ScalarValue, ScalarValueView};
 use types::RowLayout;
 use scalar::{Error, EvalContext};
 
@@ -31,58 +31,46 @@ use crate::{
     ReadInterruption, Scan, ScanBounds, StatementReader,
 };
 
-pub(super) type Pull<'a, E> = dyn FnMut(NonZeroUsize) -> Result<Option<DataChunk>, E> + 'a;
+pub(super) type Pull<'a, E> =
+    dyn FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> + 'a;
 pub(super) type Run<'a, E> = dyn FnMut(&mut Pull<'_, E>) -> Result<(), E> + 'a;
 
-pub(super) fn collect_chunks<E: From<Error>>(
+pub(super) fn collect_rows<E: From<Error>>(
     max: NonZeroUsize,
-    mut pull: impl FnMut(NonZeroUsize) -> Result<Option<DataChunk>, E>,
-) -> Result<Option<DataChunk>, E> {
+    mut pull: impl FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E>,
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
     let mut remaining = max.get();
-    let mut pieces = Vec::new();
+    let mut rows = Vec::new();
     while let Some(request) = NonZeroUsize::new(remaining) {
-        let Some(chunk) = pull(request)? else { break };
-        remaining = remaining
-            .checked_sub(chunk.row_count())
-            .ok_or(Error::InvalidRow)?;
-        if remaining == 0 && pieces.is_empty() {
-            return Ok(Some(chunk));
-        }
-        if chunk.row_count() != 0 {
-            pieces.push(chunk);
+        let Some(mut batch) = pull(request)? else { break };
+        remaining = remaining.checked_sub(batch.len()).ok_or(Error::InvalidRow)?;
+        if rows.is_empty() {
+            rows = batch;
+        } else {
+            rows.append(&mut batch);
         }
     }
-    if pieces.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(DataChunk::concat(pieces).map_err(Error::from)?))
-    }
+    Ok((!rows.is_empty()).then_some(rows))
 }
 
 pub(super) fn limited<E>(
     child: &mut Pull<'_, E>,
     remaining: &mut u64,
     max: NonZeroUsize,
-) -> Result<Option<DataChunk>, E> {
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
     let Some(request) = NonZeroUsize::new(usize::try_from(*remaining).unwrap_or(usize::MAX)) else {
         return Ok(None);
     };
-    let chunk = child(max.min(request))?;
-    *remaining -= chunk.as_ref().map_or(0, |b| b.row_count() as u64);
-    Ok(chunk)
+    let rows = child(max.min(request))?;
+    *remaining -= rows.as_ref().map_or(0, |batch| batch.len() as u64);
+    Ok(rows)
 }
 
-fn send_rows<E: From<Error>>(
+fn send_rows<E>(
     mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    run(&mut |max| {
-        source
-            .next_batch(max)?
-            .map(DataChunk::from_rows)
-            .transpose()
-            .map_err(|e| E::from(e.into()))
-    })
+    run(&mut |max| source.next_batch(max))
 }
 
 pub struct QueryBatches<'a, E> {
@@ -96,25 +84,23 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
         self.layout
     }
 
-    /// Pull up to `max_rows` in a single [`DataChunk`]. EOF or an error closes the stream.
-    pub fn next_chunk(&mut self, max_rows: NonZeroUsize) -> Result<Option<DataChunk>, E> {
+    /// Pull up to `max_rows` owned rows. EOF or an error closes the stream.
+    pub fn next_batch(
+        &mut self,
+        max_rows: NonZeroUsize,
+    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
         let Some(root) = &mut self.root else {
             return Ok(None);
         };
         let result = self.control.check().map_err(E::from).and_then(|()| {
-            let chunk = root(max_rows)?;
+            let rows = root(max_rows)?;
             self.control.check()?;
-            Ok(chunk)
+            Ok(rows)
         });
         if !matches!(result, Ok(Some(_))) {
             self.root = None;
         }
         result
-    }
-
-    /// Row result adapter for consumers that serialize individual records.
-    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
-        Ok(self.next_chunk(max)?.map(DataChunk::into_rows))
     }
 }
 
@@ -145,7 +131,7 @@ pub fn execute<R: StatementReader>(
         &memory,
         &mut |root| {
             if ordered {
-                let mut ordered_pull = |max| collect_chunks(max, |_| root(NonZeroUsize::MIN));
+                let mut ordered_pull = |max| collect_rows(max, |_| root(NonZeroUsize::MIN));
                 consume(QueryBatches {
                     layout: &plan.output,
                     root: Some(&mut ordered_pull),
@@ -183,7 +169,7 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::Filter { input, predicates } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
-                    collect_chunks(max, |request| {
+                    collect_rows(max, |request| {
                         check()?;
                         child(request)?
                             .map(|b| filter(b, predicates, params, eval))
@@ -198,14 +184,14 @@ fn instantiate<R: StatementReader>(
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
                     child(max)?
-                        .map(|chunk| projection.apply(chunk, params, eval))
+                        .map(|rows| projection.apply(rows, params, eval))
                         .transpose()
                         .map_err(R::Error::from)
                 })
             })
         }
         PhysicalNode::OneRow => {
-            let mut pending = Some(DataChunk::empty_columns(1));
+            let mut pending = Some(vec![Vec::new()]);
             run(&mut |_| Ok(pending.take()))
         }
         PhysicalNode::Values { rows } => {
@@ -234,17 +220,12 @@ fn instantiate<R: StatementReader>(
                     }
                     check()?;
                     let Some(result) = child(NonZeroUsize::MIN)? else {
-                        return Ok(Some(
-                            DataChunk::from_rows(vec![vec![ScalarValue::null(
-                                result_type.clone(),
-                            )]])
-                            .map_err(Error::from)?,
-                        ));
+                        return Ok(Some(vec![vec![ScalarValue::null(result_type.clone())]]));
                     };
-                    if result.column_count() != 1 {
+                    if result.first().is_none_or(|row| row.len() != 1) {
                         return Err(Error::InvalidRow.into());
                     }
-                    if result.row_count() != 1 || child(NonZeroUsize::MIN)?.is_some() {
+                    if result.len() != 1 || child(NonZeroUsize::MIN)?.is_some() {
                         return Err(Error::SubqueryCardinality.into());
                     }
                     Ok(Some(result))
@@ -274,11 +255,10 @@ fn instantiate<R: StatementReader>(
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = reader.prepare(inner)?;
                 run(&mut |max| {
-                    collect_chunks(max, |request| {
-                        let Some(chunk) = child(request)? else { return Ok(None) };
+                    collect_rows(max, |request| {
+                        let Some(batch) = child(request)? else { return Ok(None) };
                         let mut selected = Vec::new();
-                        for index in 0..chunk.row_count() {
-                            let left = chunk.row(index).map_err(Error::from)?;
+                        for left in batch {
                             let mut rows = reader.scan(&storage, ScanBounds::Full)?;
                             let accept = 'probe: loop {
                                 check()?;
@@ -290,10 +270,10 @@ fn instantiate<R: StatementReader>(
                                 };
                                 let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
                                     let value = expr.evaluate_with_borrowed_input(|slot| {
-                                        if slot.0 < left.column_count() {
-                                            Ok(left.value(slot.0)?)
+                                        if let Some(value) = left.get(slot.0) {
+                                            Ok(value.view())
                                         } else {
-                                            Ok(right.value(slot.0 - left.column_count())?)
+                                            Ok(right.value(slot.0 - left.len())?)
                                         }
                                     }, params, eval)?;
                                     Ok(value.truth()? == scalar::Truth::True)
@@ -311,9 +291,11 @@ fn instantiate<R: StatementReader>(
                                     }
                                 }
                             };
-                            if accept { selected.push(index); }
+                            if accept {
+                                selected.push(left);
+                            }
                         }
-                        Ok(Some(chunk.select(selected).map_err(Error::from)?))
+                        Ok(Some(selected))
                     })
                 })
             })
@@ -325,7 +307,7 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::Sort { input, keys } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut sort = Sort::new(keys, &check, memory);
-                run(&mut |max| sort.next_chunk(child, max))
+                run(&mut |max| sort.next_batch(child, max))
             })
         }
         PhysicalNode::Distinct { input, keys } => {
@@ -440,32 +422,28 @@ fn scan<R: StatementReader>(
             let Some(selection) = crate::access::resolve(*selection, params)? else {
                 return run(&mut |_| Ok(None));
             };
+            let width = R::layout(&storage).len();
             let mut cursor = None;
-            let layout = R::layout(&storage);
-            let width = layout.len();
-            run(&mut |max| {
-                let cursor = match &mut cursor {
-                    Some(c) => c,
-                    None => cursor.insert(reader.scan(&storage, selection)?),
-                };
-                let mut out = DataChunkWriter::with_types(
-                    max.get(),
-                    (0..width).map(|slot| layout.column(slot).map(|column| &column.logical_type)),
-                );
-                let mut count = 0;
-                while count < max.get() {
+            send_rows(
+                Scan(|| {
                     control.check()?;
-                    if !cursor.advance_into(&mut out, count)? {
-                        break;
-                    }
-                    count += 1;
-                }
-                if count == 0 {
-                    Ok(None)
-                } else {
-                    Ok(Some(out.finish_rows(count).map_err(Error::from)?))
-                }
-            })
+                    let cursor = match &mut cursor {
+                        Some(cursor) => cursor,
+                        None => cursor.insert(reader.scan(&storage, selection)?),
+                    };
+                    cursor
+                        .advance()?
+                        .map(|row| {
+                            if row.column_count() != width {
+                                return Err(Error::InvalidRow);
+                            }
+                            row.into_row_values().map_err(Error::from)
+                        })
+                        .transpose()
+                        .map_err(R::Error::from)
+                }),
+                run,
+            )
         }
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
@@ -500,24 +478,13 @@ fn scan<R: StatementReader>(
     }
 }
 
-fn retrieval_rows<E: From<Error>>(
+fn retrieval_rows<E>(
     mut source: impl BatchSource<Row = ScalarValue, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    run(&mut |max| {
-        source
-            .next_batch(max)?
-            .map(|values| {
-                let mut out = values::DataChunkWriter::new(values.len(), 1);
-                let col = out.column(0)?;
-                for (i, v) in values.into_iter().enumerate() {
-                    col.set(i, v)?;
-                }
-                out.finish()
-            })
-            .transpose()
-            .map_err(|e| E::from(Error::from(e)))
-    })
+    run(&mut |max| Ok(source.next_batch(max)?.map(|batch| {
+        batch.into_iter().map(|value| vec![value]).collect()
+    })))
 }
 
 fn join_rows<R: StatementReader>(

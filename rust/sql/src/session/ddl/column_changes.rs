@@ -246,7 +246,7 @@ mod tests {
         let mut rows = Vec::new();
         session
             .query(sql.as_bytes(), None, false, |_, batch| {
-                rows.extend(batch.into_rows());
+                rows.extend(batch);
                 Ok(())
             })
             .unwrap();

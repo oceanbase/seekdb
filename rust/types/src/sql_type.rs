@@ -15,7 +15,7 @@
 //! Owned SQL declarations. Catalog identity, use-site modifiers and collations
 //! travel together. Only variable-sized definitions require shared storage.
 
-use crate::{FloatingDeclarationError, IntegerWidth, LobSize, Oid, PhysicalType};
+use crate::{FloatingDeclarationError, IntegerWidth, LobSize, Oid};
 use charset::TextCollation;
 
 mod catalog;
@@ -55,53 +55,13 @@ impl SqlType {
     pub const TEXT: Self = Oid::TEXT.logical_type();
     pub const BYTEA: Self = Oid::BYTEA.logical_type();
 
-    /// Records have one layout per field. Unresolved extensions have no layout.
-    #[inline]
-    pub fn physical_type(&self) -> Option<PhysicalType> {
-        use PhysicalType as P;
-        Some(match self.oid() {
-            Oid::INVALID => P::Null,
-            Oid::BOOL
-            | Oid::INT2
-            | Oid::INT4
-            | Oid::INT8
-            | Oid::OID
-            | Oid::REGPROC
-            | Oid::REGTYPE => P::I64,
-            Oid::FLOAT4 => P::F32,
-            Oid::FLOAT8 => P::F64,
-            Oid::NUMERIC => match self.numeric_spec().map(|spec| spec.precision) {
-                Some(1..=9) => P::I32,
-                Some(10..=18) => P::I64,
-                Some(19..=38) => P::I128,
-                Some(39..=76) => P::I256,
-                _ => P::Bytes,
-            },
-            Oid::BPCHAR
-            | Oid::BYTEA
-            | Oid::TEXT
-            | Oid::NAME
-            | Oid::VARCHAR
-            | Oid::CHAR
-            | Oid::ANY
-            | Oid::UNKNOWN
-            | Oid::PG_NODE_TREE
-            | Oid::INT2_VECTOR
-            | Oid::OID_VECTOR
-            | Oid::INT4_ARRAY => P::Bytes,
-            _ if self.is_named_enum() => P::U32,
-            _ => return None,
-        })
-    }
-
-    /// Check the whole declaration when building a value or projection.
-    /// An empty ROW() is valid. An opaque field at any depth is not.
-    pub fn has_value_layout(&self) -> bool {
+    /// Check whether scalar execution supports this declaration and its fields.
+    pub fn supports_value(&self) -> bool {
         match self.fields() {
             Some(fields) => fields
                 .iter()
-                .all(|field| field.logical_type.has_value_layout()),
-            None => self.physical_type().is_some(),
+                .all(|field| field.logical_type.supports_value()),
+            None => self.is_null() || self.builtin().is_some() || self.is_named_enum(),
         }
     }
 

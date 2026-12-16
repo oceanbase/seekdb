@@ -22,7 +22,6 @@ use types::Oid;
 mod postgres;
 mod diagnostic;
 mod assignment;
-mod batch;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
@@ -30,7 +29,7 @@ pub use diagnostics::overflow_details;
 mod control;
 pub use charset::TextCollation;
 pub use control::{ExecControl, ExecutionInterruption};
-pub use types::{CollationCoercibility, IntegerWidth, SqlType, PhysicalType};
+pub use types::{CollationCoercibility, IntegerWidth, SqlType};
 pub use types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
@@ -83,7 +82,7 @@ fn compare_choice(
                 .compare(ScalarValue::double(right.to_double()?).view())?
         }
         (Signed { value, .. }, DecimalValue { value: decimal, .. }) => {
-            Decimal::from_integer(i128::from(value)).compare(&decimal.as_decimal())
+            Decimal::from_integer(i128::from(value)).compare(decimal)
         }
         (DecimalValue { .. }, Signed { .. }) => compare_choice(right, left, collation)?.reverse(),
         _ => compare_with_collation(left, right, collation)?,
@@ -160,7 +159,7 @@ pub fn cast_integer(
         }
         ScalarValueView::Signed { value, .. } => exact_to_integer(target, i128::from(*value), overflow),
         ScalarValueView::Decimal { value, .. } => {
-            exact_to_integer(target, value.as_decimal().round_to_i128_saturating(), overflow)
+            exact_to_integer(target, value.round_to_i128_saturating(), overflow)
         }
         ScalarValueView::Float32 { value, .. } => {
             floating_to_integer(target, f64::from(*value), overflow)
@@ -350,7 +349,7 @@ impl FloatingOperation {
 fn decimal_operand(value: &ScalarValue) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
     use std::borrow::Cow;
     match &value.view() {
-        ScalarValueView::Decimal { value, .. } => Ok(value.as_decimal()),
+        ScalarValueView::Decimal { value, .. } => Ok(Cow::Borrowed(value)),
         ScalarValueView::Signed { value, .. } => {
             Ok(Cow::Owned(Decimal::from_integer(i128::from(*value))))
         }
@@ -532,7 +531,6 @@ fn numeric_function(value: ScalarValue, result: &SqlType, places: Option<i64>) -
         }
         (Oid::NUMERIC, ScalarValueView::Decimal { value, .. }) => {
             let result_type = result;
-            let value = value.as_decimal();
             let result = match places {
                 Some(places) => value.round(places, result_type),
                 None => value.absolute(result_type),
@@ -613,7 +611,7 @@ fn to_text(
     let bytes: Arc<[u8]> = match value.view() {
         ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
         ScalarValueView::Signed { value, .. } => Arc::from(value.to_string().into_bytes()),
-        ScalarValueView::Decimal { value, .. } => Arc::from(value.as_decimal().to_sql_text().into_bytes()),
+        ScalarValueView::Decimal { value, .. } => Arc::from(value.to_sql_text().into_bytes()),
         ScalarValueView::Text { collation, bytes, .. } => {
             let src = collation.charset();
             if src == charset {
@@ -1437,7 +1435,7 @@ impl PhysicalExpr {
                     ScalarValueView::Signed { value, .. } => {
                         digits(value.unsigned_abs()) + usize::from(value < 0)
                     }
-                    ScalarValueView::Decimal { value, .. } => value.as_decimal().to_sql_text().len(),
+                    ScalarValueView::Decimal { value, .. } => value.to_sql_text().len(),
                     _ => return Err(Error::TypeMismatch),
                 };
                 Ok(ScalarValue::bigint(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
@@ -1570,7 +1568,7 @@ impl PhysicalExpr {
                     value.to_string().into_bytes(),
                 ))),
                 ScalarValueView::Decimal { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                    value.as_decimal().to_sql_text().into_bytes(),
+                    value.to_sql_text().into_bytes(),
                 ))),
                 _ => Err(Error::TypeMismatch),
             },

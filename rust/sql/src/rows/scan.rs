@@ -81,9 +81,6 @@ impl Cursor for QueryCursor<'_> {
         Ok(self.0.advance()?)
     }
 
-    fn advance_into(&mut self, output: &mut values::DataChunkWriter, row_index: usize) -> error::Result<bool> {
-        Ok(self.0.advance_into(output, row_index)?)
-    }
 }
 
 impl ReadTypes for Access<'_> {

@@ -15,130 +15,66 @@
 //! A present record borrows one set of scalar fields or a row in child
 //! vectors. The parent's NULL bit is checked before exposing this view.
 
-use crate::{DataChunk, Error, ScalarValue, ScalarValueView};
-use arrow_buffer::NullBuffer;
+use crate::{Error, ScalarValue, ScalarValueView};
 use types::SqlType;
 
 #[derive(Debug)]
-pub(crate) enum RecordData {
-    Values(Box<[ScalarValue]>),
-    Columns {
-        fields: DataChunk,
-        validity: Option<NullBuffer>,
-    },
-}
+pub(crate) struct RecordData(Box<[ScalarValue]>);
 
 impl RecordData {
-    pub(crate) fn values(t: &SqlType, mut values: Vec<ScalarValue>) -> Result<Self, Error> {
-        let fields = t.fields().ok_or(Error::TypeMismatch)?;
-        if fields.len() != values.len() || !t.has_value_layout() {
-            return Err(Error::TypeMismatch);
-        }
-        for (v, field) in values.iter_mut().zip(fields) {
-            if matches!(v.view(), ScalarValueView::Null(t) if t.is_null()) {
-                *v = ScalarValue::null(field.logical_type.clone());
-            } else if !v.view().matches_declaration(&field.logical_type) {
-                return Err(Error::TypeMismatch);
-            }
-        }
-        Ok(Self::Values(values.into_boxed_slice()))
-    }
-
-    pub(crate) fn columns(
-        t: &SqlType,
-        fields: DataChunk,
-        validity: Option<NullBuffer>,
+    pub(crate) fn values(
+        declaration: &SqlType,
+        mut values: Vec<ScalarValue>,
     ) -> Result<Self, Error> {
-        let expected = t.fields().ok_or(Error::TypeMismatch)?;
-        if expected.len() != fields.column_count() || !t.has_value_layout() {
+        let fields = declaration.fields().ok_or(Error::TypeMismatch)?;
+        if fields.len() != values.len() || !declaration.supports_value() {
             return Err(Error::TypeMismatch);
         }
-        if validity
-            .as_ref()
-            .is_some_and(|v| v.len() != fields.row_count())
-        {
-            return Err(Error::InvalidRow);
-        }
-        for (i, field) in expected.iter().enumerate() {
-            if fields.column(i)?.logical_type() != &field.logical_type {
+        for (value, field) in values.iter_mut().zip(fields) {
+            if matches!(value.view(), ScalarValueView::Null(t) if t.is_null()) {
+                *value = ScalarValue::null(field.logical_type.clone());
+            } else if !value.view().matches_declaration(&field.logical_type) {
                 return Err(Error::TypeMismatch);
             }
         }
-        Ok(Self::Columns { fields, validity })
+        Ok(Self(values.into_boxed_slice()))
     }
 
-    pub(crate) fn is_null(&self, row: usize) -> bool {
-        matches!(self, Self::Columns { validity: Some(v), .. } if v.is_null(row))
-    }
-
-    pub(crate) fn view<'a>(
-        &'a self,
-        declaration: &'a SqlType,
-        row: usize,
-    ) -> ScalarValueView<'a> {
-        if self.is_null(row) {
-            ScalarValueView::Null(declaration)
-        } else {
-            ScalarValueView::Record {
-                declaration,
-                value: RecordView { data: self, row },
-            }
+    pub(crate) fn view<'a>(&'a self, declaration: &'a SqlType) -> ScalarValueView<'a> {
+        ScalarValueView::Record {
+            declaration,
+            value: RecordView(&self.0),
         }
     }
 
     pub(crate) fn retained_payload_bytes(&self) -> usize {
-        let Self::Values(values) = self else { return 0 };
-        values.iter().fold(size_of_val(&**values), |size, value| {
+        self.0.iter().fold(size_of_val(&*self.0), |size, value| {
             size.saturating_add(value.retained_payload_bytes())
         })
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct RecordView<'a> {
-    data: &'a RecordData,
-    row: usize,
-}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordView<'a>(&'a [ScalarValue]);
 
 impl<'a> RecordView<'a> {
     pub fn len(self) -> usize {
-        match self.data {
-            RecordData::Values(values) => values.len(),
-            RecordData::Columns { fields, .. } => fields.column_count(),
-        }
+        self.0.len()
     }
 
     pub fn is_empty(self) -> bool {
-        self.len() == 0
+        self.0.is_empty()
     }
 
     pub fn get(self, index: usize) -> Result<ScalarValueView<'a>, Error> {
-        match self.data {
-            RecordData::Values(values) => values
-                .get(index)
-                .map(ScalarValue::view)
-                .ok_or(Error::MissingInput),
-            RecordData::Columns { fields, .. } => fields.column(index)?.get(self.row),
-        }
+        self.0
+            .get(index)
+            .map(ScalarValue::view)
+            .ok_or(Error::MissingInput)
     }
 
     pub(crate) fn into_owned(self) -> RecordData {
-        match self.data {
-            RecordData::Values(values) => RecordData::Values(values.clone()),
-            RecordData::Columns { fields, .. } => {
-                let row = fields
-                    .row(self.row)
-                    .and_then(|r| r.to_owned_row())
-                    .expect("validated record row");
-                RecordData::Values(row.into_values().into_boxed_slice())
-            }
-        }
-    }
-}
-
-impl PartialEq for RecordView<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && (0..self.len()).all(|i| self.get(i) == other.get(i))
+        RecordData(self.0.into())
     }
 }
 

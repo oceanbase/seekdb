@@ -15,11 +15,11 @@
 //! A borrowed read retains the complete SQL declaration. It can refer to an
 //! inline scalar or a native vector without allocating another owned value.
 
-use crate::{DecimalRef, Error, ScalarValue};
+use crate::{Decimal, Error, ScalarValue};
 use charset::TextCollation;
 use std::cmp::Ordering;
 use types::postgres::Oid;
-use types::{IntegerWidth, LobSize, SqlType, PhysicalType};
+use types::{IntegerWidth, LobSize, SqlType};
 
 /// Inline attributes shared by short and long byte payloads. The enclosing
 /// view distinguishes text from binary and carries the declared length.
@@ -74,7 +74,7 @@ pub enum ScalarValueView<'a> {
     },
     #[non_exhaustive]
     Decimal {
-        value: DecimalRef<'a>,
+        value: &'a Decimal,
         declaration: &'a SqlType,
     },
     #[non_exhaustive]
@@ -272,20 +272,6 @@ impl<'a> ScalarValueView<'a> {
         }
     }
 
-    /// The declared scalar layout, including for typed NULLs. Records and
-    /// opaque declarations have no single scalar layout.
-    #[inline]
-    pub fn physical_type(self) -> Option<PhysicalType> {
-        match self {
-            Self::Null(t)
-            | Self::Decimal { declaration: t, .. }
-            | Self::Record { declaration: t, .. }
-            | Self::NamedEnum { declaration: t, .. }
-            | Self::Signed { declaration: t, .. } => t.physical_type(),
-            _ => self.to_logical_type().physical_type(),
-        }
-    }
-
     pub fn as_i64(self) -> Result<Option<i64>, Error> {
         match self {
             Self::Signed { value: n, .. } => Ok(Some(n)),
@@ -428,7 +414,6 @@ impl<'a> ScalarValueView<'a> {
             Self::Float32 { value, .. } => Ok(f64::from(value)),
             Self::Float64 { value, .. } => Ok(value),
             Self::Decimal { value, .. } => value
-                .as_decimal()
                 .to_sql_text()
                 .parse()
                 .map_err(|_| Error::FloatOutOfRange),

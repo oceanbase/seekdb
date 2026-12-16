@@ -166,7 +166,6 @@ mod tests {
         ];
         for left in &domains {
             for right in &domains {
-                assert_eq!(left.physical_type(), right.physical_type());
                 assert_eq!(
                     same_comparison_type(left, right),
                     left == right,

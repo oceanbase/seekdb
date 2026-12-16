@@ -12,24 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exact decimal arithmetic, SQL scalars, rows and data chunks.
+//! Exact decimal arithmetic, SQL scalars and rows.
 
-mod data_chunk;
 pub mod decimal;
 mod record;
 mod row;
 mod scalar_value;
 mod scalar_value_view;
 
-pub use arrow::field_coercibility;
-pub use data_chunk::arrow;
-pub use data_chunk::{
-    DataChunk, DataChunkWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
-    NumericView, Vector, VectorWriter,
-};
 pub use decimal::{Decimal, DecimalError};
 pub use record::RecordView;
-pub use row::{Row, RowAccess, RowView};
+pub use row::{Row, RowAccess};
 pub use scalar_value::ScalarValue;
 pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
 

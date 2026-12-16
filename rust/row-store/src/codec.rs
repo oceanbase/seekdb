@@ -380,51 +380,6 @@ impl RowCodec {
         Ok(values)
     }
 
-    /// The storage row is borrowed until this call returns. Missing projected
-    /// slots keep their positions for expressions, without visiting their data.
-    pub(super) fn decode_into(
-        &self,
-        key: &[u8],
-        row: &[u8],
-        selected: Option<&[u32]>,
-        output: &mut values::DataChunkWriter,
-        row_index: usize,
-    ) -> Result<(), Error> {
-        if output.column_count() != self.layout.len() {
-            return Err(Error::InvalidRow);
-        }
-        let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
-        output
-            .column(self.primary_slot)
-            .and_then(|c| c.set_i64(row_index, (primary ^ (1 << 63)) as i64))
-            .map_err(|_| Error::InvalidRow)?;
-        let mut next = 0;
-        self.visit_values(row, selected, |slot, column, bytes| {
-            for missing in next..slot {
-                if missing == self.primary_slot {
-                    continue;
-                }
-                output.column(missing).ok()?.set_null(row_index).ok()?;
-            }
-            next = slot + 1;
-            output
-                .column(slot)
-                .ok()?
-                .set_view(row_index, decode_value(bytes, column)?)
-                .ok()
-        })?;
-        for missing in next..self.layout.len() {
-            if missing == self.primary_slot {
-                continue;
-            }
-            output
-                .column(missing)
-                .and_then(|c| c.set_null(row_index))
-                .map_err(|_| Error::InvalidRow)?;
-        }
-        Ok(())
-    }
-
     fn visit_values(
         &self,
         row: &[u8],
@@ -636,7 +591,7 @@ mod tests {
     use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
     #[test]
-    fn projected_chunks_keep_the_primary_key_in_its_declared_slot() {
+    fn projected_rows_keep_the_primary_key_in_its_declared_slot() {
         use IntegerWidth::{I32, I64};
         let columns = VersionedColumns::initial(vec![
             ColumnDefinition::for_create(
@@ -652,16 +607,7 @@ mod tests {
         ]);
         let codec = RowCodec::new(columns).unwrap();
         let text = &codec.layout().column(0).unwrap().logical_type;
-        let mut writer = values::DataChunkWriter::with_types(
-            2,
-            codec
-                .layout()
-                .columns()
-                .iter()
-                .map(|c| Some(&c.logical_type)),
-        );
-        let mut expected = Vec::new();
-        for (index, id) in [-7, 24].into_iter().enumerate() {
+        for id in [-7, 24] {
             let mut row = vec![
                 ScalarValue::from_bytes(text, b"skip me").unwrap(),
                 ScalarValue::integer(id),
@@ -676,13 +622,12 @@ mod tests {
             ids.push(storage_row::Layout::GENERATION);
             let projected =
                 storage_row::project(&image, std::iter::empty(), &ids, image.len()).unwrap();
-            codec
-                .decode_into(&key, &projected, Some(&ids), &mut writer, index)
-                .unwrap();
             row[0] = ScalarValue::null(text.clone());
-            expected.push(row);
+            assert_eq!(
+                codec.decode(&key, &projected, Some(&ids)).unwrap().values(),
+                row
+            );
         }
-        assert_eq!(writer.finish().unwrap().into_rows(), expected);
     }
 
     #[test]

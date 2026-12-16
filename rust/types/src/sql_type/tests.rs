@@ -24,49 +24,13 @@ fn declarations_are_compact_and_thread_safe() {
     assert_thread_safe::<SqlType>();
     assert_eq!(size_of::<Oid>(), 4);
     assert_eq!(size_of::<IntegerWidth>(), 1);
-    assert_eq!(size_of::<PhysicalType>(), 1);
     assert_eq!(size_of::<SqlType>(), 8);
     assert_eq!(size_of::<Option<SqlType>>(), 8);
     assert!(size_of::<crate::ColumnDesc>() <= 16);
 }
 
 #[test]
-fn payload_width_excludes_null_bits_and_logical_parameters() {
-    assert_eq!(SqlType::NULL.physical_type(), Some(PhysicalType::Null));
-    assert_eq!(
-        SqlType::F32.physical_type().unwrap().fixed_width(),
-        Some(4)
-    );
-    assert_eq!(
-        SqlType::I64.physical_type().unwrap().fixed_width(),
-        Some(8)
-    );
-    for text in [SqlType::char(10, TEXT), SqlType::varchar(10, TEXT)] {
-        assert_eq!(text.physical_type(), Some(PhysicalType::Bytes));
-        assert_eq!(text.physical_type().unwrap().fixed_width(), None);
-    }
-}
-
-#[test]
-fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
-    for (range, physical, bytes) in [
-        (1..=9, PhysicalType::I32, 4),
-        (10..=18, PhysicalType::I64, 8),
-        (19..=38, PhysicalType::I128, 16),
-        (39..=65, PhysicalType::I256, 32),
-    ] {
-        for precision in range {
-            for scale in [0, precision.min(30)] {
-                let decimal = SqlType::decimal(precision, scale).unwrap();
-                assert_eq!(decimal.physical_type(), Some(physical));
-                assert_eq!(physical.fixed_width(), Some(bytes));
-            }
-        }
-    }
-}
-
-#[test]
-fn integer_identity_is_independent_of_execution_width() {
+fn integer_identity_selects_its_registered_domain() {
     for (width, oid) in [
         (IntegerWidth::I16, Oid::INT2),
         (IntegerWidth::I32, Oid::INT4),
@@ -75,7 +39,6 @@ fn integer_identity_is_independent_of_execution_width() {
         let logical = SqlType::integer(width).unwrap();
         assert_eq!(logical.oid(), oid);
         assert_eq!(logical.integer_width(), Some(width));
-        assert_eq!(logical.physical_type(), Some(PhysicalType::I64));
         assert_eq!(logical.integer_bounds(), Some(width.bounds()));
     }
     for width in [
@@ -193,41 +156,40 @@ fn validates_declarations_in_sql_diagnostic_order() {
 
 #[test]
 fn independently_built_declarations_are_interchangeable_hash_keys() {
-    use std::collections::HashMap;
+    use std::collections::HashSet;
     use SqlType as T;
-    use PhysicalType as P;
 
-    fn declarations() -> [(SqlType, P); 21] {
+    fn declarations() -> [SqlType; 21] {
         [
-            (T::NULL, P::Null),
-            (T::BOOL, P::I64),
-            (T::I16, P::I64),
-            (T::I32, P::I64),
-            (T::I64, P::I64),
-            (T::decimal(12, 2).unwrap(), P::I64),
-            (T::F32, P::F32),
-            (T::F64, P::F64),
-            (T::TEXT, P::Bytes),
-            (T::BYTEA, P::Bytes),
-            (T::char(20, TEXT), P::Bytes),
-            (T::varchar(20, TEXT), P::Bytes),
-            (T::varbinary(20), P::Bytes),
-            (T::text(LobSize::Tiny, TEXT), P::Bytes),
-            (T::text(LobSize::Normal, TEXT), P::Bytes),
-            (T::text(LobSize::Medium, TEXT), P::Bytes),
-            (T::text(LobSize::Long, TEXT), P::Bytes),
-            (T::blob(LobSize::Tiny), P::Bytes),
-            (T::blob(LobSize::Normal), P::Bytes),
-            (T::blob(LobSize::Medium), P::Bytes),
-            (T::blob(LobSize::Long), P::Bytes),
+            T::NULL,
+            T::BOOL,
+            T::I16,
+            T::I32,
+            T::I64,
+            T::decimal(12, 2).unwrap(),
+            T::F32,
+            T::F64,
+            T::TEXT,
+            T::BYTEA,
+            T::char(20, TEXT),
+            T::varchar(20, TEXT),
+            T::varbinary(20),
+            T::text(LobSize::Tiny, TEXT),
+            T::text(LobSize::Normal, TEXT),
+            T::text(LobSize::Medium, TEXT),
+            T::text(LobSize::Long, TEXT),
+            T::blob(LobSize::Tiny),
+            T::blob(LobSize::Normal),
+            T::blob(LobSize::Medium),
+            T::blob(LobSize::Long),
         ]
     }
 
-    let by_declaration: HashMap<_, _> = declarations().into_iter().collect();
+    let by_declaration: HashSet<_> = declarations().into_iter().collect();
     assert_eq!(by_declaration.len(), declarations().len());
-    for (declaration, physical) in declarations() {
-        assert_eq!(declaration.physical_type(), Some(physical));
-        assert_eq!(by_declaration.get(&declaration), Some(&physical));
+    for declaration in declarations() {
+        assert!(declaration.supports_value());
+        assert!(by_declaration.contains(&declaration));
         assert_eq!(
             declaration.text_collation(),
             declaration.is_text().then_some(TEXT)
@@ -246,7 +208,7 @@ fn independently_built_declarations_are_interchangeable_hash_keys() {
         T::varbinary(21),
         T::decimal(12, 3).unwrap(),
     ] {
-        assert!(!by_declaration.contains_key(&other));
+        assert!(!by_declaration.contains(&other));
     }
 }
 
@@ -285,7 +247,6 @@ fn builtin_identity_does_not_depend_on_the_execution_carrier() {
     let regtype = Oid::REGTYPE.logical_type();
     assert_ne!(oid, regtype);
     assert_eq!(oid.integer_width(), regtype.integer_width());
-    assert_eq!(oid.physical_type(), regtype.physical_type());
     assert_eq!(SqlType::I64.oid(), Oid(20));
     assert_eq!(SqlType::BOOL.oid(), Oid(16));
     assert_eq!(SqlType::NULL.oid(), Oid::INVALID);
@@ -324,20 +285,18 @@ fn numeric_modifiers_are_lossless_across_the_catalog_domain() {
     }
     let dynamic = Oid::NUMERIC.logical_type();
     assert!(dynamic.is_dynamic_numeric());
-    assert_eq!(dynamic.physical_type(), Some(PhysicalType::Bytes));
     let fixed = SqlType::numeric(9, 2).unwrap();
     assert_eq!(fixed.typmod(), 589830);
     assert_eq!(fixed, SqlType::decimal(9, 2).unwrap());
     assert_eq!(fixed.without_typmod(), dynamic);
-    for (precision, scale, width) in [
-        (1, -1000, PhysicalType::I32),
-        (3, 5, PhysicalType::I32),
-        (76, 0, PhysicalType::I256),
-        (77, 0, PhysicalType::Bytes),
+    for (precision, scale) in [
+        (1, -1000),
+        (3, 5),
+        (76, 0),
+        (77, 0),
     ] {
         let declaration = SqlType::numeric(precision, scale).unwrap();
         assert_eq!(declaration.scale(), scale);
-        assert_eq!(declaration.physical_type(), Some(width));
         assert!(!declaration.is_dynamic_numeric());
         assert!(declaration.decimal_parts().is_none());
     }
@@ -383,7 +342,6 @@ fn named_enums_distinguish_type_member_and_order() {
     };
     let first = state(Oid(13070));
     assert_ne!(first, state(Oid(14000)));
-    assert_eq!(first.physical_type(), Some(PhysicalType::U32));
     let second = first.clone();
     let members = first.enum_members().unwrap();
     assert!(std::ptr::eq(members, second.enum_members().unwrap()));
@@ -424,15 +382,14 @@ fn anonymous_records_require_shape_even_when_oids_are_equal() {
     let other = SqlType::row([SqlType::row([SqlType::F32])]);
     assert_ne!(first, other);
     assert_eq!(first.oid(), other.oid());
-    assert_eq!(first.physical_type(), None);
-    assert!(first.has_value_layout());
+    assert!(first.supports_value());
     assert_eq!(
         first.bind_field("f1").unwrap().1.bind_field("f1"),
         Ok((0, &SqlType::I32))
     );
     assert_eq!(first.bind_field("no"), Err(FieldError::Missing));
     assert_eq!(SqlType::row([]).fields(), Some([].as_slice()));
-    assert!(SqlType::row([]).has_value_layout());
+    assert!(SqlType::row([]).supports_value());
     let duplicate = SqlType::record([
         RecordField::new("x", SqlType::I32),
         RecordField::new("x", SqlType::I64),
@@ -443,11 +400,9 @@ fn anonymous_records_require_shape_even_when_oids_are_equal() {
         (opaque.oid(), opaque.typmod(), opaque.collation_oid()),
         (Oid(40000), 12345, Oid(123))
     );
-    assert_eq!(opaque.physical_type(), None);
-    assert!(!opaque.has_value_layout());
+    assert!(!opaque.supports_value());
     let nested = SqlType::row([SqlType::I64, SqlType::row([opaque])]);
-    assert_eq!(nested.physical_type(), None);
-    assert!(!nested.has_value_layout());
+    assert!(!nested.supports_value());
     for oid in [Oid::RECORD, Oid::INVALID, Oid(20)] {
         assert!(SqlType::opaque(oid, -1, Oid::INVALID).is_none());
         assert!(SqlType::named_enum(oid, []).is_none());

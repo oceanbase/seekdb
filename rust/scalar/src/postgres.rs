@@ -42,7 +42,7 @@ fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
         ScalarValueView::Signed { value: n, .. } => n.to_string(),
         ScalarValueView::Float32 { value: n, .. } => n.to_string(),
         ScalarValueView::Float64 { value: n, .. } => n.to_string(),
-        ScalarValueView::Decimal { value: n, .. } => n.as_decimal().to_sql_text(),
+        ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
         ScalarValueView::Text { bytes, .. } => std::str::from_utf8(bytes)
             .map_err(|_| Error::InvalidText)?
             .into(),
@@ -280,7 +280,7 @@ pub(super) fn unary(
             ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(-n)),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(-n)),
             ScalarValueView::Decimal { value, .. } => {
-                let n = value.as_decimal();
+                let n = value;
                 let number = Decimal::from_coefficient(
                     -n.coefficient(), &decimal_type(MAX_PRECISION, n.scale())?,
                 ).map_err(Error::Decimal)?;
@@ -293,7 +293,7 @@ pub(super) fn unary(
         | Implementation::Sign
         | Implementation::Ceil
         | Implementation::Floor => match value.view() {
-            ScalarValueView::Decimal { value: n, .. } => quantize(function, &n.as_decimal(), 0),
+            ScalarValueView::Decimal { value: n, .. } => quantize(function, n, 0),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(match function {
                 Implementation::Round => n.round_ties_even(),
                 Implementation::Trunc => n.trunc(),
@@ -309,7 +309,7 @@ pub(super) fn unary(
             ScalarValueView::Float32 { value: n, .. } => Ok(ScalarValue::float(n.abs())),
             ScalarValueView::Float64 { value: n, .. } => Ok(ScalarValue::double(n.abs())),
             ScalarValueView::Decimal { value, .. } => {
-                let number = value.as_decimal().absolute(result).map_err(Error::Decimal)?;
+                let number = value.absolute(result).map_err(Error::Decimal)?;
                 Ok(ScalarValue::decimal_with_type(result, number)?)
             }
             _ => {

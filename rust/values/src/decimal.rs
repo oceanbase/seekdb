@@ -190,18 +190,6 @@ impl Decimal {
         Self::checked_coefficient(BigInt::from_signed_bytes_be(bytes), MAX_PRECISION, scale)
     }
 
-    /// Decode a physical coefficient before the assignment imposes target precision.
-    pub fn from_storage_coefficient(bytes: &[u8], scale: u8) -> Self {
-        Self {
-            coefficient: BigInt::from_signed_bytes_le(bytes),
-            scale,
-        }
-    }
-
-    pub fn storage_coefficient(&self) -> Vec<u8> {
-        self.coefficient.to_signed_bytes_le()
-    }
-
     pub fn signed_bytes(&self) -> Vec<u8> {
         self.coefficient.to_signed_bytes_be()
     }

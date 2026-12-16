@@ -107,7 +107,8 @@ fn opaque_rows_have_identity_but_no_layout_and_record_needs_fields() -> Result<(
     let row = resolver.type_definition(oid)?.unwrap();
     assert_eq!(row.typrelid, Oid(1247));
     let opaque = resolver.resolve_type(oid, -1, Oid::INVALID)?;
-    assert_eq!((opaque.oid(), opaque.physical_type()), (oid, None));
+    assert_eq!(opaque.oid(), oid);
+    assert!(!opaque.supports_value());
     assert_eq!(resolver.type_oid(None, "record")?, Some(Oid::RECORD));
     assert!(resolver
         .resolve_type(Oid::RECORD, -1, Oid::INVALID)
@@ -135,7 +136,7 @@ fn opaque_rows_have_identity_but_no_layout_and_record_needs_fields() -> Result<(
     let unknown = db
         .resolver(&local)
         .resolve_type(id, 0x12345678, Oid::C_COLLATION)?;
-    assert_eq!(unknown.physical_type(), None);
+    assert!(!unknown.supports_value());
     assert_eq!(unknown.typmod(), 0x12345678);
     assert_eq!(unknown.collation_oid(), Oid::C_COLLATION);
     engine.abort(&tx)?;

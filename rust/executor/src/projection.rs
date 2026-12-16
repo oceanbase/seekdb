@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use values::{DataChunk, DataChunkWriter, ScalarValue, Vector};
+use values::{ScalarValue, Truth};
 use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
@@ -154,80 +154,136 @@ impl<'a> Project<'a> {
 
     pub(super) fn apply(
         &self,
-        input: DataChunk,
+        rows: Vec<Vec<ScalarValue>>,
         params: &[ScalarValue],
         eval: EvalContext<'_>,
-    ) -> Result<DataChunk, Error> {
+    ) -> Result<Vec<Vec<ScalarValue>>, Error> {
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                eval.check_iteration(index)?;
+                self.project_row(row, params, eval)
+            })
+            .collect()
+    }
+
+    fn project_row(
+        &self,
+        mut row: Vec<ScalarValue>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<ScalarValue>, Error> {
         let (items, memo) = match self.projection {
-            Projection::Prefix(width) => return Ok(input.prefix(*width)?),
-            Projection::AssembleRecords(columns) => {
-                let mut next = 0;
-                let mut output = DataChunkWriter::new(input.row_count(), columns.len());
-                for (slot, declaration) in columns.iter().enumerate() {
-                    output.attach(slot, assemble(&input, &mut next, declaration)?)?;
-                }
-                if next != input.column_count() {
+            Projection::Prefix(width) => {
+                if *width > row.len() {
                     return Err(Error::InvalidRow);
                 }
-                return Ok(output.finish()?);
+                row.truncate(*width);
+                return Ok(row);
+            }
+            Projection::AssembleRecords(columns) => {
+                let mut fields = row.into_iter();
+                let result = columns
+                    .iter()
+                    .map(|declaration| assemble(&mut fields, declaration))
+                    .collect::<Result<_, _>>()?;
+                if fields.next().is_some() {
+                    return Err(Error::InvalidRow);
+                }
+                return Ok(result);
             }
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
-        let mut out = DataChunkWriter::with_types(
-            input.row_count(),
-            items.iter().map(|item| match item {
-                ProjectionItem::Forward { result_type, .. }
-                | ProjectionItem::Collate { result_type, .. }
-                | ProjectionItem::Compute { result_type, .. } => Some(result_type),
-                ProjectionItem::Constant(_) => None,
-            }),
-        );
-        for (slot, item) in items.iter().enumerate() {
-            eval.check_iteration(slot)?;
-            match item {
-                ProjectionItem::Forward { slot: src, .. } => out.forward(slot, &input, src.0)?,
-                ProjectionItem::Collate { slot: src, result_type } => {
-                    out.attach(slot, input.column(src.0)?.with_collation(result_type)?)?
+        let mut result = Vec::with_capacity(items.len());
+        for item in items {
+            let value = match item {
+                ProjectionItem::Forward { slot, result_type } => {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    let source = value.to_logical_type();
+                    if source.is_null() {
+                        ScalarValue::null(result_type.clone())
+                    } else if &source == result_type {
+                        value.clone()
+                    } else {
+                        return Err(Error::TypeMismatch);
+                    }
                 }
-                ProjectionItem::Constant(value) => {
-                    out.attach(slot, Vector::constant(value.clone(), input.row_count()))?
+                ProjectionItem::Collate { slot, result_type } => {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    let source = value.to_logical_type();
+                    if !result_type.is_text()
+                        || (!source.is_null()
+                            && (source.text_collation() != result_type.text_collation()
+                                || source
+                                    .with_collation_oid(result_type.collation_oid())
+                                    .as_ref()
+                                    != Some(result_type)))
+                    {
+                        return Err(Error::TypeMismatch);
+                    }
+                    value.clone().with_type(result_type)?
                 }
-                ProjectionItem::Compute { .. } => {}
-            }
+                ProjectionItem::Constant(value) => value.clone(),
+                ProjectionItem::Compute { .. } => ScalarValue::NULL,
+            };
+            result.push(value);
         }
-        PhysicalExpr::evaluate_batch(&self.computed, memo, &input, params, eval, &mut out)?;
-        Ok(out.finish()?)
+        PhysicalExpr::evaluate_projection_into(
+            self.computed.iter().copied(),
+            memo,
+            |slot| row.get(slot.0).map(ScalarValue::view).ok_or(Error::MissingInput),
+            params,
+            eval,
+            |slot, value| {
+                let ProjectionItem::Compute { result_type, .. } = &items[slot] else {
+                    return Err(Error::InvalidRow);
+                };
+                result[slot] = value.with_type(result_type)?;
+                Ok(())
+            },
+        )?;
+        Ok(result)
     }
 }
 
-// Evaluate leaves in projection order first, so a ROW field and a neighbouring
-// scalar observe the same error and warning order. Reuse their vectors here.
+// Read leaves in projection order. A ROW of NULL fields is still present.
 fn assemble(
-    input: &DataChunk,
-    next: &mut usize,
+    input: &mut impl Iterator<Item = ScalarValue>,
     declaration: &scalar::SqlType,
-) -> Result<Vector, Error> {
+) -> Result<ScalarValue, Error> {
     if let Some(fields) = declaration.fields() {
-        let mut children = DataChunkWriter::new(input.row_count(), fields.len());
-        for (slot, field) in fields.iter().enumerate() {
-            children.attach(slot, assemble(input, next, &field.logical_type)?)?;
-        }
-        // ROW(NULL, ...) is present, even when every field is NULL.
-        return Ok(Vector::record(declaration, children.finish()?, None)?);
+        let values = fields
+            .iter()
+            .map(|field| assemble(input, &field.logical_type))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(ScalarValue::record(declaration, values)?);
     }
-    let column = input.column(*next)?;
-    if column.logical_type() != declaration {
+    let value = input.next().ok_or(Error::MissingInput)?;
+    if &value.to_logical_type() != declaration {
         return Err(Error::TypeMismatch);
     }
-    *next += 1;
-    Ok(column.clone())
+    Ok(value)
 }
 
 pub(super) fn filter(
-    input: DataChunk,
+    rows: Vec<Vec<ScalarValue>>,
     predicates: &[Arc<PhysicalExpr>],
     params: &[ScalarValue],
     eval: EvalContext<'_>,
-) -> Result<DataChunk, Error> {
-    PhysicalExpr::filter_batch(input, predicates, params, eval)
+) -> Result<Vec<Vec<ScalarValue>>, Error> {
+    let mut selected = Vec::new();
+    'rows: for (index, row) in rows.into_iter().enumerate() {
+        eval.check_iteration(index)?;
+        for predicate in predicates {
+            if predicate
+                .evaluate_with_values(&row, params, eval)?
+                .truth()?
+                != Truth::True
+            {
+                continue 'rows;
+            }
+        }
+        selected.push(row);
+    }
+    Ok(selected)
 }

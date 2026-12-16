@@ -909,7 +909,7 @@ fn composed_projections_evaluate_the_child_output() {
 }
 
 #[test]
-fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
+fn select_preserves_forwarded_and_computed_values_at_both_pull_sizes() {
     let sql = b"SELECT id AS x, id * 2 AS total, id AS y FROM sample WHERE id BETWEEN 1 AND 5 AND id > 2";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
@@ -920,14 +920,12 @@ fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
     for requested in [1, 8] {
         let mut results = Vec::new();
         plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-            while let Some(batch) = batches.next_chunk(NonZeroUsize::new(requested).unwrap())? {
-                let col = |slot| batch.column(slot).unwrap();
-                for row in 0..batch.row_count() {
-                    results.push([0, 1, 2].map(|i| col(i).read_i64(row).unwrap().unwrap()));
+            while let Some(batch) = batches.next_batch(NonZeroUsize::new(requested).unwrap())? {
+                assert!(batch.len() <= requested);
+                for row in batch {
+                    assert_eq!(row.len(), 3);
+                    results.push([0, 1, 2].map(|slot| row[slot].as_i64().unwrap().unwrap()));
                 }
-                let values::I64View::Dense { values: first, .. } = col(0).i64_view().unwrap() else { panic!() };
-                let values::I64View::Dense { values: last, .. } = col(2).i64_view().unwrap() else { panic!() };
-                assert_eq!(first.as_ptr(), last.as_ptr());
             }
             Ok(())
         }).unwrap();
@@ -977,8 +975,8 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
     let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
     let result = executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
-        let error = batches.next_chunk(NonZeroUsize::new(8).unwrap()).unwrap_err();
-        assert!(batches.next_chunk(NonZeroUsize::MIN)?.is_none());
+        let error = batches.next_batch(NonZeroUsize::new(8).unwrap()).unwrap_err();
+        assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
         Err(error)
     });
     assert!(result.is_err());

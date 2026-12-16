@@ -15,7 +15,7 @@
 use crate::rows::Access;
 use variables::instance::{Config, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use values::{ScalarValue, DataChunk, DataChunkWriter};
+use values::ScalarValue;
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{num::NonZeroUsize, sync::Arc};
@@ -49,46 +49,34 @@ pub enum Reply {
     Rows,
 }
 
-fn result_writer(columns: &[crate::SelectColumn], row_count: usize) -> DataChunkWriter {
-    DataChunkWriter::with_types(
-        row_count,
-        columns.iter().map(|c| Some(&c.descriptor.logical_type)),
-    )
-}
-
-// Limit read-ahead before the next socket write. Budget input and result
-// payloads together, with room for validity and a selection index. Large or
-// unknown widths and operations with ordered diagnostics stay row-at-a-time.
+// Bound the input and output rows held before the next socket write.
+// Large or unknown payloads and ordered diagnostics stay row-at-a-time.
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
     const MAX_ROWS: usize = 1024;
-    const PAYLOAD_BUDGET: usize = 64 * 1024;
+    const MEMORY_BUDGET: usize = 64 * 1024;
     let Some(table) = plan.streaming_scan() else {
         return Ok(NonZeroUsize::MIN);
     };
     let relation = access.resolve(table)?;
     let layout = relation.codec().layout();
-    let inputs = (0..layout.len()).filter_map(|slot| layout.column(slot));
-    let mut row_bytes = size_of::<usize>();
-    for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
-        if column.logical_type.is_record() {
+    let mut row_bytes = 2 * size_of::<Vec<ScalarValue>>();
+    for column in layout
+        .columns()
+        .iter()
+        .chain(plan.columns().iter().map(|c| &c.descriptor))
+    {
+        let declaration = &column.logical_type;
+        row_bytes = row_bytes.saturating_add(size_of::<ScalarValue>());
+        if declaration.is_text() || declaration.is_binary_string() {
+            let Some(payload) = declaration.max_bytes() else {
+                return Ok(NonZeroUsize::MIN);
+            };
+            row_bytes = row_bytes.saturating_add(payload as usize);
+        } else if declaration.is_record() || declaration.is_decimal() {
             return Ok(NonZeroUsize::MIN);
         }
-        let physical = column
-            .logical_type
-            .physical_type()
-            .ok_or_else(sql_error::unsupported)?;
-        let width = match physical.fixed_width() {
-            Some(width) => width,
-            None => {
-                let Some(payload) = column.logical_type.max_bytes() else {
-                    return Ok(NonZeroUsize::MIN);
-                };
-                (payload as usize).saturating_add(size_of::<i32>()) // Arrow offset
-            }
-        };
-        row_bytes = row_bytes.saturating_add(width).saturating_add(1);
     }
-    Ok(NonZeroUsize::new((PAYLOAD_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
+    Ok(NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
@@ -316,7 +304,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
-            DataChunk,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let settings = self.compile_settings();
@@ -455,7 +443,7 @@ impl Session {
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            DataChunk,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let (types, parameters) = execution_parameters(prepared);
@@ -482,7 +470,7 @@ impl Session {
         &mut self,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            DataChunk,
+            Vec<Vec<ScalarValue>>,
         ) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
@@ -492,7 +480,7 @@ impl Session {
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
             plan.execute(parameters, access, Default::default(), scalar::EvalContext::default(), |mut batches| {
-                while let Some(batch) = batches.next_chunk(limit)? {
+                while let Some(batch) = batches.next_batch(limit)? {
                     emit(columns, batch)?;
                 }
                 Ok(())
@@ -512,7 +500,7 @@ impl Session {
             if let Some(_locks) = reads.take().try_acquire(&access.snapshot)? {
                 self.next = TransactionOverrides::default();
                 let columns = run(&access, execution?)?;
-                emit(&columns, result_writer(&columns, 0).finish().map_err(|_| sql_error::invalid_row())?)?;
+                emit(&columns, Vec::new())?;
                 return Ok(Reply::Rows);
             }
         }
@@ -527,7 +515,7 @@ impl Session {
             }
             run(access, execution)
         })?;
-        emit(&columns, result_writer(&columns, 0).finish().map_err(|_| sql_error::invalid_row())?)?;
+        emit(&columns, Vec::new())?;
         Ok(Reply::Rows)
     }
 
@@ -641,25 +629,20 @@ impl Session {
 
     fn emit_rows(
         &self,
-        (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], DataChunk) -> error::Result<()>,
+        (columns, mut rows): QueryRows,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let mut writer = result_writer(&columns, rows.len());
-        for (row_index, row) in rows.into_iter().enumerate() {
+        for row in &mut rows {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
-            for (slot, value) in row.into_iter().enumerate() {
-                writer
-                    .column(slot)
-                    .and_then(|column| column.set(row_index, value))
+            for (value, column) in row.iter_mut().zip(&columns) {
+                *value = std::mem::replace(value, ScalarValue::NULL)
+                    .with_type(&column.descriptor.logical_type)
                     .map_err(|_| sql_error::invalid_row())?;
             }
         }
-        emit(
-            &columns,
-            writer.finish().map_err(|_| sql_error::invalid_row())?,
-        )?;
+        emit(&columns, rows)?;
         Ok(Reply::Rows)
     }
 

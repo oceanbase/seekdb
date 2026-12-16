@@ -81,31 +81,6 @@ pub trait Cursor {
     type Error;
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, Self::Error>;
 
-    /// Write before advancing again. Native cursors can decode directly into
-    /// the output. Borrowing cursors need no intermediate owned row.
-    fn advance_into(
-        &mut self,
-        output: &mut values::DataChunkWriter,
-        row_index: usize,
-    ) -> Result<bool, Self::Error>
-    where
-        Self::Error: From<scalar::Error>,
-    {
-        let Some(row) = self.advance()? else {
-            return Ok(false);
-        };
-        if row.column_count() != output.column_count() {
-            return Err(scalar::Error::InvalidRow.into());
-        }
-        for column_index in 0..output.column_count() {
-            let cell = row.value(column_index).map_err(scalar::Error::from)?;
-            output
-                .column(column_index)
-                .and_then(|column| column.set_view(row_index, cell))
-                .map_err(scalar::Error::from)?;
-        }
-        Ok(true)
-    }
 }
 
 pub trait ReadTypes {

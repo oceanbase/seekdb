@@ -17,11 +17,11 @@
 
 use crate::record::RecordData;
 use crate::scalar_value_view::ByteFormat;
-use crate::{Decimal, DecimalRef, Error, ScalarValueView, Truth};
+use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use std::sync::Arc;
 use types::postgres::Oid;
-use types::{IntegerWidth, LobSize, SqlType, PhysicalType};
+use types::{IntegerWidth, LobSize, SqlType};
 
 #[derive(Clone, Debug)]
 pub struct ScalarValue(Repr);
@@ -313,10 +313,6 @@ impl ScalarValue {
         self.view().to_logical_type()
     }
 
-    /// See [`ScalarValueView::physical_type`].
-    pub fn physical_type(&self) -> Option<PhysicalType> {
-        self.view().physical_type()
-    }
     pub fn as_i64(&self) -> Result<Option<i64>, Error> {
         self.view().as_i64()
     }
@@ -343,10 +339,10 @@ impl ScalarValue {
             Repr::Float32(n) => V::Float32 { value: *n },
             Repr::Float64(n) => V::Float64 { value: *n },
             Repr::Decimal(pair) => V::Decimal {
-                value: DecimalRef::Scalar(&pair.1),
+                value: &pair.1,
                 declaration: &pair.0,
             },
-            Repr::Record(pair) => pair.1.view(&pair.0, 0),
+            Repr::Record(pair) => pair.1.view(&pair.0),
             Repr::NamedEnum(member, declaration) => V::NamedEnum {
                 member: *member,
                 declaration,
@@ -461,7 +457,7 @@ impl ScalarValueView<'_> {
             Self::Decimal {
                 value,
                 declaration: t,
-            } => Repr::Decimal(Arc::new((t.clone(), value.as_decimal().into_owned()))),
+            } => Repr::Decimal(Arc::new((t.clone(), value.clone()))),
             Self::Text {
                 bytes,
                 declaration: Some(t),
@@ -601,3 +597,6 @@ impl ScalarValue {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

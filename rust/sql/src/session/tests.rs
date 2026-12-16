@@ -84,7 +84,7 @@ pub(super) fn run_in<T>(
 pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarValue>>, error::Error> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch| {
-        rows.extend(batch.into_rows());
+        rows.extend(batch);
         Ok(())
     })?;
     Ok(rows)
@@ -190,8 +190,8 @@ fn implicit_reads_pin_all_relations_without_consuming_transaction_ids() {
     query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
     let mut emitted = false;
     reader.query(b"SELECT a.id FROM alice a JOIN bob b ON b.id=a.id", None, false, |_, batch| {
-        if batch.row_count() != 0 {
-            assert_eq!(batch.into_rows(), [vec![ScalarValue::bigint(42)]]);
+        if !batch.is_empty() {
+            assert_eq!(batch, [vec![ScalarValue::bigint(42)]]);
             for name in ["alice", "bob"] {
                 assert!(matches!(query(&mut other, &format!("DROP TABLE {name}")),
                     Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))));
@@ -267,12 +267,8 @@ fn empty_results_retain_catalog_types_and_projection_collations() {
     let mut empty_types = |sql: &[u8]| {
         let mut types = Vec::new();
         session.query(sql, None, false, |columns, batch| {
-            assert_eq!(batch.row_count(), 0);
-            for (i, column) in columns.iter().enumerate() {
-                let ty = &column.descriptor.logical_type;
-                assert_eq!(batch.column(i).unwrap().logical_type(), ty);
-                types.push(ty.clone());
-            }
+            assert!(batch.is_empty());
+            types.extend(columns.iter().map(|column| column.descriptor.logical_type.clone()));
             Ok(())
         }).unwrap();
         types
@@ -415,8 +411,7 @@ fn comparison_procedure_controls_index_selection_and_execution() {
 }
 
 #[test]
-fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
-    use values::I64View;
+fn filtered_rows_reach_the_session_with_the_declared_projection_types() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let path = dir.path().join("etc/test.conf");
@@ -433,44 +428,45 @@ fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
     )
     .unwrap();
 
-    let mut sizes = Vec::new();
+    let mut rows = Vec::new();
     let statement = b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1";
     session
         .query(statement, None, false, |columns, batch| {
-            assert_eq!(columns.len(), 3);
-            assert_eq!(batch.column_count(), 3);
-            for (index, column) in columns.iter().enumerate() {
-                assert_eq!(
-                    batch.column(index).unwrap().logical_type(),
-                    &column.descriptor.logical_type
-                );
+            let expected_types = [SqlType::I64, SqlType::I64, SqlType::I32];
+            assert_eq!(columns.len(), expected_types.len());
+            for (column, declaration) in columns.iter().zip(&expected_types) {
+                assert_eq!(&column.descriptor.logical_type, declaration);
             }
-            sizes.push(batch.row_count());
-            if batch.row_count() != 0 {
-                let id = batch.column(0).unwrap();
-                assert!(matches!(
-                    id.i64_view(),
-                    Some(I64View::Indexed { indices, .. }) if indices == [0, 2, 3]
-                ));
-                assert!(matches!(
-                    batch.column(2).unwrap().i64_view(),
-                    Some(I64View::Constant(Some(100)))
-                ));
-                let totals = batch.column(1).unwrap();
-                assert!(matches!(
-                    totals.i64_view(),
-                    Some(I64View::Dense { validity: Some(_), .. })
-                ));
-                let expected = [(1, Some(20)), (3, None), (4, Some(60))];
-                for (i, (key, total)) in expected.into_iter().enumerate() {
-                    assert_eq!(id.read_i64(i), Ok(Some(key)));
-                    assert_eq!(totals.read_i64(i), Ok(total));
+            for row in &batch {
+                assert_eq!(row.len(), expected_types.len());
+                for (value, declaration) in row.iter().zip(&expected_types) {
+                    assert_eq!(&value.to_logical_type(), declaration);
                 }
             }
+            rows.extend(batch);
             Ok(())
         })
         .unwrap();
-    assert_eq!(sizes, [3, 0]);
+    assert_eq!(
+        rows,
+        [
+            vec![
+                ScalarValue::bigint(1),
+                ScalarValue::bigint(20),
+                ScalarValue::integer(100)
+            ],
+            vec![
+                ScalarValue::bigint(3),
+                ScalarValue::null(SqlType::I64),
+                ScalarValue::integer(100)
+            ],
+            vec![
+                ScalarValue::bigint(4),
+                ScalarValue::bigint(60),
+                ScalarValue::integer(100)
+            ],
+        ]
+    );
     let mut calls = 0;
     session
         .query(
@@ -478,10 +474,8 @@ fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
             None,
             false,
             |columns, batch| {
-                assert_eq!(
-                    (columns.len(), batch.column_count(), batch.row_count()),
-                    (2, 2, 0)
-                );
+                assert_eq!(columns.len(), 2);
+                assert!(batch.is_empty());
                 calls += 1;
                 Ok(())
             },
@@ -678,7 +672,7 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
     for value in [value, ScalarValue::null(numeric)] {
         let mut rows = Vec::new();
         session.query(sql, Some((&metadata, std::slice::from_ref(&value))), false, |_, batch| {
-            rows.extend(batch.into_rows());
+            rows.extend(batch);
             Ok(())
         }).unwrap();
         assert_eq!(rows.len(), 1);

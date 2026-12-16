@@ -83,20 +83,6 @@ pub struct RowCursor<'a> {
 }
 
 impl<'a> RowCursor<'a> {
-    /// Decode directly while the scan still owns the current storage image.
-    pub fn advance_into(
-        &mut self,
-        output: &mut values::DataChunkWriter,
-        row_index: usize,
-    ) -> Result<bool, Error> {
-        let Some((key, row)) = self.rows.next().transpose()? else {
-            return Ok(false);
-        };
-        self.codec
-            .decode_into(&key, &row.value, self.columns, output, row_index)?;
-        Ok(true)
-    }
-
     pub fn advance(&mut self) -> Result<Option<Row>, Error> {
         let Some((key, row)) = self.rows.next().transpose()? else {
             return Ok(None);

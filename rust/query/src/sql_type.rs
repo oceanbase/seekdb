@@ -172,8 +172,7 @@ mod tests {
         let encoded = serde_json::to_vec(&item).unwrap();
         let restored: SqlType = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(restored, item);
-        assert_eq!(restored.physical_type(), None);
-        assert!(restored.has_value_layout());
+        assert!(restored.supports_value());
         let (index, label) = restored.bind_field("f2").unwrap();
         assert_eq!(
             (index, label.oid(), label.typmod(), label.collation_oid()),

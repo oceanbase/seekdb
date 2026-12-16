@@ -317,7 +317,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.logical_type {
         if matches!(item.expression, Expr::Row(_)) {
-            if declaration.fields().is_none() || !declaration.has_value_layout() {
+            if declaration.fields().is_none() || !declaration.supports_value() {
                 return Err(LoweringError::Unsupported);
             }
             return Ok(ColumnDesc::new(declaration.clone(), false));
@@ -331,7 +331,8 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 // A catalog declaration can be valid before its scalar kernel is installed.
 // Reject it when constructing an executable plan, even for LIMIT 0.
 fn check_declaration(declaration: &SqlType) -> Result<(), LoweringError> {
-    if declaration.physical_type().is_none()
+    if declaration.is_record()
+        || !declaration.supports_value()
         || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
     {
         return Err(LoweringError::Unsupported);

@@ -122,35 +122,3 @@ impl RowAccess for Row {
             .ok_or(Error::MissingInput)
     }
 }
-
-/// An index in a live chunk. Each vector resolves its own selection.
-#[derive(Clone, Copy, Debug)]
-pub struct RowView<'a> {
-    pub(crate) chunk: &'a crate::DataChunk,
-    pub(crate) row_index: usize,
-}
-
-impl<'a> RowView<'a> {
-    pub fn column_count(self) -> usize {
-        self.chunk.column_count()
-    }
-    pub fn value(self, column_index: usize) -> Result<ScalarValueView<'a>, Error> {
-        self.chunk.column(column_index)?.get(self.row_index)
-    }
-    pub fn to_owned_row(self) -> Result<Row, Error> {
-        let mut values = Vec::with_capacity(self.column_count());
-        for index in 0..self.column_count() {
-            values.push(self.chunk.column(index)?.get_value(self.row_index)?);
-        }
-        Ok(Row { values })
-    }
-}
-
-impl RowAccess for RowView<'_> {
-    fn column_count(&self) -> usize {
-        self.chunk.column_count()
-    }
-    fn value(&self, column_index: usize) -> Result<ScalarValueView<'_>, Error> {
-        (*self).value(column_index)
-    }
-}

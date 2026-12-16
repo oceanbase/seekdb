@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::plan::SortKey;
 use scalar::{Error, SqlType};
-use values::{DataChunk, DataChunkWriter, ScalarValue, ScalarValueView};
+use values::{ScalarValue, ScalarValueView};
 
 use crate::memory::retained_bytes;
 
@@ -55,6 +55,25 @@ struct Payload {
 
 impl SortRow {
     pub(super) fn new(values: Vec<ScalarValue>, ordinal: usize) -> Self {
+        if let Some(declaration) =
+            values
+                .first()
+                .map(ScalarValue::to_logical_type)
+                .filter(|first| {
+                    first.is_signed_integer()
+                        && values.iter().all(|value| value.to_logical_type() == *first)
+                })
+        {
+            if let Ok(words) = values.iter().map(ScalarValue::as_i64).collect() {
+                return Self {
+                    ordinal,
+                    data: RowData::Signed {
+                        declaration,
+                        values: words,
+                    },
+                };
+            }
+        }
         Self {
             ordinal,
             data: RowData::Scalars {
@@ -65,58 +84,8 @@ impl SortRow {
         }
     }
 
-    pub(super) fn from_chunk(
-        chunk: &DataChunk,
-        first_ordinal: usize,
-    ) -> impl Iterator<Item = Result<Self, Error>> + '_ {
-        let signed = chunk
-            .column(0)
-            .ok()
-            .map(|c| c.logical_type())
-            .filter(|first| {
-                first.is_signed_integer()
-                    && (1..chunk.column_count())
-                        .all(|i| chunk.column(i).is_ok_and(|c| c.logical_type() == *first))
-            });
-        (0..chunk.row_count()).map(move |row| Self::read(chunk, row, first_ordinal + row, signed))
-    }
-
-    fn read(
-        chunk: &DataChunk,
-        row: usize,
-        ordinal: usize,
-        signed: Option<&SqlType>,
-    ) -> Result<Self, Error> {
-        let width = chunk.column_count();
-        if let Some(declaration) = signed {
-            let mut values = Vec::with_capacity(width);
-            for slot in 0..width {
-                values.push(chunk.column(slot)?.read_i64(row)?);
-            }
-            return Ok(Self {
-                ordinal,
-                data: RowData::Signed {
-                    declaration: declaration.clone(),
-                    values: values.into_boxed_slice(),
-                },
-            });
-        }
-        let mut values = Vec::with_capacity(width);
-        for slot in 0..width {
-            values.push(chunk.column(slot)?.get_value(row)?);
-        }
-        Ok(Self::new(values, ordinal))
-    }
-
-    pub(super) fn width(&self) -> usize {
-        match &self.data {
-            RowData::Signed { values, .. } => values.len(),
-            RowData::Scalars { values, .. } => values.len(),
-        }
-    }
-
-    // A non-null signed key is already range checked by its input vector.
-    // Other layouts and NULL placement use the general SQL comparison.
+    // A non-null signed key is already range checked by its SQL declaration.
+    // Other layouts and NULL placement use the general comparison.
     #[inline]
     pub(super) fn signed_key(&self, slot: usize) -> Option<i64> {
         match &self.data {
@@ -215,26 +184,25 @@ impl SortRow {
         Ok(())
     }
 
-    pub(super) fn write(
+    pub(super) fn into_values(
         mut self,
         file: Option<&mut Spill>,
-        out: &mut DataChunkWriter,
-        row: usize,
-    ) -> Result<(), Error> {
-        if self.width() != out.column_count() {
-            return Err(Error::InvalidRow);
-        }
+    ) -> Result<Vec<ScalarValue>, Error> {
         self.restore_payloads(file)?;
-        if let RowData::Scalars { values, .. } = self.data {
-            for (slot, value) in values.into_vec().into_iter().enumerate() {
-                out.column(slot)?.set(row, value)?;
-            }
-        } else {
-            for slot in 0..self.width() {
-                out.column(slot)?.set_view(row, self.get(slot)?)?;
-            }
+        match self.data {
+            RowData::Scalars { values, .. } => Ok(values.into_vec()),
+            RowData::Signed {
+                declaration,
+                values,
+            } => values
+                .into_vec()
+                .into_iter()
+                .map(|value| match value {
+                    Some(value) => Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned()),
+                    None => Ok(ScalarValue::null(declaration.clone())),
+                })
+                .collect(),
         }
-        Ok(())
     }
 }
 

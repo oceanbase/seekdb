@@ -36,13 +36,14 @@ fn double(reversed: bool) -> Projection {
 }
 
 #[test]
-fn record_projection_preserves_selected_fields_and_present_null_rows() {
+fn record_projection_preserves_fields_and_present_null_rows() {
     let amount = SqlType::numeric(9, 2).unwrap();
     let inner = SqlType::row([amount.clone()]);
     let empty = SqlType::row([]);
     let record = SqlType::row([SqlType::I32, inner.clone(), empty.clone()]);
     let projection = Projection::AssembleRecords(vec![record.clone(), SqlType::I64]);
-    let rows = (0..3)
+    let input = [2, 0, 2]
+        .into_iter()
         .map(|i| {
             vec![
                 ScalarValue::integer(i),
@@ -51,16 +52,12 @@ fn record_projection_preserves_selected_fields_and_present_null_rows() {
             ]
         })
         .collect();
-    let input = DataChunk::from_rows(rows)
-        .unwrap()
-        .select(vec![2, 0, 2])
-        .unwrap();
     let output = Project::new(&projection)
         .apply(input, &[], Default::default())
         .unwrap();
-    assert_eq!(output.row_count(), 3);
+    assert_eq!(output.len(), 3);
     for (row, n) in [2, 0, 2].into_iter().enumerate() {
-        let outer = output.column(0).unwrap().get(row).unwrap();
+        let outer = output[row][0].view();
         assert_eq!(outer.to_logical_type(), record);
         assert_eq!(outer.field(0).unwrap(), ScalarValue::integer(n).view());
         let child = outer.field(1).unwrap();
@@ -71,16 +68,16 @@ fn record_projection_preserves_selected_fields_and_present_null_rows() {
         assert_eq!(value.to_logical_type(), amount);
         assert_eq!(outer.field(2).unwrap().to_logical_type(), empty);
         assert_eq!(
-            output.column(1).unwrap().get(row).unwrap(),
+            output[row][1].view(),
             ScalarValue::bigint(i64::from(n) + 1).view()
         );
     }
     let projection = Projection::AssembleRecords(vec![empty]);
     let rows = Project::new(&projection)
-        .apply(DataChunk::empty_columns(8), &[], Default::default())
+        .apply(vec![vec![]; 8], &[], Default::default())
         .unwrap();
-    assert_eq!(rows.row_count(), 8);
-    assert!(!rows.column(0).unwrap().get(7).unwrap().is_null());
+    assert_eq!(rows.len(), 8);
+    assert!(!rows[7][0].is_null());
 }
 
 #[test]
@@ -88,7 +85,7 @@ fn record_projection_rejects_mismatched_nested_declarations() {
     let record = SqlType::row([SqlType::row([SqlType::numeric(9, 2).unwrap()])]);
     let projection = Projection::AssembleRecords(vec![record]);
     let value = ScalarValue::null(SqlType::numeric(9, 3).unwrap());
-    let input = DataChunk::from_rows(vec![vec![value]]).unwrap();
+    let input = vec![vec![value]];
     assert!(matches!(
         Project::new(&projection).apply(input, &[], Default::default()),
         Err(Error::TypeMismatch)
@@ -146,22 +143,20 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
             .map(|i| vec![inputs[i % inputs.len()].clone()])
             .collect();
         let output = project
-            .apply(DataChunk::from_rows(data).unwrap(), &[], Default::default())
+            .apply(data, &[], Default::default())
             .unwrap();
-        assert_eq!(output.row_count(), rows);
-        for (slot, ty) in types.iter().enumerate() {
-            let column = output.column(slot).unwrap();
-            assert_eq!(column.logical_type(), ty);
-            for row in 0..rows {
-                let result = column.get_value(row).unwrap();
-                assert_eq!(&result.to_logical_type(), ty);
-                let text = result.as_decimal().unwrap().map(Decimal::to_sql_text);
-                assert_eq!(text.as_deref(), expected[row % expected.len()][slot]);
+        assert_eq!(output.len(), rows);
+        for (index, row) in output.into_iter().enumerate() {
+            assert_eq!(row.len(), types.len());
+            for (slot, (value, ty)) in row.iter().zip(&types).enumerate() {
+                assert_eq!(&value.to_logical_type(), ty);
+                let text = value.as_decimal().unwrap().map(Decimal::to_sql_text);
+                assert_eq!(text.as_deref(), expected[index % expected.len()][slot]);
             }
         }
     }
     let bad = number("50000000");
-    let data = DataChunk::from_rows(vec![vec![number("1")], vec![bad.clone()]]).unwrap();
+    let data = vec![vec![number("1")], vec![bad.clone()]];
     assert_eq!(
         project.apply(data, &[], Default::default()).unwrap_err(),
         cast.evaluate(&[bad]).unwrap_err()
@@ -185,34 +180,31 @@ fn collate_preserves_source_identity_and_selected_rows() {
         0,
     )
     .unwrap();
-    let values = DataChunk::from_rows(vec![
-        vec![ScalarValue::from_bytes(&source, b"alpha").unwrap()],
+    let value = ScalarValue::from_bytes(&source, b"alpha").unwrap();
+    let rows = vec![
         vec![ScalarValue::null(source.clone())],
-    ])
-    .unwrap()
-    .select(vec![1, 0, 0])
-    .unwrap();
+        vec![value.clone()],
+        vec![value],
+    ];
     let output = Project::new(&projection)
-        .apply(values, &[], Default::default())
+        .apply(rows, &[], Default::default())
         .unwrap();
     for (slot, ty) in [source, target].iter().enumerate() {
-        let column = output.column(slot).unwrap();
-        assert_eq!(column.logical_type(), ty);
-        assert_eq!(column.logical_type().typmod(), 24);
-        assert_eq!(column.get_value(0).unwrap(), ScalarValue::null(ty.clone()));
-        for row in [1, 2] {
-            assert_eq!(column.read_bytes(row).unwrap(), Some(b"alpha".as_slice()));
-            assert_eq!(&column.get_value(row).unwrap().to_logical_type(), ty);
+        assert_eq!(output[0][slot], ScalarValue::null(ty.clone()));
+        for row in &output[1..] {
+            assert_eq!(row[slot].as_bytes().unwrap(), Some(b"alpha".as_slice()));
+            assert_eq!(&row[slot].to_logical_type(), ty);
+            assert_eq!(row[slot].to_logical_type().typmod(), 24);
         }
     }
 }
 
 #[test]
-fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
+fn multiply_reports_first_overflow_and_keeps_typed_nulls() {
     let mut rows = vec![vec![ScalarValue::bigint(3)]; 1026];
     rows[1024][0] = ScalarValue::bigint(i64::MIN);
     rows[1025][0] = ScalarValue::bigint(i64::MAX);
-    let batch = DataChunk::from_rows(rows).unwrap();
+    let batch = rows;
     for reversed in [false, true] {
         let projection = double(reversed);
         let p = Project::new(&projection);
@@ -229,20 +221,22 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
                 right
             }
         );
-        let selected = batch.clone().select(vec![0, 63, 1023]).unwrap();
+        let selected = [0, 63, 1023]
+            .into_iter()
+            .map(|i| batch[i].clone())
+            .collect();
         assert_eq!(
             p.apply(selected, &[], Default::default())
-                .unwrap()
-                .into_rows(),
+                .unwrap(),
             vec![vec![ScalarValue::bigint(6)]; 3]
         );
-        let nullable =
-            DataChunk::from_rows(vec![vec![ScalarValue::bigint(-3)], vec![ScalarValue::NULL]])
-                .unwrap();
+        let nullable = vec![
+            vec![ScalarValue::bigint(-3)],
+            vec![ScalarValue::null(SqlType::I64)],
+        ];
         assert_eq!(
             p.apply(nullable, &[], Default::default())
-                .unwrap()
-                .into_rows(),
+                .unwrap(),
             [
                 vec![ScalarValue::bigint(-6)],
                 vec![ScalarValue::null(scalar::SqlType::I64)]
@@ -252,14 +246,13 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
 }
 
 #[test]
-fn reselecting_mixed_projected_columns_preserves_logical_order() {
-    let input = DataChunk::from_rows(vec![
+fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
+    let input = [
         vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
         vec![ScalarValue::bigint(2), ScalarValue::bigint(i64::MAX)],
         vec![ScalarValue::bigint(3), ScalarValue::null(SqlType::I64)],
         vec![ScalarValue::bigint(4), ScalarValue::bigint(30)],
-    ])
-    .unwrap();
+    ];
     let total = PhysicalExpr::try_new(PhysicalExprKind::Binary(
         BinaryOp::MulSigned,
         PhysicalExpr::input(InputSlot(1)),
@@ -280,35 +273,45 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
     )
     .unwrap();
     let project = Project::new(&projection);
-    let evaluate = |indices| {
-        let selected = input.clone().select(indices).unwrap();
+    let evaluate = |indices: &[usize]| {
+        let selected = indices.iter().map(|&index| input[index].clone()).collect();
         project.apply(selected, &[], Default::default())
     };
-
-    let result = evaluate(vec![0, 2, 3])
-        .unwrap()
-        .select(vec![2, 0, 2, 1])
-        .unwrap();
+    let result = evaluate(&[3, 0, 3, 2]).unwrap();
     let expected = [(4, Some(60)), (1, Some(20)), (4, Some(60)), (3, None)];
-    for (index, (id, total)) in expected.into_iter().enumerate() {
-        assert_eq!(result.column(0).unwrap().read_i64(index), Ok(Some(id)));
-        assert_eq!(result.column(1).unwrap().read_i64(index), Ok(total));
-        assert_eq!(result.column(2).unwrap().read_i64(index), Ok(Some(100)));
+    assert_eq!(result.len(), expected.len());
+    for (row, (id, total)) in result.iter().zip(expected) {
+        assert_eq!(row[0].as_i64(), Ok(Some(id)));
+        assert_eq!(row[1].as_i64(), Ok(total));
+        assert_eq!(row[2].as_i64(), Ok(Some(100)));
     }
     assert_eq!(
-        evaluate(vec![3, 2, 1, 1, 0]).unwrap_err(),
+        evaluate(&[3, 2, 1, 1, 0]).unwrap_err(),
         Error::Overflow {
             operation: IntegerOperation::Mul,
             left: i64::MAX,
             right: 2,
         }
     );
-    let empty = evaluate(vec![]).unwrap();
-    assert_eq!((empty.row_count(), empty.column_count()), (0, 3));
-    for column in 0..3 {
+    assert!(evaluate(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn forwarded_values_keep_their_bound_type() {
+    let input = PhysicalExpr::input(InputSlot(0));
+    let projection =
+        Projection::bind(vec![input], &[ColumnDesc::new(SqlType::I64, true)], 0).unwrap();
+    let project = Project::new(&projection);
+    for value in [ScalarValue::integer(5), ScalarValue::null(SqlType::I32)] {
         assert_eq!(
-            empty.column(column).unwrap().logical_type(),
-            &SqlType::I64
+            project.apply(vec![vec![value]], &[], Default::default()),
+            Err(Error::TypeMismatch)
         );
     }
+    assert_eq!(
+        project
+            .apply(vec![vec![ScalarValue::NULL]], &[], Default::default())
+            .unwrap(),
+        [vec![ScalarValue::null(SqlType::I64)]]
+    );
 }

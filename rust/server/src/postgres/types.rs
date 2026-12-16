@@ -22,7 +22,7 @@ use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
 use sql::SelectColumn;
 use sql_error::SqlState;
-use values::{RowView, ScalarValue, ScalarValueView};
+use values::{ScalarValue, ScalarValueView};
 
 const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
@@ -93,14 +93,13 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
 pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
-    values: RowView<'_>,
+    values: &[ScalarValue],
 ) -> error::Result<DataRow> {
-    if columns.len() != values.column_count() {
+    if columns.len() != values.len() {
         return Err(sql_error::invalid_row());
     }
-    for (index, column) in columns.iter().enumerate() {
-        let value = values.value(index).map_err(|_| sql_error::invalid_row())?;
-        encode_value(encoder, &column.descriptor.logical_type, value)?;
+    for (column, value) in columns.iter().zip(values) {
+        encode_value(encoder, &column.descriptor.logical_type, value.view())?;
     }
     Ok(encoder.take_row())
 }
@@ -118,7 +117,7 @@ fn encode_value(
         ScalarValueView::Float32 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
-            encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
+            encoder.encode_field(&Numeric(value.to_sql_text()))
         }
         ScalarValueView::Text {
             bytes, collation, ..

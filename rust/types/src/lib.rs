@@ -19,7 +19,6 @@ mod ddl_history;
 pub mod declaration;
 pub mod expression;
 mod sql_type;
-mod physical_type;
 pub mod postgres;
 pub mod query;
 mod schema;
@@ -34,7 +33,6 @@ pub use sql_type::{
     RecordField, TypeInfo,
 };
 pub use postgres::Oid;
-pub use physical_type::PhysicalType;
 pub use schema::{ColumnDesc, RowLayout};
 pub use width::{IntegerWidth, LobSize};
 

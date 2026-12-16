@@ -18,7 +18,7 @@ use std::vec::IntoIter;
 
 use crate::plan::SortKey;
 use scalar::Error;
-use values::{DataChunk, DataChunkWriter, NullOrder, ScalarValueView};
+use values::{NullOrder, ScalarValue, ScalarValueView};
 
 use crate::spill::{SortRow, Spill, SpillBudget};
 use crate::{
@@ -193,18 +193,18 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(())
     }
 
-    pub(super) fn next_chunk(
+    pub(super) fn next_batch(
         &mut self,
         input: &mut Pull<'_, E>,
         max_rows: NonZeroUsize,
-    ) -> Result<Option<DataChunk>, E> {
+    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
         if !self.loaded {
             self.loaded = true;
             let mut rows = Vec::new();
-            while let Some(chunk) = input(max_rows)? {
-                for next in SortRow::from_chunk(&chunk, rows.len()) {
+            while let Some(batch) = input(max_rows)? {
+                for row in batch {
                     (self.check)()?;
-                    let next = next?;
+                    let next = SortRow::new(row, rows.len());
                     self.retain(&mut rows, next)?;
                 }
             }
@@ -212,22 +212,22 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
-        let Some(first) = self.sorted.as_slice().first() else {
-            return Ok(None);
-        };
         let count = self.sorted.len().min(max_rows.get());
-        let mut out = DataChunkWriter::new(count, first.width());
-        for (i, row) in self.sorted.by_ref().take(count).enumerate() {
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(count);
+        for row in self.sorted.by_ref().take(count) {
             (self.check)()?;
             self.memory.release(row.retained_bytes());
-            row.write(self.spill.as_mut(), &mut out, i)?;
+            out.push(row.into_values(self.spill.as_mut())?);
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
             self.memory.resize(0)?;
             self.spill = None;
         }
-        Ok(Some(out.finish().map_err(Error::from)?))
+        Ok(Some(out))
     }
 }
 
@@ -272,9 +272,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     );
     for row in rows {
         let expected = &originals[row.ordinal];
-        let mut out = DataChunkWriter::new(1, expected.len());
-        row.write(Some(&mut file), &mut out, 0).unwrap();
-        assert_eq!(&out.finish().unwrap().into_rows()[0], expected);
+        assert_eq!(&row.into_values(Some(&mut file)).unwrap(), expected);
     }
 }
 
@@ -310,16 +308,16 @@ mod budget_tests {
     };
 
     fn sorted(
-        input: &DataChunk,
+        input: &[Vec<ScalarValue>],
         budget: &MemoryBudget,
         check: Check<'_, Failure>,
     ) -> Result<Vec<Vec<ScalarValue>>, Failure> {
         let mut sort = Sort::new(&[KEY], check, budget);
-        let mut source = Some(input.clone());
+        let mut source = Some(input.to_vec());
         let mut rows = Vec::new();
-        let max = NonZeroUsize::new(input.row_count()).unwrap();
-        while let Some(chunk) = sort.next_chunk(&mut |_| Ok(source.take()), max)? {
-            rows.extend(chunk.into_rows());
+        let max = NonZeroUsize::new(input.len()).unwrap();
+        while let Some(batch) = sort.next_batch(&mut |_| Ok(source.take()), max)? {
+            rows.extend(batch);
         }
         Ok(rows)
     }
@@ -333,7 +331,7 @@ mod budget_tests {
             rows.push(row);
         }
         // Previous limit for 64 eight-column rows, including their sort headers.
-        let input = DataChunk::from_rows(rows.clone()).unwrap();
+        let input = rows.clone();
         rows.reverse();
         let budget = MemoryBudget::new(11776, None);
         assert_eq!(sorted(&input, &budget, &|| Ok(())).unwrap(), rows);
@@ -357,7 +355,7 @@ mod budget_tests {
                 value(&binary, &[0xff; 33], n % 7 == 1),
             ]);
         }
-        let input = DataChunk::from_rows(rows.clone()).unwrap();
+        let input = rows.clone();
         rows.sort_by_key(|row| row[0].as_i64().unwrap());
         // The former threshold allowed 106 non-key values of exactly 33 bytes.
         let limit = 10048;
@@ -401,7 +399,7 @@ mod budget_tests {
 }
 
 #[test]
-fn signed_sort_keeps_null_order_and_stable_ties_across_chunks() {
+fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
     use scalar::{InputSlot, SqlType};
     use values::ScalarValue;
 
@@ -431,8 +429,14 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_chunks() {
     expected.sort_unstable();
     let mut sorted = Vec::new();
     for batch in rows.chunks(31) {
-        let chunk = DataChunk::from_rows(batch.to_vec()).unwrap();
-        sorted.extend(SortRow::from_chunk(&chunk, sorted.len()).map(Result::unwrap));
+        let first_ordinal = sorted.len();
+        sorted.extend(
+            batch
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(index, row)| SortRow::new(row, first_ordinal + index)),
+        );
     }
     sort::<Error>(&mut sorted, &keys, &|| Ok(())).unwrap();
     for (actual, (_, _, ordinal)) in sorted.iter().zip(expected) {
