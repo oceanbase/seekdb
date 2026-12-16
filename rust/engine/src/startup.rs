@@ -159,7 +159,9 @@ fn replay(
     directory: Option<transaction::CheckpointDirectory>,
 ) -> Result<Recovery, Error> {
     let log = RecoveryLog::open(stream).map_err(Error::wal)?;
-    let mut recovery = Recovery::open_paged(stream.clone(), directory, tablets.checkpoint_source(), tablets.memory.clone())
+    let mut recovery = Recovery::open_paged(
+        stream.clone(), directory, tablets.checkpoint_source(), tablets.memory.clone(), crate::METADATA_TABLET,
+    )
         .map_err(Error::transaction)?;
     let coverage = tablets.recovery_coverage(recovery.required_wal_lsn()).map_err(Error::Tablet)?;
     let publications = coverage.iter().map(|&root| (root.replay_lsn, root.through, root));

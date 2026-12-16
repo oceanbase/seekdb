@@ -578,13 +578,18 @@ impl Snapshot {
         self.view.version
     }
 
-    /// Only the creating transaction can read a root before installation.
-    pub fn owns_pending_tablet(&self, tablet: TabletId) -> bool {
-        let Some(own) = self.view.transaction else { return false };
+    /// A creation effect can name an already published root. Only a genuinely
+    /// new tablet has no physical rows outside the creating transaction.
+    pub fn owns_unpublished_tablet(&self, tablet: TabletId) -> Result<bool> {
+        let Some(own) = self.view.transaction else { return Ok(false) };
         let state = self.handles.reader.state.read().unwrap();
-        state.transactions.get(&own.tx).is_some_and(|entry| {
+        let creating = state.transactions.get(&own.tx).is_some_and(|entry| {
             entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
-        })
+        });
+        Ok(creating
+            && !state.live_tablets.contains(&tablet)
+            && !state.retired_tablets.contains_key(&tablet)
+            && !state.pages.contains_live(tablet)?)
     }
 
     /// A latest-only cache may serve this view only if the key hasn't
@@ -1384,8 +1389,15 @@ struct ActiveWriter {
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabletAccess {
+    Live,
+    Creating,
+}
+
 #[derive(Clone, Copy)]
 struct ActiveTabletWrite {
+    access: TabletAccess,
     oldest_schema: Option<NonZeroU64>,
     first_version: Option<u64>,
 }
@@ -1402,6 +1414,9 @@ pub(crate) struct State {
     pub discarded_versions: BTreeMap<TabletId, u64>,
     pub(crate) pages: Arc<crate::checkpoint::Pages>,
     pub physical_dependencies: BTreeMap<TabletId, crate::TabletPublication>,
+    // Only the native storage owner registers every root except its bootstrap tablet.
+    // Standalone transaction users supply their own tablet namespace.
+    pub(crate) bootstrap_tablet: Option<TabletId>,
     pub(crate) live_tablets: BTreeSet<TabletId>,
     pub retired_tablets: BTreeMap<TabletId, u64>,
     pub write_schema_versions: BTreeMap<TabletId, NonZeroU64>,
@@ -1434,6 +1449,7 @@ struct LiveState {
     resident_only: BTreeSet<TabletId>,
     retirement_floors: BTreeSet<(u64,TabletId)>,
     selected_checkpoint_generation: u64,
+    selected_read_floor: u64,
     row_locks: RowLocks,
     locks_by_transaction: BTreeMap<TxId, Vec<RowLockKey>>,
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
@@ -1505,11 +1521,37 @@ impl State {
         Ok(())
     }
 
-    fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<()> {
-        let tablet = target.tablet;
+    pub(crate) fn requires_registration(&self, tablet: TabletId) -> bool {
+        self.bootstrap_tablet.is_some_and(|bootstrap| tablet != bootstrap)
+    }
+
+    fn check_write_target(&self, owner: TxId, tablet: TabletId) -> Result<TabletAccess> {
         if self.retired_tablets.contains_key(&tablet) {
             return Err(TxFailure::StaleWrite.into());
         }
+        if !self.requires_registration(tablet) || self.live_tablets.contains(&tablet) {
+            return Ok(TabletAccess::Live);
+        }
+        let entry = &self.transactions[&owner];
+        // The active writer registration blocks DROP through the transaction decision.
+        // A private creation, however, can be rolled back to a savepoint.
+        if let Some(write) = entry.workspace().writer.lock().unwrap().tablets.get(&tablet) {
+            if write.access == TabletAccess::Live {
+                return Ok(TabletAccess::Live);
+            }
+        }
+        if entry.creates_tablet(tablet) {
+            return Ok(TabletAccess::Creating);
+        }
+        if self.pages.contains_live(tablet)? {
+            return Ok(TabletAccess::Live);
+        }
+        Err(TxFailure::StaleWrite.into())
+    }
+
+    fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<TabletAccess> {
+        let tablet = target.tablet;
+        let access = self.check_write_target(tx.id, tablet)?;
         if self.held_write_reservations.contains_key(&tablet)
             || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx.id)
             || self.tablet_object_lock_conflicts(tx.id, tablet, ObjectLockMode::RowExclusive)
@@ -1519,7 +1561,7 @@ impl State {
         if self.write_schema_versions.get(&tablet).is_some_and(|&minimum| target.schema_version < Some(minimum)) {
             return Err(TxFailure::StaleSchema.into());
         }
-        Ok(())
+        Ok(access)
     }
 
     fn check_write_keys<'a>(
@@ -1578,9 +1620,7 @@ impl State {
         tablet: TabletId,
         advancing_write_schema: bool,
     ) -> Result<()> {
-        if self.retired_tablets.contains_key(&tablet) {
-            return Err(TxFailure::StaleWrite.into());
-        }
+        self.check_write_target(owner, tablet)?;
         let lock_mode = if advancing_write_schema {
             ObjectLockMode::RowExclusive
         } else {
@@ -1680,7 +1720,9 @@ impl State {
     fn reclaim_rows(&mut self, snapshots: &SnapshotReservations, budget: usize) -> Vec<crate::mvcc::ResidentImage> {
         let live_floor = snapshots.oldest().unwrap_or(self.latest_version);
         let retired_floor = live_floor.min(self.durable_read_floor());
-        self.rows.reclaim_obsolete(&self.retired_tablets, retired_floor, live_floor, budget)
+        self.rows.reclaim_obsolete(
+            &self.retired_tablets, retired_floor, live_floor, self.bootstrap_tablet.is_some(), budget,
+        )
     }
 
     fn read_floor(&self, snapshots: &SnapshotReservations) -> u64 {
@@ -2043,9 +2085,10 @@ impl Reader {
     }
 
     pub(crate) fn new(mut state: State) -> Arc<Self> {
+        state.live.selected_read_floor = state.checkpoint_read_floor;
         state.live.selected_checkpoint_tablets = state.physical_dependencies.clone();
-        state.live.retirement_floors = state.retired_tablets.iter().filter_map(|(&id,&v)|
-            (v > state.checkpoint_read_floor).then_some((v,id))).collect();
+        state.live.retirement_floors = state.retired_tablets.iter()
+            .map(|(&id, &version)| (version, id)).collect();
         let physical_read_pins = PhysicalReadPins::from_state(&state);
         let fenced = AtomicBool::new(state.live.fenced);
         Arc::new(Self {
@@ -2819,7 +2862,8 @@ impl Engine {
     pub fn has_checkpoint_changes(&self) -> bool {
         let state = self.reader.state.read().unwrap();
         // The last reader can release a retired root without writing WAL.
-        state.transactions.records.has_changes() || state.live.retirement_floors.first()
+        state.transactions.records.has_changes() || state.live.retirement_floors
+            .range((Excluded((state.checkpoint_read_floor, TabletId(u64::MAX))), Unbounded)).next()
             .is_some_and(|&(retired, _)| retired <= state.read_floor(&self.reader.snapshots))
     }
 
@@ -2898,15 +2942,16 @@ impl Engine {
                 |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
             // A captured image can be published after a new hold is staged.
             // Only admit holds that every such image can recover.
+            let previous_floor = state.checkpoint_read_floor;
             state.checkpoint_read_floor = state.checkpoint_read_floor
                 .max(state.read_floor(&self.reader.snapshots));
             let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| {
                 let State { live, checkpoint_read_floor, transactions, redo, .. } = &mut *state;
                 // Retirement may stop requiring a root long after DROP, when
                 // a snapshot finally lets the recovery read floor pass it.
-                while let Some(&(version, tablet)) = live.retirement_floors.first() {
+                let start = Excluded((previous_floor, TabletId(u64::MAX)));
+                for &(version, tablet) in live.retirement_floors.range((start, Unbounded)) {
                     if version > *checkpoint_read_floor { break; }
-                    live.retirement_floors.pop_first();
                     transactions.records.mark_storage(tablet);
                 }
                 for (id, _) in redo.iter() {
@@ -2962,6 +3007,7 @@ impl Engine {
             });
         }
         state.live.selected_checkpoint_generation = checkpoint.generation;
+        state.live.selected_read_floor = checkpoint.read_floor;
         if let Some(records) = records.filter(|_| state.pages.enabled()) {
             self.reader.install_pages(&mut state, records)?;
             return Ok(());
@@ -2978,28 +3024,16 @@ impl Engine {
         Ok(())
     }
 
-    /// Enumerate durable tablet retirements and their commit SCNs in ID order.
-    pub fn next_retired_tablet(&self, after: Option<TabletId>) -> Result<Option<(TabletId, u64)>> {
-        use std::ops::Bound::{Excluded, Unbounded};
-
+    /// A bounded pass over retirements covered by the selected checkpoint.
+    /// Rebuilt from the durable retirement records on every restart.
+    pub fn retirement_batch(
+        &self, after: Option<(u64, TabletId)>, limit: usize,
+    ) -> Result<Vec<(u64, TabletId)>> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        let after = after.map_or(Unbounded, Excluded);
-        Ok(state.retired_tablets.range((after, Unbounded)).next().map(|(&tablet, &version)| (tablet, version)))
-    }
-
-    /// Decide whether physical GC can remove a tablet's row coverage after
-    /// storage has checked that the tablet is deleted.
-    pub fn can_release_tablet(&self, tablet: TabletId) -> Result<bool> {
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        if state.checkpoint_requires_tablet(tablet) || state.pages.dependency(tablet)?.is_some() {
-            return Ok(false);
-        }
-        if let Some(&retired) = state.retired_tablets.get(&tablet) {
-            return Ok(retired <= state.read_floor(&self.reader.snapshots));
-        }
-        Ok(state.required_root(tablet)?.is_none())
+        Ok(state.live.retirement_floors.range((after.map_or(Unbounded, Excluded), Unbounded))
+            .take_while(|(version, _)| *version <= state.live.selected_read_floor)
+            .take(limit).copied().collect())
     }
 
     /// Close the WAL interval through a storage cutoff. Later commits get
@@ -4052,11 +4086,12 @@ impl Engine {
                 drop(state);
                 let mut state = self.reader.state.write().unwrap();
                 state.running()?;
+                state.check_write_target(tx.id, tablet)?;
                 state.rows.ensure_tablet(tablet);
             };
             state.running()?;
             self.pin_repeatable_read(&state, tx)?;
-            state.check_write_admission(tx, target)?;
+            let access = state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
                 if mutations.iter().any(|row| locks.get(row.key()).is_some_and(|owner| *owner != tx.id)) {
                     return Err(TxFailure::Conflict.into());
@@ -4129,7 +4164,7 @@ impl Engine {
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
-                oldest_schema: target.schema_version, first_version: None,
+                access, oldest_schema: target.schema_version, first_version: None,
             });
             write.oldest_schema = write.oldest_schema.min(target.schema_version);
             // The operation guard excludes decisions for this transaction. Register

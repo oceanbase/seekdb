@@ -18,6 +18,7 @@ name: rust-checks
 on:
   pull_request:
     paths:
+      - '.cargo/config.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'

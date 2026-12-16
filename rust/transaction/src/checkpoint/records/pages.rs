@@ -157,6 +157,10 @@ impl Pages {
         Ok(None)
     }
 
+    pub(crate) fn contains_live(&self, id: TabletId) -> Result<bool> {
+        Ok(self.lookup(LiveTablet, id, |_| ())?.is_some())
+    }
+
     pub(crate) fn dependency(&self, id: TabletId) -> Result<Option<TabletPublication>> {
         self.lookup(PhysicalDependency, id, proof)
     }

@@ -20,7 +20,10 @@ use std::{
     ops::Bound,
     path::Path,
     process::Command,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -44,6 +47,13 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
         KVStore::open_existing(root.join("kv"))
     }
     .map_err(kv_api::Error::from)?;
+    open_with_metadata(dir, kv_api::Store::new(metadata))
+}
+
+fn open_with_metadata(
+    dir: StorageDirectory,
+    metadata: kv_api::Store,
+) -> Result<StorageEngine, engine::Error> {
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
@@ -52,7 +62,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     StorageEngine::open_directory(
         dir,
         options,
-        kv_api::Store::new(metadata),
+        metadata,
         &mut Default::default(),
     )
 }
@@ -243,6 +253,14 @@ fn tablet_creation_follows_commit_and_rollback() {
         db.validate_tablet(cancelled),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, cancelled, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::StaleWrite
+        )))
+    ));
+    db.abort(&tx).unwrap();
     assert_eq!(latest(&db, live).unwrap(), b"kept");
 }
 
@@ -1042,4 +1060,329 @@ fn a_decision_without_more_tablet_redo_releases_published_identities() {
     assert_eq!(latest(&db, id).unwrap(), b"pending");
     assert_eq!(test_support::flush_coverage(&db, id), Some(covered));
     assert_eq!(test_support::resident_bytes(&db), baseline);
+}
+
+#[test]
+fn a_write_blocks_retirement_and_rollback_revokes_private_roots() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let live = create(&db);
+    db.checkpoint().unwrap();
+    let writer = begin(&db);
+    db.write(&writer, live, Mutation::put(b"k", b"value")).unwrap();
+    let ddl = begin(&db);
+    assert!(db.stage_retire_tablets(&ddl, &[live]).is_err());
+    db.abort(&ddl).unwrap();
+    db.commit(&writer).unwrap();
+
+    let ddl = begin(&db);
+    db.stage_retire_tablets(&ddl, &[live]).unwrap();
+    let writer = begin(&db);
+    assert!(matches!(
+        db.write(&writer, live, Mutation::put(b"k", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
+    db.abort(&writer).unwrap();
+    db.abort(&ddl).unwrap();
+    assert_eq!(latest(&db, live).unwrap(), b"value");
+
+    let tx = begin(&db);
+    db.savepoint_named(&tx, b"before").unwrap();
+    let private = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, private, Mutation::put(b"k", b"private")).unwrap();
+    assert_eq!(read(&db, private, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
+    db.rollback_to_named(&tx, b"before").unwrap();
+    assert!(matches!(
+        db.read(private, &db.snapshot(Some(&tx)).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+    assert!(matches!(
+        db.write(&tx, private, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn checkpoint_before_create_commit_keeps_private_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let payload = vec![7; 256 * 1024];
+    let before = test_support::wal_position(&db);
+    db.write(&tx, id, Mutation::put(b"k", &payload)).unwrap();
+    assert!(test_support::wal_position(&db).1 > before.1);
+    test_support::checkpoint_without_flush(&db);
+    db.commit(&tx).unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).as_deref(), Some(payload.as_slice()));
+}
+
+#[test]
+fn retirement_finishes_even_when_other_tablets_need_older_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let keep = create(&db);
+    let retired = create(&db);
+    let tx = begin(&db);
+    db.write(&tx, keep, Mutation::put(b"k", b"live")).unwrap();
+    db.write(&tx, retired, Mutation::put(b"k", b"obsolete")).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[retired]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    test_support::checkpoint_without_flush(&db);
+    let expected = test_support::resident_bytes(&db);
+    drop(db);
+
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, keep).unwrap(), b"live");
+    assert!(!test_support::retirement_pending(&db));
+    assert_eq!(test_support::resident_bytes(&db), expected);
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, retired, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn retirement_retries_after_restart_and_drains_a_batch() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..16).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    put(&db, ids[0], b"flushed");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    db.checkpoint().unwrap();
+    test_support::reclaim_retired(&db);
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    // Lose the in-memory completion before it is checkpointed. Some roots had
+    // SSTables, others were empty, and every deletion must be safe to repeat.
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}
+
+#[test]
+fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let before = test_support::resident_bytes(&db);
+    let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
+    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
+    let tx = begin(&db);
+    write(&db, &tx, id, &rows);
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    let reader = db.read(id, &snapshot, None).unwrap();
+    assert_eq!(&*reader.get_many(&[&keys[0]]).unwrap()[0].as_ref().unwrap().value, b"data");
+    drop(reader);
+    drop(snapshot);
+
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::resident_bytes(&db) > before);
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), before);
+    assert!(!test_support::retirement_pending(&db));
+}
+
+#[test]
+fn a_physical_root_pinned_during_retirement_cannot_expose_dropped_rows() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"obsolete");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    test_support::advance_history_floor(&db, snapshot.version());
+    db.checkpoint().unwrap();
+    match test_support::read_during_retirement(&db, id, &snapshot) {
+        Ok(read) => assert!(read.get_many(&[b"k"]).unwrap()[0].is_none()),
+        Err(engine::TabletError::UnregisteredTablet(missing)) => assert_eq!(missing, id),
+        Err(err) => panic!("{err}"),
+    }
+}
+
+#[test]
+fn idle_retirement_batches_share_a_completion_checkpoint() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..150).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    // A WAL advance (including a segment switch) warrants its own checkpoint.
+    // Only the final batch needs another one when the WAL stays idle.
+    let mut previous = None;
+    let mut idle_checkpoints = 0;
+    for _ in 0..10 {
+        let position = test_support::wal_position(&db);
+        let published = db.maintain(floor).unwrap().is_some();
+        if previous == Some(position) && published {
+            idle_checkpoints += 1;
+        }
+        previous = Some(position);
+    }
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    assert_eq!(idle_checkpoints, 1);
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}
+
+struct CountingMetadata {
+    store: kv_api::Store,
+    snapshots: Arc<AtomicUsize>,
+}
+
+impl kv_api::Backend for CountingMetadata {
+    fn check_health(&self) -> kv_api::Result<()> {
+        self.store.check_health()
+    }
+
+    fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        self.store.snapshot()
+    }
+
+    fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        self.store.begin()
+    }
+}
+
+#[test]
+fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
+    let dir = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let db = open_with_metadata(
+        StorageDirectory::open(dir.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let before = snapshots.load(Ordering::Relaxed);
+    db.write(&tx, id, Mutation::insert(b"k", b"private")).unwrap();
+    for i in 0u64..32 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert!(matches!(
+        db.read(id, &db.snapshot(None).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+    db.commit(&tx).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"private");
+
+    // A warmed, published tablet also reuses its view across ordinary inserts.
+    let tx = begin(&db);
+    let before = snapshots.load(Ordering::Relaxed);
+    for i in 32u64..64 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    db.commit(&tx).unwrap();
+}
+
+#[test]
+fn staged_creation_cannot_hide_a_published_root_after_restart() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"published");
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    db.stage_roots(&tx, &[id]).unwrap();
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"published");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let baseline = test_support::resident_bytes(&db);
+    put(&db, id, b"first");
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"second");
+    flush(&db, id);
+    put(&db, id, b"active");
+    assert_eq!(test_support::frozen_count(&db, id), 2);
+
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert_eq!(&*reader.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, b"first");
+    drop((reader, snapshot));
+
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    // Roots containing SSTables are unlinked before their metadata is removed.
+    assert!(!test_support::tablet_ids(&db).contains(&id));
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    assert!(!test_support::retirement_pending(&db));
 }

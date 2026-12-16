@@ -35,6 +35,10 @@ struct PhysicalReadPinState {
 }
 
 impl PhysicalReadPinState {
+    fn has_lease(&self, tablet: TabletId) -> bool {
+        self.leases.range((tablet, None)..).next().is_some_and(|((id, _), _)| *id == tablet)
+    }
+
     fn blocks(&self, root: TabletPublication) -> bool {
         self.leases.range((root.tablet, None)..)
             .take_while(|((tablet, _), _)| *tablet == root.tablet)
@@ -466,6 +470,61 @@ impl Engine {
         {
             return Err(Error::InvalidVersion);
         }
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// Called under the storage owner's checkpoint selection guard. A captured
+    /// but not yet selected checkpoint cannot authorize losing the old rows.
+    pub fn prepare_retirement(&self, tablet: TabletId, version: u64) -> Result<bool> {
+        let detached = {
+            let mut state = self.reader.state.write().unwrap();
+            state.running()?;
+            if state.retired_tablets.get(&tablet) != Some(&version)
+                || version > state.live.selected_read_floor
+                || version > state.read_floor(&self.reader.snapshots)
+                || state.checkpoint_requires_tablet(tablet)
+                || state.pages.dependency(tablet)?.is_some()
+            {
+                return Ok(false);
+            }
+            let mut pins = self.reader.physical_read_pins.shard(tablet).write().unwrap();
+            if pins.has_lease(tablet) {
+                return Ok(false);
+            }
+            let Some(detached) = state.rows.detach_retired(tablet) else { return Ok(false) };
+            pins.dependencies.remove(&tablet);
+            state.physical_dependencies.remove(&tablet);
+            state.discarded_versions.remove(&tablet);
+            state.live.pending_publications.remove(&tablet);
+            state.live.resident_only.remove(&tablet);
+            detached
+        };
+        detached.release();
+        Ok(true)
+    }
+
+    /// Only after successful physical deletion, while selection is still pinned.
+    /// A crash before the next checkpoint repeats the idempotent deletion.
+    pub fn finish_retirement(&self, tablet: TabletId, version: u64) -> Result<()> {
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        if state.retired_tablets.get(&tablet) != Some(&version)
+            || version > state.live.selected_read_floor || state.rows.contains_tablet(tablet)
+        {
+            return Err(Error::InvalidCheckpoint);
+        }
+        // A lease may have been acquired after prepare but before physical
+        // removal. Its overlay must keep reporting an empty tablet until drop.
+        let pins = self.reader.physical_read_pins.shard(tablet).read().unwrap();
+        if pins.has_lease(tablet) {
+            return Ok(());
+        }
+        state.retired_tablets.remove(&tablet);
+        state.live.retirement_floors.remove(&(version, tablet));
+        state.transactions.records.mark_topology(tablet);
+        state.transactions.records.mark_storage(tablet);
         Ok(())
     }
 }

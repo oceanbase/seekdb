@@ -31,7 +31,7 @@ pub(super) struct Maintenance {
     pub(super) wake: Option<std::sync::mpsc::SyncSender<()>>,
     history: HistorySchedule,
     space_after: Option<transaction::TabletId>,
-    retired_after: Option<transaction::TabletId>,
+    retired_after: Option<(u64, transaction::TabletId)>,
 }
 
 #[derive(Default)]
@@ -245,7 +245,10 @@ impl Maintenance {
         if engine.reclaim_outcome_batch().map_err(Error::transaction)? {
             if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
         }
-        self.checkpoint_pending |= advanced || !eviction.is_empty() || engine.has_checkpoint_changes();
+        // An idle retirement pass can record all completions together. WAL
+        // progress, flushes and evictions still publish between batches.
+        self.checkpoint_pending |= advanced || !eviction.is_empty()
+            || (self.retired_after.is_none() && engine.has_checkpoint_changes());
         let report = if self.checkpoint_pending {
             let recycled_through = instance.publish_checkpoint()?;
             self.observed_lsn = Some(applied.curr_lsn);
@@ -316,24 +319,22 @@ impl Maintenance {
         Ok(true)
     }
 
-    fn reclaim_retired(&mut self, instance: &StorageEngine, pool: Option<&Pool>) -> Result<(), Error> {
+    pub(super) fn reclaim_retired(&mut self, instance: &StorageEngine, pool: Option<&Pool>) -> Result<(), Error> {
+        const BATCH: usize = 64;
         let engine = instance.transaction_engine();
-        let retired = engine
-            .next_retired_tablet(self.retired_after)
+        let mut candidates = engine.retirement_batch(self.retired_after, BATCH + 1)
             .map_err(Error::transaction)?;
-        self.retired_after = retired.map(|(tablet, _)| tablet);
-        let Some((tablet, retired_scn)) = retired else {
-            return Ok(());
-        };
-
-        if pool.is_some_and(|p| p.flushing(tablet) || p.merging(tablet)) { return Ok(()); }
-        instance.checkpoint.reclaim_retired(
-            engine,
-            instance.tablets(),
-            tablet,
-            retired_scn,
-            RETIRED_METADATA_BATCH,
-        )
+        let more = candidates.len() > BATCH;
+        candidates.truncate(BATCH);
+        self.retired_after = if more { candidates.last().copied() } else { None };
+        candidates.retain(|&(_, id)| !pool.is_some_and(|p| p.flushing(id) || p.merging(id)));
+        let worked = !candidates.is_empty() && instance.checkpoint.reclaim_retired(
+            engine, instance.tablets(), &candidates, RETIRED_METADATA_BATCH,
+        )?;
+        if more || worked {
+            if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
+        }
+        Ok(())
     }
 }
 

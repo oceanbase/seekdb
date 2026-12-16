@@ -160,11 +160,22 @@ impl Store {
     }
 
     pub(crate) fn pin(&self, tablet: TabletId) -> std::result::Result<Arc<TabletView>, super::Error> {
+        self.pin_with_private(tablet, || Ok(None))
+    }
+
+    pub(super) fn pin_with_private(
+        &self,
+        tablet: TabletId,
+        private: impl FnOnce() -> std::result::Result<Option<Arc<TabletView>>, super::Error>,
+    ) -> std::result::Result<Arc<TabletView>, super::Error> {
         if let Some(view) = self.read_state()?.views.get(tablet) {
             return Ok(view);
         }
-        let _publish = self.publication()?;
-        self.load(tablet, &self.metadata.snapshot()?)?.ok_or(super::Error::UnregisteredTablet(tablet))
+        // A transaction-private view must never enter the shared cache.
+        if let Some(view) = private()? {
+            return Ok(view);
+        }
+        self.pin_existing(tablet)?.ok_or(super::Error::UnregisteredTablet(tablet))
     }
 
     fn open_tables(&self, tablet: TabletId, refs: &[BlockObjectRef]) -> Result<Vec<PinnedTable>> {

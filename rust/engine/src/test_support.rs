@@ -148,7 +148,7 @@ pub fn image_read(
 
 pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {
     db.tablets
-        .remove_retired_tablet(id, NonZeroUsize::MIN)
+        .remove_retired_tablets(&[id], NonZeroUsize::MIN)
         .unwrap();
 }
 
@@ -187,4 +187,27 @@ pub fn resident_bytes(db: &StorageEngine) -> usize {
 
 pub fn set_resident_pressure(db: &StorageEngine, bytes: NonZeroUsize) {
     db.engine.set_resident_pressure(bytes);
+}
+
+/// Publish a checkpoint while leaving resident redo to the WAL, as a busy worker can do.
+pub fn checkpoint_without_flush(db: &StorageEngine) {
+    db.publish_checkpoint().unwrap();
+}
+
+pub fn retirement_pending(db: &StorageEngine) -> bool {
+    !db.engine.retirement_batch(None, 1).unwrap().is_empty()
+}
+
+pub fn reclaim_retired(db: &StorageEngine) {
+    db.maintenance.lock().unwrap().reclaim_retired(db, None).unwrap();
+}
+
+/// Pause between acquiring the physical root and registering its transaction lease.
+pub fn read_during_retirement(
+    db: &StorageEngine, id: TabletId, snapshot: &Snapshot,
+) -> Result<crate::TabletRead, crate::TabletError> {
+    db.tablets.pin_read_during(id, &snapshot.view, || {
+        reclaim_retired(db);
+        reclaim_retired(db);
+    })
 }

@@ -980,6 +980,7 @@ impl Rows {
         retired: &BTreeMap<TabletId, u64>,
         retired_floor: u64,
         live_floor: u64,
+        whole_tablet_gc: bool,
         version_budget: usize,
     ) -> Vec<ResidentImage> {
         if self.scan_borrows.is_borrowed() {
@@ -1003,7 +1004,10 @@ impl Rows {
         let mut keys = Vec::new();
         let mut examined = 0;
         'tablets: for (&tablet, rows) in tablets.range((tablet_start, Included(through.0))) {
-            if rows.writing() || rows.pinned() {
+            // Native retirement detaches all generations after checkpoint selection.
+            if rows.writing() || rows.pinned()
+                || (whole_tablet_gc && retired.get(&tablet).is_some_and(|&v| v <= retired_floor))
+            {
                 continue;
             }
             let key_start = match &after {
@@ -1062,6 +1066,21 @@ impl Rows {
         }
         self.retained_bytes.fetch_sub(reclaimed.iter().map(version_bytes).sum::<usize>(), Ordering::Relaxed);
         reclaimed
+    }
+
+    /// Detach all generations under State. Release their versions outside the lock.
+    pub(crate) fn detach_retired(&mut self, tablet: TabletId) -> Option<RetiredTables> {
+        let mut tablets = self.tablets.0.write().unwrap();
+        if tablets.get(&tablet).is_some_and(|table| {
+            self.scan_borrows.is_borrowed() || table.pinned() || table.writing()
+        }) {
+            return None;
+        }
+        self.committed_reclaim_remaining.remove(&tablet);
+        let detached = tablets.remove(&tablet)
+            .map(|table| table.sources().cloned().collect())
+            .unwrap_or_default();
+        Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
     pub(crate) fn has_pending_committed_reclaim(&self, root: crate::TabletPublication) -> bool {
