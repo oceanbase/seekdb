@@ -415,6 +415,8 @@ pub enum Implementation {
     ArrayConcat,
     ArrayRemove,
     ArrayPredicate(ArrayPredicate),
+    JsonbExists,
+    JsonbStripNulls,
     JsonField { subscript: Oid, text: bool, jsonb: bool },
     ArrayToString,
     ArrayUpper,
@@ -574,6 +576,7 @@ routines! {
     3082: pg_available_extensions() -> RECORD, Session(AvailableExtensions);
     2331: unnest(ANYARRAY) -> ANYELEMENT, Session(Unnest(Oid::ANYARRAY));
     1403: current_schemas(BOOL) -> NAME_ARRAY, Session(CurrentSchemas);
+    3262: jsonb_strip_nulls(JSONB) -> JSONB, JsonbStripNulls;
     3271: jsonb_build_array(ANY) -> JSONB, Session(JsonBuildArray);
     3272: jsonb_build_array() -> JSONB, Session(JsonBuildArray);
     3273: jsonb_build_object(ANY) -> JSONB, Session(JsonBuildObject);
@@ -1029,6 +1032,11 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
         ])
         .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
+        .chain([(Oid(3247), "?", Routine {
+            operator: None, oid: Oid(4047), name: "jsonb_exists",
+            args: &[Oid::JSONB, Oid::TEXT], result: Oid::BOOL,
+            implementation: Implementation::JsonbExists,
+        })])
         .chain(REGEX.iter().copied())
         .chain(UNARY.iter().copied())
 }

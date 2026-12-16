@@ -594,6 +594,11 @@ pub(super) fn unary(
             };
             Ok(ScalarValue::bigint(len as i64))
         }
+        Implementation::JsonbStripNulls => {
+            let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?;
+            Ok(text(json::postgres::strip_nulls(input).map_err(|_| Error::InvalidText)?))
+        }
         Implementation::Lower | Implementation::Upper => {
             let s = render_view(view, source)?;
             Ok(text(if function == Implementation::Lower { s.to_lowercase() } else { s.to_uppercase() }))
@@ -764,6 +769,14 @@ pub(super) fn shift_timestamp(
     let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
     CalendarDateTime::from_epoch(Some(result)).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(result))
+}
+
+pub(super) fn jsonb_exists(document: &ScalarValue, key: &ScalarValue) -> Result<ScalarValue, Error> {
+    let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)?;
+    let key = std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)?;
+    Ok(ScalarValue::boolean(json::postgres::exists(raw, key).map_err(|_| Error::InvalidText)?))
 }
 
 pub(super) fn json_field(

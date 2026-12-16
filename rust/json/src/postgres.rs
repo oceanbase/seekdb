@@ -78,10 +78,39 @@ pub fn extract(
     }
 }
 
+/// PostgreSQL tests only top-level keys and string array elements. JSONB
+/// stores a scalar string as a one-element raw scalar array.
+pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
+    let root: &RawValue = serde_json::from_str(input)?;
+    let raw = root.get();
+    match raw.as_bytes()[0] {
+        b'{' => Ok(serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?
+            .iter().any(|(name, _)| name == key)),
+        b'[' => {
+            for item in serde_json::from_str::<Vec<&RawValue>>(raw)? {
+                if item.get().starts_with('"') && serde_json::from_str::<String>(item.get())? == key {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        b'"' => Ok(serde_json::from_str::<String>(raw)? == key),
+        _ => Ok(false),
+    }
+}
+
 pub fn normalize(input: &str) -> Result<String, Error> {
+    render(input, false)
+}
+
+pub fn strip_nulls(input: &str) -> Result<String, Error> {
+    render(input, true)
+}
+
+fn render(input: &str, strip_nulls: bool) -> Result<String, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let mut output = String::new();
-    write_value(raw, &mut output, 0)?;
+    write_value(raw, &mut output, 0, strip_nulls)?;
     Ok(output)
 }
 
@@ -113,7 +142,7 @@ impl<'de> Visitor<'de> for ObjectFields {
     }
 }
 
-fn write_value(value: &RawValue, out: &mut String, depth: u32) -> Result<(), Error> {
+fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: bool) -> Result<(), Error> {
     if depth > super::DEFAULT_MAX_DEPTH {
         return Err(Error::Depth);
     }
@@ -126,8 +155,11 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32) -> Result<(), Err
             let mut normalized = BTreeMap::new();
             for (key, child) in fields {
                 let mut value = String::new();
-                write_value(child, &mut value, depth + 1)?;
+                write_value(child, &mut value, depth + 1, strip_nulls)?;
                 normalized.insert((key.len(), key), value);
+            }
+            if strip_nulls {
+                normalized.retain(|_, value| value != "null");
             }
             out.push('{');
             for (i, ((_, key), child)) in normalized.into_iter().enumerate() {
@@ -147,7 +179,7 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32) -> Result<(), Err
                 if i > 0 {
                     out.push_str(", ");
                 }
-                write_value(child, out, depth + 1)?;
+                write_value(child, out, depth + 1, strip_nulls)?;
             }
             out.push(']');
         }

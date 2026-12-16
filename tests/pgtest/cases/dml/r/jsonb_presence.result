@@ -1,0 +1,15 @@
+present	nested
+t	f
+present	number	scalar_text
+t	f	t
+present	missing
+t	NULL
+stripped
+{"c": [null, {"price": 12.340}, {}]}
+json_null	sql_null
+null	NULL
+id	doc
+1	{"label": "sky", "version": 2, "selected": false}
+2	{"type": "old"}
+3	{"version": 2, "selected": false}
+4	NULL
