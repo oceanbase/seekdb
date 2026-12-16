@@ -23,6 +23,34 @@ use std::error::Error;
 use sql_types::postgres::Array;
 
 #[derive(Debug)]
+pub(super) struct IntervalField(pub pg_interval::Interval);
+
+impl ToSql for IntervalField {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
+        ToSql::to_sql(&self.0, ty, out)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::INTERVAL
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for IntervalField {
+    fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        let start = out.len();
+        let result = self.0.to_sql_text(ty, out, options)?;
+        // pgwire pads fractions to six places in the default style.
+        if options.interval_style.eq_ignore_ascii_case("postgres") && out[start..].contains(&b'.') {
+            while out.last() == Some(&b'0') { out.truncate(out.len() - 1); }
+            if out.last() == Some(&b'.') { out.truncate(out.len() - 1); }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct JsonField<'a>(pub &'a str);
 
 impl ToSql for JsonField<'_> {
