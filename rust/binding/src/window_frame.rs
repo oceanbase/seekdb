@@ -97,7 +97,7 @@ impl<'sql> FrameInput<'sql> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum FrameError {
+pub(crate) enum FrameError {
     Syntax,
     RangeOrder,
     InvalidUse,

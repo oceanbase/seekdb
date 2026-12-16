@@ -15,7 +15,7 @@
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
-use ::ddl::Ddl;
+type Ddl<'a> = ::ddl::Ddl<engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
@@ -113,7 +113,7 @@ impl Session {
         if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
-        let ddl = Ddl::in_transaction(self.instance.catalog()?, tx);
+        let ddl = Ddl::in_transaction(self.instance.catalog()?.database_oid(), self.instance.engine().catalog_transaction(tx));
         use DdlStatement::*;
         let tag = match command {
             CreateDatabase {

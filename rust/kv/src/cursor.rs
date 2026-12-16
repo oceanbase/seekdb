@@ -32,7 +32,7 @@ impl<'a> Cursor<'a> {
                 upper: range.end.as_ref().map(Vec::as_slice),
                 reverse: false,
                 limit: usize::MAX,
-            })?)
+            }).map_err(Error::tablet)?)
         };
         Ok(Self { kv, scan })
     }
@@ -46,11 +46,11 @@ impl<'a> Cursor<'a> {
                 upper: range.end.as_ref().map(Vec::as_slice),
                 reverse: false,
                 limit: usize::MAX,
-            })?)
+            }).map_err(Error::tablet)?)
         };
         Ok(std::iter::from_fn(move || {
             let row = scan.as_mut()?.next()?;
-            let result = kv.check_health().and_then(|()| decode_key(row?));
+            let result = kv.check_health().and_then(|()| decode_key(row.map_err(Error::tablet)?));
             if result.is_err() { scan = None; }
             Some(result)
         }))
@@ -59,7 +59,7 @@ impl<'a> Cursor<'a> {
     fn advance(&mut self) -> Result<Option<Record>> {
         let Some(scan) = self.scan.as_mut() else { return Ok(None); };
         self.kv.check_health()?;
-        let Some((key, row)) = scan.next().transpose()? else { return Ok(None); };
+        let Some((key, row)) = scan.next().transpose().map_err(Error::tablet)? else { return Ok(None); };
         Ok(Some((decode_key(key)?, crate::decode_value(&row.value)?)))
     }
 }

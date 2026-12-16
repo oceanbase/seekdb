@@ -69,7 +69,7 @@ impl Default for Cache {
 impl Cache {
     pub(crate) fn load<T: CacheValue>(
         &self,
-        snapshot: &Snapshot,
+        snapshot: &dyn View,
         tablet: TabletId,
         key: &[u8],
         read: impl FnOnce() -> Result<T>,
@@ -115,7 +115,7 @@ impl Cache {
     pub(super) fn reader<'a>(
         &'a self,
         catalog: DatabaseCatalog<'a>,
-        snapshot: &'a Snapshot,
+        snapshot: &'a dyn View,
     ) -> Reader<'a> {
         let mut reader = catalog.local(snapshot);
         if !snapshot.has_transaction_writes() {
@@ -128,7 +128,7 @@ impl Cache {
     pub fn open(
         &self,
         catalog: DatabaseCatalog<'_>,
-        snapshot: &Snapshot,
+        snapshot: &dyn View,
         name: TableName<'_>,
     ) -> Result<Option<Relation>> {
         catalog.with_cache(self).resolver(snapshot)
@@ -141,7 +141,7 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::races::store(dir.path());
     let engine = &store;
-    let catalog = ClusterCatalog::new(engine);
+    let catalog = ClusterCatalog;
     let cache = Cache::default();
     let before = engine.snapshot(None).unwrap();
     let index = GLOBAL.root(Oid(2671));
@@ -153,10 +153,10 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
     let old = cache
         .load(&before, index, key, || {
             let missing = catalog.shared(&before).lookup::<Database>(Oid(2671), key)?;
-            let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-            catalog.edit(&tx, &before).stage_create_database(name)?;
-            engine.commit(&tx)?;
-            let current = engine.snapshot(None)?;
+            let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
+            catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(name)?;
+            engine.commit(&tx).map_err(error::Error::from)?;
+            let current = engine.snapshot(None).map_err(error::Error::from)?;
             let found = cache.load(&current, index, key, || {
                 catalog.shared(&current).lookup::<Database>(Oid(2671), key)
             })?;

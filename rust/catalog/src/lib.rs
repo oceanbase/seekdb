@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use catalog_types::native_table::VersionedColumns;
-use engine::{Snapshot, StorageEngine, TabletId};
+use catalog_storage::{Edit, View};
+use storage_row::TabletId;
 use std::num::NonZeroU64;
 
 mod bootstrap;
@@ -43,16 +44,14 @@ pub use edit::{
 mod relation;
 mod view;
 pub use catalog_types::Oid;
-pub use relation::{Index, Relation};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("catalog transaction failure: {0}")]
-    Transaction(#[source] engine::TransactionError),
-    #[error("catalog tablet failure: {0}")]
-    Tablet(#[source] engine::TabletError),
+    Transaction(#[source] error::transaction::Failure),
     #[error("catalog storage failure: {0}")]
-    Storage(#[source] Box<engine::Error>),
+    Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("invalid catalog")]
     InvalidCatalog,
     #[error("catalog identifier space exhausted")]
@@ -94,26 +93,9 @@ pub enum Error {
     #[error("table does not exist")]
     TableNotFound,
 }
-impl From<engine::TabletError> for Error {
-    fn from(e: engine::TabletError) -> Self {
-        match e {
-            engine::TabletError::Transaction(t) => Self::Transaction(t),
-            e => Self::Tablet(e),
-        }
-    }
-}
-impl From<engine::Error> for Error {
-    fn from(e: engine::Error) -> Self {
-        match e {
-            engine::Error::Transaction(t) => Self::Transaction(t),
-            engine::Error::Tablet(t) => Self::from(t),
-            e => Self::Storage(Box::new(e)),
-        }
-    }
-}
-impl From<engine::TransactionError> for Error {
-    fn from(e: engine::TransactionError) -> Self {
-        Self::Transaction(e)
+impl From<error::Error> for Error {
+    fn from(error: error::Error) -> Self {
+        Self::Storage(error.into_boxed())
     }
 }
 impl From<std::num::TryFromIntError> for Error {
@@ -124,32 +106,17 @@ impl From<std::num::TryFromIntError> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy)]
-pub struct ClusterCatalog<'a> {
-    engine: &'a StorageEngine,
-}
+pub struct ClusterCatalog;
 
 #[derive(Clone, Copy)]
 pub struct DatabaseCatalog<'a> {
     cache: Option<&'a Cache>,
-    engine: &'a StorageEngine,
     db: DatabaseId,
 }
 
 pub const DEFAULT_DATABASE: &str = "test";
 
-#[derive(Clone, Copy)]
-pub struct TableName<'a> {
-    pub schema: &'a str,
-    pub table: &'a str,
-}
-impl<'a> From<&'a str> for TableName<'a> {
-    fn from(table: &'a str) -> Self {
-        Self {
-            schema: "public",
-            table,
-        }
-    }
-}
+pub use catalog_types::change::TableName;
 
 fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
@@ -170,12 +137,7 @@ pub struct Table {
     pub indexes: Vec<Index>,
 }
 
-/// A plan may only use this version within the database that bound it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RelationVersion {
-    pub oid: Oid,
-    pub revision: NonZeroU64,
-}
+pub use catalog_types::change::RelationVersion;
 
 impl Table {
     pub fn version(&self) -> RelationVersion {
@@ -194,35 +156,30 @@ impl Table {
     fn next_revision(&self) -> Result<NonZeroU64> {
         self.revision.checked_add(1).ok_or(Error::InvalidCatalog)
     }
-    pub fn write_target(&self) -> engine::WriteTarget {
-        engine::WriteTarget {
+    pub fn write_target(&self) -> storage_row::WriteTarget {
+        storage_row::WriteTarget {
             tablet: self.tablet,
             schema_version: Some(self.revision),
         }
     }
 }
 
-impl<'a> ClusterCatalog<'a> {
-    pub fn new(engine: &'a StorageEngine) -> Self {
-        Self { engine }
-    }
+impl ClusterCatalog {
     #[cfg(any(test, feature = "catalog-test"))]
-    pub fn database(&self, snapshot: &Snapshot, name: &str) -> Result<DatabaseCatalog<'a>> {
+    pub fn database(&self, snapshot: &dyn View, name: &str) -> Result<DatabaseCatalog<'static>> {
         Ok(DatabaseCatalog {
             cache: None,
-            engine: self.engine,
             db: self.shared(snapshot).database(name)?.db,
         })
     }
-    fn shared<'s>(&'s self, snapshot: &'s Snapshot) -> Reader<'s> {
+    fn shared<'s>(&self, snapshot: &'s dyn View) -> Reader<'s> {
         Reader {
-            engine: self.engine,
             snapshot,
             db: GLOBAL,
             cache: None,
         }
     }
-    pub fn database_exists(&self, snapshot: &Snapshot, name: &str) -> Result<bool> {
+    pub fn database_exists(&self, snapshot: &dyn View, name: &str) -> Result<bool> {
         check_name(name)?;
         Ok(self
             .shared(snapshot)
@@ -244,32 +201,35 @@ impl StatementReads {
         Ok(())
     }
 
-    pub fn try_acquire(self, snapshot: &Snapshot) -> Result<Option<engine::StatementLocks>> {
-        Ok(snapshot.try_statement_locks(self.keys)?)
+    pub fn into_keys(self) -> Vec<NonZeroU64> {
+        self.keys
     }
 }
 
 impl Connection {
-    pub fn catalog<'a>(&'a self, engine: &'a StorageEngine) -> DatabaseCatalog<'a> {
+    pub fn catalog(&self) -> DatabaseCatalog<'_> {
         DatabaseCatalog {
             cache: None,
-            engine,
             db: self.db,
         }
     }
 }
 
 impl<'a> DatabaseCatalog<'a> {
-    pub fn engine(self) -> &'a StorageEngine {
-        self.engine
+    pub fn database_oid(self) -> Oid {
+        Oid(self.db.0)
     }
 
-    fn local<'s>(&self, snapshot: &'s Snapshot) -> Reader<'s>
+    /// Resolve DDL against the selected database, without the session read cache.
+    pub fn for_ddl(database: Oid) -> Self {
+        Self { db: DatabaseId(database.0), cache: None }
+    }
+
+    fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
     where
         'a: 's,
     {
         Reader {
-            engine: self.engine,
             db: self.db,
             snapshot,
             cache: None,
@@ -278,21 +238,21 @@ impl<'a> DatabaseCatalog<'a> {
 
     pub fn lock_relation(
         &self,
-        tx: &engine::Transaction,
+        tx: &dyn Edit,
         oid: Oid,
-        mode: engine::ObjectLockMode,
+        mode: catalog_storage::ObjectLockMode,
         nowait: bool,
     ) -> Result<()> {
-        let object = engine::LockObject {
-            kind: engine::ObjectLockKind::Table,
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Table,
             id: self.db.relation_lock(oid)?,
         };
-        Ok(self.engine.lock_object(tx, object, mode, nowait)?)
+        Ok(tx.lock(object, mode, nowait)?)
     }
 
     pub fn find_table<'n>(
         &self,
-        snapshot: &Snapshot,
+        snapshot: &dyn View,
         name: impl Into<TableName<'n>>,
     ) -> Result<Option<Table>> {
         self.resolver(snapshot).relation(name.into())?

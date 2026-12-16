@@ -17,10 +17,9 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use engine::kv::Store;
-use engine::{Error, StorageDirectory};
+use kv_api::Store;
 use kv::KVStore;
-use sql::RowStore;
+use sql::{RowDirectory, RowStore};
 use variables::{Key, Settings};
 
 /// Keep the same inode across restarts. Only the lock owner may change the PID.
@@ -85,15 +84,14 @@ impl Instance {
             .map_err(|error| io::Error::other(format!("open data_directory {}: {error}", data_directory.display())))
     }
 
-    fn open(data_directory: &Path, create: bool) -> Result<Self, Error> {
+    fn open(data_directory: &Path, create: bool) -> error::Result<Self> {
         if create {
             fs::create_dir_all(data_directory)?;
         }
         let owner = File::open(data_directory)?;
         owner.try_lock().map_err(io::Error::from)?;
         let row_path = StoreId::DEFAULT_ROW.path(data_directory);
-        let row = StorageDirectory::open(&row_path, create)?;
-        catalog::ClusterCatalog::check_format(&row_path, row.can_create_metadata())?;
+        let row = RowDirectory::open(&row_path, create)?;
         let kv_path = StoreId::KV.path(data_directory);
         // Never bootstrap a replacement metadata store for a live row WAL.
         let kv = if row.can_create_metadata() {
@@ -101,8 +99,8 @@ impl Instance {
         } else {
             KVStore::open_existing(kv_path)
         }
-        .map_err(engine::kv::Error::from)?;
-        let main = RowStore::open(row, Store::new(kv.clone()))?;
+        .map_err(kv_api::Error::from)?;
+        let main = row.start(Store::new(kv.clone()))?;
         Ok(Self { main, kv, _data_directory: owner })
     }
 }
@@ -122,29 +120,41 @@ mod tests {
             write.put(key, b"initial").unwrap();
             write.commit().unwrap();
         }
-        let tablet = {
+        let config = std::sync::Arc::new(variables::instance::Config::open(
+            &directory.path().join("test.conf"), Default::default(),
+        ).unwrap());
+        let session = |main: &RowStore| {
+            main.initialize().unwrap();
+            let mut session = sql::Session::new(main.clone(), config.clone(), || false, 1);
+            session.start(None).unwrap();
+            session
+        };
+        {
             let instance = Instance::open(directory.path(), true).unwrap();
             let metadata = instance.kv.clone();
             assert_eq!(
                 metadata.get(key).unwrap().as_deref(),
                 Some(b"initial".as_slice())
             );
-            let tx = instance.main.engine()
-                .begin(engine::Isolation::ReadCommitted, false)
-                .unwrap();
-            let tablet = instance.main.engine().stage_create_tablet(&tx).unwrap().id();
-            instance.main.engine().commit(&tx).unwrap();
+            let mut client = session(&instance.main);
+            for statement in ["create table t (id bigint primary key)", "insert into t values (42)"] {
+                client.query(statement.as_bytes(), None, false, |_, _| Ok(())).unwrap();
+            }
             let mut write = metadata.begin().unwrap();
             write.put(key, b"updated").unwrap();
             write.commit().unwrap();
-            instance.main.engine().checkpoint().unwrap();
-            tablet
-        };
+            instance.main.checkpoint().unwrap();
+        }
         let instance = Instance::open(directory.path(), false).unwrap();
         assert_eq!(
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())
         );
-        instance.main.engine().tablets().pin(tablet).unwrap();
+        let mut rows = Vec::new();
+        session(&instance.main).query(b"select id from t", None, false, |_, batch| {
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        assert!(matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [row_data::Value::Signed(42)])));
     }
 }

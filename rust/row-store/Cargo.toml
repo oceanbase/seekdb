@@ -5,10 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-thiserror = { workspace = true }
+row-format = { workspace = true }
 error = { workspace = true }
-engine = { workspace = true }
 catalog-types = { workspace = true }
 row-data = { workspace = true }
-sql-types = { workspace = true }
 storage-row = { workspace = true }

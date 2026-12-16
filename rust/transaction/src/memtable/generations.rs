@@ -20,13 +20,13 @@ use std::collections::BTreeMap;
 use storage_row::TabletId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct RedoStart {
+pub(crate) struct RedoStart {
     pub lsn: u64,
     pub scn: u64,
 }
 
 #[derive(Clone, Copy)]
-pub struct RedoRange {
+pub(crate) struct RedoRange {
     pub first: RedoStart,
     pub last_scn: u64,
 }
@@ -57,7 +57,7 @@ impl RedoRange {
 /// Concurrent exports can overlap. Keep their combined redo until durable
 /// coverage is selected. The next generation starts at its actual first redo.
 #[derive(Clone, Copy, Default)]
-pub struct Generations {
+pub(crate) struct Generations {
     frozen: Option<RedoRange>,
     active: Option<RedoRange>,
 }
@@ -82,7 +82,7 @@ impl Generations {
 }
 
 #[derive(Default)]
-pub struct DirtyTablets(BTreeMap<TabletId, Generations>);
+pub(crate) struct DirtyTablets(BTreeMap<TabletId, Generations>);
 
 impl DirtyTablets {
     pub fn record(&mut self, tablet: TabletId, lsn: u64, scn: u64, last_scn: u64) {

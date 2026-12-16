@@ -29,7 +29,7 @@ pub struct Transaction<'a> {
 impl<'a> Transaction<'a> {
     pub(crate) fn begin(store: &'a KVStore) -> Result<Self> {
         store.check_health()?;
-        let tx = store.inner.engine.begin(Isolation::RepeatableRead, false)?;
+        let tx = store.inner.engine.begin(Isolation::RepeatableRead, false).map_err(Error::transaction)?;
         Ok(Self {
             store,
             tx,
@@ -46,7 +46,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn read(&self) -> Result<engine::TabletRead> {
-        let snapshot = self.store.inner.engine.snapshot(Some(&self.tx))?;
+        let snapshot = self.store.inner.engine.snapshot(Some(&self.tx)).map_err(Error::transaction)?;
         self.store.pin(&snapshot)
     }
 
@@ -81,7 +81,7 @@ impl<'a> Transaction<'a> {
             Some(v) => Mutation::put(&key, v),
             None => Mutation::delete_storage_key(&key),
         };
-        self.store.inner.engine.write(&self.tx, DATASET, mutation).map_err(Error::from)
+        self.store.inner.engine.write(&self.tx, DATASET, mutation).map_err(Error::tablet)
     }
 
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
@@ -119,7 +119,7 @@ impl<'a> Transaction<'a> {
                 self.store.fence();
                 return Err(Error::Poisoned);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(Error::storage(error)),
         };
         self.finished = true;
         Ok(CommitInfo {

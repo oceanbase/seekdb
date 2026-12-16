@@ -16,14 +16,14 @@
 //! Object handlers use the same savepoint, snapshot and storage lifecycle.
 
 use catalog::{CatalogEdit, ClusterCatalog, ClusterEdit, DatabaseCatalog};
+use catalog_storage::SchemaChange;
 use catalog_types::native_table::VersionedColumns;
-use engine::{TabletId, Transaction};
+use storage_row::TabletId;
 
 mod columns;
 mod constraint;
 mod deletion;
 mod index;
-mod index_backfill;
 mod namespace;
 mod relation;
 mod rewrite;
@@ -34,28 +34,23 @@ pub use columns::NotNullCheck;
 pub use index::IndexKind;
 pub use rewrite::Rewrite;
 
-pub struct Ddl<'a> {
-    storage: &'a engine::StorageEngine,
-    tx: &'a Transaction,
-    catalog: DatabaseCatalog<'a>,
+pub struct Ddl<S> {
+    storage: S,
+    database: catalog_types::Oid,
 }
 
-impl<'a> Ddl<'a> {
-    pub fn in_transaction(catalog: DatabaseCatalog<'a>, tx: &'a Transaction) -> Self {
-        Self {
-            storage: catalog.engine(),
-            tx,
-            catalog,
-        }
+impl<S: SchemaChange> Ddl<S> {
+    pub fn in_transaction(database: catalog_types::Oid, storage: S) -> Self {
+        Self { storage, database }
     }
 
     fn execute_cluster<T>(
         &self,
         stage: impl FnOnce(ClusterEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.storage.with_savepoint(self.tx, || {
-            let snapshot = self.storage.catalog_snapshot(self.tx)?;
-            stage(ClusterCatalog::new(self.storage).edit(self.tx, &snapshot))
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            stage(ClusterCatalog.edit(&self.storage, snapshot.as_ref()))
         })
     }
 
@@ -65,31 +60,15 @@ impl<'a> Ddl<'a> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.storage
-            .with_savepoint(self.tx, || self.with_catalog(stage))
+        self.storage.with_savepoint(|| self.with_catalog(stage))
     }
 
     fn with_catalog<T>(
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let snapshot = self.storage.catalog_snapshot(self.tx)?;
-        stage(self.catalog.edit(self.tx, &snapshot))
-    }
-
-    /// A row copy or backfill owns a storage statement within the DDL savepoint.
-    fn with_statement<T>(
-        &self,
-        operation: impl FnOnce(&engine::Statement) -> error::Result<T>,
-    ) -> error::Result<T> {
-        let statement = self.storage.begin_statement(self.tx)?;
-        let result = operation(&statement);
-        let end = self
-            .storage
-            .end_statement(self.tx, &statement, result.is_err());
-        let value = result?;
-        end?;
-        Ok(value)
+        let snapshot = self.storage.view()?;
+        stage(DatabaseCatalog::for_ddl(self.database).edit(&self.storage, snapshot.as_ref()))
     }
 
     /// Root order matches the catalog definition. The base table is first.
@@ -100,22 +79,20 @@ impl<'a> Ddl<'a> {
         indexes: usize,
     ) -> error::Result<Vec<TabletId>> {
         let roots = catalog.new_tablets(1 + indexes)?;
-        self.storage.stage_roots(self.tx, &roots)?;
+        self.storage.stage_roots(&roots)?;
         self.stage_layout(roots[0], schema)?;
         Ok(roots)
     }
 
     fn stage_layout(&self, tablet: TabletId, schema: &VersionedColumns) -> error::Result<()> {
         let layout = row_store::RowCodec::physical_layout(schema)?;
-        self.storage
-            .stage_layout(self.tx, tablet, Some(&layout))
-            .map_err(error::Error::from)
+        self.storage.stage_layout(tablet, Some(&layout))
     }
 
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {
-        self.storage.stage_retire_tablets(self.tx, tablets)?;
+        self.storage.retire(tablets)?;
         for &tablet in tablets {
-            self.storage.stage_layout(self.tx, tablet, None)?;
+            self.storage.stage_layout(tablet, None)?;
         }
         Ok(())
     }

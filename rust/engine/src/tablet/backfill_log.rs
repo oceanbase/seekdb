@@ -32,7 +32,7 @@ const BATCH_BYTES: usize = 512 * 1024;
 
 /// The identity of one scan of a held snapshot into an index tablet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BackfillAttempt {
+pub(crate) struct BackfillAttempt {
     pub tablet: TabletId,
     pub source: SnapshotId,
     pub base_version: NonZeroU64,
@@ -88,7 +88,7 @@ fn finish_effect(
         minimum = minimum.max(attempt.base_version.get());
         payload.extend_from_slice(&attempt.encode());
     }
-    let position = engine.wait_for_applied_wal_position(minimum, deadline).map_err(Error::Transaction)?;
+    let position = engine.wait_for_applied_wal_position(minimum, deadline).map_err(Error::transaction)?;
     if position.prev_scn < minimum || position.curr_lsn == 0 {
         return Err(Error::InvalidExport);
     }
@@ -111,13 +111,13 @@ pub(crate) struct BackfillWriter {
 }
 
 /// A set of index tablets populated by one group of scan workers.
-pub struct BackfillBuild {
+pub(crate) struct BackfillBuild {
     writers: BTreeMap<TabletId, Mutex<Option<BackfillWriter>>>,
     remaining: AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
-pub struct BackfillSource {
+pub(crate) struct BackfillSource {
     pub snapshot: SnapshotId,
     pub version: NonZeroU64,
     pub execution: NonZeroU64,
@@ -226,8 +226,8 @@ impl TabletStore {
         if let Backfill::Published { version, .. } = state {
             return if version == base_version { Ok(None) } else { Err(Error::StaleRoot) };
         }
-        let snapshot = engine.open_held_snapshot(source).map_err(Error::Transaction)?
-            .ok_or(Error::Transaction(transaction::Error::SnapshotExpired))?;
+        let snapshot = engine.open_held_snapshot(source).map_err(Error::transaction)?
+            .ok_or(Error::transaction(transaction::Error::SnapshotExpired))?;
         if snapshot.version() != base_version.get() {
             return Err(Error::InvalidExport);
         }
@@ -322,7 +322,7 @@ impl BackfillWriter {
 }
 
 fn duplicate_key() -> Error {
-    Error::Transaction(transaction::Error::Outcome(TxFailure::DuplicateKey { row: 0 }))
+    Error::transaction(transaction::Error::Outcome(TxFailure::DuplicateKey { row: 0 }))
 }
 
 impl Drop for BackfillWriter {

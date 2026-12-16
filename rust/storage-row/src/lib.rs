@@ -14,9 +14,15 @@
 
 //! Borrowed access and transformations for rows ordered by physical column ID.
 mod encode;
+mod fault;
+pub use fault::catalog_step;
 mod layout;
+mod mutation;
 mod version;
-pub use version::{FrozenRowVersion, FrozenTabletData, TabletId, TxId};
+mod write;
+pub use write::{StatementWrite, WriteFailure};
+pub use mutation::{Dml, Mutation, RowData};
+pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
 pub use layout::{Column, Kind, Layout};
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 
@@ -213,4 +219,17 @@ pub fn project<'a>(
     }
     row[4..8].copy_from_slice(&count.to_be_bytes());
     Some(row)
+}
+
+/// Maximum encoded row size supported by the storage format.
+pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
+
+pub type ScannedRow = (Vec<u8>, std::sync::Arc<[u8]>);
+
+/// A read view pinned to one tablet and one projection.
+pub trait RowRead {
+    type Rows: Iterator<Item = error::Result<ScannedRow>>;
+
+    fn columns(&self) -> Option<&[u32]>;
+    fn scan(&self, range: ScanRange<'_>) -> error::Result<Self::Rows>;
 }

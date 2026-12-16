@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Prepare dependencies or build the Rust server with Cargo."""
+"""Prepare dependencies, check Rust architecture, or build the server with Cargo."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent
 
@@ -70,14 +74,103 @@ def build_metadata(arguments):
     }
 
 
+def run_arch_check(*, install=False, offline=False, capture=False):
+    environment = os.environ.copy()
+    # The checker runs on the build host, even when the server is cross-compiled.
+    environment.pop("CARGO_BUILD_TARGET", None)
+    if offline:
+        environment["CARGO_NET_OFFLINE"] = "true"
+    # A custom Cargo build directory must not put both concurrent jobs under one lock.
+    target = ROOT / environment.get("CARGO_TARGET_DIR", "target") / "arch"
+    environment["CARGO_BUILD_BUILD_DIR"] = str(target)
+    command = [
+        "cargo", "run", "--quiet", "--locked", "--manifest-path",
+        "tools/arch/Cargo.toml", "--target-dir", str(target),
+    ]
+    if install:
+        command.extend(["--", "--init"])
+    elif capture:
+        command.extend(["--", "--quiet"])
+    return subprocess.run(command, cwd=ROOT, env=environment,
+                          stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.STDOUT if capture else None)
+
+
+def cancel_server_build(build):
+    if build.poll() is not None:
+        return False
+    # Cargo may still have rustc, linker and build-script children.
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(build.pid)], stdout=subprocess.DEVNULL)
+        if build.poll() is None:
+            build.kill()
+        return True
+
+    try:
+        os.killpg(build.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    with suppress(subprocess.TimeoutExpired):
+        build.wait(timeout=5)
+    # A child can ignore SIGTERM and outlive Cargo, even when wait() succeeded.
+    with suppress(ProcessLookupError):
+        os.killpg(build.pid, signal.SIGKILL)
+    return True
+
+
+def build_server(options):
+    command = ["cargo", "build", "--locked", "-p", "server", "--bin", "seekdb", *options]
+    if "--help" in options or "-h" in options:
+        return subprocess.run(command, cwd=ROOT).returncode
+
+    def collect_build(build):
+        # Leave progress on stderr live, but hold back the artifact list until the check passes.
+        output, _ = build.communicate()
+        return output, time.monotonic() - started
+
+    environment = {**os.environ, **build_metadata(options)}
+    offline = "--offline" in options or "--frozen" in options
+    print("Building seekdb and checking architecture in parallel", file=sys.stderr, flush=True)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+        command, cwd=ROOT, env=environment, stdout=subprocess.PIPE, start_new_session=os.name != "nt"
+    ) as build:
+        try:
+            compiling = pool.submit(collect_build, build)
+            check = run_arch_check(offline=offline, capture=True)
+            check_time = time.monotonic() - started
+            cancelled = check.returncode != 0 and cancel_server_build(build)
+            output, build_time = compiling.result()
+        except BaseException:
+            cancel_server_build(build)
+            raise
+
+    if cancelled:
+        status = "CANCELLED"
+    else:
+        status = "FAIL" if build.returncode else "PASS"
+        # Preserve compiler diagnostics in JSON mode even when both tasks fail.
+        if build.returncode or not check.returncode:
+            sys.stdout.buffer.write(output)
+            sys.stdout.flush()
+    print(f"[{status}] build seekdb {build_time:.1f}s", file=sys.stderr)
+    print(f"[{'FAIL' if check.returncode else 'PASS'}] check-arch   {check_time:.1f}s", file=sys.stderr)
+    if check.returncode:
+        print(file=sys.stderr, flush=True)
+        sys.stderr.buffer.write(check.stdout)
+    if build.returncode or check.returncode:
+        print("BUILD FAILED", file=sys.stderr)
+    return check.returncode if cancelled else build.returncode or check.returncode
+
+
 def main(arguments):
     parser = argparse.ArgumentParser(
         description=__doc__,
-        usage="%(prog)s {init,build} [options]",
+        usage="%(prog)s {init,check-arch,build} [options]",
         epilog="Run ./build.py build --release to build target/release/seekdb.",
     )
-    parser.add_argument("command", choices=["init", "build"],
-                        help="forward options to the dependency installer or cargo build")
+    parser.add_argument("command", choices=["init", "check-arch", "build"],
+                        help="initialize the toolchain, verify crate boundaries, or build seekdb")
     if not arguments:
         parser.print_help()
         return 0
@@ -93,10 +186,17 @@ def main(arguments):
 
     if command == "init":
         args = [sys.executable, str(ROOT / "deps/init/prepare.py")]
-    else:
-        os.environ.update(build_metadata(arguments[1:]))
-        args = ["cargo", "build", "--locked", "-p", "server", "--bin", "seekdb"]
-    return subprocess.run([*args, *arguments[1:]], cwd=ROOT).returncode
+        status = subprocess.run([*args, *arguments[1:]], cwd=ROOT).returncode
+        if status or len(arguments) > 1:
+            return status
+        return run_arch_check(install=True).returncode
+    if command == "check-arch":
+        parser = argparse.ArgumentParser(prog="build.py check-arch", description="Check Rust dependencies and public APIs.")
+        parser.add_argument("--offline", action="store_true", help="use the local Cargo cache")
+        return run_arch_check(offline=parser.parse_args(arguments[1:]).offline).returncode
+
+    options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
+    return build_server(options)
 
 
 if __name__ == "__main__":

@@ -14,10 +14,10 @@
 
 mod alter;
 mod create;
-pub use create::CreateTable;
+pub(crate) use create::CreateTable;
 use parser::{DatabaseDefinitionSyntax, Node, NodeKind, TableMutationSyntax, TableNameSyntax};
 
-pub use binding::ddl::CreateIndex;
+pub(crate) use binding::ddl::CreateIndex;
 
 use crate::TableReference;
 use ::ddl::DropBehavior;
@@ -30,13 +30,13 @@ fn drop_behavior(node: &Node) -> DropBehavior {
     }
 }
 
-pub enum DropKind {
+pub(crate) enum DropKind {
     View,
     Table,
     Index,
 }
 
-pub enum DdlStatement<'sql> {
+pub(crate) enum DdlStatement<'sql> {
     TruncateTable(TableReference<'sql>),
     CreateTable(CreateTable<'sql>),
     CreateView {
@@ -95,7 +95,7 @@ pub enum DdlStatement<'sql> {
     },
 }
 
-pub enum ColumnChange<'sql> {
+pub(crate) enum ColumnChange<'sql> {
     Add(&'sql [u8], &'sql Node),
     Drop(&'sql [u8], DropBehavior),
     Rename(&'sql [u8], &'sql [u8]),

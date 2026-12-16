@@ -14,7 +14,7 @@
 
 //! Expose the engine-backed store through the common KV interface.
 
-impl From<crate::Error> for engine::kv::Error {
+impl From<crate::Error> for kv_api::Error {
     fn from(error: crate::Error) -> Self {
         match error {
             crate::Error::Io(error) => Self::Io(error),
@@ -23,53 +23,66 @@ impl From<crate::Error> for engine::kv::Error {
             crate::Error::Busy => Self::Busy,
             crate::Error::Poisoned => Self::Poisoned,
             crate::Error::TransactionAborted => Self::TransactionAborted,
+            crate::Error::ValueTooLarge => Self::ValueTooLarge,
             other => Self::Backend(Box::new(other)),
         }
     }
 }
 
-impl engine::kv::Backend for crate::KVStore {
-    fn snapshot(&self) -> engine::kv::Result<engine::kv::Snapshot> {
-        Ok(engine::kv::Snapshot::new(self.snapshot()?))
+impl kv_api::Backend for crate::KVStore {
+    fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+        Ok(kv_api::Snapshot::new(self.snapshot()?))
     }
-    fn begin(&self) -> engine::kv::Result<engine::kv::Transaction<'_>> {
-        Ok(engine::kv::Transaction::new(self.begin()?))
+    fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        Ok(kv_api::Transaction::new(self.begin()?))
     }
-    fn check_health(&self) -> engine::kv::Result<()> {
+    fn check_health(&self) -> kv_api::Result<()> {
         Ok(self.check_health()?)
     }
 }
 
-impl engine::kv::Read for crate::Snapshot {
-    fn get(&self, key: &[u8]) -> engine::kv::Result<Option<Vec<u8>>> {
+impl kv_api::Read for crate::Snapshot {
+    fn get(&self, key: &[u8]) -> kv_api::Result<Option<Vec<u8>>> {
         Ok(self.get(key)?)
     }
-    fn scan(&self, range: engine::kv::Range, with_values: bool) -> engine::kv::Result<engine::kv::Cursor<'_>> {
+    fn scan(&self, range: kv_api::Range, with_values: bool) -> kv_api::Result<kv_api::Cursor<'_>> {
         if with_values {
             let mut cursor = self.scan(range)?;
-            Ok(engine::kv::Cursor::new(move || cursor.next().map(|row| row.map_err(Into::into))))
+            Ok(kv_api::Cursor::new(move || cursor.next().map(|row| row.map_err(Into::into))))
         } else {
             let mut keys = self.scan_keys(range)?;
-            Ok(engine::kv::Cursor::new(move || keys.next().map(|k| k.map(|k| (k, Vec::new())).map_err(Into::into))))
+            Ok(kv_api::Cursor::new(move || keys.next().map(|k| k.map(|k| (k, Vec::new())).map_err(Into::into))))
         }
     }
 }
 
-impl engine::kv::Write for crate::Transaction<'_> {
-    fn get(&self, key: &[u8]) -> engine::kv::Result<Option<Vec<u8>>> {
+impl kv_api::Write for crate::Transaction<'_> {
+    fn get(&self, key: &[u8]) -> kv_api::Result<Option<Vec<u8>>> {
         Ok(self.get(key)?)
     }
-    fn put(&mut self, key: &[u8], value: &[u8]) -> engine::kv::Result<()> {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> kv_api::Result<()> {
         Ok(self.put(key, value)?)
     }
-    fn delete(&mut self, key: &[u8]) -> engine::kv::Result<bool> {
+    fn delete(&mut self, key: &[u8]) -> kv_api::Result<bool> {
         Ok(self.delete(key)?)
     }
-    fn erase(&mut self, key: &[u8]) -> engine::kv::Result<()> {
+    fn erase(&mut self, key: &[u8]) -> kv_api::Result<()> {
         Ok(self.write(key, None)?)
     }
-    fn commit(self: Box<Self>) -> engine::kv::Result<()> {
+    fn commit(self: Box<Self>) -> kv_api::Result<()> {
         (*self).commit()?;
         Ok(())
+    }
+}
+
+impl kv_api::RecordStore for crate::KVStore {
+    fn begin_records(&self) -> kv_api::Result<Box<dyn kv_api::RecordWrite + '_>> {
+        Ok(Box::new(self.begin()?))
+    }
+}
+
+impl kv_api::RecordWrite for crate::Transaction<'_> {
+    fn first(&self, range: kv_api::Range) -> kv_api::Result<Option<kv_api::Record>> {
+        Ok(self.scan(range)?.next().transpose()?)
     }
 }

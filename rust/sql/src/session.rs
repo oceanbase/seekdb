@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::rows::Access;
-use variables::instance::{Config, Input, Change};
+use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
@@ -109,7 +109,7 @@ pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
-    config: Arc<Config>,
+    config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     settings: SessionSettings,
     next: TransactionOverrides,
@@ -125,14 +125,14 @@ struct TransactionOverrides {
 impl RowStore {
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
-        Ok(ClusterCatalog::new(self.engine()).database_exists(&snapshot, database)?)
+        Ok(ClusterCatalog.database_exists(&snapshot, database)?)
     }
 }
 
 impl Session {
     pub fn new(
         instance: RowStore,
-        config: Arc<Config>,
+        config: Arc<dyn Configuration>,
         disconnected: impl Fn() -> bool + Send + Sync + 'static,
         client_id: u32,
     ) -> Self {
@@ -157,7 +157,7 @@ impl Session {
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            self.instance.connection = Some(Arc::new(self.instance.directory.connect(self.instance.engine(), name)?));
+            self.instance.connection = Some(Arc::new(self.instance.directory.connect(self.instance.engine().as_ref(), name)?));
         }
         Ok(())
     }
@@ -418,8 +418,8 @@ impl Session {
         let (types, parameters) = execution_parameters(prepared);
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
             let rows = match relation {
-                system_view::Relation::Settings => system_view::settings(&self.config, &self.settings),
-                system_view::Relation::FileSettings => system_view::file_settings(&self.config)?,
+                system_view::Relation::Settings => system_view::settings(self.config.as_ref(), &self.settings),
+                system_view::Relation::FileSettings => system_view::file_settings(self.config.as_ref())?,
             };
             let rows = system_view::select(&self.read_access()?, query, relation, rows, types, parameters)?;
             return self.emit_rows(rows, emit);
@@ -467,7 +467,7 @@ impl Session {
                 snapshot: self.instance.engine().snapshot(None)?,
             };
             let execution = compile(&access, &mut self.point_reads);
-            if let Some(_locks) = reads.take().try_acquire(&access.snapshot)? {
+            if let Some(_locks) = access.snapshot.try_statement_locks(reads.take().into_keys())? {
                 self.next = TransactionOverrides::default();
                 let columns = run(&access, execution?)?;
                 emit(&columns, Vec::new())?;

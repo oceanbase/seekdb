@@ -7,7 +7,13 @@ It installs the pinned Rust toolchain and prepares native dependencies in `deps/
 
 `./build.py init` installs rustup if needed, then prepares the toolchain, components, and targets declared in `rust-toolchain.toml`. The repository pins Rust `1.100.0`. Run `init` before the first build and after changing the toolchain file. Downloads and installation logs are shown in the terminal.
 
-Native init requires only the host Rust standard library and clippy. The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
+For native builds, `./build.py init` also prepares the
+[workspace boundary checker](../../../rust/README.md#verify-the-boundary).
+It installs `nightly-2026-03-20` for rustdoc JSON and
+`cargo-check-external-types` 0.5.0. Rust 1.100.0 builds the checker and the
+server. The checker has its own Cargo workspace and lockfile in `tools/arch`.
+
+The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
 
 Rustup downloads use [RsProxy](https://rsproxy.cn/) by default. Set `RUSTUP_DIST_SERVER` or `RUSTUP_UPDATE_ROOT` before invoking `build.py` to use another source. `RUSTUP_INIT_URL` can override the rustup installer URL. These defaults apply only to the build process and its children; the script does not edit shell profiles or change the default Rust toolchain.
 

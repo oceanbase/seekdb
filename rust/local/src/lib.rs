@@ -20,4 +20,4 @@ pub mod retention;
 pub mod tablet_root;
 pub mod telemetry;
 
-pub use kv::KVStore;
+pub use kv_api::{Backend, RecordStore, RecordWrite};

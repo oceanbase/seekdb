@@ -14,18 +14,18 @@
 use std::sync::Arc;
 
 use crate::records::{Action, Aggregate, Compare, Cell, Mutation, Predicate, Query, Schema};
-use crate::KVStore;
+use kv_api::RecordStore;
 
 pub use crate::records::Error;
 
 pub fn prune_deadlock_history(
-    store: &KVStore,
+    store: &dyn RecordStore,
     schema: Arc<Schema>,
     report_time: usize,
     cutoff: i64,
     batch_size: usize,
 ) -> Result<(), Error> {
-    let mut tx = store.begin()?;
+    let mut tx = store.begin_records()?;
     Mutation {
         action: Action::Delete,
         query: Query {
@@ -43,7 +43,7 @@ pub fn prune_deadlock_history(
         },
         assignments: vec![],
     }
-    .execute(&mut tx)?;
+    .execute(&mut *tx)?;
     tx.commit()?;
     Ok(())
 }

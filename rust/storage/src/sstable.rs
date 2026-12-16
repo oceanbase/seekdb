@@ -37,7 +37,7 @@ mod relocation;
 pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
 
 /// Largest logical row that leaves room for its physical record tag.
-pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
+pub use storage_row::MAX_ROW_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PhysicalRow<V = u64> {

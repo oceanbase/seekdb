@@ -36,31 +36,22 @@ pub struct RowStore {
     connection: Option<std::sync::Arc<::catalog::Connection>>,
     environment: session::environment::SessionEnvironment,
 }
-impl RowStore {
-    pub fn open(
-        directory: engine::StorageDirectory,
-        metadata: engine::kv::Store,
-    ) -> Result<Self, engine::Error> {
-        Ok(Self {
-            cache: Default::default(),
-            engine: std::sync::Arc::new(row_store::open(directory, metadata)?),
-            directory: Default::default(),
-            connection: None,
-            environment: Default::default(),
-        })
-    }
+mod instance;
+pub use instance::RowDirectory;
+pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
+impl RowStore {
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
-            return Ok(connection.catalog(self.engine()).with_cache(&self.cache));
+            return Ok(connection.catalog().with_cache(&self.cache));
         }
         #[cfg(test)]
-        return Ok(::catalog::ClusterCatalog::new(self.engine()).database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
+        return Ok(::catalog::ClusterCatalog.database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?.with_cache(&self.cache));
         #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
-    pub fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
+    fn engine(&self) -> &std::sync::Arc<engine::StorageEngine> {
         &self.engine
     }
 }
@@ -71,7 +62,8 @@ pub use session::{PreparedMetadata, Reply, Session};
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
-use row_store::{Error as RowStoreError, RowCursor};
+use row_store::Error as RowStoreError;
+type RowCursor<'a> = row_store::RowCursor<'a, engine::ScannedRows>;
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
 #[cfg(test)]

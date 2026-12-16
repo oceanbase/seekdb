@@ -24,6 +24,6 @@ pub use format::{Error, SegmentSize, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
 pub use stream::{
     AppendResult, ApplyProgress, BaseInfo, CheckpointRecycleBoundary, Cursor, DurableAppend,
     DurableApply, EntryCursor, EntryPosition, GroupCursor, ImportedGroup, LogEntry, LogGroup,
-    Next, Read, ReadRetention, RecoveryBounds, Stream, TrackedAppend, TrackedAppendBatch,
+    Next, Progress, Read, ReadRetention, RecoveryBounds, Stream, TrackedAppend, TrackedAppendBatch,
     MAX_APPEND_BATCH_BYTES, MAX_APPEND_BATCH_REQUESTS,
 };

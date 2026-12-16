@@ -309,8 +309,85 @@ fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
 }
 
 #[test]
+fn restricted_handles_preserve_key_families_on_both_backends() {
+    fn exercise(raw: kv_api::Store) {
+        use kv_api::Error::{Conflict, OutOfRange};
+
+        let other = b"another-component/state";
+        let mut seed = raw.begin().unwrap();
+        seed.put(other, b"original").unwrap();
+        seed.put(&[u8::MAX], b"high").unwrap();
+        seed.commit().unwrap();
+
+        // The final byte prefix has no finite upper bound.
+        {
+            let high = raw.clone().restrict_families(u8::MAX);
+            let view = high.snapshot().unwrap();
+            let mut keys = view.scan_keys(Range::prefix(&[u8::MAX])).unwrap();
+            assert_eq!(keys.next().unwrap().unwrap(), [u8::MAX]);
+            assert!(keys.next().is_none());
+        }
+
+        const LAST: u8 = 21;
+        let metadata = raw.clone().restrict_families(LAST);
+        let upgraded = metadata.downgrade().upgrade().unwrap();
+        assert!(matches!(upgraded.restrict_families(255).get(other), Err(OutOfRange)));
+        let last = [LAST, 0xff];
+        let mut tx = metadata.begin().unwrap();
+        tx.put(&last, b"decision").unwrap();
+        tx.commit().unwrap();
+        let before = metadata.snapshot().unwrap();
+        let keys = before.scan_keys(Range::prefix(&last[..1])).unwrap()
+            .collect::<kv_api::Result<Vec<_>>>().unwrap();
+        assert_eq!(keys, [last]);
+        assert!(matches!(before.get(&[]), Err(OutOfRange)));
+        assert!(matches!(before.scan(Range::all()), Err(OutOfRange)));
+        // Only the exclusive upper bound immediately after the last prefix is valid.
+        for end in [
+            Bound::Included(vec![LAST + 1]),
+            Bound::Excluded(vec![LAST + 1, 0]),
+            Bound::Included(other.to_vec()),
+            Bound::Unbounded,
+        ] {
+            let range = Range { start: Bound::Included(last.to_vec()), end };
+            assert!(matches!(before.scan_keys(range), Err(OutOfRange)));
+        }
+        let narrower = metadata.clone().restrict_families(LAST - 1);
+        assert!(matches!(narrower.get(&last), Err(OutOfRange)));
+        assert!(matches!(before.get(other), Err(OutOfRange)));
+
+        let mut tx = metadata.begin().unwrap();
+        assert!(matches!(tx.get(other), Err(OutOfRange)));
+        assert!(matches!(tx.put(other, b"wrong"), Err(OutOfRange)));
+        assert!(matches!(tx.erase(other), Err(OutOfRange)));
+        assert!(matches!(tx.delete(other), Err(OutOfRange)));
+        drop(tx);
+        assert_eq!(raw.get(other).unwrap().as_deref(), Some(b"original".as_slice()));
+
+        let mut stale = metadata.begin().unwrap();
+        assert_eq!(stale.get(&last).unwrap().unwrap(), b"decision");
+        let mut update = metadata.begin().unwrap();
+        update.put(&last, b"changed").unwrap();
+        update.commit().unwrap();
+        let result = stale.erase(&last).and_then(|()| stale.commit());
+        assert!(matches!(result, Err(Conflict)));
+        assert_eq!(before.get(&last).unwrap().unwrap(), b"decision");
+        assert_eq!(raw.get(&last).unwrap().unwrap(), b"changed");
+
+        let weak = metadata.downgrade();
+        drop((before, narrower, metadata, raw));
+        assert!(weak.upgrade().is_none());
+    }
+
+    let files = tempdir().unwrap();
+    exercise(kv_api::Store::new(kv::FileKV::open(files.path(), true).unwrap()));
+    let directory = tempdir().unwrap();
+    exercise(kv_api::Store::new(KVStore::open(directory.path()).unwrap()));
+}
+
+#[test]
 fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
-    fn exercise(open: impl Fn(bool) -> engine::kv::Store) {
+    fn exercise(open: impl Fn(bool) -> kv_api::Store) {
         let store = open(true);
         let mut initial = store.begin().unwrap();
         initial.put(b"record", b"original").unwrap();
@@ -322,7 +399,7 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         writer.put(b"record", b"new").unwrap();
         writer.commit().unwrap();
         let result = stale.erase(b"record").and_then(|()| stale.commit());
-        assert!(matches!(result, Err(engine::kv::Error::Conflict)));
+        assert!(matches!(result, Err(kv_api::Error::Conflict)));
 
         let old = store.snapshot().unwrap();
         let mut tx = store.begin().unwrap();
@@ -338,12 +415,12 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         let reopened = open(false);
         let snapshot = reopened.snapshot().unwrap();
         let rows = snapshot.scan(Range::all()).unwrap()
-            .collect::<engine::kv::Result<Vec<_>>>().unwrap();
+            .collect::<kv_api::Result<Vec<_>>>().unwrap();
         assert_eq!(rows, vec![(b"head".to_vec(), b"selected".to_vec())]);
     }
 
     let files = tempdir().unwrap();
-    exercise(|create| engine::kv::Store::new(kv::FileKV::open(files.path(), create).unwrap()));
+    exercise(|create| kv_api::Store::new(kv::FileKV::open(files.path(), create).unwrap()));
 
     let directory = tempdir().unwrap();
     exercise(|create| {
@@ -352,7 +429,7 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         } else {
             KVStore::open_existing(directory.path())
         };
-        engine::kv::Store::new(store.unwrap())
+        kv_api::Store::new(store.unwrap())
     });
 }
 

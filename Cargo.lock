@@ -158,16 +158,26 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 name = "catalog"
 version = "0.1.0"
 dependencies = [
+ "catalog-storage",
  "catalog-types",
  "engine",
  "error",
  "kv",
+ "kv-api",
  "query",
  "row-store",
  "sql-types",
  "storage-row",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "catalog-storage"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "storage-row",
 ]
 
 [[package]]
@@ -325,11 +335,12 @@ name = "ddl"
 version = "0.1.0"
 dependencies = [
  "catalog",
+ "catalog-storage",
  "catalog-types",
- "engine",
  "error",
  "query",
  "row-store",
+ "storage-row",
 ]
 
 [[package]]
@@ -375,9 +386,12 @@ dependencies = [
 name = "engine"
 version = "0.1.0"
 dependencies = [
+ "catalog-storage",
+ "engine",
  "error",
  "file-io",
  "kv",
+ "kv-api",
  "logger",
  "storage",
  "storage-row",
@@ -439,6 +453,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "file-io"
 version = "0.1.0"
 dependencies = [
+ "io-types",
  "libc",
  "tokio",
  "windows-sys 0.61.2",
@@ -638,6 +653,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-types"
+version = "0.1.0"
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -682,10 +701,15 @@ dependencies = [
  "engine",
  "error",
  "file-io",
+ "kv-api",
  "libc",
  "storage-row",
  "tempfile",
 ]
+
+[[package]]
+name = "kv-api"
+version = "0.1.0"
 
 [[package]]
 name = "lazy-regex"
@@ -739,6 +763,7 @@ name = "local"
 version = "0.1.0"
 dependencies = [
  "kv",
+ "kv-api",
 ]
 
 [[package]]
@@ -1088,23 +1113,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
-name = "refpact"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "045fea4b57093b4244fe1af506b7d6f511d4fab8aee57218db1d08ea31571f2d"
-dependencies = [
- "proc-macro2",
- "refpact-core",
- "syn 3.0.6",
-]
-
-[[package]]
-name = "refpact-core"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be1fa58169b44fd4a7098079e939aca2defc3efd8dbc25e113b0ad69f5b48155"
-
-[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1169,16 +1177,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "row-store"
+name = "row-format"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
- "engine",
  "error",
  "row-data",
  "sql-types",
  "storage-row",
  "thiserror",
+]
+
+[[package]]
+name = "row-store"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "error",
+ "row-data",
+ "row-format",
+ "storage-row",
 ]
 
 [[package]]
@@ -1321,18 +1339,16 @@ version = "2.0.0"
 dependencies = [
  "async-trait",
  "bytes",
- "catalog",
- "engine",
  "error",
  "futures-channel",
  "futures-util",
  "kv",
+ "kv-api",
  "libc",
  "logger",
  "pgwire",
  "postgres-types",
  "rand",
- "refpact",
  "row-data",
  "socket2",
  "sql",
@@ -1452,6 +1468,7 @@ dependencies = [
  "executor",
  "fulltext",
  "kv",
+ "kv-api",
  "optimizer",
  "parser",
  "query",
@@ -1507,6 +1524,9 @@ dependencies = [
 [[package]]
 name = "storage-row"
 version = "0.1.0"
+dependencies = [
+ "error",
+]
 
 [[package]]
 name = "stringprep"
@@ -1797,10 +1817,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "variables"
+name = "variable-types"
 version = "0.1.0"
 dependencies = [
  "logger",
+]
+
+[[package]]
+name = "variables"
+version = "0.1.0"
+dependencies = [
+ "variable-types",
 ]
 
 [[package]]

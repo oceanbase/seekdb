@@ -23,7 +23,8 @@ use super::{
     VersionedColumns, DEFAULT_DATABASE,
 };
 use catalog_types::change::NotNullName;
-use engine::{Snapshot, TabletId, Transaction};
+use catalog_storage::{Edit, View};
+use storage_row::TabletId;
 
 mod attributes;
 mod create;
@@ -42,7 +43,7 @@ pub use table::TableEdit;
 
 impl<'storage> DatabaseCatalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction.
-    pub fn edit<'ddl>(&self, tx: &'ddl Transaction, snapshot: &'ddl Snapshot) -> CatalogEdit<'ddl>
+    pub fn edit<'ddl>(&self, tx: &'ddl dyn Edit, snapshot: &'ddl dyn View) -> CatalogEdit<'ddl>
     where
         'storage: 'ddl,
     {
@@ -56,15 +57,13 @@ impl<'storage> DatabaseCatalog<'storage> {
 
 pub struct CatalogEdit<'a> {
     catalog: DatabaseCatalog<'a>,
-    tx: &'a Transaction,
-    snapshot: &'a Snapshot,
+    tx: &'a dyn Edit,
+    snapshot: &'a dyn View,
 }
 
-impl<'storage> ClusterCatalog<'storage> {
+impl ClusterCatalog {
     /// Stage catalog mutations in the caller's DDL transaction.
-    pub fn edit<'ddl>(&self, tx: &'ddl Transaction, snapshot: &'ddl Snapshot) -> ClusterEdit<'ddl>
-    where
-        'storage: 'ddl,
+    pub fn edit<'ddl>(&self, tx: &'ddl dyn Edit, snapshot: &'ddl dyn View) -> ClusterEdit<'ddl>
     {
         ClusterEdit {
             catalog: *self,
@@ -75,9 +74,9 @@ impl<'storage> ClusterCatalog<'storage> {
 }
 
 pub struct ClusterEdit<'a> {
-    catalog: ClusterCatalog<'a>,
-    tx: &'a Transaction,
-    snapshot: &'a Snapshot,
+    catalog: ClusterCatalog,
+    tx: &'a dyn Edit,
+    snapshot: &'a dyn View,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,9 +127,9 @@ impl Writer<'_> {
         scope: NameScope,
     ) -> Result<String, Error> {
         // Include names already assigned within the current CREATE TABLE.
-        let snapshot = self.read.engine.catalog_snapshot(self.tx)?;
+        let snapshot = self.tx.view()?;
         let read = Reader {
-            snapshot: &snapshot,
+            snapshot: snapshot.as_ref(),
             ..self.read
         };
         let constraints = if scope != NameScope::Relation {

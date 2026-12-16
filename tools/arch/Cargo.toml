@@ -1,0 +1,17 @@
+[package]
+name = "check-arch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep analysis dependencies and targets out of the product workspace.
+[workspace]
+
+[[bin]]
+name = "check-arch"
+path = "check_arch.rs"
+
+[dependencies]
+refpact = "=0.9.0"
+cargo_metadata = "0.23"
+tempfile = "3"

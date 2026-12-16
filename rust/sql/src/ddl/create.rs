@@ -17,13 +17,13 @@ use crate::TableReference;
 use catalog_types::{change::NotNullName, column_history::ColumnDefinition};
 use parser::{IndexKind, IndexMethod, Node, TableIndexSource};
 
-pub struct CreateTable<'sql> {
+pub(crate) struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
     elements: &'sql [Node],
 }
 
-pub struct CreateTableElements {
+pub(crate) struct CreateTableElements {
     pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
     pub primary_name: Option<String>,

@@ -103,7 +103,7 @@ fn validate_account(
     if user != Some("root") {
         return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
     }
-    let database = database.unwrap_or(catalog::DEFAULT_DATABASE);
+    let database = database.unwrap_or(sql::DEFAULT_DATABASE);
     if !instance.database_exists(database).map_err(errors::query_error)? {
         let mut diagnostic = sql_error::Diagnostic::error(
             SqlState::INVALID_CATALOG_NAME,

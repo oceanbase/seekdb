@@ -15,10 +15,122 @@
 //! Row access shared by SQL and KV. A statement can span several tablets.
 
 use error::transaction::Failure as TxFailure;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use crate::{
-    Isolation, LockRelease, Mutation, Snapshot, Statement, StorageEngine, TabletError, TabletId,
-    TabletRead, Transaction, TransactionError, WriteTarget,
+    Mutation, StorageEngine, TabletError, TabletId, TabletRead, TransactionError, WriteTarget,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Isolation {
+    ReadCommitted,
+    RepeatableRead,
+}
+
+impl Isolation {
+    fn policy(self) -> transaction::Isolation {
+        match self {
+            Self::ReadCommitted => transaction::Isolation::ReadCommitted,
+            Self::RepeatableRead => transaction::Isolation::RepeatableRead,
+        }
+    }
+}
+
+/// A client transaction. Only Engine can modify its state or end it.
+pub struct Transaction(pub(super) transaction::Transaction);
+
+impl Transaction {
+    pub fn is_read_only(&self) -> bool {
+        self.0.is_read_only()
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.0.deadline()
+    }
+
+    pub fn isolation(&self) -> Isolation {
+        match self.0.isolation() {
+            transaction::Isolation::ReadCommitted => Isolation::ReadCommitted,
+            transaction::Isolation::RepeatableRead => Isolation::RepeatableRead,
+        }
+    }
+
+    pub fn set_cancellation(&mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
+        self.0.set_cancellation(cancelled);
+    }
+
+    pub fn set_wait_limits(&mut self, statement: Option<Duration>, lock: Option<Duration>) {
+        self.0.set_wait_limits(statement, lock);
+    }
+
+    pub fn wait_limit(&self, start: Instant) -> (Duration, TransactionError) {
+        let (timeout, expired) = self.0.wait_limit(start);
+        (timeout, TransactionError::classify(expired))
+    }
+
+    pub fn wait_interruptible(
+        &self,
+        timeout: Duration,
+        wait: impl Fn(Duration) -> bool,
+    ) -> Result<bool, TransactionError> {
+        self.0
+            .wait_interruptible(timeout, wait)
+            .map_err(TransactionError::classify)
+    }
+}
+
+pub use catalog_storage::{LockObject, ObjectLockKind, ObjectLockMode};
+
+/// Release the relation locks with the lifetime of this guard.
+pub struct StatementLocks {
+    _guard: transaction::StatementLocks,
+}
+
+/// Pins the read view and rollback boundary for one statement.
+pub struct Statement(pub(super) transaction::Statement);
+
+/// Wait for a conflicting writer without accessing the transaction wait graph.
+#[derive(Clone, Debug)]
+pub struct LockRelease(transaction::LockRelease);
+
+impl LockRelease {
+    pub fn wait(&self, timeout: Duration) -> bool {
+        self.0.wait(timeout)
+    }
+}
+
+/// Pin a read view without exposing the transaction reader or physical leases.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub(super) view: transaction::Snapshot,
+    pub(super) tablets: Arc<crate::TabletStore>,
+}
+
+impl Snapshot {
+    pub fn version(&self) -> u64 {
+        self.view.version()
+    }
+
+    pub fn cache_generation(&self, slot: u16) -> Option<u64> {
+        self.view.cache_generation(slot)
+    }
+
+    pub fn has_transaction_writes(&self) -> bool {
+        self.view.has_transaction_writes()
+    }
+
+    pub fn try_statement_locks(
+        &self,
+        relations: Vec<NonZeroU64>,
+    ) -> Result<Option<StatementLocks>, TransactionError> {
+        self.view
+            .try_statement_locks(relations)
+            .map(|locks| locks.map(|guard| StatementLocks { _guard: guard }))
+            .map_err(TransactionError::classify)
+    }
+}
 
 /// The owner may have released the lock before the watch was registered.
 #[derive(Debug, thiserror::Error)]
@@ -32,29 +144,83 @@ pub enum WriteError {
     Tablet(TabletError),
 }
 
+/// Borrows a single statement without exposing the transaction or its lifecycle.
+pub struct StatementWrites<'a> {
+    storage: &'a StorageEngine,
+    tx: &'a Transaction,
+    statement: &'a Statement,
+}
+
+impl storage_row::StatementWrite for StatementWrites<'_> {
+    fn write(
+        &self,
+        target: WriteTarget,
+        mutation: Mutation<'_>,
+    ) -> Result<(), storage_row::WriteFailure> {
+        use storage_row::WriteFailure;
+
+        self.storage
+            .write_or_watch(self.tx, self.statement, target, mutation)
+            .map_err(|error| match error {
+                WriteError::Conflict(watch) => WriteFailure::Storage(RowConflict(watch).into()),
+                WriteError::Tablet(TabletError::Transaction(TransactionError::Outcome(
+                    TxFailure::DuplicateKey { .. },
+                ))) => WriteFailure::DuplicateKey,
+                WriteError::Tablet(error) => WriteFailure::Storage(error.into()),
+            })
+    }
+
+    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        let ids = self.storage.reserve_row_ids(
+            self.tx,
+            tablet,
+            NonZeroU64::MIN,
+            self.tx.deadline(),
+        )?;
+        Ok(ids.start)
+    }
+}
+
 impl StorageEngine {
+    pub fn statement_writes<'a>(
+        &'a self,
+        tx: &'a Transaction,
+        statement: &'a Statement,
+    ) -> StatementWrites<'a> {
+        StatementWrites { storage: self, tx, statement }
+    }
+
     pub fn begin(
         &self,
         isolation: Isolation,
         read_only: bool,
     ) -> Result<Transaction, TransactionError> {
-        self.engine.begin(isolation, read_only)
+        self.engine
+            .begin(isolation.policy(), read_only)
+            .map(Transaction)
+            .map_err(TransactionError::classify)
     }
 
     pub fn begin_client_transaction(
         &self,
         isolation: Isolation,
         read_only: bool,
-        deadline: Option<std::time::Instant>,
+        deadline: Option<Instant>,
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
         match deadline {
-            Some(deadline) => self
-                .engine
-                .begin_for_client_until(isolation, read_only, deadline, client_id, explicit),
-            None => self.engine.begin(isolation, read_only),
+            Some(deadline) => self.engine.begin_for_client_until(
+                isolation.policy(),
+                read_only,
+                deadline,
+                client_id,
+                explicit,
+            ),
+            None => self.engine.begin(isolation.policy(), read_only),
         }
+        .map(Transaction)
+        .map_err(TransactionError::classify)
     }
 
     pub fn update_idle_isolation(
@@ -62,33 +228,47 @@ impl StorageEngine {
         tx: &mut Transaction,
         isolation: Isolation,
     ) -> Result<(), TransactionError> {
-        self.engine.update_idle_isolation(tx, isolation)
+        self.engine
+            .update_idle_isolation(&mut tx.0, isolation.policy())
+            .map_err(TransactionError::classify)
     }
 
+    /// Undo the operation on failure without ending the caller's transaction.
     pub fn with_savepoint<T, E: From<TransactionError>>(
         &self,
         tx: &Transaction,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let point = self.engine.savepoint(tx)?;
+        let point = self
+            .engine
+            .savepoint(&tx.0)
+            .map_err(TransactionError::classify)?;
         let result = operation();
         if result.is_err() {
-            match self.engine.rollback_to(tx, &point) {
+            match self.engine.rollback_to(&tx.0, &point) {
                 // A chosen deadlock victim has already lost the whole transaction.
-                Err(TransactionError::Finished | TransactionError::Outcome(TxFailure::Deadlock)) => return result,
-                rollback => rollback?,
+                Err(
+                    transaction::Error::Finished | transaction::Error::Outcome(TxFailure::Deadlock),
+                ) => return result,
+                rollback => rollback.map_err(TransactionError::classify)?,
             }
         }
-        self.engine.release_savepoint(tx, &point)?;
+        self.engine
+            .release_savepoint(&tx.0, &point)
+            .map_err(TransactionError::classify)?;
         result
     }
 
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
-        self.engine.savepoint_named(tx, name)
+        self.engine
+            .savepoint_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn rollback_to_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
-        self.engine.rollback_to_named(tx, name)
+        self.engine
+            .rollback_to_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn release_savepoint_named(
@@ -96,11 +276,13 @@ impl StorageEngine {
         tx: &Transaction,
         name: &[u8],
     ) -> Result<(), TransactionError> {
-        self.engine.release_savepoint_named(tx, name)
+        self.engine
+            .release_savepoint_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn abort(&self, tx: &Transaction) -> Result<(), TransactionError> {
-        self.engine.abort(tx)
+        self.engine.abort(&tx.0).map_err(TransactionError::classify)
     }
 
     pub fn invalidate_on_commit(
@@ -108,11 +290,16 @@ impl StorageEngine {
         tx: &Transaction,
         slots: &[u16],
     ) -> Result<(), TransactionError> {
-        self.engine.invalidate_on_commit(tx, slots)
+        self.engine
+            .invalidate_on_commit(&tx.0, slots)
+            .map_err(TransactionError::classify)
     }
 
     pub fn catalog_snapshot(&self, tx: &Transaction) -> Result<Snapshot, TransactionError> {
-        self.engine.catalog_snapshot(tx)
+        self.engine
+            .catalog_snapshot(&tx.0)
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
+            .map_err(TransactionError::classify)
     }
 
     pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
@@ -122,19 +309,42 @@ impl StorageEngine {
     pub fn lock_object(
         &self,
         tx: &Transaction,
-        object: transaction::LockObject,
-        mode: transaction::ObjectLockMode,
+        object: LockObject,
+        mode: ObjectLockMode,
         nowait: bool,
     ) -> Result<(), TransactionError> {
         use transaction::ObjectLockOwner;
+        let kind = match object.kind {
+            ObjectLockKind::Table => transaction::ObjectLockKind::Table,
+            ObjectLockKind::Namespace => transaction::ObjectLockKind::Namespace,
+        };
+        let object = transaction::LockObject {
+            kind,
+            id: object.id,
+        };
+        let mode = match mode {
+            ObjectLockMode::AccessShare => transaction::ObjectLockMode::AccessShare,
+            ObjectLockMode::RowShare => transaction::ObjectLockMode::RowShare,
+            ObjectLockMode::RowExclusive => transaction::ObjectLockMode::RowExclusive,
+            ObjectLockMode::ShareUpdateExclusive => {
+                transaction::ObjectLockMode::ShareUpdateExclusive
+            }
+            ObjectLockMode::Share => transaction::ObjectLockMode::Share,
+            ObjectLockMode::ShareRowExclusive => transaction::ObjectLockMode::ShareRowExclusive,
+            ObjectLockMode::Exclusive => transaction::ObjectLockMode::Exclusive,
+            ObjectLockMode::AccessExclusive => transaction::ObjectLockMode::AccessExclusive,
+        };
         let (timeout, expired) = if nowait {
-            (std::time::Duration::ZERO, TransactionError::Outcome(TxFailure::Conflict))
+            (
+                Duration::ZERO,
+                TransactionError::Outcome(TxFailure::Conflict),
+            )
         } else {
-            tx.wait_limit(std::time::Instant::now())
+            tx.wait_limit(Instant::now())
         };
         self.engine
             .wait_for_object_locks(
-                tx,
+                &tx.0,
                 vec![(object, mode)],
                 ObjectLockOwner { category: 0, id: 0 },
                 false,
@@ -143,20 +353,31 @@ impl StorageEngine {
                 timeout,
             )
             .map_err(|error| {
-                if error == TransactionError::Outcome(TxFailure::Conflict) {
+                if error == transaction::Error::Outcome(TxFailure::Conflict) {
                     expired
                 } else {
-                    error
+                    TransactionError::classify(error)
                 }
             })
     }
 
+    pub fn live_tablets(&self) -> Result<std::collections::BTreeSet<TabletId>, TransactionError> {
+        self.engine
+            .live_tablets()
+            .map_err(TransactionError::classify)
+    }
+
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
-        self.engine.snapshot(tx)
+        self.engine
+            .snapshot(tx.map(|tx| &tx.0))
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
+            .map_err(TransactionError::classify)
     }
 
     pub fn allocate_object_id(&self) -> Result<std::num::NonZeroU64, TransactionError> {
-        self.engine.allocate_object_id()
+        self.engine
+            .allocate_object_id()
+            .map_err(TransactionError::classify)
     }
 
     /// Validate a catalog reference against the current physical tablet view.
@@ -171,17 +392,23 @@ impl StorageEngine {
         columns: Option<&[u32]>,
     ) -> Result<TabletRead, TabletError> {
         match columns {
-            Some(ids) => self.tablets.pin_columns(tablet, snapshot, ids),
-            None => self.tablets.pin_read(tablet, snapshot),
+            Some(ids) => self.tablets.pin_columns(tablet, &snapshot.view, ids),
+            None => self.tablets.pin_read(tablet, &snapshot.view),
         }
     }
 
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement, TransactionError> {
-        self.engine.begin_statement(tx)
+        self.engine
+            .begin_statement(&tx.0)
+            .map(Statement)
+            .map_err(TransactionError::classify)
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot, TransactionError> {
-        self.engine.statement_snapshot(statement)
+        self.engine
+            .statement_snapshot(&statement.0)
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
+            .map_err(TransactionError::classify)
     }
 
     pub fn end_statement(
@@ -190,11 +417,15 @@ impl StorageEngine {
         statement: &Statement,
         rollback: bool,
     ) -> Result<(), TransactionError> {
-        self.engine.end_statement(tx, statement, rollback)
+        self.engine
+            .end_statement(&tx.0, &statement.0, rollback)
+            .map_err(TransactionError::classify)
     }
 
     pub fn refresh_retry_snapshot(&self, tx: &Transaction) -> Result<(), TransactionError> {
-        self.engine.refresh_retry_snapshot(tx)
+        self.engine
+            .refresh_retry_snapshot(&tx.0)
+            .map_err(TransactionError::classify)
     }
 
     /// Stage one mutation without subscribing to lock release.
@@ -207,11 +438,11 @@ impl StorageEngine {
     ) -> Result<(), TabletError> {
         if mutation.is_insert() {
             self.tablets
-                .insert_batch(&self.engine, tx, statement, target, &[mutation])
+                .insert_batch(&self.engine, &tx.0, &statement.0, target, &[mutation])
         } else {
             self.engine
-                .write_statement_batch(tx, statement, target, &[mutation])
-                .map_err(TabletError::Transaction)
+                .write_statement_batch(&tx.0, &statement.0, target, &[mutation])
+                .map_err(TabletError::transaction)
         }
     }
 
@@ -242,9 +473,9 @@ impl StorageEngine {
             Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
                 let release = self
                     .engine
-                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])
-                    .map_err(|err| WriteError::Tablet(TabletError::Transaction(err)))?;
-                Err(WriteError::Conflict(release))
+                    .watch_statement_write_blocker(&tx.0, &statement.0, target, &[mutation.key()])
+                    .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
+                Err(WriteError::Conflict(release.map(LockRelease)))
             }
             result => result.map_err(WriteError::Tablet),
         }
@@ -259,7 +490,7 @@ impl StorageEngine {
         tablet: TabletId,
         count: std::num::NonZeroU64,
         exclusive_end: u64,
-        deadline: Option<std::time::Instant>,
+        deadline: Option<Instant>,
     ) -> Result<Option<std::ops::Range<u64>>, TabletError> {
         self.tablets
             .reserve_bounded_sequence(&self.engine, tablet, count, exclusive_end, deadline)
@@ -270,7 +501,7 @@ impl StorageEngine {
         tx: &Transaction,
         tablet: TabletId,
         count: std::num::NonZeroU64,
-        deadline: Option<std::time::Instant>,
+        deadline: Option<Instant>,
     ) -> Result<std::ops::Range<u64>, TabletError> {
         match self
             .tablets
@@ -279,14 +510,40 @@ impl StorageEngine {
             Err(error @ TabletError::UnregisteredTablet(_)) => self
                 .engine
                 .reserve_pending_sequence(
-                    tx,
+                    &tx.0,
                     tablet,
                     count,
                     crate::tablet::effects::RESERVE_SEQUENCE,
                 )
-                .map_err(TabletError::Transaction)?
+                .map_err(TabletError::transaction)?
                 .ok_or(error),
             result => result,
         }
+    }
+}
+
+/// Row scans expose the encoded data without the engine's visibility metadata.
+pub struct ScannedRows(crate::TabletScan);
+
+impl Iterator for ScannedRows {
+    type Item = error::Result<storage_row::ScannedRow>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|row| {
+            let (key, row) = row?;
+            Ok((key, row.value))
+        })
+    }
+}
+
+impl storage_row::RowRead for TabletRead {
+    type Rows = ScannedRows;
+
+    fn columns(&self) -> Option<&[u32]> {
+        self.columns()
+    }
+
+    fn scan(&self, range: crate::ScanRange<'_>) -> error::Result<Self::Rows> {
+        Ok(ScannedRows(self.scan(range)?))
     }
 }

@@ -68,7 +68,7 @@ impl Session {
         };
         let table = access.table(reference)?;
         let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
-        let result = ddl.create_index(name, &table, &index.name, &index.column, kind);
+        let result = ddl.create_index(name, table.version(), table.codec(), &index.name, &index.column, kind);
         if index.unique
             && matches!(
                 result.as_ref().err().and_then(engine::transaction_failure),

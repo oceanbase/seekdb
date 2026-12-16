@@ -42,7 +42,7 @@ pub use directory::{
     Observation,
 };
 pub use durability::{
-    order_device_writes, order_file_data, order_file_writes, sync_directory, DirectoryDurability,
+    order_device_writes, order_file_data, order_file_writes, sync_directory, sync_directory_with, DirectoryDurability,
     DirectorySyncError, DirectorySyncSummary, UnconfirmedDirectorySync,
 };
 pub use filesystem::{

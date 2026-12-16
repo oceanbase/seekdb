@@ -12,18 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use engine::{Mutation, Statement, TabletId, Transaction, WriteTarget};
-use error::transaction::Failure as TxFailure;
+use storage_row::{Mutation, StatementWrite, TabletId, WriteFailure, WriteTarget};
 
-use super::codec::row_key;
+use row_format::row_key;
 use super::{Error, LeafStorage};
 use row_data::Value;
 
 /// All base and index changes, including rewrites, share the caller's statement.
-pub struct RowWriter<'a> {
-    pub engine: &'a engine::StorageEngine,
-    pub tx: &'a Transaction,
-    pub statement: &'a Statement,
+pub struct RowWriter<W> {
+    writes: W,
 }
 
 enum RowWrite<'a> {
@@ -49,7 +46,11 @@ struct IndexKeys {
     after: Option<Vec<u8>>,
 }
 
-impl RowWriter<'_> {
+impl<W: StatementWrite> RowWriter<W> {
+    pub fn new(writes: W) -> Self {
+        Self { writes }
+    }
+
     /// Stage the base row and its index changes in one statement.
     /// The caller rolls back the statement if a write or index key fails.
     fn write_row(
@@ -90,19 +91,10 @@ impl RowWriter<'_> {
     }
 
     fn stage_row(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), Error> {
-        self.engine
-            .write_or_watch(self.tx, self.statement, target, mutation)
-            .map_err(|error| match error {
-                engine::WriteError::Conflict(watch) => {
-                    Error::Engine(engine::RowConflict(watch).into())
-                }
-                engine::WriteError::Tablet(engine::TabletError::Transaction(
-                    engine::TransactionError::Outcome(TxFailure::DuplicateKey { .. }),
-                )) => Error::DuplicateKey {
-                    tablet: target.tablet,
-                },
-                engine::WriteError::Tablet(error) => error.into(),
-            })
+        self.writes.write(target, mutation).map_err(|error| match error {
+            WriteFailure::DuplicateKey => Error::DuplicateKey { tablet: target.tablet },
+            WriteFailure::Storage(error) => Error::Engine(error),
+        })
     }
 }
 
@@ -127,13 +119,13 @@ fn index_keys<'a>(
     })
 }
 
-impl RowWriter<'_> {
+impl<W: StatementWrite> RowWriter<W> {
     /// Project by stable column ID. Dropping the key can replace a visible
     /// column with a hidden locator without changing the row width.
     pub fn rewrite_rows(
         &self,
         source: &super::RowCodec,
-        read: &engine::TabletRead,
+        read: &impl storage_row::RowRead,
         dest: &LeafStorage,
     ) -> Result<(), Error> {
         let columns = source.columns();
@@ -156,7 +148,7 @@ impl RowWriter<'_> {
             .collect::<Result<Vec<_>, Error>>()?;
         let unchanged = slots.iter().copied().eq((0..columns.len()).map(Some));
         let mut values = Vec::new();
-        let mut cursor = source.scan(read, None, None)?;
+        let mut cursor = super::scan(source, read, None, None)?;
         while let Some(row) = cursor.advance()? {
             let projected = if unchanged {
                 row.values()
@@ -170,7 +162,7 @@ impl RowWriter<'_> {
                 &values
             };
             self.insert(dest, projected)?;
-            engine::catalog_step("rewrite");
+            storage_row::catalog_step("rewrite");
         }
         Ok(())
     }
@@ -181,15 +173,10 @@ impl RowWriter<'_> {
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
-                let range = self.engine.reserve_row_ids(
-                    self.tx,
-                    table.base.tablet,
-                    std::num::NonZeroU64::MIN,
-                    self.tx.deadline(),
-                )?;
+                let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
                 physical = row.to_vec();
                 *physical.first_mut().ok_or(Error::InvalidRow)? =
-                    Value::Signed(range.start.try_into().map_err(|_| Error::InvalidRow)?);
+                    Value::Signed(id.try_into().map_err(|_| Error::InvalidRow)?);
                 &physical[..]
             } else {
                 row

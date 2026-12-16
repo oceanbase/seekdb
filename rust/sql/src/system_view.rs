@@ -27,7 +27,7 @@ use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::postgres::Builtin;
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
-use variables::{instance::Config, Key, SessionSettings, Value as Setting};
+use variables::{instance::Configuration, Key, SessionSettings, Value as Setting};
 
 use crate::rows::NoIndex;
 use crate::session::QueryRows;
@@ -156,7 +156,7 @@ pub(crate) fn select_plan(
     })
 }
 
-pub(crate) fn settings(config: &Config, session: &SessionSettings) -> Vec<Vec<Value>> {
+pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) -> Vec<Vec<Value>> {
     let snapshot = config.snapshot();
     Key::all()
         .map(|key| {
@@ -183,7 +183,7 @@ pub(crate) fn settings(config: &Config, session: &SessionSettings) -> Vec<Vec<Va
         .collect()
 }
 
-pub(crate) fn file_settings(config: &Config) -> error::Result<Vec<Vec<Value>>> {
+pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec<Value>>> {
     let (path, entries) = config.file_settings()?;
     let path = path.to_string_lossy();
     Ok(entries

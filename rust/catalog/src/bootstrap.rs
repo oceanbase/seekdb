@@ -15,7 +15,10 @@
 use crate::storage::Records;
 use sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
-use engine::{Isolation, ScanRange, METADATA_TABLET};
+use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
+use storage_row::ScanRange;
+#[cfg(test)]
+use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
 const FORMAT: &[u8] = b"pg-catalog-v7";
@@ -37,7 +40,7 @@ pub(crate) fn roots(db: DatabaseId) -> Vec<TabletId> {
         .collect()
 }
 
-impl ClusterCatalog<'_> {
+impl ClusterCatalog {
     /// Called with the instance directory locked, before either WAL is opened.
     /// An interrupted first write can only leave the temporary file behind.
     pub fn check_format(path: &std::path::Path, pristine: bool) -> std::io::Result<()> {
@@ -67,10 +70,9 @@ impl ClusterCatalog<'_> {
     }
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
-    pub fn initialize(&self) -> Result<()> {
-        let snapshot = self.engine.snapshot(None)?;
+    pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
+        let snapshot = engine.current_view()?;
         let marker = Records {
-            engine: self.engine,
             snapshot: &snapshot,
             tablet: METADATA_TABLET,
         };
@@ -81,9 +83,8 @@ impl ClusterCatalog<'_> {
                 Err(Error::InvalidCatalog)
             };
         }
-        let read = self.engine.read(METADATA_TABLET, &snapshot, None)?;
-        if read
-            .scan(ScanRange {
+        if snapshot
+            .scan(METADATA_TABLET, ScanRange {
                 lower: Unbounded,
                 upper: Unbounded,
                 reverse: false,
@@ -95,11 +96,10 @@ impl ClusterCatalog<'_> {
         {
             return Err(Error::InvalidCatalog);
         }
-        let tx = self.engine.begin(Isolation::ReadCommitted, false)?;
-        let result = (|| -> Result<()> {
+        engine.initialize(|tx| {
             let shared = Writer {
                 read: self.shared(&snapshot),
-                tx: &tx,
+                tx,
             };
             shared.create_roots()?;
             shared.insert(&Role {
@@ -108,30 +108,24 @@ impl ClusterCatalog<'_> {
                 rolsuper: 1,
                 rolcanlogin: 1,
             })?;
-            engine::catalog_step("shared");
+            storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
-            engine::catalog_step("local");
-            marker.change(&tx, MARKER, None, Some(FORMAT))?;
-            engine::catalog_step("marker");
+            storage_row::catalog_step("local");
+            marker.change(tx, MARKER, None, Some(FORMAT))?;
+            storage_row::catalog_step("marker");
             Ok(())
-        })();
-        if let Err(err) = result {
-            self.engine.abort(&tx)?;
-            return Err(err);
-        }
-        self.engine.commit(&tx)?;
-        Ok(())
+        })
     }
 
-    pub fn validate_storage_references(&self) -> Result<()> {
-        let snapshot = self.engine.snapshot(None)?;
+    pub fn validate_storage_references(&self, engine: &impl Bootstrap) -> Result<()> {
+        let snapshot = engine.current_view()?;
         let shared = self.shared(&snapshot);
         shared.verify_ownership()?;
         let mut owners = std::collections::BTreeSet::new();
         let mut layouts = std::collections::BTreeSet::new();
         for id in roots(GLOBAL) {
             owners.insert(id);
-            self.engine.validate_tablet(id)?;
+            engine.validate_tablet(id)?;
         }
         for d in TABLES.iter().filter(|d| d.shared) {
             (d.validate)(shared)?;
@@ -148,7 +142,7 @@ impl ClusterCatalog<'_> {
                 if !owners.insert(root) {
                     return Err(Error::InvalidCatalog);
                 }
-                self.engine.validate_tablet(root)?;
+                engine.validate_tablet(root)?;
             }
             reader.seed()?;
             reader.verify_seed_inventory()?;
@@ -161,9 +155,7 @@ impl ClusterCatalog<'_> {
                 layouts.insert(root);
                 let layout = row_store::RowCodec::physical_layout(&(d.schema)())
                     .map_err(|_| Error::InvalidCatalog)?;
-                if self
-                    .engine
-                    .physical_layout(root, &snapshot)?
+                if snapshot.physical_layout(root)?
                     .is_none_or(|l| l.encode() != layout.encode())
                 {
                     return Err(Error::InvalidCatalog);
@@ -179,16 +171,14 @@ impl ClusterCatalog<'_> {
                     if reader.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
                         return Err(Error::InvalidCatalog);
                     }
-                    self.engine.validate_tablet(id)?;
+                    engine.validate_tablet(id)?;
                 }
                 #[cfg(any(test, feature = "catalog-test"))]
                 reader.verify_user_indexes(&t)?;
                 layouts.insert(t.tablet);
                 let physical = row_store::RowCodec::physical_layout(t.schema())
                     .map_err(|_| Error::InvalidCatalog)?;
-                if self
-                    .engine
-                    .physical_layout(t.tablet, &snapshot)?
+                if snapshot.physical_layout(t.tablet)?
                     .is_none_or(|layout| layout.encode() != physical.encode())
                     || reader.get::<Namespace>(c.relnamespace)?.is_none()
                     || reader.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
@@ -199,23 +189,22 @@ impl ClusterCatalog<'_> {
             }
         }
         let stored = Records {
-            engine: self.engine,
             tablet: METADATA_TABLET,
             snapshot: &snapshot,
         }
         .range(
-            &[engine::LAYOUT_PREFIX],
+            &[LAYOUT_PREFIX],
             None,
             |key, _| -> Result<TabletId> {
                 let suffix = key
-                    .strip_prefix(&[engine::LAYOUT_PREFIX])
+                    .strip_prefix(&[LAYOUT_PREFIX])
                     .ok_or(Error::InvalidCatalog)?;
                 Ok(TabletId(u64::from_be_bytes(
                     suffix.try_into().map_err(|_| Error::InvalidCatalog)?,
                 )))
             },
         )?;
-        if self.engine.transaction_engine().live_tablets()? != owners
+        if engine.live_tablets()? != owners
             || !layouts.into_iter().eq(stored)
         {
             return Err(Error::InvalidCatalog);
@@ -227,13 +216,11 @@ impl ClusterCatalog<'_> {
 impl Writer<'_> {
     fn create_roots(self) -> Result<()> {
         let db = self.read.db;
-        self.read.engine.stage_roots(self.tx, &roots(db))?;
+        self.tx.stage_roots(&roots(db))?;
         for d in TABLES.iter().filter(|d| d.shared == (db == GLOBAL)) {
             let layout = row_store::RowCodec::physical_layout(&(d.schema)())
                 .map_err(|_| Error::InvalidCatalog)?;
-            self.read
-                .engine
-                .stage_layout(self.tx, d.tablet(db), Some(&layout))?;
+            self.tx.stage_layout(d.tablet(db), Some(&layout))?;
         }
         Ok(())
     }
@@ -486,10 +473,10 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         let tmp = tempfile::tempdir().unwrap();
         let store = crate::races::store(tmp.path());
         let engine = &store;
-        let catalog = ClusterCatalog::new(engine);
-        catalog.validate_storage_references().unwrap();
+        let catalog = ClusterCatalog;
+        catalog.validate_storage_references(engine).unwrap();
         engine.checkpoint().unwrap();
-        catalog.validate_storage_references().unwrap();
+        catalog.validate_storage_references(engine).unwrap();
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let read = catalog
@@ -501,7 +488,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
             "cast_context" => {
                 let old = read.require::<Cast>(Oid(10010)).unwrap();
                 let changed = Cast { castcontext: "e".into(), ..old.clone() };
-                Writer { read, tx: &tx }.change(Some(&old), Some(&changed)).unwrap();
+                Writer { read, tx: &engine.catalog_transaction(&tx) }.change(Some(&old), Some(&changed)).unwrap();
             }
             "procedure_signature" => {
                 let old = read.require::<Proc>(Oid(65)).unwrap();
@@ -509,7 +496,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     proargtypes: "20 20".into(),
                     ..old.clone()
                 };
-                Writer { read, tx: &tx }
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .change(Some(&old), Some(&changed))
                     .unwrap();
             }
@@ -520,7 +507,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     oprcode: Oid(66),
                     ..old.clone()
                 };
-                Writer { read, tx: &tx }
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .change(Some(&old), Some(&changed))
                     .unwrap();
             }
@@ -528,22 +515,22 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let mut proc = builtin_operators().next().unwrap().0;
                 proc.oid = Oid(FIRST);
                 proc.proname = "extra".into();
-                Writer { read, tx: &tx }.insert(&proc).unwrap();
+                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&proc).unwrap();
             }
             "operator" => {
                 let mut op = builtin_operators().next().unwrap().1;
                 op.oid = Oid(FIRST);
                 op.oprname = "extra".into();
-                Writer { read, tx: &tx }.insert(&op).unwrap();
+                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&op).unwrap();
             }
             "type" => {
                 let mut ty = builtin_types().next().unwrap();
                 ty.oid = Oid(16000);
                 ty.typname = "extra".into();
-                Writer { read, tx: &tx }.insert(&ty).unwrap();
+                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&ty).unwrap();
             }
             "namespace" => {
-                Writer { read, tx: &tx }
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .insert(&Namespace {
                         oid: Oid(16000),
                         nspname: "extra".into(),
@@ -561,10 +548,11 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     1,
                     false,
                 )]);
+                let transaction = engine.catalog_transaction(&tx);
                 let edit = catalog
                     .database(&snapshot, DEFAULT_DATABASE)
                     .unwrap()
-                    .edit(&tx, &snapshot);
+                    .edit(&transaction, &snapshot);
                 let roots = edit.new_tablets(2).unwrap();
                 engine.stage_roots(&tx, &roots).unwrap();
                 let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
@@ -585,19 +573,18 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 )
                 .unwrap();
                 engine.commit(&tx).unwrap();
-                catalog.validate_storage_references().unwrap();
+                catalog.validate_storage_references(engine).unwrap();
                 let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
                 let view = engine.catalog_snapshot(&tx).unwrap();
                 Records {
-                    engine,
                     tablet: roots[1],
                     snapshot: &view,
                 }
-                .change(&tx, &[0; 16], None, Some(&[0; 8]))
+                .change(&engine.catalog_transaction(&tx), &[0; 16], None, Some(&[0; 8]))
                 .unwrap();
                 engine.commit(&tx).unwrap();
                 assert!(matches!(
-                    catalog.validate_storage_references(),
+                    catalog.validate_storage_references(engine),
                     Err(Error::InvalidCatalog)
                 ));
                 continue;
@@ -609,13 +596,13 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     .unwrap();
                 Writer {
                     read: shared,
-                    tx: &tx,
+                    tx: &engine.catalog_transaction(&tx),
                 }
                 .remove(&owner)
                 .unwrap();
             }
             "orphan" => {
-                Writer { read, tx: &tx }
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .insert(&Dependency {
                         _key: FIRST.into(),
                         classid: Oid(1259),
@@ -632,7 +619,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let old = read.attributes(Oid(2663)).unwrap().remove(0);
                 let mut changed = old.clone();
                 changed.atttypid.0 += 1;
-                Writer { read, tx: &tx }
+                Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .change(Some(&old), Some(&changed))
                     .unwrap();
             }
@@ -648,7 +635,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         engine.commit(&tx).unwrap();
         assert!(
             matches!(
-                catalog.validate_storage_references(),
+                catalog.validate_storage_references(engine),
                 Err(Error::InvalidCatalog)
             ),
             "{damage}"

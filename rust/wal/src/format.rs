@@ -74,7 +74,7 @@ impl From<std::io::Error> for Error {
     }
 }
 
-pub type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn zeroed_bytes(len: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -93,7 +93,7 @@ pub(crate) fn copied_bytes(source: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EntryHeader {
+pub(crate) struct EntryHeader {
     pub data_len: u32,
     pub scn: u64,
     pub data_checksum: u64,
@@ -101,7 +101,7 @@ pub struct EntryHeader {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GroupHeader {
+pub(crate) struct GroupHeader {
     pub data_len: u32,
     pub committed_end_lsn: u64,
     pub max_scn: u64,
@@ -112,7 +112,7 @@ pub struct GroupHeader {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SegmentHeader {
+pub(crate) struct SegmentHeader {
     pub start_lsn: u64,
     pub prev_lsn: u64,
     pub prev_scn: u64,
@@ -122,7 +122,7 @@ pub struct SegmentHeader {
 }
 
 #[derive(Clone, Debug)]
-pub struct EntryMeta {
+pub(crate) struct EntryMeta {
     pub offset: usize,
     pub lsn: u64,
     pub header: EntryHeader,

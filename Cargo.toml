@@ -11,15 +11,18 @@ members = [
     "rust/error",
     "rust/executor",
     "rust/file-io",
+    "rust/io-types",
     "rust/fulltext",
     "rust/fulltext-analysis",
     "rust/json",
     "rust/kv",
+    "rust/kv-api",
     "rust/local",
     "rust/logger",
     "rust/math",
     "rust/catalog",
     "rust/ddl",
+    "rust/row-format",
     "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
@@ -38,9 +41,11 @@ members = [
     "rust/sql-types",
     "rust/storage",
     "rust/storage-row",
+    "rust/catalog-storage",
     "rust/transaction",
     "rust/uuid-generator",
     "rust/variables",
+    "rust/variable-types",
     "rust/vector-kernels",
     "rust/wal",
     "rust/xml-parser",
@@ -61,13 +66,16 @@ engine = { path = "rust/engine" }
 error = { path = "rust/error" }
 executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
+io-types = { path = "rust/io-types" }
 fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
+kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
 catalog = { path = "rust/catalog" }
 ddl = { path = "rust/ddl" }
+row-format = { path = "rust/row-format" }
 row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
 query = { path = "rust/query" }
@@ -80,8 +88,10 @@ sql-error = { path = "rust/sql-error" }
 sql-types = { path = "rust/sql-types" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
+catalog-storage = { path = "rust/catalog-storage" }
 transaction = { path = "rust/transaction" }
 variables = { path = "rust/variables" }
+variable-types = { path = "rust/variable-types" }
 wal = { path = "rust/wal" }
 
 [profile.release]

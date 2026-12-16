@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{Error, Oid, RelationVersion, Result, Table};
-use engine::TabletId;
+use storage_row::TabletId;
 use row_store::{IndexEncoding, IndexTarget, LeafStorage, RowCodec};
 use std::{num::NonZeroU64, sync::Arc};
 

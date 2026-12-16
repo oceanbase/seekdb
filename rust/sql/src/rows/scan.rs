@@ -68,7 +68,7 @@ pub(super) fn scan<'a>(
         ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
     };
-    Ok(table.codec().scan(read, first, last)?)
+    Ok(row_store::scan(table.codec(), read, first, last)?)
 }
 
 pub(crate) struct QueryCursor<'a>(crate::RowCursor<'a>);

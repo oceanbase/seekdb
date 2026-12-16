@@ -25,12 +25,12 @@ use std::{
 };
 
 mod generations;
-pub use generations::{DirtyTablets, RedoRange, RedoStart};
+pub(crate) use generations::{DirtyTablets, RedoRange, RedoStart};
 
 type Slot<C> = (Arc<[u8]>, C);
 
 #[derive(Default)]
-pub struct Index<C> {
+pub(crate) struct Index<C> {
     rows: RwLock<Rows<C>>,
     exports: AtomicUsize,
 }
@@ -63,7 +63,7 @@ impl<C> Index<C> {
 
 /// Slot numbers are stable until removal. Keys and slot numbers always move together.
 #[derive(Default)]
-pub struct Rows<C> {
+pub(crate) struct Rows<C> {
     writes_since_sample: AtomicBool,
     by_key: BTreeMap<Arc<[u8]>, usize>,
     slots: Vec<Slot<C>>,
@@ -148,7 +148,7 @@ impl<C> Rows<C> {
 }
 
 /// Pins resident history while paging. The caller filters newer versions.
-pub struct Cursor<C> {
+pub(crate) struct Cursor<C> {
     index: Arc<Index<C>>,
     last: Arc<[u8]>,
     next: Option<Arc<[u8]>>,

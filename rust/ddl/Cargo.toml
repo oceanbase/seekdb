@@ -5,9 +5,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+catalog-storage = { workspace = true }
 error = { workspace = true }
 row-store = { workspace = true }
-engine = { workspace = true }
+storage-row = { workspace = true }
 catalog-types = { workspace = true }
 catalog = { workspace = true }
 query = { workspace = true }

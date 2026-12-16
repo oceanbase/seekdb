@@ -15,6 +15,7 @@
 use super::{Ddl, DropBehavior};
 use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
 use catalog::{ObjectAddress, TableEdit};
+use catalog_storage::NewIndex;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub enum IndexKind {
     UniqueConstraint { generated: bool },
 }
 
-impl Ddl<'_> {
+impl<S: catalog_storage::SchemaChange> Ddl<S> {
     pub fn drop_indexes(
         &self,
         mut names: Vec<TableName<'_>>,
@@ -62,20 +63,21 @@ impl Ddl<'_> {
     pub fn create_index(
         &self,
         name: TableName<'_>,
-        table: &catalog::Relation,
+        expected: RelationVersion,
+        codec: &row_store::RowCodec,
         index_name: &[u8],
         column_name: &[u8],
         kind: IndexKind,
     ) -> error::Result<()> {
-        let column = table.codec().index_column(column_name)?;
+        let column = codec.index_column(column_name)?;
         let unique = kind != IndexKind::Ordinary;
         self.create_index_with(
             name,
-            table.version(),
+            expected,
             index_name,
             column,
             kind,
-            |primary, row| Ok(table.codec().backfill_key(column, unique, primary, row)?),
+            |primary, row| Ok(codec.backfill_key(column, unique, primary, row)?),
         )
     }
 
@@ -96,7 +98,7 @@ impl Ddl<'_> {
             let mut edit = if constraint {
                 catalog.table(name)?
             } else {
-                catalog.lock_table(name, engine::ObjectLockMode::Share)?
+                catalog.lock_table(name, catalog_storage::ObjectLockMode::Share)?
             };
             edit.require_identity(expected)?;
             // Resolve namespace collisions before allocating a root or
@@ -105,18 +107,18 @@ impl Ddl<'_> {
             let (oid, index_name) =
                 catalog.allocate_index(&edit, index_name, constraint, generated)?;
             let tablet = catalog.new_tablets(1)?[0];
-            let target = self.storage.stage_root(self.tx, tablet)?;
+            let target = self.storage.stage_index(tablet)?;
             let index = Index {
                 oid,
                 encoding: row_store::IndexEncoding::Signed,
-                tablet: target.id(),
+                tablet,
                 column,
                 name: index_name,
                 unique,
             };
             edit.add_index(index)?;
             let table = edit.table();
-            self.backfill_index(&target, table.tablet, table.revision, unique, &mut project)?;
+            target.backfill(table.tablet, table.revision, unique, &mut project)?;
             catalog
                 .stage_table(edit, TableChange::Index { constraint })
                 .map_err(error::Error::from)
@@ -155,7 +157,7 @@ impl Ddl<'_> {
             edit.advance_revision()?;
             let table = edit.table();
             self.storage
-                .stage_tablet_write_revision(self.tx, table.tablet, table.revision)?;
+                .stage_revision(table.tablet, table.revision)?;
         }
         for edit in edits {
             catalog.stage_table(edit, TableChange::Storage)?;

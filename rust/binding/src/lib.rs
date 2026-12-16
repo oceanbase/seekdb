@@ -80,7 +80,7 @@ pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use case::CaseExpr;
 pub use grouping::{BindingWarning, Grouping};
-pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use insert::{BoundInsert, BoundInsertSource, DecimalTarget, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
     bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
@@ -104,10 +104,10 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use statement::BoundStatement;
+pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
     BitwiseOperator, Query, RangeTableEntry, RelationRef, ValuesColumn,
-    BoundWriteFrom, ConcatSyntax, TargetEntry, Source, Sources,
+    ConcatSyntax, TargetEntry, Source, Sources,
 };
 pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
 pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
@@ -1312,4 +1312,4 @@ pub fn integral_literal_precision(
 }
 
 mod write;
-pub use write::{write_target, WriteKind};
+pub use write::{write_target, WriteKind, WriteTarget};

@@ -70,7 +70,7 @@ impl Session {
         self.with_statement(|access, writer, control| {
             let (types, parameters) = super::execution_parameters(prepared);
             let plan = compile_write(access, write, types)?;
-            if writer.rows.tx.is_read_only() {
+            if access.owner.is_some_and(|tx| tx.is_read_only()) {
                 return Err(TxFailure::ReadOnly.into());
             }
             let table = access.resolve(&plan.table)?;
@@ -128,8 +128,8 @@ impl Session {
                     snapshot,
                 };
                 let mut writer = Writer {
-                    rows: row_store::RowWriter { engine, tx: &txn, statement: &statement },
-                    snapshot: &access.snapshot,
+                    rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
+                    access: &access,
                 };
                 operation(&access, &mut writer, control)
             })();

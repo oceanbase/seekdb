@@ -17,7 +17,7 @@ pub use sql_types::query::{FrameUnit, FrameBound, FrameIntervalUnit, FulltextMod
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum OdbcAction {
+pub(crate) enum OdbcAction {
     Expression,
     Date,
     Time,
