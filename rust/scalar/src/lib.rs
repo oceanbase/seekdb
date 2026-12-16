@@ -352,6 +352,7 @@ pub enum BinaryOp {
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
+    DateTrunc { zoned: bool },
     TimeZone { to_local: bool },
     TimestampDifference,
     ExtractEpoch,
@@ -519,7 +520,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonbExists | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | JsonbExists | JsonField { .. } | ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
@@ -530,6 +531,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                         (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),
                         _=>Err(Error::InvalidRandomBounds),
                     },
+                    DateTrunc { zoned } => time_zone::truncate(&left, &right, if zoned { zone } else { None }),
                     TimeZone { to_local } => time_zone::convert(&left, &right, to_local),
                     TimestampDifference => postgres::timestamp_difference(&left, &right),
                     ExtractEpoch => postgres::extract_epoch(&left, &right),

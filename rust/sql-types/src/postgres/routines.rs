@@ -341,7 +341,7 @@ impl Implementation {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::Session(function) => function.volatility(),
-            Self::TimestampShift { zoned: true, .. } => Volatility::Stable,
+            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned => Volatility::Stable,
             Self::ReferentialTrigger | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
@@ -435,6 +435,8 @@ pub enum Implementation {
     Negate,
     Compare(super::Comparison),
     Arithmetic(Arithmetic),
+    DateTrunc,
+    DateTruncZoned,
     TimezoneLocal,
     TimezoneUtc,
     TimestampDifference,
@@ -643,6 +645,8 @@ routines! {
     2165: pg_get_function_result(OID) -> TEXT, Session(FunctionResult);
     1573: pg_get_ruledef(OID) -> TEXT, Session(RuleDefinition);
     2504: pg_get_ruledef(OID,BOOL) -> TEXT, Session(RuleDefinition);
+    2020: date_trunc(TEXT,TIMESTAMP) -> TIMESTAMP, DateTrunc;
+    1217: date_trunc(TEXT,TIMESTAMPTZ) -> TIMESTAMPTZ, DateTruncZoned;
     1159: timezone(TEXT,TIMESTAMPTZ) -> TIMESTAMP, TimezoneLocal;
     2069: timezone(TEXT,TIMESTAMP) -> TIMESTAMPTZ, TimezoneUtc;
     6204: extract(TEXT,INTERVAL) -> NUMERIC, ExtractEpoch;

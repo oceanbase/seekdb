@@ -520,6 +520,9 @@ impl<'a> Lowering<'a> {
                             .map(|arg| self.expression(arg))
                             .collect::<Result<_, _>>()?,
                     },
+                    (kind @ (Implementation::DateTrunc | Implementation::DateTruncZoned), [unit, time]) =>
+                        PhysicalExprKind::Binary(BinaryOp::DateTrunc { zoned: matches!(kind, Implementation::DateTruncZoned) },
+                            self.expression(unit)?, self.expression(time)?),
                     (kind @ (Implementation::TimezoneLocal | Implementation::TimezoneUtc), [zone, time]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimeZone { to_local: matches!(kind, Implementation::TimezoneLocal) },
                             self.expression(zone)?, self.expression(time)?),
