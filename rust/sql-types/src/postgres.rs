@@ -17,6 +17,7 @@
 use crate::SqlType;
 use std::cmp::Ordering;
 
+pub mod acl;
 pub mod identifier;
 pub mod record;
 mod money;

@@ -1,0 +1,20 @@
+matched	both	negative
+t	t	t
+unknown_any	unknown_all
+t	t
+positive	negative
+t	f
+empty_any	empty_all	null_array
+f	t	t
+short_circuit
+t
+quoted	included
+{"a,b",NULL,"NULL",""}	t
+id
+1
+3
+4
+id
+1
+3
+4

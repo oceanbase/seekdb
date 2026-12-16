@@ -34,10 +34,14 @@ impl<'a> SearchPath<'a> {
         Self { temporary: namespace.map(TemporaryNamespace::name), ..self }
     }
 
+    pub(super) fn can_access(self, schema: &str) -> bool {
+        !temporary_schema(schema) || self.temporary == Some(schema)
+    }
+
     fn accessible(self, schema: &'a str) -> Option<&'a str> {
         match schema {
             "pg_temp" => self.temporary,
-            _ if temporary_schema(schema) && Some(schema) != self.temporary => None,
+            _ if !self.can_access(schema) => None,
             _ => Some(schema),
         }
     }
@@ -127,6 +131,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
             let ty = a.type_ref(self.reader)?;
             Ok(Some((a.attname, ty)))
         }).collect()
+    }
+
+    pub fn current_role(self) -> Result<Oid> {
+        self.reader.role_id(self.path.user)
     }
 
     /// Follow the same visibility rule as input lookup. A shadowed name
@@ -392,6 +400,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     pub fn is_system(&self) -> bool {
         self.class.oid < Oid(crate::FIRST) && self.class.relnamespace == PG_CATALOG
+    }
+
+    pub fn is_sequence(&self) -> bool {
+        self.class.relkind == "S"
     }
 
     pub fn is_view(&self) -> bool {

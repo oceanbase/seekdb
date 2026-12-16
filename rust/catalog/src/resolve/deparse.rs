@@ -625,6 +625,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
                 Function::Sql(oid) => format!("{}({})", self.resolver.function_label(*oid)?, self.args(operands)?),
+                Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
+                Function::ArrayComparison { procedure, all } => {
+                    let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
+                    let (_, op, _) = operators().find(|(id, _, _)| Some(*id) == procedure.operator)
+                        .ok_or(Error::InvalidCatalog)?;
+                    let quantifier = if *all { "ALL" } else { "ANY" };
+                    format!("({} {op} {quantifier} ({}))", self.expr(value)?, self.expr(array)?)
+                }
                 Function::ArrayElement | Function::ArrayMember => {
                     let [array, key] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                     let array = self.expr(array)?;

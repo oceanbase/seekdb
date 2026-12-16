@@ -60,6 +60,12 @@ impl Reader<'_> {
         for edge in owners {
             let database = self.require::<Database>(edge.dbid)?;
             let local = self.database(&database.datname)?;
+            if edge.deptype == "a" {
+                ensure(edge.classid == Class::DEF.oid && edge.refclassid == Role::DEF.oid)?;
+                let class = local.require::<Class>(edge.objid)?;
+                ensure(local.acl_roles(&class)?.contains(&edge.refobjid))?;
+                continue;
+            }
             let expected = if edge.classid == Namespace::DEF.oid {
                 local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid)
             } else {
@@ -194,6 +200,13 @@ impl Reader<'_> {
             if c.oid < first {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
                 continue;
+            }
+            if c.relacl.is_some() {
+                let mut expected = self.acl_roles(&c)?;
+                for edge in self.acl_dependencies(c.oid)? {
+                    ensure(expected.remove(&edge.refobjid))?;
+                }
+                ensure(expected.is_empty())?;
             }
             if let Some(edge) = c.owner_dependency(Oid(self.db.0)) {
                 ensure(self.require::<SharedDependency>(edge._key)? == edge)?;

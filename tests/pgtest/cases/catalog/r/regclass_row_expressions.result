@@ -4,12 +4,16 @@ rel
 referred
 rel
 referred
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
 relname
 conname
 id
 1
 id	stamp
 1	referred
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
 id	rel
 2	pg_class
 id	rel

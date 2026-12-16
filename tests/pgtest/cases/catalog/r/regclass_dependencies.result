@@ -7,6 +7,8 @@ target
 renamed
 id	a	b	c
 2	renamed	renamed	4000000000
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
 attname	atthasdef
 a	f
 b	f
@@ -19,6 +21,8 @@ a	t
 b	t
 c	t
 id	f
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
 id	a	b	c
 3	NULL	NULL	4000000000
 attname	atthasdef

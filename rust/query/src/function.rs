@@ -40,6 +40,8 @@ pub enum Function {
     RegprocLiteral,
     NullIf(Comparison),
     TypeOf(Oid),
+    ArrayConstructor,
+    ArrayComparison { procedure: ProcedureRef, all: bool },
 }
 
 /// Resolved once at binding or definition load. Only the procedure OID
@@ -158,7 +160,8 @@ impl crate::Expr {
 impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         Some(match self {
-            Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::WholeRow(_) | Self::Field(_) => return None,
+            Self::ArrayConstructor | Self::ArrayComparison { .. }
+            | Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::WholeRow(_) | Self::Field(_) => return None,
             Self::Procedure(p) => p.implementation,
             Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
             Self::Cast | Self::AssignmentCast | Self::RegclassLiteral | Self::RegprocLiteral => Implementation::Convert,

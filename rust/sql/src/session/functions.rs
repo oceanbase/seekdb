@@ -19,6 +19,7 @@ use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
 mod json;
+mod sequence;
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
     let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -443,45 +444,8 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
 
             }
-            (SetValue, [id, value, flags @ ..]) => {
-                let oid = oid_arg(id)?;
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                let edit = self.access.instance.engine().catalog_transaction(tx);
-                let sequence = self.access.instance.catalog()?.sequence(&edit, oid)?;
-                if tx.is_read_only() && !sequence.is_temporary() {
-                    return Err(Diagnostic::error(SqlState::READ_ONLY_SQL_TRANSACTION,
-                        "cannot execute setval() in a read-only transaction").into());
-                }
-                let value = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let called = match flags {
-                    [] => true,
-                    [flag] => flag.as_i64().map_err(scalar::Error::from)? == Some(1),
-                    _ => return Err(sql_error::invalid_row()),
-                };
-                self.session.sequences.borrow_mut().set(&sequence, &edit, value, called)?;
-                Ok(ScalarValue::bigint(value))
-            }
-            (CurrentValue, [id]) => {
-                let oid = oid_arg(id)?;
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                let sequence = self.access.instance.catalog()?.sequence(
-                    &self.access.instance.engine().catalog_transaction(tx), oid)?;
-                let current = self.session.sequences.borrow().current(oid).ok_or_else(|| Diagnostic::error(
-                    SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                    format!(r#"currval of sequence "{}" is not yet defined in this session"#, sequence.name()),
-                ))?;
-                Ok(ScalarValue::bigint(current))
-            }
-            (LastValue, []) => {
-                let cache = self.session.sequences.borrow();
-                if let Some(oid) = cache.last() {
-                    if self.access.resolver()?.relation_label(oid)?.is_some() {
-                        return Ok(ScalarValue::bigint(cache.current(oid).ok_or_else(sql_error::invalid_row)?));
-                    }
-                }
-                Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                    "lastval is not yet defined in this session").into())
-            }
+            (SequencePrivilege | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+                self.sequence_function(function, args),
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(tx.id() as i64))
@@ -595,6 +559,10 @@ impl scalar::SessionFunctions for Calls<'_> {
                     vec![system_view::text(name), system_view::text(value)]
                 });
                 Ok(Box::new(rows))
+            }
+            (SessionFunction::SequenceParameters, [id]) => {
+                let row = self.sequence_parameters(id).map_err(function_error)?;
+                Ok(Box::new(std::iter::once(row)))
             }
             (SessionFunction::PartitionTree, [id]) => {
                 let id = oid_arg(id).map_err(function_error)?;

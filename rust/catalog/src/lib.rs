@@ -17,6 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
+pub use edit::{PrivilegeChange, SequenceAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -58,7 +59,7 @@ pub use edit::{
 };
 mod relation;
 mod sequence;
-pub use sequence::{SequenceCounter, SequenceSession};
+pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
 pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction};
@@ -309,6 +310,14 @@ pub enum Error {
     DuplicatePublicationMember(&'static str, String, String),
     #[error("must be owner of {0} {1}")]
     NotOwner(&'static str, String),
+    #[error("permission denied for sequence {0}")]
+    SequencePermission(String),
+    #[error("grant options can only be granted to roles")]
+    PublicGrantOption,
+    #[error("grant options cannot be granted back to your own grantor")]
+    CircularGrant,
+    #[error("dependent privileges exist")]
+    DependentPrivileges,
     #[error("permission denied to {0}")]
     PermissionDenied(&'static str),
     #[error("table already exists")]

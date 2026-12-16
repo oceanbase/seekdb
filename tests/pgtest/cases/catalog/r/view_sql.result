@@ -19,3 +19,5 @@ rendered
 SELECT '"order"'::regclass AS "target";
 rendered
 SELECT '"user"'::regclass AS "target";
+Warnings:
+NOTICE	00000	drop cascades to view refview

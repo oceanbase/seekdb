@@ -44,6 +44,14 @@ impl AssignmentDiagnostic {
     }
 }
 
+fn integer_name(width: sql_types::IntegerWidth) -> &'static str {
+    match width {
+        sql_types::IntegerWidth::I16 => "smallint",
+        sql_types::IntegerWidth::I64 => "bigint",
+        _ => "integer",
+    }
+}
+
 fn diagnostic(error: Eval) -> Diagnostic {
     let (state, message) = match error {
         Eval::Assignment(AssignmentDiagnostic {
@@ -57,12 +65,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
         Eval::UndefinedRelation => (SqlState::UNDEFINED_TABLE, "relation does not exist"),
         Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
         Eval::InvalidIntegerLiteral(target, input) => {
-            use sql_types::IntegerWidth;
-            let name = match target {
-                IntegerWidth::I16 => "smallint",
-                IntegerWidth::I64 => "bigint",
-                _ => "integer",
-            };
+            let name = integer_name(target);
             return Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
                 format!(r#"invalid input syntax for type {name}: "{input}""#));
         }
@@ -70,18 +73,21 @@ fn diagnostic(error: Eval) -> Diagnostic {
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }
+        Eval::SignedOutOfRange { width, .. }
+        | Eval::Assignment(AssignmentDiagnostic {
+            issue: AssignmentIssue::OutOfRange(width),
+            ..
+        }) => return Diagnostic::error(
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            format!("{} out of range", integer_name(width)),
+        ),
         Eval::Overflow { .. }
         | Eval::FloatingOverflow { .. }
         | Eval::NegationOverflow
         | Eval::NumericFunctionOverflow
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
-        | Eval::SignedOutOfRange { .. }
-        | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange)
-        | Eval::Assignment(AssignmentDiagnostic {
-            issue: AssignmentIssue::OutOfRange,
-            ..
-        }) => (
+        | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange) => (
             SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             "numeric value out of range",
         ),

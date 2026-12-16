@@ -20,3 +20,18 @@ SELECT nextval('descending_seq');
 SELECT nextval('descending_seq');
 DROP TABLE t;
 DROP SEQUENCE descending_seq;
+CREATE SEQUENCE cached CACHE 8;
+BEGIN;
+SELECT setval('cached', 77777);
+SELECT setval('cached', 10, false);
+ROLLBACK;
+--kill
+--start
+SELECT nextval('cached');
+BEGIN;
+ALTER SEQUENCE cached RESTART WITH 810;
+SELECT setval('cached', 20);
+--kill
+--start
+SELECT nextval('cached');
+DROP SEQUENCE cached;

@@ -21,6 +21,55 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use catalog_types::change::DropBehavior;
 
+/// Normal edges to a whole relation include regclass constants in stored
+/// expressions. Describe the user-visible owner of each expression, omitting
+/// objects that disappear automatically with their owning relation.
+fn relation_dependents(
+    read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
+    dropping: impl Fn(ObjectAddress) -> bool,
+) -> Result<Vec<String>, Error> {
+    if root.class_id != Class::DEF.oid || root.sub_id != 0 {
+        return Ok(Vec::new());
+    }
+    let resolver = read.resolver().with_search_path(path);
+    let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+    let mut objects = Vec::new();
+    for dep in read.incoming(root)? {
+        let edge = dep.edge()?;
+        if edge.kind != DependencyKind::Normal || edge.referenced != root {
+            continue;
+        }
+        let object = edge.dependent;
+        let id = object.object_id;
+        let label = match object.class_id {
+            oid if oid == DefaultExpr::DEF.oid => {
+                let value = read.require::<DefaultExpr>(id)?;
+                if dropping(ObjectAddress::relation(value.adrelid)) { continue; }
+                resolver.default_label(&value)?
+            }
+            oid if oid == Constraint::DEF.oid => {
+                let constraint = read.require::<Constraint>(id)?;
+                if constraint.contype != "c" || dropping(ObjectAddress::relation(constraint.conrelid)) { continue; }
+                format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
+            }
+            oid if oid == Rewrite::DEF.oid => {
+                let rule = read.require::<Rewrite>(id)?;
+                if rule.ev_type != "1" || rule.ev_class == root.object_id { continue; }
+                format!("view {}", name(rule.ev_class)?)
+            }
+            oid if oid == Class::DEF.oid && object.sub_id == 0 => {
+                let Some(index) = read.get::<IndexEntry>(id)? else { continue };
+                if dropping(ObjectAddress::relation(index.indrelid)) { continue; }
+                format!("index {}", name(id)?)
+            }
+            _ => continue,
+        };
+        objects.push((id, label));
+    }
+    objects.sort_by_key(|(id, _)| *id);
+    Ok(objects.into_iter().map(|(_, name)| name).collect())
+}
+
 /// A deletion closure is tied to the writer that read the graph. A lock
 /// conflict or a stale descriptor discards the entire statement attempt.
 pub struct DependencyClosure<'a> {
@@ -51,24 +100,12 @@ impl CatalogEdit<'_> {
 
     pub fn describe_blockers(
         &self, roots: &[ObjectAddress], path: crate::SearchPath<'_>,
-    ) -> Result<Error, Error> {
+    ) -> Result<Option<(String, Vec<crate::Dependent>)>, Error> {
         let read = self.writer().read;
         let resolver = read.resolver().with_search_path(path);
         for &root in roots {
-            if root.class_id != Class::DEF.oid || root.sub_id != 0 {
-                continue;
-            }
-            let mut blockers = Vec::new();
-            for dependency in read.incoming(root)? {
-                let edge = dependency.edge()?;
-                if edge.kind == DependencyKind::Normal && edge.dependent.class_id == DefaultExpr::DEF.oid {
-                    let default = read.require::<DefaultExpr>(edge.dependent.object_id)?;
-                    if !roots.contains(&ObjectAddress::relation(default.adrelid)) {
-                        blockers.push(crate::Dependent::from(resolver.default_label(&default)?));
-                    }
-                }
-            }
-            if !blockers.is_empty() {
+            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
+            if !dependents.is_empty() {
                 let class = read.require::<Class>(root.object_id)?;
                 let kind = match class.relkind.as_str() {
                     "S" => "sequence",
@@ -76,10 +113,11 @@ impl CatalogEdit<'_> {
                     _ => "table",
                 };
                 let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
-                return Ok(Error::ObjectInUse(format!("{kind} {name}"), blockers));
+                let blockers = dependents.into_iter().map(crate::Dependent::from).collect();
+                return Ok(Some((format!("{kind} {name}"), blockers)));
             }
         }
-        Ok(Error::DependentObjects)
+        Ok(None)
     }
 
     /// Each ALTER subcommand owns its drop policy. Build one closure so
@@ -393,6 +431,13 @@ impl DependencyClosure<'_> {
         let mut tables = Vec::new();
         let read = self.writer.read;
         let resolver = read.resolver().with_search_path(path);
+        for &root in roots {
+            for label in relation_dependents(read, root, path, |id| self.selected.contains(&id))? {
+                if !tables.contains(&label) {
+                    tables.push(label);
+                }
+            }
+        }
         let dropping_schema = roots.iter().any(|r| r.class_id == Namespace::DEF.oid);
         // Deletion is topological. Namespace members are reported in
         // creation order, independently of their catalog's class OID.
@@ -401,15 +446,6 @@ impl DependencyClosure<'_> {
             order.sort_by_key(|o| o.object_id);
         }
         for object in order {
-            if object.class_id == DefaultExpr::DEF.oid && !roots.contains(object) {
-                let default = read.require::<DefaultExpr>(object.object_id)?;
-                if !self.selected.contains(&ObjectAddress::relation(default.adrelid))
-                    && read.outgoing(*object)?.iter().any(|d| d.deptype == "n"
-                        && d.refclassid == Class::DEF.oid && roots.contains(&ObjectAddress::relation(d.refobjid)))
-                {
-                    tables.push(resolver.default_label(&default)?);
-                }
-            }
             if object.class_id == Constraint::DEF.oid && !roots.contains(object) {
                 let key = read.require::<Constraint>(object.object_id)?;
                 if self.selected.contains(&ObjectAddress::relation(key.conrelid)) {
@@ -791,6 +827,11 @@ impl Writer<'_> {
                 }
                 for attr in self.read.all_attributes(oid)? {
                     self.remove(&attr)?;
+                }
+                if class.relacl.is_some() {
+                    for edge in self.read.acl_dependencies(class.oid)? {
+                        self.remove(&edge)?;
+                    }
                 }
                 self.change_owner_dependency(Some(&class), None)?;
                 self.remove(&class)?;

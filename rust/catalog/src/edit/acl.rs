@@ -1,0 +1,332 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The relation ACL is authoritative. Shared dependencies pin each non-owner
+//! role until its last privilege or grant disappears.
+
+use super::*;
+use sql_types::postgres::{
+    acl::{AclItem, Privileges},
+    decode_text_array, encode_text_array,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy)]
+pub enum SequenceAccess {
+    Next,
+    Current,
+    Set,
+    Select,
+    Parameters,
+}
+
+impl SequenceAccess {
+    fn allowed(self) -> Privileges {
+        match self {
+            Self::Next => Privileges::USAGE.union(Privileges::UPDATE),
+            Self::Current => Privileges::USAGE.union(Privileges::SELECT),
+            Self::Set => Privileges::UPDATE,
+            Self::Select => Privileges::SELECT,
+            Self::Parameters => Privileges::SEQUENCE,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PrivilegeChange {
+    Grant { with_option: bool },
+    Revoke { option_only: bool, cascade: bool },
+}
+
+struct Acl {
+    owner: String,
+    items: Vec<AclItem>,
+}
+
+impl Acl {
+    fn sequence(read: Reader<'_>, class: &Class) -> Result<Self, Error> {
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname.clone()));
+        }
+        let owner = read.require::<Role>(class.relowner)?.rolname;
+        let items = match &class.relacl {
+            None => vec![AclItem {
+                grantor: owner.clone(),
+                grantee: owner.clone(),
+                rights: Privileges::SEQUENCE,
+                options: Privileges::default(),
+            }],
+            Some(text) => decode_text_array(text)
+                .ok_or(Error::InvalidCatalog)?
+                .iter()
+                .map(|s| s.parse().map_err(|_| Error::InvalidCatalog))
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(Self { owner, items })
+    }
+
+    fn roles(&self, read: Reader<'_>) -> Result<BTreeSet<Oid>, Error> {
+        self.items
+            .iter()
+            .flat_map(|item| [&item.grantee, &item.grantor])
+            .filter(|name| !name.is_empty() && **name != self.owner)
+            .map(|name| read.role_id(name))
+            .collect()
+    }
+
+    fn options(&self, actor: &str) -> Privileges {
+        if actor == self.owner {
+            return Privileges::SEQUENCE;
+        }
+        self.items
+            .iter()
+            .filter(|item| item.grantee == actor)
+            .fold(Privileges::default(), |rights, item| {
+                rights.union(item.options)
+            })
+    }
+
+    fn apply(
+        &mut self,
+        grantor: &str,
+        grantee: &str,
+        modes: Privileges,
+        change: PrivilegeChange,
+    ) -> Result<(), Error> {
+        let entry = self
+            .items
+            .iter()
+            .position(|item| item.grantee == grantee && item.grantor == grantor);
+        match change {
+            PrivilegeChange::Grant { with_option } => {
+                if with_option && grantee.is_empty() {
+                    return Err(Error::PublicGrantOption);
+                }
+                if with_option && grantor != self.owner {
+                    // A grantor must still be able to delegate without any
+                    // grant options derived from this grantee.
+                    let independent = self.reachable(Some(grantee));
+                    let allowed = independent.get(grantor).copied().unwrap_or_default();
+                    if !modes.without(allowed).is_empty() {
+                        return Err(Error::CircularGrant);
+                    }
+                }
+                let item = match entry {
+                    Some(index) => &mut self.items[index],
+                    None => {
+                        self.items.push(AclItem {
+                            grantee: grantee.to_owned(),
+                            grantor: grantor.to_owned(),
+                            rights: Privileges::default(),
+                            options: Privileges::default(),
+                        });
+                        self.items.last_mut().unwrap()
+                    }
+                };
+                item.rights = item.rights.union(modes);
+                if with_option {
+                    item.options = item.options.union(modes);
+                }
+            }
+            PrivilegeChange::Revoke { option_only, .. } => {
+                let Some(index) = entry else { return Ok(()) };
+                let item = &mut self.items[index];
+                item.options = item.options.without(modes);
+                if !option_only {
+                    item.rights = item.rights.without(modes);
+                }
+                if item.rights.is_empty() {
+                    self.items.remove(index);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep grants reachable from the owner for each mode independently.
+    /// An alternate grant path survives a revoke, a disconnected cycle does not.
+    fn reachable(&self, exclude: Option<&str>) -> BTreeMap<String, Privileges> {
+        let mut reachable = BTreeMap::from([(self.owner.clone(), Privileges::SEQUENCE)]);
+        loop {
+            let mut changed = false;
+            for item in &self.items {
+                if exclude == Some(&item.grantee) {
+                    continue;
+                }
+                let Some(&source) = reachable.get(&item.grantor) else {
+                    continue;
+                };
+                let target = reachable.entry(item.grantee.clone()).or_default();
+                let next = target.union(source.intersection(item.options));
+                changed |= next != *target;
+                *target = next;
+            }
+            if !changed {
+                break;
+            }
+        }
+        reachable
+    }
+
+    fn prune(&mut self, cascade: bool) -> Result<(), Error> {
+        let reachable = self.reachable(None);
+        for item in &mut self.items {
+            let available = reachable.get(&item.grantor).copied().unwrap_or_default();
+            let supported = item.rights.intersection(available);
+            if supported != item.rights && !cascade {
+                return Err(Error::DependentPrivileges);
+            }
+            item.rights = supported;
+            item.options = item.options.intersection(supported);
+        }
+        self.items.retain(|item| !item.rights.is_empty());
+        Ok(())
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn sequence_rights(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+        if self.superuser(actor)? || (class.relacl.is_none() && class.relowner == actor) {
+            return Ok(Privileges::SEQUENCE);
+        }
+        let name = self.require::<Role>(actor)?.rolname;
+        let mut rights = Privileges::default();
+        for item in Acl::sequence(self, class)?.items {
+            if item.grantee.is_empty()
+                || item.grantee == name
+                || self.resolver().has_role(&name, &item.grantee, "USAGE")?
+            {
+                rights = rights.union(item.rights);
+            }
+        }
+        Ok(rights)
+    }
+
+    pub(crate) fn sequence_options(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
+        if self.superuser(actor)? || class.relowner == actor {
+            return Ok(Privileges::SEQUENCE);
+        }
+        let name = self.require::<Role>(actor)?.rolname;
+        Ok(Acl::sequence(self, class)?.options(&name))
+    }
+
+    pub(crate) fn check_sequence(
+        self,
+        class: &Class,
+        actor: Oid,
+        access: SequenceAccess,
+    ) -> Result<(), Error> {
+        if self
+            .sequence_rights(class, actor)?
+            .intersection(access.allowed())
+            .is_empty()
+        {
+            return Err(Error::SequencePermission(class.relname.clone()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn acl_roles(self, class: &Class) -> Result<BTreeSet<Oid>, Error> {
+        if class.relacl.is_none() {
+            return Ok(BTreeSet::new());
+        }
+        Acl::sequence(self, class)?.roles(self)
+    }
+
+    pub(crate) fn acl_dependencies(self, id: Oid) -> Result<Vec<SharedDependency>, Error> {
+        Ok(self
+            .all::<SharedDependency>()?
+            .into_iter()
+            .filter(|edge| {
+                edge.dbid == Oid(self.db.0)
+                    && edge.classid == Class::DEF.oid
+                    && edge.objid == id
+                    && edge.deptype == "a"
+            })
+            .collect())
+    }
+}
+
+impl CatalogEdit<'_> {
+    pub fn change_sequence_privileges(
+        &self,
+        name: TableName<'_>,
+        grantees: &[&str],
+        requested: Privileges,
+        change: PrivilegeChange,
+        explicit: bool,
+    ) -> Result<(), Error> {
+        let writer = self.writer();
+        let read = writer.read;
+        let class = self
+            .relation_target(read, name)?
+            .ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            if !explicit {
+                return Err(Error::UnsupportedConstraint);
+            }
+            return Err(Error::NotSequence(class.relname));
+        }
+        let class = self.lock_resolved(
+            class,
+            catalog_storage::ObjectLockMode::ShareRowExclusive,
+            None,
+        )?;
+        let mut acl = Acl::sequence(read, &class)?;
+        let actor = if self.superuser()? {
+            acl.owner.clone()
+        } else {
+            read.require::<Role>(self.actor)?.rolname
+        };
+        let modes = acl.options(&actor).intersection(requested);
+        if modes.is_empty() {
+            return Err(Error::SequencePermission(class.relname));
+        }
+        for &name in grantees {
+            if !name.is_empty() {
+                read.role_id(name)?;
+            }
+            acl.apply(&actor, name, modes, change)?;
+        }
+        if let PrivilegeChange::Revoke { cascade, .. } = change {
+            acl.prune(cascade)?;
+        }
+        let mut roles = acl.roles(read)?;
+        let mut next = class.clone();
+        next.relacl = Some(encode_text_array(acl.items.iter().map(ToString::to_string)));
+        if next == class {
+            return Ok(());
+        }
+        if class.relacl.is_some() {
+            for edge in read.acl_dependencies(class.oid)? {
+                if !roles.remove(&edge.refobjid) {
+                    writer.remove(&edge)?;
+                }
+            }
+        }
+        for role in roles {
+            let dbid = Oid(read.db.0);
+            writer.insert(&SharedDependency {
+                _key: (i64::from(dbid) << 32) | i64::from(writer.oid()?),
+                dbid,
+                classid: Class::DEF.oid,
+                objid: class.oid,
+                refclassid: Role::DEF.oid,
+                refobjid: role,
+                deptype: "a".into(),
+            })?;
+        }
+        writer.change(Some(&class), Some(&next))
+    }
+}

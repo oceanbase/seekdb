@@ -145,6 +145,7 @@ pub(crate) enum OperandInput<'sql> {
     NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
     QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
     Array(query::Function, Box<[Self]>),
+    ArrayComparison(&'sql str, bool, Box<[Self]>),
     ArraySubquery(Box<Self>),
     Call(Option<&'sql str>, &'sql str, Box<[Self]>, &'sql [Node]),
     Cast {
@@ -220,6 +221,15 @@ impl<'sql> OperandInput<'sql> {
         }
         if context.catalog_types {
             let read = |arg| Self::read_nested(arg, context, false, depth + 1);
+            if let Some(elements) = node.array_constructor_elements() {
+                return Some(Self::Array(
+                    query::Function::ArrayConstructor,
+                    elements.iter().map(read).collect::<Option<_>>()?,
+                ));
+            }
+            if let Some((op, all, [value, array])) = node.array_comparison() {
+                return Some(Self::ArrayComparison(op, all, Box::new([read(value)?, read(array)?])));
+            }
             if let Some([value, array]) = node.array_membership_operands() {
                 return Some(Self::Array(
                     query::Function::ArrayMember,
@@ -587,7 +597,8 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::DefaultColumn(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _) | Self::Numeric(_, _, operands)
+            Self::ArrayComparison(_, _, operands)
+            | Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _)
@@ -968,7 +979,8 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return Ok(options.bind(value, Some(context)));
             }
-            Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _)
+            Self::ArrayComparison(_, _, operands)
+            | Self::Array(_, operands) | Self::QualifiedOperator(_, _, operands) | Self::Call(_, _, operands, _)
             | Self::Numeric(_, _, operands)
             | Self::Round(_, operands)
             | Self::Truncate(operands)
@@ -1038,6 +1050,20 @@ impl<'sql> OperandInput<'sql> {
                             }
                             let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
                             return crate::overload::operator(catalog, symbol, left, right).map(Some);
+                        }
+                        Self::Array(query::Function::ArrayConstructor, _) => {
+                            let ty = crate::overload::common(catalog, &mut values, "ARRAY")?;
+                            let array = ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?;
+                            return Ok(Some(Expr::Call {
+                                function: query::Function::ArrayConstructor,
+                                operands: values.into(),
+                                return_type: array.sql_type(),
+                                nullable: false,
+                                sql: None,
+                            }));
+                        }
+                        Self::ArrayComparison(op, all, _) => {
+                            return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
                         }
                         Self::Array(function, _) => {
                             let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())

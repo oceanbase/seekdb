@@ -309,7 +309,8 @@ impl Resolver<'_, '_> {
         let key = (i64::from(value.adrelid) << 16) | value.adnum;
         let attr = self.reader.require::<Attribute>(key)?;
         let relation = self.relation_label(value.adrelid)?.ok_or(Error::InvalidCatalog)?;
-        Ok(format!("default value for column {} of table {relation}", identifier::quote(attr.attname)))
+        let prefix = if attr.attgenerated.is_empty() { "default value for " } else { "" };
+        Ok(format!("{prefix}column {} of table {relation}", identifier::quote(attr.attname)))
     }
 
     pub fn function_dependents(self, oid: Oid) -> Result<Vec<Dependent>> {

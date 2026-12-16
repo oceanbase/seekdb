@@ -168,9 +168,8 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        // A set-returning function with OUT columns produces rows with a known
-        // layout. Its RECORD result never crosses the scalar value boundary.
-        let fields = expression.returns_set() && !expression.output_fields().is_empty();
+        // OUT columns describe the row layout even for a single RECORD.
+        let fields = !expression.output_fields().is_empty();
         self.lower_expression(expression, fields)
     }
 
@@ -305,6 +304,26 @@ impl<'a> Lowering<'a> {
                 .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
+            Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
+                PhysicalExprKind::Array {
+                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
+                    element: return_type.oid().array_element().ok_or(LoweringError::Unsupported)?,
+                },
+            Expr::Call { function: query::Function::ArrayComparison { procedure, all }, operands, .. } => {
+                use sql_types::postgres::routines::Implementation;
+                let [input, pattern] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let Some(Implementation::Regex { insensitive, negate }) =
+                    query::Function::Procedure(*procedure).implementation()
+                else { return Err(LoweringError::Unsupported) };
+                PhysicalExprKind::Regex {
+                    input: self.expression(input)?,
+                    pattern: self.expression(pattern)?,
+                    insensitive,
+                    negate,
+                    mode: if *all { scalar::PatternMode::All } else { scalar::PatternMode::Any },
+                    cache: Default::default(),
+                }
+            }
             Expr::Call {
                 function: function @ (query::Function::ArrayElement | query::Function::ArrayMember),
                 operands,
@@ -414,6 +433,7 @@ impl<'a> Lowering<'a> {
                             pattern: self.expression(right)?,
                             insensitive,
                             negate,
+                            mode: scalar::PatternMode::Single,
                             cache: Default::default(),
                         }
                     }
@@ -851,6 +871,7 @@ impl<'a> Lowering<'a> {
                     )?,
                     insensitive: false,
                     negate: false,
+                    mode: scalar::PatternMode::Single,
                     cache: Default::default(),
                 }
             }

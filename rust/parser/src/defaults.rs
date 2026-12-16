@@ -123,6 +123,7 @@ pub fn default_expression(node: &Node) -> DefaultExpression<'_> {
             | Kind::UtcTime
             | Kind::Sysdate
             | Kind::ArrayLiteral
+            | Kind::ArrayConstructor
             | Kind::MapLiteral => DefaultForm::Expression,
             Kind::Column => DefaultForm::ColumnReference,
             Kind::Binary => match binary_operator(node) {
@@ -249,6 +250,7 @@ impl<'a> DefaultArguments<'a> {
             | Kind::UtcTime
             | Kind::Sysdate
             | Kind::ArrayLiteral
+            | Kind::ArrayConstructor
             | Kind::MapLiteral => call_arguments(node).get(index),
             _ => None,
         }

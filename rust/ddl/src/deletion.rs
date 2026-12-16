@@ -28,7 +28,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Vec<String>> {
         if roots.is_empty() { return Ok(Vec::new()); }
         let plan = match catalog.dependency_closure(roots, behavior) {
-            Err(catalog::Error::DependentObjects) => return Err(catalog.describe_blockers(roots, path)?.into()),
+            Err(catalog::Error::DependentObjects) => {
+                let error = match catalog.describe_blockers(roots, path)? {
+                    Some((name, blockers)) => catalog::Error::ObjectInUse(name, blockers),
+                    None => catalog::Error::DependentObjects,
+                };
+                return Err(error.into());
+            }
             result => result?,
         };
         let notices = if behavior == DropBehavior::Cascade {

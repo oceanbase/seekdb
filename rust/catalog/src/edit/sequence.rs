@@ -364,6 +364,7 @@ impl CatalogEdit<'_> {
             let name = w.object_name(&table, &base, true, NameScope::Relation)?;
             let tablet = *roots.next().ok_or(Error::InvalidCatalog)?;
             let oid = w.insert_sequence(
+                table.relowner,
                 namespace,
                 &name,
                 tablet,
@@ -510,6 +511,7 @@ impl CatalogEdit<'_> {
             .namespace(name.schema)?
             .ok_or(Error::SchemaNotFound)?;
         w.insert_sequence(
+            self.actor,
             ns,
             name.table,
             tablet,
@@ -528,6 +530,7 @@ impl CatalogEdit<'_> {
 impl Writer<'_> {
     fn insert_sequence(
         self,
+        owner: Oid,
         namespace: Oid,
         name: &str,
         tablet: TabletId,
@@ -545,6 +548,7 @@ impl Writer<'_> {
             Oid::INVALID,
             3,
         );
+        class.relowner = owner;
         class.relpersistence = persistence.into();
         let sequence = Sequence {
             seqrelid: oid,
@@ -559,6 +563,7 @@ impl Writer<'_> {
             seqcycle: options.cycle.into(),
         };
         self.insert(&class)?;
+        self.change_owner_dependency(None, Some(&class))?;
         self.insert(&sequence)?;
         for attr in class.system_attributes().chain(sequence.attributes()?) {
             self.insert(&attr)?;

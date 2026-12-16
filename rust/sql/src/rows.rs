@@ -35,7 +35,42 @@ pub(crate) use write::{Writer, RowInsert, InsertInput};
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(crate) struct BindingId {
     pub version: catalog::RelationVersion,
-    slot: Option<usize>,
+    source: ScanSource,
+}
+
+impl BindingId {
+    pub(crate) fn is_virtual(&self) -> bool {
+        matches!(self.source, ScanSource::Virtual(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanSource {
+    Stored(usize),
+    Virtual(VirtualSource),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VirtualSource {
+    System(catalog::SystemView),
+    Sequence,
+}
+
+impl VirtualSource {
+    fn resolve(relation: &catalog::ResolvedRelation<'_, '_>) -> Option<Self> {
+        if relation.is_sequence() {
+            Some(Self::Sequence)
+        } else {
+            catalog::SystemView::from_oid(relation.oid()).map(Self::System)
+        }
+    }
+
+    fn fields(self) -> &'static [(&'static str, Oid, bool)] {
+        match self {
+            Self::Sequence => catalog::SEQUENCE_FIELDS,
+            Self::System(view) => view.fields(),
+        }
+    }
 }
 
 pub(crate) struct Binding {
@@ -89,7 +124,7 @@ impl Access<'_> {
 
     fn bind_actions(&self, table: Relation, update_actions: Vec<views::UpdateAction>) -> BindingId {
         let mut bindings = self.bindings.borrow_mut();
-        let id = BindingId { version: table.version(), slot: Some(bindings.len()) };
+        let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };
         bindings.push(Binding { table, selected: None, update_actions });
         id
     }
@@ -99,8 +134,9 @@ impl Access<'_> {
     }
 
     pub(crate) fn binding(&self, version: &BindingId) -> error::Result<std::cell::Ref<'_, Binding>> {
+        let ScanSource::Stored(slot) = version.source else { return Err(sql_error::invalid_row()) };
         std::cell::Ref::filter_map(self.bindings.borrow(), |bindings|
-            bindings.get(version.slot?).filter(|b| b.table.version() == version.version))
+            bindings.get(slot).filter(|b| b.table.version() == version.version))
             .map_err(|_| sql_error::invalid_row())
     }
 
@@ -322,7 +358,7 @@ impl Access<'_> {
 
 pub(crate) enum Source {
     Stored(Relation),
-    View(catalog::RelationVersion),
+    Virtual(catalog::RelationVersion, VirtualSource),
 }
 
 impl ReadCatalog for &Access<'_> {
@@ -337,8 +373,8 @@ impl ReadCatalog for &Access<'_> {
     fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<Option<ReadSource<Source>>> {
         let name = table_name(source)?;
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
-            if let Some(view) = catalog::SystemView::from_oid(r.oid()) {
-                return Ok(ReadSource::Base(system_table(&r, view)?));
+            if let Some(view) = VirtualSource::resolve(&r) {
+                return Ok(ReadSource::Base(virtual_table(&r, view)?));
             }
             if !r.is_view() {
                 return Ok(ReadSource::Base(base_table(r.open_for_scan()?)?));
@@ -381,8 +417,8 @@ impl ReadCatalog for &Access<'_> {
                     .into(),
                 );
             }
-            if let Some(view) = catalog::SystemView::from_oid(r.oid()) {
-                Ok(ReadSource::Base(system_table(&r, view)?))
+            if let Some(view) = VirtualSource::resolve(&r) {
+                Ok(ReadSource::Base(virtual_table(&r, view)?))
             } else if r.is_view() {
                 Ok(ReadSource::View(Box::new(r.view_query()?)))
             } else {
@@ -394,12 +430,12 @@ impl ReadCatalog for &Access<'_> {
     fn authorize_select(&mut self, source: Source) -> error::Result<BindingId> {
         Ok(match source {
             Source::Stored(table) => self.bind(table),
-            Source::View(version) => BindingId { version, slot: None },
+            Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
         })
     }
 
     fn scan_scope(&mut self, id: &BindingId, only: bool) -> error::Result<()> {
-        let Some(slot) = id.slot else { return Ok(()) };
+        let ScanSource::Stored(slot) = id.source else { return Ok(()) };
         let mut bindings = self.bindings.borrow_mut();
         let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
         let table = &binding.table;
@@ -437,7 +473,8 @@ impl ReadCatalog for &Access<'_> {
 
     fn restrict_scan(&mut self, version: &BindingId, filters: &[query::Predicate]) -> error::Result<()> {
         let mut bindings = self.bindings.borrow_mut();
-        let Some(binding) = version.slot.and_then(|i| bindings.get_mut(i)) else {
+        let ScanSource::Stored(slot) = version.source else { return Ok(()) };
+        let Some(binding) = bindings.get_mut(slot) else {
             return Ok(());
         };
         if !binding.table.is_partitioned() {
@@ -483,6 +520,9 @@ impl ReadCatalog for &Access<'_> {
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Oid, V)>> {
+        if table.is_virtual() {
+            return Ok(None);
+        }
         let relation = self.resolve(table)?;
         if relation.has_descendants() {
             return Ok(None);
@@ -530,19 +570,16 @@ fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
     })
 }
 
-fn system_table(
+fn virtual_table(
     relation: &catalog::ResolvedRelation<'_, '_>,
-    view: catalog::SystemView,
+    view: VirtualSource,
 ) -> error::Result<ReadTable<Source>> {
     let oid = relation.oid();
     let version = relation.revision()?;
-    let columns = crate::system_view::columns(view);
+    let columns = crate::system_view::columns(view.fields());
     let name = relation.name().table.as_bytes().to_vec();
     Ok(ReadTable {
-        handle: Source::View(catalog::RelationVersion {
-            oid,
-            revision: version,
-        }),
+        handle: Source::Virtual(catalog::RelationVersion { oid, revision: version }, view),
         name,
         slots: columns.iter().map(|c| c.id).collect(),
         columns: catalog_types::Table {

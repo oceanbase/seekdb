@@ -36,6 +36,8 @@ pub use attribute_edit::{AttributeEdit, AttributeOperation};
 mod checks;
 mod generation;
 mod foreign_key;
+mod acl;
+pub use acl::{PrivilegeChange, SequenceAccess};
 mod sequence;
 mod truncate;
 pub use truncate::TruncateTargets;
