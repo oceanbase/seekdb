@@ -320,15 +320,21 @@ impl Engine {
         &self, installed: TabletPublication, budget: NonZeroUsize, certified: Option<wal::BaseInfo>,
         policy: Eviction,
     ) -> Result<(usize, bool)> {
-        // A live export certifies its applied position even while later
-        // appends are pending. Recovery must establish its own applied cutoff.
+        // An unrelated append after the installed root cannot invalidate its
+        // coverage. A root ahead of the prefix still needs its exact certificate.
         let position = match self.wal.applied_tail() {
-            Err(wal::Error::ApplyPending) => certified.or_else(|| {
-                // A retry must confirm the exact root certified by the earlier publication.
-                let state = self.reader.state.read().unwrap();
-                state.live.deferred_evictions.get(&installed.tablet)
-                    .filter(|work| work.installed == installed).map(|work| work.position)
-            }).ok_or(Error::Wal(wal::Error::ApplyPending))?,
+            Err(wal::Error::ApplyPending) => {
+                let prefix = self.wal.applied_boundary().map_err(Error::Wal)?;
+                if installed.through <= prefix.prev_scn && installed.replay_lsn <= prefix.curr_lsn {
+                    prefix
+                } else {
+                    certified.or_else(|| {
+                        let state = self.reader.state.read().unwrap();
+                        state.live.deferred_evictions.get(&installed.tablet)
+                            .filter(|work| work.installed == installed).map(|work| work.position)
+                    }).ok_or(Error::Wal(wal::Error::ApplyPending))?
+                }
+            }
             result => result.map_err(Error::Wal)?,
         };
         if installed.tablet.0 == 0

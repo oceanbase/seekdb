@@ -890,3 +890,28 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
         }
     }
 }
+
+#[test]
+fn installed_root_can_resume_eviction_while_later_wal_is_pending() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(31);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"v")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let (cut, rows) = engine.freeze_for_publication(tablet, 0).unwrap();
+    assert_eq!(rows.count(), 1);
+    let position = cut.applied_position();
+    let installed = TabletPublication {
+        tablet, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let gap = wal.submit_for_apply(b"hold application", 0).unwrap().wait().unwrap();
+    let ahead = TabletPublication { through: gap.position().scn, ..installed };
+    assert_eq!(
+        engine.evict_installed_tablet_rows(ahead, NonZeroUsize::MAX),
+        Err(Error::Wal(wal::Error::ApplyPending)),
+    );
+    let (removed, more) = engine.evict_installed_tablet_rows(installed, NonZeroUsize::MAX).unwrap();
+    assert_eq!((removed, more), (1, false));
+    gap.mark_applied().unwrap();
+}
