@@ -39,10 +39,6 @@ pub struct RelationLock<'a> {
 }
 
 impl Node {
-    pub fn superuser_role(&self) -> bool {
-        matches!(self.kind, Kind::PgCreateRole | Kind::PgCreateUser) && self.value != 0
-    }
-
     pub fn local_identity(&self) -> bool {
         matches!(self.kind, Kind::PgSetRole | Kind::PgSetAuthorization) && self.value != 0
     }

@@ -179,7 +179,7 @@ impl Resolver<'_, '_> {
                 rows.push(vec![
                     text(r.rolname),
                     ScalarValue::bigint(r.rolsuper),
-                    ScalarValue::bigint(1),
+                    ScalarValue::bigint(r.rolinherit),
                     ScalarValue::bigint(r.rolsuper),
                     ScalarValue::bigint(r.rolsuper),
                     ScalarValue::bigint(r.rolcanlogin),

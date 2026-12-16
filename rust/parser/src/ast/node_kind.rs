@@ -352,6 +352,7 @@ pub enum NodeKind {
     PgRevoke,
     PgGrantMembers,
     PgRevokeMembers,
+    PgAlterRole,
     PgCreateRole,
     PgCreateUser,
     PgDropRole,

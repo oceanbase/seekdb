@@ -358,9 +358,13 @@ impl Session {
                 }
                 if syntax.group { "ALTER ROLE" } else if syntax.grant { "GRANT ROLE" } else { "REVOKE ROLE" }
             }
-            CreateRole { name, login, superuser, admins, members } => {
-                ddl.create_role(name, login, superuser, &admins, &members)?;
+            CreateRole(definition) => {
+                ddl.create_role(definition)?;
                 "CREATE ROLE"
+            }
+            AlterRole { name, options } => {
+                ddl.alter_role(name, options)?;
+                "ALTER ROLE"
             }
             DropRole { names, if_exists } => {
                 let session = catalog::Oid(self.settings.session_role());

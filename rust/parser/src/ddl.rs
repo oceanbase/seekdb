@@ -2303,6 +2303,16 @@ pub enum Grantor<'a> {
     Session,
 }
 
+#[derive(Default)]
+pub struct RoleDefinition<'a> {
+    pub login: Option<bool>,
+    pub inherit: Option<bool>,
+    pub superuser: Option<bool>,
+    pub admins: Vec<&'a str>,
+    pub members: Vec<&'a str>,
+    pub parents: Vec<&'a str>,
+}
+
 pub struct RoleMembership<'a> {
     pub grant: bool,
     pub group: bool,
@@ -2320,8 +2330,29 @@ impl Node {
         self.children.iter().map(|n| n.text.as_str()).collect()
     }
 
-    pub fn initial_members(&self) -> (Vec<&str>, Vec<&str>) {
-        (self.children[0].role_names(), self.children[1].role_names())
+    pub fn role_definition(&self) -> Option<RoleDefinition<'_>> {
+        let mut syntax = RoleDefinition::default();
+        for item in &self.children {
+            match item.kind {
+                Kind::Roles => syntax.admins.extend(item.role_names()),
+                Kind::Users => syntax.members.extend(item.role_names()),
+                Kind::ListedRoles => syntax.parents.extend(item.role_names()),
+                Kind::Privilege => {
+                    let field = match item.text.as_str() {
+                        "login" => &mut syntax.login,
+                        "inherit" => &mut syntax.inherit,
+                        "superuser" => &mut syntax.superuser,
+                        _ => return None,
+                    };
+                    if field.replace(item.value != 0).is_some() { return None; }
+                }
+                _ => return None,
+            }
+        }
+        if self.kind == Kind::PgCreateUser {
+            syntax.login.get_or_insert(true);
+        }
+        Some(syntax)
     }
 
     pub fn pg_role_membership(&self) -> Option<RoleMembership<'_>> {

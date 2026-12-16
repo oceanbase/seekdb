@@ -31,13 +31,39 @@ impl Role {
 
 impl Reader<'_> {
     pub(crate) fn superuser(self, actor: Oid) -> Result<bool, Error> {
-        Ok(actor == SUPERUSER || self.get::<Role>(actor)?.ok_or(Error::RoleNotFound)?.rolsuper != 0)
+        Ok(actor == SUPERUSER
+            || self
+                .get::<Role>(actor)?
+                .ok_or(Error::RoleNotFound)?
+                .rolsuper
+                != 0)
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct RoleOptions {
+    pub login: Option<bool>,
+    pub inherit: Option<bool>,
+    pub superuser: Option<bool>,
+}
+
+pub struct RoleDefinition<'a> {
+    pub name: &'a str,
+    pub options: RoleOptions,
+    pub admins: Vec<&'a str>,
+    pub members: Vec<&'a str>,
+    pub parents: Vec<&'a str>,
+}
+
 impl ClusterEdit<'_> {
-    pub fn create_role(&self, actor: Oid, name: &str, login: bool, superuser: bool,
-        admins: &[&str], members: &[&str]) -> Result<(), Error> {
+    pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
+        let RoleDefinition {
+            name,
+            options,
+            admins,
+            members,
+            parents,
+        } = definition;
         if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("create role"));
         }
@@ -46,20 +72,48 @@ impl ClusterEdit<'_> {
         if w.read.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
             return Err(Error::RoleExists(name.into()));
         }
-        let oid = w.oid()?;
-        w.insert(&Role {
-            oid,
+        let role = Role {
+            oid: w.oid()?,
             rolname: name.into(),
-            rolsuper: superuser.into(),
-            rolcanlogin: login.into(),
-        })?;
-        w.initial_members(oid, admins, members)
+            rolsuper: options.superuser.unwrap_or(false).into(),
+            rolinherit: options.inherit.unwrap_or(true).into(),
+            rolcanlogin: options.login.unwrap_or(false).into(),
+        };
+        w.insert(&role)?;
+        w.initial_members(&role, &admins, &members, &parents)
     }
 
-    pub fn drop_roles<'a>(&self, actor: Oid, session: Oid, names: &[&'a str], if_exists: bool,
-        database: Oid, path: crate::SearchPath<'_>)
-        -> Result<Vec<&'a str>, Error>
-    {
+    pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
+        let w = self.shared();
+        let before = w.read.require::<Role>(w.read.role_id(name)?)?;
+        if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
+            return Err(Error::PermissionDenied("alter role"));
+        }
+        let mut after = before.clone();
+        if let Some(value) = options.login {
+            after.rolcanlogin = value.into();
+        }
+        if let Some(value) = options.inherit {
+            after.rolinherit = value.into();
+        }
+        if let Some(value) = options.superuser {
+            after.rolsuper = value.into();
+        }
+        if before != after {
+            w.change(Some(&before), Some(&after))?;
+        }
+        Ok(())
+    }
+
+    pub fn drop_roles<'a>(
+        &self,
+        actor: Oid,
+        session: Oid,
+        names: &[&'a str],
+        if_exists: bool,
+        database: Oid,
+        path: crate::SearchPath<'_>,
+    ) -> Result<Vec<&'a str>, Error> {
         let w = self.shared();
         let read = w.read;
         if !read.superuser(actor)? {
@@ -100,7 +154,10 @@ impl ClusterEdit<'_> {
         for role in &roles {
             let mut details = Vec::new();
             let mut remote = std::collections::BTreeMap::<Oid, usize>::new();
-            for edge in deps.iter().filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid) {
+            for edge in deps
+                .iter()
+                .filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid)
+            {
                 if edge.classid == Membership::DEF.oid && removing.contains_key(&edge.objid) {
                     continue;
                 }
@@ -113,12 +170,21 @@ impl ClusterEdit<'_> {
             for (id, count) in remote {
                 let db = read.require::<Database>(id)?;
                 let kind = if count == 1 { "object" } else { "objects" };
-                details.push((Oid(u32::MAX), format!("{count} {kind} in database {}", db.datname)));
+                details.push((
+                    Oid(u32::MAX),
+                    format!("{count} {kind} in database {}", db.datname),
+                ));
             }
             if !details.is_empty() {
                 details.sort_by_key(|(id, _)| *id);
-                return Err(Error::RoleDependencies(role.rolname.clone(),
-                    details.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n")));
+                return Err(Error::RoleDependencies(
+                    role.rolname.clone(),
+                    details
+                        .into_iter()
+                        .map(|(_, text)| text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ));
             }
         }
         for row in removing.values() {
@@ -137,12 +203,19 @@ impl ClusterEdit<'_> {
 }
 
 impl Reader<'_> {
-    fn describe_role_dependency(self, edge: &SharedDependency, path: crate::SearchPath<'_>) -> Result<String, Error> {
+    fn describe_role_dependency(
+        self,
+        edge: &SharedDependency,
+        path: crate::SearchPath<'_>,
+    ) -> Result<String, Error> {
         if edge.classid == Membership::DEF.oid {
             let row = self.require::<Membership>(edge.objid)?;
             let member = self.require::<Role>(row.member)?;
             let role = self.require::<Role>(row.roleid)?;
-            return Ok(format!("privileges for membership of role {} in role {}", member.rolname, role.rolname));
+            return Ok(format!(
+                "privileges for membership of role {} in role {}",
+                member.rolname, role.rolname
+            ));
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
@@ -156,9 +229,20 @@ impl Reader<'_> {
                 "c" => "type",
                 _ => "table",
             };
-            format!("{kind} {}", local.resolver().with_search_path(path).relation_label(class.oid)?.unwrap_or(class.relname))
+            format!(
+                "{kind} {}",
+                local
+                    .resolver()
+                    .with_search_path(path)
+                    .relation_label(class.oid)?
+                    .unwrap_or(class.relname)
+            )
         };
-        let reason = if edge.deptype == "a" { "privileges for" } else { "owner of" };
+        let reason = if edge.deptype == "a" {
+            "privileges for"
+        } else {
+            "owner of"
+        };
         Ok(format!("{reason} {object}"))
     }
 }
@@ -177,8 +261,10 @@ impl CatalogEdit<'_> {
     }
 
     pub(super) fn require_owner(&self, class: &Class) -> Result<(), Error> {
-        if self.actor == class.relowner || self.superuser()?
-            || self.writer().read.inherits(self.actor, class.relowner)? {
+        if self.actor == class.relowner
+            || self.superuser()?
+            || self.writer().read.inherits(self.actor, class.relowner)?
+        {
             return Ok(());
         }
         let kind = match class.relkind.as_str() {
@@ -196,15 +282,18 @@ impl CatalogEdit<'_> {
         expected: RelationVersion,
         to: &str,
     ) -> Result<(), Error> {
-        let before =
-            self.lock_alteration_root(name, expected, catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let before = self.lock_alteration_root(
+            name,
+            expected,
+            catalog_storage::ObjectLockMode::AccessExclusive,
+        )?;
         let w = self.writer();
         let owner = w.read.role_id(to)?;
-        if self.actor != owner && !self.superuser()? {
-            return Err(Error::PermissionDenied("change owner"));
-        }
         if owner == before.relowner {
             return Ok(());
+        }
+        if !w.read.role_privilege(self.actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(to.into()));
         }
         for entry in w.read.children::<IndexEntry>(Oid(2678), before.oid)? {
             let old = w.read.require::<Class>(entry.indexrelid)?;
@@ -222,7 +311,10 @@ impl CatalogEdit<'_> {
             let row = w.read.require::<TypeDefinition>(after.reltype)?;
             for id in [row.oid, row.typarray] {
                 let old = w.read.require::<TypeDefinition>(id)?;
-                let new = TypeDefinition { typowner: owner, ..old.clone() };
+                let new = TypeDefinition {
+                    typowner: owner,
+                    ..old.clone()
+                };
                 w.change(Some(&old), Some(&new))?;
             }
         }
@@ -246,7 +338,8 @@ impl Class {
 
 impl Namespace {
     pub(crate) fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
-        (self.nspowner != SUPERUSER).then(|| ownership(db, Namespace::DEF.oid, self.oid, self.nspowner))
+        (self.nspowner != SUPERUSER)
+            .then(|| ownership(db, Namespace::DEF.oid, self.oid, self.nspowner))
     }
 }
 

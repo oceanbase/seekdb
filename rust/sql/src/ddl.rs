@@ -172,13 +172,8 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     RoleMembership(parser::RoleMembership<'sql>),
-    CreateRole {
-        name: &'sql str,
-        admins: Vec<&'sql str>,
-        members: Vec<&'sql str>,
-        login: bool,
-        superuser: bool,
-    },
+    CreateRole(catalog::RoleDefinition<'sql>),
+    AlterRole { name: &'sql str, options: catalog::RoleOptions },
     DropRole {
         names: Vec<&'sql str>,
         if_exists: bool,
@@ -249,12 +244,18 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
         NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
             DdlStatement::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
-        NodeKind::PgCreateRole | NodeKind::PgCreateUser => {
-            let (admins, members) = node.initial_members();
-            DdlStatement::CreateRole {
-                name: std::str::from_utf8(node.as_text())?, admins, members,
-                login: node.kind() == NodeKind::PgCreateUser,
-                superuser: node.superuser_role(),
+        NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
+            let name = std::str::from_utf8(node.as_text())?;
+            let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
+            let options = catalog::RoleOptions {
+                login: syntax.login, inherit: syntax.inherit, superuser: syntax.superuser,
+            };
+            if node.kind() == NodeKind::PgAlterRole {
+                DdlStatement::AlterRole { name, options }
+            } else {
+                DdlStatement::CreateRole(catalog::RoleDefinition {
+                    name, options, admins: syntax.admins, members: syntax.members, parents: syntax.parents,
+                })
             }
         }
         NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {

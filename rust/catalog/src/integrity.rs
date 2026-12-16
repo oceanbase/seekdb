@@ -24,10 +24,10 @@ impl Reader<'_> {
     pub(super) fn verify_ownership(self) -> Result<()> {
         let mut owners = self.all::<SharedDependency>()?;
         let root = self.require::<Role>(Oid(10))?;
-        ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolcanlogin == 1)?;
+        ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolinherit == 1 && root.rolcanlogin == 1)?;
         for &(id, name) in Role::BUILTINS {
             let role = self.require::<Role>(id)?;
-            ensure(role.rolname == name && role.rolsuper == 0 && role.rolcanlogin == 0)?;
+            ensure(role.rolname == name && role.rolsuper == 0 && role.rolinherit == 1 && role.rolcanlogin == 0)?;
         }
         for role in self.all::<Role>()? {
             if role.oid != root.oid && !Role::BUILTINS.iter().any(|(id, _)| role.oid == *id) {

@@ -70,8 +70,9 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 rolname	0	0	19	64	0	-1	0
 rolsuper	0	0	16	1	0	-1	0
+rolinherit	0	0	16	1	0	-1	0
 rolcanlogin	0	0	16	1	0	-1	0
-oid	rolname	rolsuper	rolcanlogin
+oid	rolname	rolsuper	rolinherit	rolcanlogin
 pg_cast
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

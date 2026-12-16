@@ -4036,15 +4036,26 @@ peg::parser! {
               }
         ) { change }
 
+        rule pg_role_attribute() -> Node
+            = pair:(kw("login") { ("login", true) } / kw("nologin") { ("login", false) }
+                / kw("inherit") { ("inherit", true) } / kw("noinherit") { ("inherit", false) }
+                / kw("superuser") { ("superuser", true) } / kw("nosuperuser") { ("superuser", false) }) {
+                Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
+            }
+
+        rule pg_role_initial() -> Node
+            = kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
+                / kw("in") (kw("role") / kw("group")) { Kind::ListedRoles })
+              names:pg_role_names() { Node::new(kind, names) }
+
         rule pg_role() -> Node = enabled(mode.postgres) command:(
             kw("create") kind:((kw("role") / kw("group")) { Kind::PgCreateRole } / kw("user") { Kind::PgCreateUser })
-                name:ident() kw("with")? flag:(kw("superuser") { true } / kw("nosuperuser") { false })?
-                admins:(kw("admin") names:pg_role_names() { names })?
-                members:((kw("user") / kw("role")) names:pg_role_names() { names })? {
-                    Node::new(kind, vec![Node::new(Kind::Roles, admins.unwrap_or_default()),
-                        Node::new(Kind::Users, members.unwrap_or_default())])
-                        .text(name.text).value(flag.unwrap_or(false) as u64)
+                name:ident() opts:(kw("with")? opts:(pg_role_attribute() / pg_role_initial())+ { opts })? {
+                    Node::new(kind, opts.unwrap_or_default()).text(name.text)
                 }
+            / kw("alter") (kw("role") / kw("user")) name:ident() kw("with")? opts:pg_role_attribute()+ {
+                Node::new(Kind::PgAlterRole, opts).text(name.text)
+            }
             / kw("drop") (kw("role") / kw("user") / kw("group")) present:if_exists()? names:pg_role_names() {
                 Node::new(if present.is_some() { Kind::PgDropRoleIfExists } else { Kind::PgDropRole }, names)
             }

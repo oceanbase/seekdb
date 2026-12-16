@@ -116,12 +116,14 @@ impl Reader<'_> {
         Ok(self.walk_roles(actor, Path::Inherit, |_| false)?.0)
     }
 
-    fn administrator(self, actor: Oid, role: Oid) -> Result<Option<Oid>, Error> {
+    // pg_has_role inspects all membership paths. An actual GRANT must
+    // select an administrator whose privileges the caller inherits.
+    fn administrator(self, actor: Oid, role: Oid, path: Path) -> Result<Option<Oid>, Error> {
         if self.superuser(actor)? {
             return Ok(Some(SUPERUSER));
         }
         Ok(self
-            .walk_roles(actor, Path::Inherit, |edge| {
+            .walk_roles(actor, path, |edge| {
                 edge.roleid == role && edge.admin_option != 0
             })?
             .1)
@@ -150,7 +152,7 @@ impl Reader<'_> {
             allowed |= if !actor_exists {
                 !admin && actor == target
             } else if admin {
-                self.administrator(actor, target)?.is_some()
+                self.administrator(actor, target, Path::Member)?.is_some()
             } else {
                 self.superuser(actor)? || self.reaches(actor, target, path)?
             };
@@ -211,9 +213,10 @@ fn revoke_downstream(rows: &mut Grants, member: Oid, cascade: bool) -> Result<()
 impl Writer<'_> {
     pub(super) fn initial_members(
         self,
-        roleid: Oid,
+        role: &Role,
         admins: &[&str],
         members: &[&str],
+        parents: &[&str],
     ) -> Result<(), Error> {
         let mut rows = Grants::new();
         for &name in admins.iter().chain(members) {
@@ -223,14 +226,38 @@ impl Writer<'_> {
             {
                 slot.insert(Membership {
                     oid: self.oid()?,
-                    roleid,
+                    roleid: role.oid,
                     member,
                     grantor: SUPERUSER,
                     admin_option: admins.contains(&name).into(),
-                    inherit_option: 1,
+                    inherit_option: self.read.require::<Role>(member)?.rolinherit,
                     set_option: 1,
                 });
             }
+        }
+        // The new role is not visible on this statement snapshot. A new
+        // cycle must run from a parent back to one of the initial members.
+        let mut seen = BTreeSet::new();
+        for &name in parents {
+            let parent = self.read.role_id(name)?;
+            if !seen.insert(parent) {
+                continue;
+            }
+            for row in rows.values() {
+                if self.read.reaches(parent, row.member, Path::Member)? {
+                    let member = self.read.require::<Role>(row.member)?;
+                    return Err(Error::MembershipCycle(role.rolname.clone(), member.rolname));
+                }
+            }
+            self.insert(&Membership {
+                oid: self.oid()?,
+                roleid: parent,
+                member: role.oid,
+                grantor: SUPERUSER,
+                admin_option: 0,
+                inherit_option: role.rolinherit,
+                set_option: 1,
+            })?;
         }
         self.save_grants(Grants::new(), rows)
     }
@@ -272,7 +299,7 @@ impl Reader<'_> {
         group: bool,
     ) -> Result<Oid, Error> {
         let verb = if granting { "grant" } else { "revoke" };
-        let Some(best) = self.administrator(actor, role.oid)? else {
+        let Some(best) = self.administrator(actor, role.oid, Path::Inherit)? else {
             let action = if group {
                 "alter role".into()
             } else {
@@ -313,7 +340,10 @@ impl Reader<'_> {
                 ),
             ));
         }
-        if granting && id != SUPERUSER && self.administrator(id, role.oid)? != Some(id) {
+        if granting
+            && id != SUPERUSER
+            && self.administrator(id, role.oid, Path::Inherit)? != Some(id)
+        {
             return Err(Error::RolePermission(
                 action,
                 format!(
@@ -395,7 +425,7 @@ impl ClusterEdit<'_> {
                                 member,
                                 grantor,
                                 admin_option: 0,
-                                inherit_option: 1,
+                                inherit_option: read.require::<Role>(member)?.rolinherit,
                                 set_option: 1,
                             },
                         };

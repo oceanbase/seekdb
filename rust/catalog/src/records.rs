@@ -481,7 +481,7 @@ relations! {
     primary 6114 pg_subscription_oid_index (oid);
 
     table Role pg_authid 1260 true {
-        oid: OID, rolname: NAME, rolsuper: BOOL, rolcanlogin: BOOL,
+        oid: OID, rolname: NAME, rolsuper: BOOL, rolinherit: BOOL, rolcanlogin: BOOL,
     }
     primary 2677 pg_authid_oid_index (oid);
     index 2676 pg_authid_rolname_index (rolname) true;

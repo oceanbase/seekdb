@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess};
+pub use edit::{RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -314,6 +314,8 @@ pub enum Error {
     CircularAdminGrant,
     #[error(r#"unrecognized privilege type: "{0}""#)]
     InvalidRolePrivilege(String),
+    #[error(r#"must be able to SET ROLE "{0}""#)]
+    CannotSetRole(String),
     #[error(r#"publication "{0}" already exists"#)]
     PublicationExists(String),
     #[error(r#"publication "{0}" does not exist"#)]

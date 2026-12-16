@@ -101,10 +101,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_role(&self, name: &str, login: bool, superuser: bool,
-        admins: &[&str], members: &[&str]) -> error::Result<()> {
+    pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login, superuser, admins, members)?))
+        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
+    }
+
+    pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
     pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)

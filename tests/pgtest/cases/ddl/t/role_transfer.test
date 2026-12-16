@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE recipient;
+CREATE ROLE operator_role;
+GRANT donor TO operator_role WITH INHERIT TRUE, SET FALSE;
+GRANT recipient TO operator_role WITH INHERIT FALSE, SET TRUE;
+CREATE TABLE shared_records(id int);
+ALTER TABLE shared_records OWNER TO donor;
+SET SESSION AUTHORIZATION operator_role;
+ALTER TABLE shared_records OWNER TO operator_role;
+--error 42501
+ALTER TABLE shared_records OWNER TO donor;
+ALTER TABLE shared_records OWNER TO recipient;
+--error 42501
+ALTER TABLE shared_records OWNER TO operator_role;
+SET ROLE recipient;
+INSERT INTO shared_records VALUES(7);
+RESET SESSION AUTHORIZATION;
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='shared_records';
+SELECT * FROM shared_records;
+DROP TABLE shared_records;
+DROP ROLE operator_role, donor, recipient;
