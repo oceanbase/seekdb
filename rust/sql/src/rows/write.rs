@@ -19,7 +19,8 @@ use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
-    pub details: crate::diagnostic::RowDetails,
+    pub(crate) session: &'a crate::Session,
+    pub(crate) trigger_checks: super::DeferredChecks,
     pub date_style: sql_types::postgres::DateStyle,
     pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
     pub notice: &'a dyn Fn(String),
@@ -98,6 +99,8 @@ impl Writer<'_> {
     /// actions, pending FK changes or transition rows.
     pub(crate) fn nested(&self) -> Self {
         Self {
+            session: self.session,
+            trigger_checks: Default::default(),
             notice: self.notice,
             details: Default::default(),
             date_style: self.date_style,
@@ -308,9 +311,7 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        // The supported row program returns NEW. It is NULL for DELETE,
-        // so a BEFORE program cancels the deletion and its RI actions.
-        if storage.row_triggers(catalog::TriggerEvent::Delete).any(|t| t.before()) {
+        if self.session.before_row(self.tx, storage, row, None, &[], &mut self.trigger_checks)?.is_none() {
             return Ok(false);
         }
         self.writer.capture_old(row)?;
@@ -331,7 +332,10 @@ impl StatementWriter for StatementRows<'_, '_> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-    ) -> error::Result<()> {
+    ) -> error::Result<bool> {
+        let Some(after) = self.session.before_row(self.tx, storage, before, Some(after), assigned, &mut self.trigger_checks)? else {
+            return Ok(false);
+        };
         self.fire_update(storage, true, assigned, before, after)?;
         let target_columns = assigned;
         let old = before;
@@ -379,6 +383,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             let new = dest.parent_values(after)?;
             self.fire_update(storage, false, target_columns, old, &new)?;
         }
-        Ok(())
+        Ok(true)
     }
 }

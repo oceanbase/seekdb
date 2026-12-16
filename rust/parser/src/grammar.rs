@@ -42,6 +42,7 @@ pub enum BlockStatement {
     Execute(String),
     ExecuteInto { query: Vec<u8>, name: String },
     Write { query: Vec<u8>, into: Vec<String> },
+    ReturnRow { old: bool },
     ReturnQuery(Vec<u8>),
     Return(Vec<u8>),
 }
@@ -2860,11 +2861,18 @@ peg::parser! {
             }
             / kw("raise") &";" { BlockStatement::Rethrow }
             / depth(level) kw("if") condition:$(expr(level+1)) kw("then")
-              yes:block_body(level+1) no:(kw("else") body:block_body(level+1) { body })?
+              yes:block_body(level+1)
+              more:(kw("elsif") test:$(expr(level+1)) kw("then") body:block_body(level+1) { (test,body) })*
+              no:(kw("else") body:block_body(level+1) { body })?
               kw("end") kw("if") {
+                let mut no = no.unwrap_or_default();
+                for (test, body) in more.into_iter().rev() {
+                    no = vec![BlockStatement::If {
+                        condition:[b"SELECT (".as_slice(),test,b")::boolean"].concat(), yes:body, no,
+                    }];
+                }
                 BlockStatement::If {
-                    condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(),
-                    yes, no:no.unwrap_or_default(),
+                    condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), yes, no,
                 }
             }
             / depth(level) kw("for") name:ident() kw("in") query:$(select(level+1)) kw("loop")
@@ -2888,6 +2896,7 @@ peg::parser! {
             / value:$(write_statement()) into:(kw("into") names:(ident() ++ ("," _)) { names })? {
                 BlockStatement::Write { query:value.to_vec(), into:into.unwrap_or_default().into_iter().map(|n| n.text).collect() }
             }
+            / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })

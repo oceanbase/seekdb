@@ -334,7 +334,7 @@ impl Session {
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
-            details: Default::default(),
+            session: self, trigger_checks: Default::default(),
             date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
             sequences: &self.sequences,
             notice: &notice,
@@ -439,6 +439,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let catalog = self.instance.catalog()?;
+        pending.append(std::mem::take(&mut writer.trigger_checks));
         let mut work = writer.take_references();
         while let Some(action) = work.next_action() {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
@@ -456,6 +457,7 @@ impl Session {
                 catalog.key_relation(&snapshot, action.child())?
             };
             action.apply(&mut nested, catalog, &snapshot, &child)?;
+            pending.append(std::mem::take(&mut nested.trigger_checks));
             work.append(nested.take_references());
             if let Some(event) = event {
                 self.fire_triggers(&nested, &child, event, false)?;
@@ -498,7 +500,7 @@ impl Session {
                 };
                 let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
-                    details: Default::default(),
+                    session: self, trigger_checks: Default::default(),
                     date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
                     sequences: &self.sequences,
                     notice: &notice,

@@ -131,6 +131,7 @@ impl CatalogEdit<'_> {
         match proc.trigger_program()? {
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
+            crate::TriggerProgram::Block(_) if event & 3 == 3 && event & !(3 | 8 | 16) == 0 => {}
             crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
             crate::TriggerProgram::UpdateRow(inserts)
                 if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}

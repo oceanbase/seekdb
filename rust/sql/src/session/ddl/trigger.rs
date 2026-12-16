@@ -133,6 +133,12 @@ impl Session {
         use crate::rows::{InsertInput, RowInsert};
         let mut inserts_to_run = Vec::new();
         for trigger in source.row_triggers(event) {
+            if matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
+                if !trigger.before() || !matches!(event, catalog::TriggerEvent::Update | catalog::TriggerEvent::Delete) {
+                    return Err(sql_error::unsupported());
+                }
+                continue;
+            }
             let catalog::TriggerProgram::UpdateRow(inserts) = &trigger.program else {
                 return Err(sql_error::unsupported());
             };

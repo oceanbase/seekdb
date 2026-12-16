@@ -49,7 +49,7 @@ pub trait StatementWriter {
         before: &[ScalarValue],
         after: &[ScalarValue],
         columns: &[u64],
-    ) -> Result<(), Self::Error>;
+    ) -> Result<bool, Self::Error>;
 }
 
 // INSERT has no input tuple, so a subscripted target starts at NULL even
@@ -108,7 +108,7 @@ pub fn execute_write<W: StatementWriter>(
         }
         WriteOperation::Update { rows, assignments } => {
             let rows = read_images(rows, writer, storage, parameters, eval, control)?;
-            let matched = rows.len() as u64;
+            let mut matched = 0;
             let columns = assignments
                 .iter()
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
@@ -126,8 +126,10 @@ pub fn execute_write<W: StatementWriter>(
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
-                changed += u64::from(before != after);
-                writer.update(storage, before, after, &columns)?;
+                if writer.update(storage, before, after, &columns)? {
+                    matched += 1;
+                    changed += u64::from(before != after);
+                }
             }
             Ok((matched, changed))
         }

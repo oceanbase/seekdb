@@ -24,6 +24,7 @@ use values::{record, ScalarValue};
 
 #[derive(Clone)]
 enum Datum {
+    ReturnedRow { old: bool },
     Null,
     Text(String),
     Named(Oid, Vec<Datum>),
@@ -163,6 +164,7 @@ impl Variable {
 
     fn assign(&mut self, value: Datum) -> error::Result<()> {
         let valid = match &value {
+            Datum::ReturnedRow { .. } => false,
             Datum::Null => true,
             Datum::Row(_) => self.ty == Oid::RECORD,
             Datum::Named(oid, _) => self.ty == *oid || self.ty == Oid::RECORD,
@@ -438,6 +440,70 @@ impl Session {
             return Err(sql_error::syntax());
         }
         Ok(())
+    }
+
+    /// BEFORE row blocks see typed transition records and can keep the
+    /// proposed row, restore OLD or cancel the operation by returning NULL.
+    pub(crate) fn before_row<'a>(
+        &self, tx: &engine::Transaction, table: &catalog::Relation,
+        old: &'a [ScalarValue], new: Option<&'a [ScalarValue]>, assigned: &[u64],
+        pending: &mut crate::rows::DeferredChecks,
+    ) -> error::Result<Option<&'a [ScalarValue]>> {
+        use catalog::{TriggerEvent, TriggerProgram};
+        let (event, op) = if new.is_some() { (TriggerEvent::Update, "UPDATE") } else { (TriggerEvent::Delete, "DELETE") };
+        let mut candidate = new.unwrap_or(old);
+        for trigger in table.row_triggers(event).filter(|trigger| trigger.before()) {
+            if new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
+                continue;
+            }
+            let TriggerProgram::Block(source) = &trigger.program else {
+                if new.is_none() { return Ok(None); }
+                continue;
+            };
+            let depth = self.block_depth.get();
+            if depth >= 16 {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                    "stack depth limit exceeded").into());
+            }
+            let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+            let mut variables = BTreeMap::new();
+            for (name, values) in [("old", Some(old)), ("new", new.map(|_| candidate))] {
+                let mut fields = Vec::new();
+                for (slot, column) in table.codec().columns().iter().enumerate() {
+                    if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
+                    let ty = column.column_type.sql_type.clone();
+                    let raw = values.map_or(ScalarValue::NULL, |values| values[slot].clone());
+                    let value = Datum::read(resolver, ty.clone(), raw)?;
+                    fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
+                }
+                variables.insert(name.to_owned(), Variable { ty: Oid::RECORD, value: Datum::Row(fields) });
+            }
+            let mut define = |name: String, text: &str| {
+                variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
+            };
+            define("tg_op".into(), op);
+            define("tg_table_name".into(), &table.name);
+            define("tg_table_schema".into(), &table.schema_name);
+            define("tg_level".into(), "ROW");
+            define("tg_when".into(), "BEFORE");
+            for (i, arg) in trigger.arguments.iter().enumerate() {
+                define(format!("tg_argv[{i}]"), arg);
+            }
+            let ddl = self.ddl_context(tx)?.within_statement(table.oid());
+            let mut notices = Notices::default();
+            self.block_depth.set(depth + 1);
+            let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, Some(pending));
+            self.block_depth.set(depth);
+            self.notices.borrow_mut().extend(notices.0);
+            match result? {
+                Some(Datum::ReturnedRow { old: true }) => candidate = old,
+                Some(Datum::ReturnedRow { old: false }) if new.is_some() => {}
+                Some(Datum::ReturnedRow { old: false } | Datum::Null) => return Ok(None),
+                _ => return Err(sql_error::unsupported()),
+            }
+        }
+        Ok(Some(candidate))
     }
 
     pub(super) fn run_truncate_block(
@@ -736,6 +802,15 @@ impl Session {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::RAISE_EXCEPTION, text).into());
                     }
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, text));
+                }
+                BlockStatement::ReturnRow { old } => {
+                    let name = if *old { "old" } else { "new" };
+                    let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
+                    return Ok(Some(if value.ty == Oid::RECORD && frame.variables.contains_key("tg_op") {
+                        Datum::ReturnedRow { old: *old }
+                    } else {
+                        value.value.clone()
+                    }));
                 }
                 BlockStatement::ReturnQuery(_) => return Err(sql_error::unsupported()),
                 BlockStatement::Return(sql) => {
