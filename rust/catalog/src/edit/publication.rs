@@ -46,7 +46,7 @@ impl CatalogEdit<'_> {
         let mut existing = Vec::new();
         let mut primary = false;
         let declared = table.schema.primary_key().is_some();
-        for idx in w.read.children::<IndexEntry>(Oid(2678), class.oid)? {
+        for idx in w.read.index_entries(class.oid)? {
             // Deletions have already been staged by the dependency plan.
             if idx.indisprimary != 0 && !declared {
                 continue;

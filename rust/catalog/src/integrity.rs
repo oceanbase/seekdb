@@ -151,10 +151,7 @@ impl Reader<'_> {
             ensure(
                 key_count <= 1
                     && c.relhasindex
-                        == i64::from(
-                            key_count == 1
-                                || !self.children::<IndexEntry>(Oid(2678), c.oid)?.is_empty(),
-                        ),
+                        == i64::from(key_count == 1 || !self.index_entries(c.oid)?.is_empty()),
             )?;
         }
         ensure(attributes == self.all::<Attribute>()?.len())?;

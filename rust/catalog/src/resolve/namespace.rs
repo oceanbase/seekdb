@@ -86,8 +86,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     fn named_type(self, ns: Oid, name: &str) -> Result<Option<Oid>> {
-        let Some(row) = self.reader.lookup::<TypeDefinition>(Oid(2704), &qualified(name, ns))?
-        else {
+        let Some(row) = self.reader.type_by_name(name, ns)? else {
             return Ok(None);
         };
         if row.typname != name || row.typnamespace != ns {
@@ -101,8 +100,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.lookup_oid(schema, |ns| {
             // Prefer a UTF-8 specific definition over an encoding-independent one.
             for encoding in [6, -1] {
-                let key = collation_key(name, encoding, ns);
-                if let Some(row) = self.reader.lookup::<Collation>(Oid(3164), &key)? {
+                if let Some(row) = self.reader.collation_by_name(name, encoding, ns)? {
                     if row.collname != name || row.collnamespace != ns || row.collencoding != encoding {
                         return Err(Error::InvalidCatalog);
                     }

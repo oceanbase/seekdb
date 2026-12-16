@@ -108,7 +108,7 @@ impl Reader<'_> {
         class: &Class,
     ) -> Result<(Query<'static>, Vec<DependencyEdge>)> {
         let rule = self
-            .lookup::<Rewrite>(Oid(2693), &rule_key(class.oid, RETURN))?
+            .rewrite_rule(class.oid, RETURN)?
             .ok_or(Error::InvalidCatalog)?;
         if rule.oid < Oid(FIRST)
             || rule.ev_class != class.oid

@@ -24,7 +24,7 @@ impl CatalogEdit<'_> {
         if r.class(name.table, ns.oid)?.is_some() {
             return Err(Error::TableExists);
         }
-        if r.lookup::<TypeDefinition>(Oid(2704), &qualified(name.table, ns.oid))?.is_some() {
+        if r.type_by_name(name.table, ns.oid)?.is_some() {
             return Err(Error::TypeExists);
         }
         Ok(())

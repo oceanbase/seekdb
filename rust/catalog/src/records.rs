@@ -269,11 +269,15 @@ macro_rules! relations {
         $key:ident: $key_ty:ident, $($field:ident: $ty:ident $(($domain:ident))?,)+
     }
     $(primary $pk:literal $pkname:ident ($($pkfield:ident),+);)?
-    $(index $id:literal $index:ident ($($part:ident),+) $unique:literal;)*
+    $(index $id:literal $index:ident ($($part:ident),+) $unique:literal $(as $access:ident)?;)*
     )+) => {
         $(
         #[derive(Clone, Debug, PartialEq)]
         pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty $(($domain))?),)+ }
+        // A lookup refers to the index declared on its row type.
+        impl $row {
+            $($(pub(crate) const $access: Oid = Oid($id);)?)*
+        }
         impl Record for $row {
             const DEF: Definition = Definition {
                 oid:Oid($oid), name:stringify!($name), shared:$shared,
@@ -383,7 +387,7 @@ relations! {
         oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL,
     }
     primary 2672 pg_database_oid_index (oid);
-    index 2671 pg_database_datname_index (datname) true;
+    index 2671 pg_database_datname_index (datname) true as NAME_INDEX;
 
     table Role pg_authid 1260 true {
         oid: OID, rolname: NAME, rolsuper: BOOL, rolcanlogin: BOOL,
@@ -405,7 +409,7 @@ relations! {
         oid: OID, nspname: NAME, nspowner: OID,
     }
     primary 2685 pg_namespace_oid_index (oid);
-    index 2684 pg_namespace_nspname_index (nspname) true;
+    index 2684 pg_namespace_nspname_index (nspname) true as NAME_INDEX;
 
     table Class pg_class 1259 false {
         oid: OID, relname: NAME, relnamespace: OID, reltype: OID, relowner: OID,
@@ -414,7 +418,7 @@ relations! {
         _generation: HiddenInt,
     }
     primary 2662 pg_class_oid_index (oid);
-    index 2663 pg_class_relname_nsp_index (relname, relnamespace) true;
+    index 2663 pg_class_relname_nsp_index (relname, relnamespace) true as NAME_INDEX;
 
     table Attribute pg_attribute 1249 false {
         _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
@@ -431,62 +435,62 @@ relations! {
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
     }
     primary 2703 pg_type_oid_index (oid);
-    index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
+    index 2704 pg_type_typname_nsp_index (typname, typnamespace) true as NAME_INDEX;
 
     table Collation pg_collation 3456 false {
         oid: OID, collname: NAME, collnamespace: OID, collprovider: CHAR,
         collisdeterministic: BOOL, collencoding: INT4,
     }
     primary 3085 pg_collation_oid_index (oid);
-    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true;
+    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true as NAME_INDEX;
 
     table EnumMember pg_enum 3501 false {
         oid: OID, enumtypid: OID, enumsortorder: FLOAT4, enumlabel: NAME,
     }
     primary 3502 pg_enum_oid_index (oid);
     index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;
-    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true;
+    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true as ORDER_INDEX;
 
     table IndexEntry pg_index 2610 false {
         indexrelid: OID, indrelid: OID, indisunique: BOOL, indisprimary: BOOL,
         indisvalid: BOOL, indkey: INT2_VECTOR, _column: HiddenInt,
     }
     primary 2679 pg_index_indexrelid_index (indexrelid);
-    index 2678 pg_index_indrelid_index (indrelid) false;
+    index 2678 pg_index_indrelid_index (indrelid) false as RELATION_INDEX;
 
     table Constraint pg_constraint 2606 false {
         oid: OID, conname: NAME, connamespace: OID, contype: CHAR, conrelid: OID,
         conindid: OID,
     }
     primary 2667 pg_constraint_oid_index (oid);
-    index 2665 pg_constraint_conrelid_contypid_conname_index (conrelid) false;
+    index 2665 pg_constraint_conrelid_contypid_conname_index (conrelid) false as RELATION_INDEX;
 
     table DefaultExpr pg_attrdef 2604 false {
         oid: OID, adrelid: OID, adnum: INT2, adbin: BYTEA,
     }
     primary 2657 pg_attrdef_oid_index (oid);
-    index 2656 pg_attrdef_adrelid_adnum_index (adrelid, adnum) true;
+    index 2656 pg_attrdef_adrelid_adnum_index (adrelid, adnum) true as ATTRIBUTE_INDEX;
 
     table Rewrite pg_rewrite 2618 false {
         oid: OID, rulename: NAME, ev_class: OID, ev_type: CHAR, ev_enabled: CHAR,
         is_instead: BOOL, ev_qual: PG_NODE_TREE, ev_action: PG_NODE_TREE,
     }
     primary 2692 pg_rewrite_oid_index (oid);
-    index 2693 pg_rewrite_rel_rulename_index (ev_class, rulename) true;
+    index 2693 pg_rewrite_rel_rulename_index (ev_class, rulename) true as RELATION_NAME_INDEX;
 
     table Dependency pg_depend 2608 false {
         _key: HiddenInt, classid: OID, objid: OID, objsubid: INT4, refclassid: OID,
         refobjid: OID, refobjsubid: INT4, deptype: CHAR,
     }
-    index 2674 pg_depend_reference_index (refclassid, refobjid, refobjsubid) false;
-    index 2673 pg_depend_depender_index (classid, objid, objsubid) false;
+    index 2674 pg_depend_reference_index (refclassid, refobjid, refobjsubid) false as REFERENCE_INDEX;
+    index 2673 pg_depend_depender_index (classid, objid, objsubid) false as DEPENDER_INDEX;
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, prokind: CHAR(ProcedureKind), provariadic: OID,
     }
     primary 2690 pg_proc_oid_index (oid);
-    index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
+    index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;
 
     table Aggregate pg_aggregate 2600 false {
         aggfnoid: REGPROC, aggkind: CHAR(AggregateKind), aggnumdirectargs: INT2,
@@ -505,7 +509,7 @@ relations! {
         castcontext: CHAR(Coercion), castmethod: CHAR(CastMethod),
     }
     primary 2660 pg_cast_oid_index (oid);
-    index 2661 pg_cast_source_target_index (castsource, casttarget) true;
+    index 2661 pg_cast_source_target_index (castsource, casttarget) true as SOURCE_TARGET_INDEX;
 
     table AccessMethod pg_am 2601 false {
         oid: OID, amname: NAME, amtype: CHAR(AccessMethodKind),
@@ -539,12 +543,8 @@ relations! {
         oprresult: OID, oprcode: REGPROC,
     }
     primary 2688 pg_operator_oid_index (oid);
-    index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true;
+    index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;
 
-}
-
-impl EnumMember {
-    pub(crate) const ORDER_INDEX: Oid = Oid(3534);
 }
 
 #[test]

@@ -140,20 +140,6 @@ impl Reader<'_> {
         let tablet = EnumMember::DEF.secondary(self.db, EnumMember::ORDER_INDEX)?;
         cache.load(self.snapshot, tablet, &i64::from(oid).to_be_bytes(), load)
     }
-
-    /// The unique pg_enum index yields the members in sort order, including
-    /// newly inserted positions that differ from the order of their OIDs.
-    pub(crate) fn enum_members(self, oid: Oid) -> Result<Vec<EnumMember>> {
-        let members = self.children::<EnumMember>(EnumMember::ORDER_INDEX, oid)?;
-        if !members.is_sorted_by(|a, b| a.enumsortorder < b.enumsortorder)
-            || members
-                .iter()
-                .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST))
-        {
-            return Err(Error::InvalidCatalog);
-        }
-        Ok(members)
-    }
 }
 
 #[cfg(test)]

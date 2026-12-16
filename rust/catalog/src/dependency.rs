@@ -116,16 +116,6 @@ impl Dependency {
     }
 }
 
-impl Reader<'_> {
-    pub(crate) fn outgoing(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
-        self.dependency_rows(Oid(2673), object)
-    }
-
-    pub(crate) fn incoming(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
-        self.dependency_rows(Oid(2674), object)
-    }
-}
-
 impl Writer<'_> {
     pub(crate) fn record_dependency(
         self,

@@ -45,9 +45,7 @@ impl CatalogEdit<'_> {
             if old.definition.storage.has_current_default
                 && !new.definition.storage.has_current_default
             {
-                let default = read
-                    .lookup::<DefaultExpr>(Oid(2656), &pair(oid, num))?
-                    .ok_or(Error::InvalidCatalog)?;
+                let default = read.attribute_default(oid, num)?;
                 roots.push(ObjectAddress::default_expr(default.oid));
             }
             if !old.definition.nullable && new.definition.nullable {
@@ -142,11 +140,7 @@ impl Writer<'_> {
                 )?;
             }
             let default = if a.atthasdef != 0 && old.is_some_and(|a| a.atthasdef != 0) {
-                Some(
-                    self.read
-                        .lookup::<DefaultExpr>(Oid(2656), &pair(a.attrelid, a.attnum))?
-                        .ok_or(Error::InvalidCatalog)?,
-                )
+                Some(self.read.attribute_default(a.attrelid, a.attnum)?)
             } else {
                 None
             };

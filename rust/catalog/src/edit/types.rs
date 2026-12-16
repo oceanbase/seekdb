@@ -41,11 +41,7 @@ impl CatalogEdit<'_> {
         }
         let writer = self.writer();
         let ns = self.lock_namespace(writer.read, schema, false)?;
-        if writer
-            .read
-            .lookup::<TypeDefinition>(Oid(2704), &qualified(name, ns.oid))?
-            .is_some()
-        {
+        if writer.read.type_by_name(name, ns.oid)?.is_some() {
             return Err(Error::TypeExists);
         }
         let mut ids = writer.ids(members.len() + 1)?;

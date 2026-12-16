@@ -70,8 +70,7 @@ impl Resolver<'_, '_> {
         if !from.is_builtin() || !to.is_builtin() {
             return Err(Error::InvalidCatalog);
         }
-        let key = pair(from, to.into());
-        let Some(row) = self.reader.lookup::<Cast>(Oid(2661), &key)? else {
+        let Some(row) = self.reader.cast_by_types(from, to)? else {
             return Ok(None);
         };
         if row.oid == Oid::INVALID
@@ -128,8 +127,7 @@ impl Resolver<'_, '_> {
         match name {
             CallName::Function(name) => {
                 if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
-                    let key = procedure_key(name, &argument_vector(&known), PG_CATALOG);
-                    if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
+                    if let Some(row) = self.reader.procedure_by_signature(name, &known, PG_CATALOG)? {
                         if special_procedure(row.oid) {
                             return Ok(Vec::new());
                         }
@@ -137,7 +135,7 @@ impl Resolver<'_, '_> {
                     }
                 }
                 self.reader
-                    .named::<Proc>(Oid(2691), name)?
+                    .procedures_named(name)?
                     .into_iter()
                     .filter(|row| {
                         (row.pronargs == args.len() as i64
@@ -148,22 +146,18 @@ impl Resolver<'_, '_> {
                     .collect()
             }
             CallName::Operator(symbol) => {
-                if let &[Some(r)] = args {
-                    let key = operator_key(symbol, Oid::INVALID, r, PG_CATALOG);
-                    if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
+                let operands = match args {
+                    [Some(right)] => Some((Oid::INVALID, *right)),
+                    [left, right] => left.or(*right).zip(right.or(*left)),
+                    _ => None,
+                };
+                if let Some((left, right)) = operands {
+                    if let Some(row) = self.reader.operator_by_signature(symbol, left, right, PG_CATALOG)? {
                         return Ok(vec![self.operator_row(row)?]);
                     }
                 }
-                if let &[l, r] = args {
-                    if let (Some(l), Some(r)) = (l.or(r), r.or(l)) {
-                        let key = operator_key(symbol, l, r, PG_CATALOG);
-                        if let Some(row) = self.reader.lookup::<Operator>(Oid(2689), &key)? {
-                            return Ok(vec![self.operator_row(row)?]);
-                        }
-                    }
-                }
                 self.reader
-                    .named::<Operator>(Oid(2689), symbol)?
+                    .operators_named(symbol)?
                     .into_iter()
                     .filter(|row| (row.oprleft == Oid::INVALID) == (args.len() == 1))
                     .map(|row| self.operator_row(row))
@@ -176,7 +170,7 @@ impl Resolver<'_, '_> {
     pub fn procedure_oids(self, name: &str) -> Result<Vec<Oid>> {
         Ok(self
             .reader
-            .named::<Proc>(Oid(2691), name)?
+            .procedures_named(name)?
             .into_iter()
             .filter(|p| p.pronamespace == PG_CATALOG)
             .map(|p| p.oid)
@@ -187,9 +181,7 @@ impl Resolver<'_, '_> {
         // Unresolved literals and parameters use the supported argument
         // signatures. Only the catalog maps a SQL name to a procedure OID.
         for signature in SESSION_PROCEDURES.iter().filter(|p| p.args.len() == arity) {
-            let args = argument_vector(signature.args);
-            let key = procedure_key(name, &args, PG_CATALOG);
-            let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? else {
+            let Some(row) = self.reader.procedure_by_signature(name, signature.args, PG_CATALOG)? else {
                 continue;
             };
             if routine(row.oid).is_some() {

@@ -160,7 +160,7 @@ fn paused_cache_fills_across_two_databases() -> error::Result<()> {
             assert_eq!(old, other.class(name.table, Oid(2200))?);
             let cache = Cache::default();
             let key = qualified(name.table, Oid(2200));
-            let tablet = local.db.root(Oid(2663));
+            let tablet = local.db.root(Class::NAME_INDEX);
             let (ready, paused) = std::sync::mpsc::sync_channel(0);
             std::thread::scope(|s| {
                 let cache = &cache;

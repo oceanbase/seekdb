@@ -161,9 +161,7 @@ impl Attribute {
         s.original_default = self._missing.clone();
         s.has_original_default = self._has_missing != 0;
         if self.atthasdef != 0 {
-            let row = r
-                .lookup::<DefaultExpr>(Oid(2656), &pair(self.attrelid, self.attnum))?
-                .ok_or(Error::InvalidCatalog)?;
+            let row = r.attribute_default(self.attrelid, self.attnum)?;
             s.has_current_default = true;
             s.current_default = row.adbin;
         }
@@ -216,7 +214,7 @@ impl Reader<'_> {
         let mut indexes = Vec::new();
         let mut primary_name = None;
         if c.relhasindex != 0 {
-            for entry in self.children::<IndexEntry>(Oid(2678), c.oid)? {
+            for entry in self.index_entries(c.oid)? {
                 let idx = self.require::<Class>(entry.indexrelid)?;
                 if entry.indisprimary != 0 {
                     primary_name = Some(idx.relname);

@@ -18,6 +18,7 @@ use storage_row::TabletId;
 use row_store::key;
 use std::num::NonZeroU64;
 
+mod lookup;
 mod records;
 pub(crate) use records::Records;
 
@@ -134,7 +135,7 @@ impl<'a> Reader<'a> {
         self.get(id)?.ok_or(Error::InvalidCatalog)
     }
 
-    pub fn lookup<T: Record>(self, index: Oid, search: &[u8]) -> Result<Option<T>> {
+    fn lookup<T: Record>(self, index: Oid, search: &[u8]) -> Result<Option<T>> {
         let tablet = T::DEF.secondary(self.db, index)?;
         let read = || {
             self.records(tablet)
@@ -153,17 +154,8 @@ impl<'a> Reader<'a> {
             .range(&[], None, |k, v| T::decode(primary(k)?, v))
     }
 
-    pub fn attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
-        let rel = i64::from(rel);
-        self.records(Attribute::DEF.tablet(self.db)).range(
-            &key(rel << 16),
-            Some(&key((rel + 1) << 16)),
-            |k, v| Attribute::decode(primary(k)?, v),
-        )
-    }
-
     /// The first component of both signature indexes is NUL terminated.
-    pub fn named<T: Record>(self, index: Oid, name: &str) -> Result<Vec<T>> {
+    fn named<T: Record>(self, index: Oid, name: &str) -> Result<Vec<T>> {
         let mut lower = name.as_bytes().to_vec();
         lower.push(0);
         let mut upper = lower.clone();
@@ -175,7 +167,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Fixed-width numeric prefixes use an exclusive successor boundary.
-    pub(crate) fn dependency_rows(
+    fn dependency_rows(
         self, index: Oid, address: crate::ObjectAddress,
     ) -> Result<Vec<Dependency>> {
         let mut lower = pair(address.class_id, i64::from(address.object_id));
@@ -192,38 +184,13 @@ impl<'a> Reader<'a> {
         )
     }
 
-    pub fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
+    fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
         let rel = i64::from(rel);
         self.records(T::DEF.secondary(self.db, index)?).range(
             &rel.to_be_bytes(),
             Some(&(rel + 1).to_be_bytes()),
             |_, v| self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?),
         )
-    }
-
-    pub fn database(self, name: &str) -> Result<Reader<'a>> {
-        let db = self
-            .lookup::<Database>(Oid(2671), name.as_bytes())?
-            .ok_or(Error::DatabaseNotFound)?;
-        if db.oid == Oid::INVALID || db.datallowconn != 1 {
-            return Err(Error::InvalidCatalog);
-        }
-        Ok(Reader {
-            db: DatabaseId(db.oid.0),
-            ..self
-        })
-    }
-
-    pub fn namespace(self, name: &str) -> Result<Option<Oid>> {
-        if name == "public" {
-            return Ok(Some(Oid(2200)));
-        }
-        Ok(self
-            .lookup::<Namespace>(Oid(2684), name.as_bytes())?
-            .map(|n| n.oid))
-    }
-    pub fn class(self, name: &str, namespace: Oid) -> Result<Option<Class>> {
-        self.lookup(Oid(2663), &qualified(name, namespace))
     }
 }
 

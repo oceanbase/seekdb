@@ -134,7 +134,7 @@ impl Writer<'_> {
             ..self.read
         };
         let constraints = if scope != NameScope::Relation {
-            read.children::<Constraint>(Oid(2665), class.oid)?
+            read.constraints(class.oid)?
         } else {
             Vec::new()
         };
