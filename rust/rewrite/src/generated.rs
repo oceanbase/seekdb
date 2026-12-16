@@ -117,7 +117,7 @@ pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
             filter
         }
         BoundWrite::Delete { filter } => filter,
-        BoundWrite::Insert(_) => return,
+        BoundWrite::Insert { .. } => return,
     };
     for predicate in filter {
         predicate.substitute_columns(&mut |v, levels| columns.expand(v, levels));

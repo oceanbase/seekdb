@@ -48,7 +48,10 @@ pub struct Assignment {
 }
 
 pub enum BoundWrite {
-    Insert(Vec<Vec<Assignment>>),
+    Insert {
+        rows: Vec<Vec<Assignment>>,
+        on_conflict_do_nothing: bool,
+    },
     Update {
         filter: Vec<Predicate>,
         assignments: Vec<Assignment>,

@@ -31,6 +31,7 @@ pub struct WriteTarget<'sql> {
     pub source: NamedTable<'sql>,
     pub kind: WriteKind,
     has_filter: bool,
+    on_conflict_do_nothing: bool,
 }
 
 pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
@@ -73,6 +74,7 @@ pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
         source,
         kind,
         has_filter,
+        on_conflict_do_nothing: node.on_conflict_do_nothing(),
     })
 }
 
@@ -141,7 +143,7 @@ impl WriteTarget<'_> {
                     }
                     rows.push(row);
                 }
-                BoundWrite::Insert(rows)
+                BoundWrite::Insert { rows, on_conflict_do_nothing: self.on_conflict_do_nothing }
             }
             BoundStatement::Update(update) => {
                 let Some(filter) = filter(update.filter?) else {

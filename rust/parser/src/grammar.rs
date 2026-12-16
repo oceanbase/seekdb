@@ -1718,11 +1718,15 @@ peg::parser! {
                 / select(0))
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
-            duplicate:(enabled(!replace) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
+            skip:(enabled(mode.postgres && !replace) kw("on") kw("conflict") kw("do") kw("nothing"))?
+            duplicate:(enabled(!replace && skip.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
                 let mut children=vec![Node::relation(table)?];children.extend(partition);
                 let table=Node::new(Kind::Table,children);
                 Node::insert(replace, ignore.is_some(), table, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
-                    .map(|node| node.value(overriding.unwrap_or_default()))
+                    .map(|mut node| {
+                        if skip.is_some() { node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])); }
+                        node.value(overriding.unwrap_or_default())
+                    })
             }
         rule update() -> Node = with:with_clause(0)? keyword("update") hints:hint_slot() kw("low_priority")? ignore:kw("ignore")?
             tables:(table(0) ++ ("," _)) kw("set") values:assignments()

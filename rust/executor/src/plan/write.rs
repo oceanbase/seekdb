@@ -37,7 +37,10 @@ pub struct WriteRows {
 }
 
 pub enum WriteOperation {
-    Insert(Vec<Vec<Assignment>>),
+    Insert {
+        rows: Vec<Vec<Assignment>>,
+        on_conflict_do_nothing: bool,
+    },
     Update {
         rows: WriteRows,
         assignments: Vec<Assignment>,

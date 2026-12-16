@@ -671,7 +671,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
     let sql = b"INSERT INTO db.tab VALUES(),()";
     let parsed = parse_query(sql);
     let target = write_target(parsed.root()).unwrap();
-    let Some(query::BoundWrite::Insert(rows)) =
+    let Some(query::BoundWrite::Insert { rows, .. }) =
         target.bind(parsed.root(), sql, context(), &TestCatalog).unwrap()
     else {
         panic!("default rows should bind");

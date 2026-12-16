@@ -44,7 +44,7 @@ pub fn row_assignment(
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
-        BoundWrite::Insert(_) => PrimaryKeySelection::Full,
+        BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             let keys = access::search_keys(filter);
             access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))

@@ -191,7 +191,7 @@ impl Session {
                 })
                 .collect();
             Some(
-                codegen::plan_write(BoundWrite::Insert(vec![assignments]), &write.columns)?
+                codegen::plan_write(BoundWrite::Insert { rows: vec![assignments], on_conflict_do_nothing: false }, &write.columns)?
                     .operation,
             )
         } else {

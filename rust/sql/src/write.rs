@@ -187,7 +187,7 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
 fn apply_identity_override<T>(
     table: &WriteTable<T>, write: &mut query::BoundWrite, overriding: Option<parser::IdentityOverride>,
 ) -> error::Result<()> {
-    let insert = matches!(write, query::BoundWrite::Insert(_));
+    let insert = matches!(write, query::BoundWrite::Insert { .. });
     let check = |assignment: &mut query::Assignment| -> error::Result<()> {
         if !matches!(assignment.value, query::AssignmentValue::Default) {
             let slot = table.columns.iter().position(|c| c.id == assignment.column.0)
@@ -221,7 +221,7 @@ fn apply_identity_override<T>(
         Ok(())
     };
     match write {
-        query::BoundWrite::Insert(rows) => rows.iter_mut().flatten().try_for_each(check),
+        query::BoundWrite::Insert { rows, .. } => rows.iter_mut().flatten().try_for_each(check),
         query::BoundWrite::Update { assignments, .. } => assignments.iter_mut().try_for_each(check),
         query::BoundWrite::Delete { .. } => Ok(()),
     }

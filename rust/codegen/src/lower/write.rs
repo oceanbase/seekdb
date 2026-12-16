@@ -54,7 +54,7 @@ pub fn generate_write(
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
-        BoundWrite::Insert(rows) => {
+        BoundWrite::Insert { rows, on_conflict_do_nothing } => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut row = row
@@ -70,7 +70,7 @@ pub fn generate_write(
                 }
                 compiled.push(row);
             }
-            WriteOperation::Insert(compiled)
+            WriteOperation::Insert { rows: compiled, on_conflict_do_nothing }
         }
         BoundWrite::Update {
             filter,

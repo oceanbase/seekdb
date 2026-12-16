@@ -270,6 +270,7 @@ impl Node {
                         | Kind::Replace
                         | Kind::Ignore
                         | Kind::DuplicateKeyAssignments
+                        | Kind::OnConflictDoNothing
                 ) || is_timeout_hint_clause(child)
             })
         {
@@ -297,7 +298,7 @@ impl Node {
 
     pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if !self.children.iter().all(|child| {
-            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows | Kind::OnConflictDoNothing)
                 || is_timeout_hint_clause(child)
         }) {
             return None;
@@ -309,6 +310,10 @@ impl Node {
     pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
         let assignments = child(self, Kind::InsertAssignments)?;
         Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn on_conflict_do_nothing(&self) -> bool {
+        child(self, Kind::OnConflictDoNothing).is_some()
     }
 
     pub fn insert_source_kind(&self) -> InsertSource {

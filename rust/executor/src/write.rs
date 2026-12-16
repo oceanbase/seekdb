@@ -40,7 +40,8 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
-    fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
+    fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue], on_conflict_do_nothing: bool)
+        -> Result<bool, Self::Error>;
     fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
     fn update(
         &mut self,
@@ -91,8 +92,8 @@ pub fn execute_write<W: StatementWriter>(
     let execution = control.execution();
     let eval = eval.with_control(&execution);
     match operation {
-        WriteOperation::Insert(rows) => {
-            let count = rows.len() as u64;
+        WriteOperation::Insert { rows, on_conflict_do_nothing } => {
+            let mut count = 0;
             let layout = W::layout(storage);
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
@@ -104,7 +105,7 @@ pub fn execute_write<W: StatementWriter>(
                     )?;
                     row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
-                writer.insert(storage, row.values())?;
+                count += u64::from(writer.insert(storage, row.values(), *on_conflict_do_nothing)?);
             }
             Ok((count, count))
         }
