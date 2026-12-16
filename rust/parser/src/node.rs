@@ -479,20 +479,68 @@ impl Node {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A NOT MATCHED INSERT consumes one row from the source anti join.
+    /// DEFAULT belongs to the action and must never become a projected NULL.
+    pub(crate) fn merge_insert(
+        target: Self,
+        join: Self,
+        filter: Option<Self>,
+        columns: Vec<Self>,
+        values: Vec<Self>,
+        overriding: u64,
+    ) -> Result<Self, &'static str> {
+        let mut candidates = Box::<Select>::default();
+        candidates.from.push(join);
+        candidates.filter = filter;
+        let mut assignments = Vec::with_capacity(values.len());
+        for value in values {
+            if value.kind == Kind::Default {
+                assignments.push(value);
+            } else {
+                assignments.push(Self::new(Kind::MergeInput, vec![]));
+                candidates.projection.push(Self::projection(value, None));
+            }
+        }
+        // An all-default action still needs one invocation per candidate.
+        if candidates.projection.is_empty() {
+            candidates.projection.push(Self::projection(Self::new(Kind::Null, vec![]), None));
+        }
+        let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
+        let row = Self::new(Kind::ValueVector, assignments);
+        let insert = Self::insert(
+            false, false, Self::table(target, None)?, columns,
+            Self::new(Kind::ValueList, vec![row]), None, Vec::new(), Vec::new(),
+        )?.value(overriding);
+        Ok(Self::new(Kind::Merge, vec![query, insert]))
+    }
+
     /// Reuse the VALUES assignment path for one row produced by a SELECT.
     /// Input slots are internal and independent of SQL parameter numbers.
     pub fn insert_parameter_row(&self, width: usize) -> Option<Self> {
-        let slot = self.children.iter().position(|n| n.kind == Kind::InsertQuery)?;
-        let parameters = (0..width).map(|slot| {
+        let parameter = |slot: usize| {
             Self::new(Kind::Parameter, vec![]).text(format!("${}", slot + 1)).value(slot as u64)
-        }).collect();
+        };
+        if self.kind == Kind::Merge {
+            let mut insert = self.children.get(1)?.copy_subtree();
+            let rows = insert.children.iter_mut().find(|n| n.kind == Kind::InsertRows)?;
+            let mut slot = 0;
+            for value in &mut rows.children.first_mut()?.children {
+                if value.kind == Kind::MergeInput {
+                    *value = parameter(slot);
+                    slot += 1;
+                }
+            }
+            return (width == slot.max(1)).then_some(insert);
+        }
+        let slot = self.children.iter().position(|n| n.kind == Kind::InsertQuery)?;
+        let parameters = (0..width).map(parameter).collect();
         let mut children = self.children.iter().filter(|n| n.kind != Kind::InsertQuery)
             .map(Self::copy_subtree).collect::<Vec<_>>();
         children.insert(slot, Self::new(Kind::InsertRows, vec![Self::new(Kind::ValueVector, parameters)]));
         Some(Self::new(self.kind, children).value(self.value).at(self.start, self.end))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         replace: bool,
         ignore: bool,

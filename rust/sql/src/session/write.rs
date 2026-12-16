@@ -220,6 +220,9 @@ impl Session {
         }
         let table = access.resolve(&plan.target.table)?;
         let (event, tag) = match plan.target.kind {
+            crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
+                (catalog::TriggerEvent::Insert, "MERGE")
+            }
             crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
             crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
             crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),

@@ -1588,11 +1588,27 @@ peg::parser! {
             values.extend(rest);
             Node::new(Kind::ValueVector,values)
         }
+        rule identity_override() -> u64 = kw("overriding")
+            kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
+        rule merge_insert() -> Node = enabled(mode.postgres) kw("merge") kw("into") name:relation_name()
+            alias:(!kw("using") value:table_alias() { value })? kw("using") source:table(0)
+            kw("on") predicate:expr(0)
+            (kw("when") kw("matched") kw("then") kw("do") kw("nothing"))?
+            kw("when") kw("not") kw("matched") (kw("by") kw("target"))?
+            filter:(kw("and") condition:expr(0) { condition })? kw("then") kw("insert")
+            columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
+            overriding:identity_override()?
+            values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
+                / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {?
+                let target = Node::relation(name)?;
+                let join = crate::query::joined_table(Kind::AntiJoin, source, Node::table(target.copy_subtree(), alias)?,
+                    Node::new(Kind::JoinOn, vec![predicate]))?;
+                Node::merge_insert(target, join, filter, columns.unwrap_or_default(), values, overriding.unwrap_or_default())
+            }
         rule insert() -> Node = replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
             (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
             columns:("(" _ columns:(insert_column() ** ("," _)) ")" _ { columns })?
-            overriding:(enabled(mode.postgres && !replace) kw("overriding")
-                override_kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { override_kind })?
+            overriding:(enabled(mode.postgres && !replace) kind:identity_override() { kind })?
             values:((kw("values") / kw("value")) rows:(row() ++ ("," _)) { Node::new(Kind::ValueList, rows) }
                 / enabled(!replace && columns.is_none()) kw("default") kw("values") {
                     Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, vec![])])
@@ -2624,7 +2640,7 @@ peg::parser! {
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
             }
-            / value:$(insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
+            / value:$(merge_insert() / insert() / update() / delete()) { BlockStatement::Write(value.to_vec()) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / kw("raise") kw("notice") message:string() arguments:("," _ name:ident() { name.text })* {
@@ -3998,7 +4014,7 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_relation_privileges() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_relation_privileges() / merge_insert() / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
