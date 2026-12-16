@@ -1386,3 +1386,66 @@ fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
     assert_eq!(test_support::resident_bytes(&db), baseline);
     assert!(!test_support::retirement_pending(&db));
 }
+
+#[test]
+fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(open(dir.path(), true));
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+    db.savepoint_named(&tx, b"keep").unwrap();
+    write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let worker = db
+        .start_maintenance("concurrent-inserts", || (Duration::from_millis(2), 4))
+        .unwrap();
+    let keys = (0u32..256).map(u32::to_be_bytes).collect::<Vec<_>>();
+    let last = thread::scope(|scope| {
+        let writers = keys.chunks(64).map(|chunk| {
+            let db = &db;
+            scope.spawn(move || {
+                let mut version = 0;
+                for key in chunk {
+                    let writer = begin(db);
+                    write(db, &writer, id, &[Mutation::put(key, key)]);
+                    version = db.commit(&writer).unwrap();
+                }
+                version
+            })
+        }).collect::<Vec<_>>();
+        writers.into_iter().map(|w| w.join().unwrap()).max().unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !test_support::flush_coverage(&db, id).is_some_and(|through| through >= last) {
+        assert!(Instant::now() < deadline, "maintenance did not cover the inserts");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(worker);
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    let decision = db.commit(&tx).unwrap();
+    assert!(test_support::flush_coverage(&db, id).unwrap() < decision);
+    assert_eq!(read(&db, id, &old), None);
+    assert_eq!(latest(&db, id).unwrap(), b"winner");
+    drop(old);
+    test_support::checkpoint_without_flush(&db);
+    drop(db);
+
+    let lookup = keys.iter().map(|key| key.as_slice()).collect::<Vec<_>>();
+    for _ in 0..2 {
+        let db = open(dir.path(), false);
+        assert_eq!(latest(&db, id).unwrap(), b"winner");
+        let view = db.snapshot(None).unwrap();
+        let rows = db.read(id, &view, None).unwrap().get_many(&lookup).unwrap();
+        assert_eq!(rows.len(), keys.len());
+        for (row, key) in rows.iter().zip(&keys) {
+            assert_eq!(row.as_ref().unwrap().value.as_ref(), key);
+        }
+        drop(view);
+        db.checkpoint().unwrap();
+        test_support::compact_history(&db, id);
+        test_support::scrub(&db);
+    }
+}
