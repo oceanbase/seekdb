@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE ROLE coordinator;
+CREATE ROLE assistant_role;
+CREATE ROLE member_a;
+CREATE ROLE member_b;
+CREATE GROUP team WITH ADMIN coordinator USER member_a;
+GRANT coordinator TO assistant_role;
+SET ROLE assistant_role;
+GRANT team TO member_b;
+RESET ROLE;
+SELECT member::regrole,grantor::regrole FROM pg_auth_members WHERE roleid='team'::regrole AND member='member_b'::regrole;
+REVOKE INHERIT OPTION FOR coordinator FROM assistant_role;
+SET ROLE assistant_role;
+--error 42501
+GRANT team TO member_a;
+--error 42501
+ALTER GROUP team DROP USER member_b;
+RESET ROLE;
+--error 2BP01
+DROP ROLE coordinator;
+SET ROLE coordinator;
+ALTER GROUP team DROP USER member_b;
+ALTER GROUP team ADD USER member_a;
+RESET ROLE;
+SELECT count(*) AS grants FROM pg_auth_members WHERE roleid='team'::regrole;
+CREATE TABLE invoices(id int);
+INSERT INTO invoices VALUES(3);
+GRANT SELECT ON invoices TO GROUP team;
+SET ROLE member_a;
+SELECT id FROM invoices;
+RESET ROLE;
+--error 2BP01
+DROP GROUP team;
+REVOKE SELECT ON invoices FROM GROUP team;
+DROP ROLE coordinator, team;
+SELECT count(*) AS remaining FROM pg_auth_members WHERE member='member_a'::regrole;
+DROP TABLE invoices;
+DROP ROLE member_a, member_b, assistant_role;

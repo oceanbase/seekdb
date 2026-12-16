@@ -350,6 +350,8 @@ pub enum NodeKind {
     PgPublicationTable,
     PgGrant,
     PgRevoke,
+    PgGrantMembers,
+    PgRevokeMembers,
     PgCreateRole,
     PgCreateUser,
     PgDropRole,

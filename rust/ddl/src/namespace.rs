@@ -101,14 +101,28 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_role(&self, name: &str, login: bool, superuser: bool) -> error::Result<()> {
+    pub fn create_role(&self, name: &str, login: bool, superuser: bool,
+        admins: &[&str], members: &[&str]) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login, superuser)?))
+        self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, name, login, superuser, admins, members)?))
     }
 
-    pub fn drop_role(&self, name: &str) -> error::Result<bool> {
+    pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)
+        -> error::Result<Vec<&'a str>> {
         self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.drop_role(self.actor, name)?))
+        self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
+    }
+
+    pub fn change_memberships(
+        &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
+        grantor: Option<&str>, group: bool,
+    ) -> error::Result<Vec<catalog::MembershipNotice>> {
+        // Take the shared-catalog writer lock before the snapshot. This
+        // serializes concurrent cycle checks even across different databases.
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.change_memberships(
+            self.actor, roles, members, change, grantor, group,
+        )?))
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {

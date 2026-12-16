@@ -171,13 +171,16 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    RoleMembership(parser::RoleMembership<'sql>),
     CreateRole {
         name: &'sql str,
+        admins: Vec<&'sql str>,
+        members: Vec<&'sql str>,
         login: bool,
         superuser: bool,
     },
     DropRole {
-        name: &'sql str,
+        names: Vec<&'sql str>,
         if_exists: bool,
     },
     CreateDatabase {
@@ -244,13 +247,18 @@ pub(crate) fn prepare_ddl<'a>(
         },
         NodeKind::PgGrant | NodeKind::PgRevoke =>
             DdlStatement::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
-        NodeKind::PgCreateRole | NodeKind::PgCreateUser => DdlStatement::CreateRole {
-            name: std::str::from_utf8(node.as_text())?,
-            login: node.kind() == NodeKind::PgCreateUser,
-            superuser: node.superuser_role(),
-        },
+        NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
+            DdlStatement::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
+        NodeKind::PgCreateRole | NodeKind::PgCreateUser => {
+            let (admins, members) = node.initial_members();
+            DdlStatement::CreateRole {
+                name: std::str::from_utf8(node.as_text())?, admins, members,
+                login: node.kind() == NodeKind::PgCreateUser,
+                superuser: node.superuser_role(),
+            }
+        }
         NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {
-            name: std::str::from_utf8(node.as_text())?,
+            names: node.role_names(),
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
         NodeKind::AlterPersistence => {

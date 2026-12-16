@@ -106,6 +106,13 @@ casts! {
     10078: INT4 => REGCLASS, Implicit, 0;
     10079: REGCLASS => INT8, Assignment, 1288;
     10080: REGCLASS => INT4, Assignment, 0;
+    10111: OID => REGROLE, Implicit, 0;
+    10112: REGROLE => OID, Implicit, 0;
+    10113: INT8 => REGROLE, Implicit, 1287;
+    10114: INT2 => REGROLE, Implicit, 313;
+    10115: INT4 => REGROLE, Implicit, 0;
+    10116: REGROLE => INT8, Assignment, 1288;
+    10117: REGROLE => INT4, Assignment, 0;
     10118: OID => REGNAMESPACE, Implicit, 0;
     10119: REGNAMESPACE => OID, Implicit, 0;
     10120: INT8 => REGNAMESPACE, Implicit, 1287;
@@ -195,6 +202,7 @@ pub enum SessionFunction {
     ObjectId(Oid),
     ToRegclass,
     ToRegnamespace,
+    ToRegrole,
     PartitionRoot,
     PartitionKey,
     PartitionConstraint,
@@ -451,6 +459,7 @@ routines! {
     6339: random(INT4,INT4) -> INT4, Random;
     6340: random(INT8,INT8) -> INT8, Random;
     3495: to_regclass(TEXT) -> REGCLASS, Session(ToRegclass);
+    4093: to_regrole(TEXT) -> REGROLE, Session(ToRegrole);
     4086: to_regnamespace(TEXT) -> REGNAMESPACE, Session(ToRegnamespace);
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;
     3538: string_agg(TEXT,TEXT) -> TEXT, StringAgg;
@@ -500,7 +509,12 @@ routines! {
     3078: pg_sequence_parameters(OID) -> RECORD, Session(SequenceParameters);
     4032: pg_sequence_last_value(REGCLASS) -> INT8, Session(SequenceLastValue);
     2254: has_database_privilege(TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
+    2705: pg_has_role(NAME,NAME,TEXT) -> BOOL, Session(HasRole);
+    2706: pg_has_role(NAME,OID,TEXT) -> BOOL, Session(HasRole);
+    2707: pg_has_role(OID,NAME,TEXT) -> BOOL, Session(HasRole);
+    2708: pg_has_role(OID,OID,TEXT) -> BOOL, Session(HasRole);
     2709: pg_has_role(NAME,TEXT) -> BOOL, Session(HasRole);
+    2710: pg_has_role(OID,TEXT) -> BOOL, Session(HasRole);
     3167: array_remove(TEXT_ARRAY,TEXT) -> TEXT_ARRAY, Session(RemoveTextElement);
     3059: concat_ws(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(ConcatWs);
     3539: format(TEXT,TEXT) -> TEXT, Session(Format);

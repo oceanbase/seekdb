@@ -166,6 +166,18 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::PublicGrantOption | Catalog::CircularGrant | Catalog::InvalidRelationPrivilege(..) => Some(SqlState::INVALID_GRANT_OPERATION),
+            Catalog::MembershipCycle(..) | Catalog::CircularAdminGrant => Some(SqlState::INVALID_GRANT_OPERATION),
+            Catalog::InvalidRolePrivilege(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
+                let code = if matches!(catalog, Catalog::RoleDependencies(..)) {
+                    SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+                } else {
+                    SqlState::INSUFFICIENT_PRIVILEGE
+                };
+                let mut report = Diagnostic::error(code, catalog.to_string());
+                report.detail = Some(detail.clone());
+                return Ok(report);
+            }
             Catalog::DependentPrivileges => {
                 let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
                 report.hint = Some("Use CASCADE to revoke them too.".into());
@@ -306,7 +318,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Use ALTER ... CASCADE to alter the typed tables too.".into());
                 return Ok(report);
             }
-            Catalog::DependentObjects => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+            Catalog::DependentObjects | Catalog::PinnedRole(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::ConstraintNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)

@@ -221,20 +221,30 @@ impl Reader<'_> {
         } else {
             Privileges::default()
         };
-        if class.relacl.is_none() {
-            return Ok(public);
-        }
-        let name = if actor == Oid::INVALID { String::new() } else { self.require::<Role>(actor)?.rolname };
+        let inherited = if actor == Oid::INVALID { Vec::new() } else { self.inherited_roles(actor)? };
         let mut rights = Privileges::default();
-        for item in Acl::relation(self, class)?.items {
-            if item.grantee.is_empty()
-                || item.grantee == name
-                || (!name.is_empty() && self.resolver().has_role(&name, &item.grantee, "USAGE")?)
-            {
-                rights = rights.union(item.rights);
+        if class.relacl.is_none() {
+            if inherited.contains(&class.relowner) {
+                return Ok(class.all_privileges());
+            }
+            rights = public;
+        } else {
+            for item in Acl::relation(self, class)?.items {
+                if item.grantee.is_empty() || inherited.contains(&self.role_id(&item.grantee)?) {
+                    rights = rights.union(item.rights);
+                }
             }
         }
-        Ok(rights)
+        if inherited.contains(&Role::READ_ALL_DATA) {
+            rights = rights.union(Privileges::SELECT);
+        }
+        if class.oid >= Oid(FIRST) && inherited.contains(&Role::WRITE_ALL_DATA) {
+            rights = rights.union(Privileges::INSERT).union(Privileges::UPDATE).union(Privileges::DELETE);
+        }
+        if inherited.contains(&Role::MAINTAIN) {
+            rights = rights.union(Privileges::MAINTAIN);
+        }
+        Ok(rights.intersection(class.all_privileges()))
     }
 
     pub(crate) fn relation_options(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
@@ -244,8 +254,12 @@ impl Reader<'_> {
         if self.superuser(actor)? || class.relowner == actor {
             return Ok(class.all_privileges());
         }
-        let name = self.require::<Role>(actor)?.rolname;
-        Ok(Acl::relation(self, class)?.options(&name))
+        let acl = Acl::relation(self, class)?;
+        let mut rights = Privileges::default();
+        for role in self.inherited_roles(actor)? {
+            rights = rights.union(acl.options(&self.require::<Role>(role)?.rolname));
+        }
+        Ok(rights)
     }
 
     pub(crate) fn require_privileges(
@@ -342,12 +356,20 @@ impl CatalogEdit<'_> {
             None,
         )?;
         let mut acl = Acl::relation(read, &class)?;
-        let actor = if self.superuser()? {
-            acl.owner.clone()
-        } else {
-            read.require::<Role>(self.actor)?.rolname
-        };
-        let modes = acl.options(&actor).intersection(requested);
+        let mut actor = acl.owner.clone();
+        let mut modes = requested;
+        if !self.superuser()? && self.actor != class.relowner {
+            modes = Privileges::default();
+            for id in read.inherited_roles(self.actor)? {
+                let name = read.require::<Role>(id)?.rolname;
+                let available = acl.options(&name).intersection(requested);
+                if available.count() > modes.count() {
+                    actor = name;
+                    modes = available;
+                }
+                if modes == requested { break; }
+            }
+        }
         for &name in grantees {
             if !name.is_empty() {
                 read.role_id(name)?;

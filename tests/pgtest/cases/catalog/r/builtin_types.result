@@ -50,6 +50,7 @@ oid	typname	typlen
 2205	regclass	4
 2206	regtype	4
 4089	regnamespace	4
+4096	regrole	4
 5069	xid8	8
 attname	typname
 tableoid	oid

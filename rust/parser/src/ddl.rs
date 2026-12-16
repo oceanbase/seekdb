@@ -2297,6 +2297,67 @@ pub enum MemberObject<'a> {
     Function(TableNameSyntax<'a>),
 }
 
+pub enum Grantor<'a> {
+    Named(&'a str),
+    Current,
+    Session,
+}
+
+pub struct RoleMembership<'a> {
+    pub grant: bool,
+    pub group: bool,
+    pub cascade: bool,
+    pub roles: Vec<&'a str>,
+    pub members: Vec<&'a str>,
+    pub grantor: Option<Grantor<'a>>,
+    pub admin: Option<bool>,
+    pub inherit: Option<bool>,
+    pub set: Option<bool>,
+}
+
+impl Node {
+    pub fn role_names(&self) -> Vec<&str> {
+        self.children.iter().map(|n| n.text.as_str()).collect()
+    }
+
+    pub fn initial_members(&self) -> (Vec<&str>, Vec<&str>) {
+        (self.children[0].role_names(), self.children[1].role_names())
+    }
+
+    pub fn pg_role_membership(&self) -> Option<RoleMembership<'_>> {
+        if !matches!(self.kind, Kind::PgGrantMembers | Kind::PgRevokeMembers) {
+            return None;
+        }
+        let [roles, members, options, by] = self.children.as_slice() else { return None };
+        let mut syntax = RoleMembership {
+            grant: self.kind == Kind::PgGrantMembers,
+            group: self.value & 1 != 0,
+            cascade: self.value & 2 != 0,
+            roles: roles.role_names(),
+            members: members.role_names(),
+            grantor: match by.kind {
+                Kind::Ident => Some(Grantor::Named(by.text.as_str())),
+                Kind::CurrentUser => Some(Grantor::Current),
+                Kind::PgSetAuthorization => Some(Grantor::Session),
+                _ => None,
+            },
+            admin: None, inherit: None, set: None,
+        };
+        for item in &options.children {
+            let field = match item.text.as_str() {
+                "admin" => &mut syntax.admin,
+                "inherit" => &mut syntax.inherit,
+                "set" => &mut syntax.set,
+                _ => return None,
+            };
+            if field.replace(item.value != 0).is_some() {
+                return None;
+            }
+        }
+        Some(syntax)
+    }
+}
+
 pub struct RelationPrivileges<'a> {
     pub grant: bool,
     pub grant_option: bool,

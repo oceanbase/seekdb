@@ -88,6 +88,8 @@ impl Resolver<'_, '_> {
                 }
                 self.format_type(oid, None)
             }
+            Oid::REGROLE => Ok(self.reader.get::<Role>(oid)?
+                .map_or_else(|| oid.to_string(), |r| identifier(&r.rolname))),
             Oid::REGNAMESPACE => Ok(self.reader.get::<Namespace>(oid)?
                 .map_or_else(|| oid.to_string(), |n| identifier(&n.nspname))),
             Oid::REGCLASS => Ok(self.relation_label(oid)?.unwrap_or_else(|| oid.to_string())),
@@ -96,8 +98,12 @@ impl Resolver<'_, '_> {
     }
 
     pub fn role_identity(self, name: &str) -> Result<(Oid, bool)> {
-        let role = self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.ok_or(Error::RoleNotFound)?;
+        let role = self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.ok_or_else(|| Error::MissingMember("role", name.into()))?;
         Ok((role.oid, role.rolsuper != 0))
+    }
+
+    pub fn role_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.map(|r| r.oid))
     }
 
     pub fn role_id(self, name: &str) -> Result<Oid> {
@@ -296,31 +302,11 @@ impl Resolver<'_, '_> {
     }
 
     pub fn has_role(self, user: &str, role: &str, privilege: &str) -> Result<bool> {
-        let option = privilege.to_ascii_uppercase();
-        if !matches!(option.as_str(), "MEMBER" | "USAGE" | "SET") {
-            return Err(Error::UnsupportedConstraint);
-        }
-        let actor = self.reader.require::<Role>(self.role_id(user)?)?;
-        // This predefined statistics role is not a login in pg_authid.
-        if role == "pg_read_all_stats" { return Ok(actor.rolsuper != 0); }
-        let target = self.role_id(role)?;
-        if actor.rolsuper != 0 || actor.oid == target { return Ok(true); }
-        let edges = self.reader.all::<Membership>()?;
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![actor.oid];
-        while let Some(member) = pending.pop() {
-            if !seen.insert(member) { continue; }
-            for edge in edges.iter().filter(|edge| edge.member == member) {
-                match option.as_str() {
-                    "USAGE" if edge.inherit_option == 0 => continue,
-                    "SET" if edge.set_option == 0 => continue,
-                    _ => {}
-                }
-                if edge.roleid == target { return Ok(true); }
-                pending.push(edge.roleid);
-            }
-        }
-        Ok(false)
+        self.reader.role_privilege(self.role_id(user)?, self.role_id(role)?, privilege)
+    }
+
+    pub fn has_role_id(self, actor: Oid, target: Oid, privilege: &str) -> Result<bool> {
+        self.reader.role_privilege(actor, target, privilege)
     }
 
     pub fn database_privilege(self, user: &str, database: &str, privilege: &str) -> Result<bool> {

@@ -106,6 +106,8 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 2691	1255	f	t	2 6 3
 2692	2618	t	t	1
 2693	2618	f	t	3 2
+2694	1261	f	t	2 3 4
+2695	1261	f	t	3 2 4
 2697	1213	t	t	1
 2698	1213	f	t	2
 2699	2620	f	f	11
@@ -154,6 +156,7 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 6238	6237	t	t	1
 6239	6237	f	t	3 2
 6247	6243	t	t	1
+6302	1261	f	f	4
 6303	1261	t	t	1
 attname	attnum	atttypid
 relname	1	19

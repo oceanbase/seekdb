@@ -334,17 +334,39 @@ impl Session {
                 }
                 if syntax.grant { "GRANT" } else { "REVOKE" }
             }
-            CreateRole { name, login, superuser } => {
-                ddl.create_role(name, login, superuser)?;
+            RoleMembership(syntax) => {
+                let options = catalog::MemberOptions {
+                    admin: syntax.admin, inherit: syntax.inherit, set: syntax.set,
+                };
+                let change = if syntax.grant {
+                    catalog::MembershipChange::Grant(options)
+                } else {
+                    catalog::MembershipChange::Revoke { options, cascade: syntax.cascade }
+                };
+                let grantor = syntax.grantor.map(|role| match role {
+                    parser::Grantor::Named(name) => name,
+                    parser::Grantor::Current => self.settings.current_user(),
+                    parser::Grantor::Session => self.settings.session_user(),
+                });
+                for notice in ddl.change_memberships(&syntax.roles, &syntax.members, change, grantor, syntax.group)? {
+                    match notice {
+                        catalog::MembershipNotice::AlreadyGranted(message) =>
+                            notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message)),
+                        catalog::MembershipNotice::NotGranted(message) =>
+                            notices.warning(sql_error::SqlState::WARNING, message),
+                    }
+                }
+                if syntax.group { "ALTER ROLE" } else if syntax.grant { "GRANT ROLE" } else { "REVOKE ROLE" }
+            }
+            CreateRole { name, login, superuser, admins, members } => {
+                ddl.create_role(name, login, superuser, &admins, &members)?;
                 "CREATE ROLE"
             }
-            DropRole { name, if_exists } => {
-                if !ddl.drop_role(name)? {
-                    let message = format!(r#"role "{name}" does not exist"#);
-                    if !if_exists {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT, message).into());
-                    }
-                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
+            DropRole { names, if_exists } => {
+                let session = catalog::Oid(self.settings.session_role());
+                for name in ddl.drop_roles(session, &names, if_exists, self.search_path())? {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        format!(r#"role "{name}" does not exist, skipping"#)));
                 }
                 "DROP ROLE"
             }

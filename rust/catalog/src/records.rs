@@ -496,6 +496,9 @@ relations! {
         admin_option: BOOL, inherit_option: BOOL, set_option: BOOL,
     }
     primary 6303 pg_auth_members_oid_index (oid);
+    index 2694 pg_auth_members_role_member_index (roleid, member, grantor) true;
+    index 2695 pg_auth_members_member_role_index (member, roleid, grantor) true;
+    index 6302 pg_auth_members_grantor_index (grantor) false;
 
     table SharedDependency pg_shdepend 1214 true {
         _key: HiddenInt, dbid: OID, classid: OID, objid: OID, refclassid: OID, refobjid: OID,

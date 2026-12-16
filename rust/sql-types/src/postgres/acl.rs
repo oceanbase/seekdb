@@ -93,6 +93,10 @@ impl Privileges {
         })
     }
 
+    pub fn count(self) -> u32 {
+        self.0.count_ones()
+    }
+
     pub fn contains(self, required: Self) -> bool {
         self.intersection(required) == required
     }

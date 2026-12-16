@@ -172,6 +172,7 @@ types! {
     REGPROCEDURE = 2202, "regprocedure", 4;
     REGOPERATOR = 2204, "regoperator", 4;
     REGCLASS = 2205, "regclass", 4;
+    REGROLE = 4096, "regrole", 4;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;

@@ -496,7 +496,7 @@ impl<'a> Lowering<'a> {
                         self.expression(r)?,
                     ),
                     (Implementation::Convert, [input])
-                        if matches!(return_type.builtin(), Some(Oid::REGNAMESPACE | Oid::REGPROC))
+                        if matches!(return_type.builtin(), Some(Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC))
                             && input
                                 .sql_type()
                                 .and_then(|ty| ty.builtin())
@@ -513,7 +513,7 @@ impl<'a> Lowering<'a> {
                         if return_type.builtin() == Some(Oid::TEXT)
                             && matches!(
                                 input.sql_type().and_then(|ty| ty.builtin()),
-                                Some(Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE)
+                                Some(Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE)
                             ) =>
                     {
                         PhysicalExprKind::SessionCall {

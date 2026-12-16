@@ -16,6 +16,19 @@ use super::*;
 
 pub(super) const SUPERUSER: Oid = Oid(10);
 
+impl Role {
+    pub(crate) const READ_ALL_DATA: Oid = Oid(6181);
+    pub(crate) const WRITE_ALL_DATA: Oid = Oid(6182);
+    pub(crate) const MAINTAIN: Oid = Oid(6337);
+    pub(crate) const BUILTINS: &'static [(Oid, &'static str)] = &[
+        (Oid(3374), "pg_read_all_settings"),
+        (Oid(3375), "pg_read_all_stats"),
+        (Self::READ_ALL_DATA, "pg_read_all_data"),
+        (Self::WRITE_ALL_DATA, "pg_write_all_data"),
+        (Self::MAINTAIN, "pg_maintain"),
+    ];
+}
+
 impl Reader<'_> {
     pub(crate) fn superuser(self, actor: Oid) -> Result<bool, Error> {
         Ok(actor == SUPERUSER || self.get::<Role>(actor)?.ok_or(Error::RoleNotFound)?.rolsuper != 0)
@@ -23,7 +36,8 @@ impl Reader<'_> {
 }
 
 impl ClusterEdit<'_> {
-    pub fn create_role(&self, actor: Oid, name: &str, login: bool, superuser: bool) -> Result<(), Error> {
+    pub fn create_role(&self, actor: Oid, name: &str, login: bool, superuser: bool,
+        admins: &[&str], members: &[&str]) -> Result<(), Error> {
         if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("create role"));
         }
@@ -32,39 +46,120 @@ impl ClusterEdit<'_> {
         if w.read.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
             return Err(Error::RoleExists(name.into()));
         }
+        let oid = w.oid()?;
         w.insert(&Role {
-            oid: w.oid()?,
+            oid,
             rolname: name.into(),
             rolsuper: superuser.into(),
             rolcanlogin: login.into(),
-        })
+        })?;
+        w.initial_members(oid, admins, members)
     }
 
-    pub fn drop_role(&self, actor: Oid, name: &str) -> Result<bool, Error> {
-        if !self.shared().read.superuser(actor)? {
+    pub fn drop_roles<'a>(&self, actor: Oid, session: Oid, names: &[&'a str], if_exists: bool,
+        database: Oid, path: crate::SearchPath<'_>)
+        -> Result<Vec<&'a str>, Error>
+    {
+        let w = self.shared();
+        let read = w.read;
+        if !read.superuser(actor)? {
             return Err(Error::PermissionDenied("drop role"));
         }
-        let w = self.shared();
-        let Some(role) = w.read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
-            return Ok(false);
-        };
-        if role.oid == SUPERUSER || role.oid == actor {
-            return Err(Error::PermissionDenied("drop current user"));
-        }
-        if w.read
-            .all::<SharedDependency>()?
-            .iter()
-            .any(|dep| dep.refclassid == Role::DEF.oid && dep.refobjid == role.oid)
-        {
-            return Err(Error::DependentObjects);
-        }
-        for row in w.read.all::<DbRoleSetting>()? {
-            if row.setrole == role.oid {
-                w.change(Some(&row), None)?;
+        let mut missing = Vec::new();
+        let mut dropping = std::collections::BTreeSet::new();
+        let mut roles = Vec::new();
+        for &name in names {
+            let Some(role) = read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
+                if !if_exists {
+                    return Err(Error::MissingMember("role", name.into()));
+                }
+                missing.push(name);
+                continue;
+            };
+            if role.oid == SUPERUSER || role.oid == actor || role.oid == session {
+                return Err(Error::PermissionDenied("drop current user"));
+            }
+            if role.oid < Oid(FIRST) {
+                return Err(Error::PinnedRole(name.into()));
+            }
+            if dropping.insert(role.oid) {
+                roles.push(role);
             }
         }
-        w.change(Some(&role), None)?;
-        Ok(true)
+        // A role or a member can disappear with its memberships. A grantor
+        // can disappear only if all of its grants are removed in this command.
+        let mut removing = std::collections::BTreeMap::new();
+        for &id in &dropping {
+            for index in [Oid(2694), Oid(2695)] {
+                for row in read.children::<Membership>(index, id)? {
+                    removing.insert(row.oid, row);
+                }
+            }
+        }
+        let deps = read.all::<SharedDependency>()?;
+        for role in &roles {
+            let mut details = Vec::new();
+            let mut remote = std::collections::BTreeMap::<Oid, usize>::new();
+            for edge in deps.iter().filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid) {
+                if edge.classid == Membership::DEF.oid && removing.contains_key(&edge.objid) {
+                    continue;
+                }
+                if edge.dbid != Oid::INVALID && edge.dbid != database {
+                    *remote.entry(edge.dbid).or_default() += 1;
+                } else {
+                    details.push((edge.objid, read.describe_role_dependency(edge, path)?));
+                }
+            }
+            for (id, count) in remote {
+                let db = read.require::<Database>(id)?;
+                let kind = if count == 1 { "object" } else { "objects" };
+                details.push((Oid(u32::MAX), format!("{count} {kind} in database {}", db.datname)));
+            }
+            if !details.is_empty() {
+                details.sort_by_key(|(id, _)| *id);
+                return Err(Error::RoleDependencies(role.rolname.clone(),
+                    details.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n")));
+            }
+        }
+        for row in removing.values() {
+            w.remove_membership(row)?;
+        }
+        for row in read.all::<DbRoleSetting>()? {
+            if dropping.contains(&row.setrole) {
+                w.remove(&row)?;
+            }
+        }
+        for role in &roles {
+            w.remove(role)?;
+        }
+        Ok(missing)
+    }
+}
+
+impl Reader<'_> {
+    fn describe_role_dependency(self, edge: &SharedDependency, path: crate::SearchPath<'_>) -> Result<String, Error> {
+        if edge.classid == Membership::DEF.oid {
+            let row = self.require::<Membership>(edge.objid)?;
+            let member = self.require::<Role>(row.member)?;
+            let role = self.require::<Role>(row.roleid)?;
+            return Ok(format!("privileges for membership of role {} in role {}", member.rolname, role.rolname));
+        }
+        let db = self.require::<Database>(edge.dbid)?;
+        let local = self.database(&db.datname)?;
+        let object = if edge.classid == Namespace::DEF.oid {
+            format!("schema {}", local.require::<Namespace>(edge.objid)?.nspname)
+        } else {
+            let class = local.require::<Class>(edge.objid)?;
+            let kind = match class.relkind.as_str() {
+                "S" => "sequence",
+                "v" => "view",
+                "c" => "type",
+                _ => "table",
+            };
+            format!("{kind} {}", local.resolver().with_search_path(path).relation_label(class.oid)?.unwrap_or(class.relname))
+        };
+        let reason = if edge.deptype == "a" { "privileges for" } else { "owner of" };
+        Ok(format!("{reason} {object}"))
     }
 }
 
@@ -82,7 +177,8 @@ impl CatalogEdit<'_> {
     }
 
     pub(super) fn require_owner(&self, class: &Class) -> Result<(), Error> {
-        if self.actor == class.relowner || self.superuser()? {
+        if self.actor == class.relowner || self.superuser()?
+            || self.writer().read.inherits(self.actor, class.relowner)? {
             return Ok(());
         }
         let kind = match class.relkind.as_str() {

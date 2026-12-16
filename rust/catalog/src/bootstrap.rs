@@ -120,6 +120,9 @@ impl ClusterCatalog {
                 rolsuper: 1,
                 rolcanlogin: 1,
             })?;
+            for &(oid, name) in Role::BUILTINS {
+                shared.insert(&Role { oid, rolname: name.into(), rolsuper: 0, rolcanlogin: 0 })?;
+            }
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
             storage_row::catalog_step("local");

@@ -51,7 +51,7 @@ impl Reader<'_> {
     pub(crate) fn role_id(self, name: &str) -> Result<Oid> {
         self.lookup::<Role>(Oid(2676), name.as_bytes())?
             .map(|role| role.oid)
-            .ok_or(Error::RoleNotFound)
+            .ok_or_else(|| Error::MissingMember("role", name.into()))
     }
 }
 

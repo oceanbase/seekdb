@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{PrivilegeChange, SequenceAccess};
+pub use edit::{MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -302,6 +302,18 @@ pub enum Error {
     RoleNotFound,
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
+    #[error(r#"role "{0}" cannot be dropped because some objects depend on it"#)]
+    RoleDependencies(String, String),
+    #[error("cannot drop role {0} because it is required by the database system")]
+    PinnedRole(String),
+    #[error("permission denied to {0}")]
+    RolePermission(String, String),
+    #[error(r#"role "{0}" is a member of role "{1}""#)]
+    MembershipCycle(String, String),
+    #[error("ADMIN option cannot be granted back to your own grantor")]
+    CircularAdminGrant,
+    #[error(r#"unrecognized privilege type: "{0}""#)]
+    InvalidRolePrivilege(String),
     #[error(r#"publication "{0}" already exists"#)]
     PublicationExists(String),
     #[error(r#"publication "{0}" does not exist"#)]

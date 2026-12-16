@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE reporting;
+CREATE ROLE analyst;
+GRANT reporting TO analyst;
+CREATE DATABASE reporting_db;
+--connect (peer,,,,reporting_db)
+CREATE TABLE daily(id int PRIMARY KEY, amount int);
+INSERT INTO daily VALUES(1,55);
+GRANT SELECT ON daily TO reporting;
+SET ROLE analyst;
+SELECT amount FROM daily WHERE id=1;
+--switch default
+REVOKE reporting FROM analyst;
+--switch peer
+--error 42501
+SELECT amount FROM daily WHERE id=1;
+--switch default
+GRANT pg_read_all_data, pg_write_all_data, pg_maintain TO analyst;
+--switch peer
+SELECT amount FROM daily WHERE id=1;
+UPDATE daily SET amount=amount+1 WHERE id=1;
+ANALYZE daily;
+SELECT amount FROM daily WHERE id=1;
+--error 42501
+TRUNCATE daily;
+RESET ROLE;
+--disconnect peer
+--switch default
+--error 2BP01
+DROP ROLE reporting;
+DROP DATABASE reporting_db;
+DROP ROLE reporting, analyst;
+--error 2BP01
+DROP ROLE pg_maintain;

@@ -112,7 +112,7 @@ impl<'a> ScalarValueView<'a> {
     pub fn signed_with_type(declaration: &'a SqlType, value: i64) -> Result<Self, Error> {
         let valid = match declaration.oid() {
             Oid::BOOL => matches!(value, 0 | 1),
-            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGNAMESPACE | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
+            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
             Oid::INT2 => i16::try_from(value).is_ok(),
             Oid::INT4 => i32::try_from(value).is_ok(),
             Oid::INT8 | Oid::XID8 | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => true,

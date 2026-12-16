@@ -169,10 +169,10 @@ impl<'a> Calls<'a> {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             }
-            (ObjectId(_) | ToRegclass | ToRegnamespace, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
+            (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
-                if let ObjectId(_) = function {
+                if matches!(function, ObjectId(_) | ToRegrole) {
                     if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                     if let Ok(n) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(n.into())); }
                 }
@@ -188,6 +188,13 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                         _ => Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
                             format!("more than one function named \"{raw}\"")).into()),
                     };
+                }
+                if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole) {
+                    let id = if schema.is_some() { None } else { resolver.role_oid(&name)? };
+                    if id.is_none() && matches!(function, ObjectId(_)) {
+                        return Err(catalog::Error::MissingMember("role", name).into());
+                    }
+                    return Ok(id.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())));
                 }
                 let namespace = matches!(function, ObjectId(sql_types::postgres::Oid::REGNAMESPACE) | ToRegnamespace);
                 let id = if namespace {
@@ -304,10 +311,21 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 )?;
                 Ok(ScalarValue::bigint(granted.into()))
             }
-            (HasRole, [role, privilege]) => {
-                let granted = self.access.resolver()?.has_role(
-                    self.session.settings.current_user(), text_arg(role)?, text_arg(privilege)?,
-                )?;
+            (HasRole, [actors @ .., role, privilege]) => {
+                let resolver = self.access.resolver()?;
+                let resolve = |value: &ScalarValue| -> error::Result<Oid> {
+                    if value.as_i64().is_ok() {
+                        oid_arg(value)
+                    } else {
+                        Ok(resolver.role_id(text_arg(value)?)?)
+                    }
+                };
+                let actor = match actors {
+                    [] => Oid(self.session.settings.current_role()),
+                    [user] => resolve(user)?,
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                let granted = resolver.has_role_id(actor, resolve(role)?, text_arg(privilege)?)?;
                 Ok(ScalarValue::bigint(granted.into()))
             }
             (DatabaseEncoding, []) => Ok(text("UTF8")),

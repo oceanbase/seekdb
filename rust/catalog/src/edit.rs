@@ -67,6 +67,8 @@ mod database;
 mod indexes;
 mod rename;
 mod role;
+mod membership;
+pub use membership::{MemberOptions, MembershipChange, MembershipNotice};
 mod index_tree;
 mod like;
 mod ordinary;

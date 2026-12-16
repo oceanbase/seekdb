@@ -60,6 +60,7 @@ const fn valid_code(code: &str) -> bool {
 
 sql_states! {
     SUCCESSFUL_COMPLETION => "00000";
+    WARNING => "01000";
     PROTOCOL_VIOLATION => "08P01";
     TRIGGER_PROTOCOL_VIOLATED => "39P01";
     FEATURE_NOT_SUPPORTED => "0A000";

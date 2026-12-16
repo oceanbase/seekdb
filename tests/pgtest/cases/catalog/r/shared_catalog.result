@@ -2,6 +2,11 @@ oid	datname	datdba	datallowconn	dattablespace	encoding	datlocprovider	datcollate
 5	test	10	t	1663	6	b	C	C	C	NULL	NULL
 oid	rolname	rolsuper	rolcanlogin
 10	root	t	t
+3374	pg_read_all_settings	f	f
+3375	pg_read_all_stats	f	f
+6181	pg_read_all_data	f	f
+6182	pg_write_all_data	f	f
+6337	pg_maintain	f	f
 oid	roleid	member	grantor	admin_option	inherit_option	set_option
 dbid	classid	objid	refclassid	refobjid	deptype
 0	1262	5	1260	10	o

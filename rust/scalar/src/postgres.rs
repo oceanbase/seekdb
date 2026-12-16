@@ -288,7 +288,7 @@ fn convert(
                             | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
                             | Oid::REGTYPE
                             | Oid::REGCLASS
-                            | Oid::REGNAMESPACE
+                            | Oid::REGROLE | Oid::REGNAMESPACE
                             | Oid::XID
                             | Oid::CID
                     ) && target == Oid::INT4 =>
@@ -305,7 +305,7 @@ fn convert(
             };
             cast_integer(integer, v, OverflowPolicy::Error)
         }
-        Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGNAMESPACE | Oid::XID | Oid::CID => {
+        Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::XID | Oid::CID => {
             if let ScalarValueView::Signed { value: n, .. } = view {
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(Error::IntegerDomainOutOfRange);

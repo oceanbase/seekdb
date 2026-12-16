@@ -1,0 +1,14 @@
+member_ok	use_ok	set_ok
+t	t	f
+id
+42
+actor	login
+team_lead	employee
+member_ok	use_ok	set_ok
+t	f	t
+id
+42
+set_ok	member_ok
+f	t
+actor	missing
+employee	t
