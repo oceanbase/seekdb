@@ -22,6 +22,9 @@ pub enum IndexEncoding {
     Tuple,
     JsonbPath,
     Trigram,
+    IntArray,
+    TextPrefix,
+    TextRange,
     IntegerHash,
     RecordHash,
     RecordArray,
@@ -32,7 +35,7 @@ pub enum IndexEncoding {
 
 impl IndexEncoding {
     pub fn inverted(self) -> bool {
-        matches!(self, Self::JsonbPath | Self::Trigram | Self::RecordArray)
+        matches!(self, Self::JsonbPath | Self::Trigram | Self::IntArray | Self::RecordArray)
     }
 }
 

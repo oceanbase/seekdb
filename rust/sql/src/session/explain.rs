@@ -65,8 +65,15 @@ pub(super) fn describe(
     let mut lines = Vec::new();
     if let Some((scan, index, key, limit)) = plan.tuple_scan() {
         let root = access.resolve(scan)?;
-        let relation = sql_types::postgres::identifier::quote(root.name.clone());
-        let index = root.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
+        let binding = access.binding(scan)?;
+        let mut leaves = binding.leaves();
+        let (Some((_, leaf)), None) = (leaves.next(), leaves.next()) else { return Err(sql_error::invalid_row()) };
+        let mut relation = sql_types::postgres::identifier::quote(leaf.name.clone());
+        if leaf.oid() != root.oid() {
+            relation.push(' ');
+            relation.push_str(&sql_types::postgres::identifier::quote(alias.clone().unwrap_or_else(|| root.name.clone())));
+        }
+        let index = leaf.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
         let terms = terms?;
         let (condition, residual) = match filters.as_slice() {
@@ -90,8 +97,16 @@ pub(super) fn describe(
         if key.bitmap {
             lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
             let mut condition = condition;
-            let encoding = root.index_target(index.oid)?.encoding;
-            if encoding == row_store::IndexEncoding::Trigram {
+            let encoding = leaf.index_target(index.oid)?.encoding;
+            if matches!(encoding, row_store::IndexEncoding::IntArray | row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange) {
+                let probe = filters.first().and_then(crate::rows::bitmap_probe).ok_or_else(sql_error::invalid_row)?;
+                let field = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
+                    .pop().ok_or_else(sql_error::invalid_row)?;
+                let (operator, ty) = if probe.array { ("@>", "integer[]") } else { ("=", "text") };
+                let value = probe.literal.replace(char::from(39), "''");
+                condition = format!("({field} {operator} '{value}'::{ty})");
+                lines.push(format!("{indent}Recheck Cond: {condition}"));
+            } else if encoding == row_store::IndexEncoding::Trigram {
                 let (slot, _) = crate::rows::trigram_probe(resolver, index, &filters)?
                     .ok_or_else(sql_error::invalid_row)?;
                 condition.clone_from(&terms[slot]);

@@ -20,11 +20,13 @@ pub const TEXT_PATTERN_OPS: Oid = Oid(4217);
 pub(crate) const BTREE: Oid = Oid(403);
 pub(crate) const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);
+pub(crate) const SPGIST_TEXT_OPS: Oid = Oid(10088);
 pub(crate) const ARRAY_OPS: Oid = Oid(10066);
 pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 const GIST: Oid = Oid(783);
-const SPGIST: Oid = Oid(4000);
+pub(crate) const SPGIST: Oid = Oid(4000);
+const BRIN: Oid = Oid(3580);
 
 /// Access methods that can own a stored index. All use native tablet
 /// storage. The catalog method determines legal keys and operator classes.
@@ -36,6 +38,9 @@ pub enum IndexAccess {
     HashInt4,
     HashRecord,
     GinRecordArray,
+    GinIntArray,
+    SpgistText,
+    BrinText,
     GinPath,
     GinTrigram(Oid),
 }
@@ -43,6 +48,9 @@ pub enum IndexAccess {
 impl IndexAccess {
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
+            Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
+            Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
+            Self::BrinText => Some(row_store::IndexEncoding::TextRange),
             Self::HashInt4 => Some(row_store::IndexEncoding::IntegerHash),
             Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
             Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
@@ -56,9 +64,10 @@ impl IndexAccess {
         match self {
             Self::Btree => BTREE,
             Self::Gist => GIST,
-            Self::Spgist => SPGIST,
+            Self::Spgist | Self::SpgistText => SPGIST,
+            Self::BrinText => BRIN,
             Self::HashRecord | Self::HashInt4 => HASH,
-            Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
+            Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
         }
     }
 
@@ -67,6 +76,7 @@ impl IndexAccess {
             BTREE => Ok(Self::Btree),
             GIST => Ok(Self::Gist),
             SPGIST => Ok(Self::Spgist),
+            BRIN => Ok(Self::BrinText),
             HASH => Ok(Self::HashRecord),
             GIN => Ok(Self::GinPath),
             _ => Err(Error::InvalidCatalog),
@@ -79,6 +89,8 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
     (5000, SPGIST, "box_ops"),
+    (4017, SPGIST, "text_ops"),
+    (4056, BRIN, "text_minmax_ops"),
     (397, BTREE, "array_ops"),
     (2099, BTREE, "money_ops"),
     (424, BTREE, "bool_ops"),
@@ -114,6 +126,8 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
+    (SPGIST_TEXT_OPS.0, SPGIST, "text_ops", 4017, Oid::TEXT, true),
+    (10109, BRIN, "text_minmax_ops", 4056, Oid::TEXT, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
     (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),
     (1979, BTREE, "int2_ops", 1976, Oid::INT2, true),
@@ -207,7 +221,8 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
         (GIN, Oid::ANYARRAY) => Some(Oid::ANYELEMENT),
-        (GIN, Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
+        (BRIN, Oid::TEXT) => Some(Oid::TEXT),
+        (GIN, Oid::INT4_ARRAY | Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,
     }

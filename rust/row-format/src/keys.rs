@@ -157,6 +157,16 @@ impl IndexTarget {
             let hashes = match self.encoding {
                 super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
                 super::IndexEncoding::Trigram => super::trigram::keys(document),
+                super::IndexEncoding::IntArray => {
+                    let mut keys = std::collections::BTreeSet::new();
+                    sql_types::postgres::Array::visit(document, sql_types::Oid::INT4_ARRAY, |item| {
+                        if let Some(value) = item {
+                            keys.insert(value.parse::<i32>().ok()?);
+                        }
+                        Some(())
+                    }).ok_or(Error::InvalidRow)?;
+                    keys.into_iter().collect()
+                }
                 _ => unreachable!(),
             };
             return hashes.into_iter().map(|hash| {
@@ -171,6 +181,12 @@ impl IndexTarget {
                 .map(storage_row::IndexRow::key_only).into_iter().collect());
         }
         let mut key = Vec::new();
+        if self.encoding == super::IndexEncoding::TextRange {
+            // Order the members of each 64-locator block by value. MVCC
+            // then selects exactly the visible extrema for a given snapshot.
+            let locator = u64::from_be_bytes(*primary.first_chunk().ok_or(Error::InvalidRow)?);
+            key.extend_from_slice(&(locator >> 6).to_be_bytes());
+        }
         let mut included = Vec::new();
         let mut has_null = false;
         for part in &self.parts {

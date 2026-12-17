@@ -270,7 +270,18 @@ impl Session {
             options.push(option);
         }
         use parser::IndexMethod;
+        let simple_type = match index.keys.as_slice() {
+            [key] if !index.unique && !index.nulls_not_distinct && index.include.is_empty()
+                && key.class.is_none() && !key.explicit_direction && kind == ::ddl::IndexKind::Ordinary => {
+                key.plain_name.map(|name| column(name, key.expression)).transpose()?
+                    .and_then(|def| def.column_type.sql_type.builtin())
+            }
+            _ => None,
+        };
         let method = match index.method {
+            IndexMethod::Gin if simple_type == Some(sql_types::Oid::INT4_ARRAY) => catalog::IndexAccess::GinIntArray,
+            IndexMethod::Brin if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::BrinText,
+            IndexMethod::Spgist if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::SpgistText,
             IndexMethod::Default => catalog::IndexAccess::Btree,
             IndexMethod::Hash | IndexMethod::Gin if index.include.is_empty() => {
                 let [key] = index.keys.as_slice() else {
@@ -388,7 +399,7 @@ impl Session {
                 Ok(Box::new(expression))
             }).transpose()?;
             if table.is_partitioned() {
-                ddl.create_index_tree(name, table.version(), index_name, index.only, index.unique, index.nulls_not_distinct, parts, predicate).map(|_| None)
+                ddl.create_index_tree(name, table.version(), index_name, method, index.only, index.unique, index.nulls_not_distinct, parts, predicate).map(|_| None)
             } else {
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(

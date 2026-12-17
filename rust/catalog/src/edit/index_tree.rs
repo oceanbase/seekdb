@@ -40,6 +40,7 @@ impl BuildMode {
 
 #[derive(Clone)]
 struct Definition {
+    access: crate::IndexAccess,
     // A copied index comment belongs to the new root only.
     comment: Option<String>,
     // None for standalone indexes. The root has no parent constraint.
@@ -55,6 +56,7 @@ impl Definition {
     fn stored(r: Reader<'_>, index: &IndexEntry, constraints: &[Constraint]) -> Result<Self, Error> {
         let stored = r.index_parts(index)?;
         Ok(Self {
+            access: r.index_access(r.require::<Class>(index.indexrelid)?.relam, index)?,
             comment: None,
             constraint: constraints.iter()
                 .find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u"))
@@ -102,6 +104,7 @@ impl Definition {
             })
             .collect::<Result<_, Error>>()?;
         Ok(Self {
+            access: self.access,
             comment: None,
             parts,
             predicate: self.predicate.as_deref().map(project).transpose()?,
@@ -277,6 +280,7 @@ impl CatalogEdit<'_> {
             .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u"))
             .map(|c| (c.contype == "p", Oid::INVALID));
         let mut definition = Definition {
+            access: r.index_access(r.require::<Class>(source)?.relam, &index)?,
             comment: None,
             parent: None,
             constraint,
@@ -294,6 +298,7 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         expected: RelationVersion,
         index_name: &[u8],
+        access: crate::IndexAccess,
         only: bool,
         unique: bool,
         nulls_not_distinct: bool,
@@ -306,6 +311,7 @@ impl CatalogEdit<'_> {
         }
         let requested = std::str::from_utf8(index_name).map_err(|_| Error::InvalidCatalog)?;
         let definition = Definition {
+            access,
             comment: None,
             constraint: None,
             parent: None,
@@ -348,6 +354,7 @@ impl CatalogEdit<'_> {
         let requested = std::str::from_utf8(&key.name).map_err(|_| Error::InvalidCatalog)?;
         let requested = w.object_name(&root, requested, key.generated, NameScope::Both)?;
         let definition = Definition {
+            access: crate::IndexAccess::Btree,
             comment: None,
             constraint: Some((key.primary, Oid::INVALID)),
             parent: None,
@@ -423,7 +430,7 @@ impl CatalogEdit<'_> {
                 if let Some(parent) = definition.parent {
                     let mut found = None;
                     for (pos, candidate) in candidates.iter().enumerate() {
-                        // ATTACH TABLE must provide complete indexes for
+                        // ATTACH PARTITION must provide complete indexes for
                         // its parent, even if a matching partial tree exists.
                         if mode == BuildMode::AttachTable && candidate.indisvalid == 0 {
                             continue;
@@ -436,7 +443,7 @@ impl CatalogEdit<'_> {
                             c.conindid == before.oid && matches!(c.contype.as_str(), "p" | "u")
                         });
                         if before.relispartition == 0
-                            && before.relam == crate::opclass::BTREE
+                            && before.relam == definition.access.oid()
                             && (definition.constraint.is_none() || owner.is_some())
                         {
                             found = Some((pos, before));
@@ -481,7 +488,7 @@ impl CatalogEdit<'_> {
                         _ => 0,
                     };
                     edit.add_index(Index {
-                        access: crate::IndexAccess::Btree,
+                        access: definition.access,
                         exclusion: false,
                         primary: definition.primary(),
                         parts: definition.parts.clone(),
@@ -511,7 +518,7 @@ impl CatalogEdit<'_> {
                 let refs = w.write_tuple_index(
                     &base,
                     TupleIndex {
-                        access: crate::IndexAccess::Btree,
+                        access: definition.access,
                         exclusion: false,
                         valid: !incomplete,
                         constraint,

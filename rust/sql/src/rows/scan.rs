@@ -34,6 +34,11 @@ pub(crate) enum BaseRead {
     Virtual { layout: RowLayout, rows: Vec<Vec<ScalarValue>> },
 }
 
+fn index_leaf<'a>(table: &'a Relation, reads: &[(usize, TabletRead)]) -> error::Result<&'a Relation> {
+    let [(slot, _)] = reads else { return Err(sql_error::invalid_row()) };
+    table.leaves().get(*slot).ok_or_else(sql_error::invalid_row)
+}
+
 pub(crate) enum Probe {
     Clustered,
     Secondary(TabletRead, IndexEncoding, Oid),
@@ -337,9 +342,10 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn prepare_index(&self, base: &BaseRead, id: &Oid) -> error::Result<Probe> {
-        let BaseRead::Stored { table, .. } = base else {
+        let BaseRead::Stored { table, reads, .. } = base else {
             return Err(sql_error::invalid_row());
         };
+        let table = index_leaf(table, reads)?;
         let target = table.index_target(*id)?;
         if target.tablet == table.leaf()?.base.tablet {
             return Ok(Probe::Clustered);
@@ -357,16 +363,22 @@ impl<'tx> IndexReader for Access<'tx> {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
-        let Probe::Secondary(index, IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram, id) = probe else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let rows = row_store::tuple_range(index, lower, upper)?;
+        let rows = match encoding {
+            IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
+            IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
+            | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
+            _ => return Err(sql_error::invalid_row()),
+        };
         let need_xid = extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             if let Some(layout) = extended {
-                values.push(ScalarValue::bigint(i64::from(table.oid())));
+                values.push(ScalarValue::bigint(i64::from(leaf.oid())));
                 if layout.len() > values.len() + usize::from(need_xid) {
                     values.push(ScalarValue::bigint(heap_tid(&values).map_err(|_| sql_error::invalid_row())?));
                 }
@@ -379,13 +391,18 @@ impl<'tx> IndexReader for Access<'tx> {
         // An unchanged covering index entry can outlive several base-row versions.
         if key.bitmap || need_xid {
             let mut bitmap = row_store::LocatorBitmap::default();
-            for row in rows {
-                check()?;
-                bitmap.insert(&row?.1)?;
+            if *encoding == IndexEncoding::TextRange {
+                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                bitmap = row_store::range_bitmap(rows, bound, check)?;
+            } else {
+                for row in rows {
+                    check()?;
+                    bitmap.insert(&row?.1)?;
+                }
             }
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(bitmap.locators().map(move |id| {
-                let mut point = row_store::scan(table.codec(), read, Some(id), Some(id))?;
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
                 let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
                 finish(row.into_values(), writer)
             })));

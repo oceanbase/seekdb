@@ -33,6 +33,25 @@ pub(super) fn choose(
     if !bitmap && !covering {
         return Ok(None);
     }
+    let candidate = if bitmap && filter.len() == 1 { bitmap_probe(&filter[0]) } else { None };
+    if let Some(probe) = candidate {
+        let binding = access.binding(table)?;
+        let mut leaves = binding.leaves();
+        if let (Some((_, leaf)), None) = (leaves.next(), leaves.next()) {
+            let column = leaf.leaf_ids(&[probe.column.0])?[0];
+            for index in leaf.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                let encoding = leaf.index_target(index.oid)?.encoding;
+                if matches!((encoding, probe.array),
+                    (row_store::IndexEncoding::IntArray, true)
+                    | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
+                {
+                    return Ok(Some((index.oid, TupleSearch {
+                        bound: vec![probe.bound], comparison: Comparison::Eq, bitmap: true,
+                    })));
+                }
+            }
+        }
+    }
     if bitmap && filter.iter().any(|p| matches!(p, Predicate::Like { .. })) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
@@ -230,6 +249,45 @@ pub(crate) fn trigram_probe(
         }
     }
     Ok(None)
+}
+
+pub(crate) struct BitmapProbe<'a> {
+    column: CatalogColumnId,
+    pub field: &'a Expr,
+    pub array: bool,
+    pub literal: String,
+    bound: ScalarValue,
+}
+
+pub(crate) fn bitmap_probe(predicate: &Predicate) -> Option<BitmapProbe<'_>> {
+    use sql_types::postgres::builtins::procedure;
+    let (field, query, array) = match predicate {
+        Predicate::Compare { operator, left, right, .. }
+            if codegen::key_comparison(*operator) == Some(Comparison::Eq)
+                && left.try_return_type()?.oid() == Oid::TEXT => (left, right, false),
+        Predicate::Truth(Expr::Call { function: Function::Procedure(p), operands, .. })
+            if p.oid == procedure::ARRAYCONTAINS => {
+                let [field, value] = &operands[..] else { return None };
+                if field.try_return_type()?.oid() != Oid::INT4_ARRAY {
+                    return None;
+                }
+                (field, value, true)
+            }
+        _ => return None,
+    };
+    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
+    let value = crate::select::constant_value(query)?;
+    let text = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+    let literal = text.to_owned();
+    // Containment implies membership of every non-null search element.
+    // One posting list suffices when the executor rechecks containment.
+    let bound = if array {
+        let items = sql_types::postgres::Array::parse(text, Oid::INT4_ARRAY)?;
+        ScalarValue::integer(items.elements.iter().flatten().next()?.parse().ok()?)
+    } else {
+        value
+    };
+    Some(BitmapProbe { column: var.catalog_id()?, field, array, literal, bound })
 }
 
 pub(crate) struct PathProbe<'a> {

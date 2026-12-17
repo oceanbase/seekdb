@@ -113,6 +113,10 @@ impl crate::IndexAccess {
                 }
                 return Ok(crate::records::argument_vector(&[crate::opclass::ARRAY_OPS]));
             }
+            Self::SpgistText | Self::BrinText if keys.len() != 1 || keys[0].atttypid != Oid::TEXT => {
+                return Err(Error::UnsupportedConstraint);
+            }
+            Self::GinIntArray => crate::opclass::ARRAY_OPS,
             Self::GinPath => crate::opclass::JSONB_PATH_OPS,
             Self::GinTrigram(id) => id,
             _ => return reader.index_classes(self.oid(), keys),
@@ -277,6 +281,9 @@ impl Reader<'_> {
                 _ => Err(Error::InvalidCatalog),
             };
         }
+        if method == crate::opclass::SPGIST && entry.single_class()? == crate::opclass::SPGIST_TEXT_OPS {
+            return Ok(crate::IndexAccess::SpgistText);
+        }
         if method != crate::opclass::GIN {
             return crate::IndexAccess::from_oid(method);
         }
@@ -284,7 +291,11 @@ impl Reader<'_> {
         if class.oid == crate::opclass::JSONB_PATH_OPS {
             Ok(crate::IndexAccess::GinPath)
         } else if class.oid == crate::opclass::ARRAY_OPS {
-            Ok(crate::IndexAccess::GinRecordArray)
+            Ok(if entry.indexprs.is_some() {
+                crate::IndexAccess::GinRecordArray
+            } else {
+                crate::IndexAccess::GinIntArray
+            })
         } else if class.is_trigram() {
             Ok(crate::IndexAccess::GinTrigram(class.oid))
         } else {

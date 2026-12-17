@@ -26,7 +26,7 @@ mod exclusion;
 mod scan;
 pub(crate) use scan::append_system_columns;
 mod tuple;
-pub(crate) use tuple::{path_probe, trigram_probe};
+pub(crate) use tuple::{bitmap_probe, path_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
 mod references;
