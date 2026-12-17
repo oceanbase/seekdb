@@ -26,3 +26,12 @@ CREATE TABLE bad(bad int, b int GENERATED ALWAYS AS (bad+1) STORED);
 INSERT INTO bad VALUES (1);
 SELECT b FROM bad;
 DROP TABLE bad;
+CREATE TABLE concat_int(a int, b text GENERATED ALWAYS AS (a || ' sec') STORED,
+  c text GENERATED ALWAYS AS ('item ' || a) VIRTUAL);
+INSERT INTO concat_int VALUES (12);
+SELECT b, c FROM concat_int;
+DROP TABLE concat_int;
+--error 42P17
+CREATE TABLE bad(a date, b text GENERATED ALWAYS AS (a || ' sec') STORED);
+--error 42P17
+CREATE TABLE bad(a int, b text GENERATED ALWAYS AS ('item ' || (random()::int + a)) VIRTUAL);

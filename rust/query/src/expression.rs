@@ -437,6 +437,8 @@ impl Expr {
                     (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |
                     (Some(Oid::REGCLASS), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) | (Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR), Some(Oid::REGCLASS))) =>
                 Volatility::Stable,
+            Self::Call { function: crate::Function::Procedure(proc), operands, .. }
+                if immutable_concat(proc.oid, operands) => Volatility::Immutable,
             Self::Call { sql: Some(f), operands, .. } => {
                 if let Some(inlined) = f.inline(operands) {
                     return inlined.exceeds_volatility(limit);
@@ -696,4 +698,20 @@ impl Predicate {
     pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
         self.for_each_child_mut(|operand| operand.substitute_columns(f));
     }
+}
+
+// The polymorphic concatenation operators convert one operand to text.
+// Integer output is independent of session settings, unlike date output.
+// The enclosing walk still checks both input expressions for volatility.
+fn immutable_concat(oid: Oid, operands: &[Expr]) -> bool {
+    use sql_types::postgres::builtins::procedure;
+    let value = match (oid, operands) {
+        (procedure::TEXTANYCAT, [_, value]) | (procedure::ANYTEXTCAT, [value, _]) => value,
+        _ => return false,
+    };
+    let Expr::Call { function: crate::Function::AssignmentCast, operands, .. } = value else {
+        return false;
+    };
+    matches!(operands.first().and_then(Expr::try_return_type).and_then(|ty| ty.builtin()),
+        Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
 }
