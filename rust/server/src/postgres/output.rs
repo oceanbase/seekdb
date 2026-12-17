@@ -137,7 +137,9 @@ impl<'a> Rows<'a> {
             )?;
             self.append(&row)?;
             self.count += 1;
-            if self.pending.len() >= ROW_BUFFER_LIMIT {
+            // Let the client consume the first row even if producing the next
+            // row blocks. Batch only the remainder of the result.
+            if self.count == 1 || self.pending.len() >= ROW_BUFFER_LIMIT {
                 self.flush()?;
             }
         }
