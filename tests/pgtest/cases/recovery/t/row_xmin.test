@@ -33,3 +33,8 @@ CREATE TABLE bag(k int, expected xid);
 INSERT INTO bag VALUES (1,pg_current_xact_id()::xid);
 SELECT ctid::text AS locator, xmin::text=expected::text AS heap_version FROM bag;
 DROP TABLE bag;
+BEGIN;
+CREATE TABLE writer_probe(k int);
+SELECT xmin::text=pg_current_xact_id()::text AS class_writer FROM pg_class WHERE oid='writer_probe'::regclass;
+SELECT xmin::text=pg_current_xact_id()::text AS attribute_writer FROM pg_attribute WHERE attrelid='writer_probe'::regclass AND attname='k';
+ROLLBACK;

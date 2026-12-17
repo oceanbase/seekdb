@@ -44,12 +44,12 @@ impl Definition {
     }
 }
 
-pub(crate) trait Record: Clone + Send + Sync + 'static {
+pub(crate) trait Record: Clone + Eq + Send + Sync + 'static {
     const DEF: Definition;
     type Key: Copy + Eq + Into<i64> + TryFrom<i64>;
     fn key(&self) -> Self::Key;
     fn heap_bytes(&self) -> usize;
-    fn encode(&self) -> Result<Vec<u8>>;
+    fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>>;
     fn decode(key: i64, bytes: &[u8]) -> Result<Self>;
     fn indexes(&self) -> Vec<(Oid, Vec<u8>)>;
 }
@@ -414,11 +414,15 @@ macro_rules! relations {
                     bytes
                 })),*]
             }
-            fn encode(&self) -> Result<Vec<u8>> {
+            fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>> {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
-                encoder.push(id, field_codec!(encode self.$field, $ty $(($domain))?).as_deref()).ok_or(Error::InvalidCatalog)?;)+
+                encoder.push(id, self.$field.field_bytes().as_deref()).ok_or(Error::InvalidCatalog)?;)+
+                // Only the version being installed owns a writer ID.
+                if let Some(xid) = writer {
+                    encoder.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
+                }
                 encoder.finish_image(0).ok_or(Error::InvalidCatalog)
             }
             fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
@@ -428,10 +432,12 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = field_codec!(decode raw, $ty $(($domain))?).ok_or_else(bad)?;)+
-                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
-                    || fields.next_encoded_field() != Some(None)
-                {
+                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
+                let mut trailer = fields.next_value().flatten().ok_or_else(bad)?;
+                if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
+                    trailer = fields.next_value().flatten().ok_or_else(bad)?;
+                }
+                if trailer != (Layout::GENERATION, Some(&[0;4][..])) || fields.next_encoded_field() != Some(None) {
                     return Err(bad());
                 }
                 Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })

@@ -448,7 +448,7 @@ fn catalog_primary_keys_reject_out_of_range_oids() -> Result<()> {
         nspacl: None,
         nspowner: Oid(10),
     };
-    let bytes = row.encode()?;
+    let bytes = row.encode(Some(42))?;
     assert_eq!(Namespace::decode(i64::from(u32::MAX), &bytes)?, row);
     for key in [-1, i64::from(u32::MAX) + 1] {
         assert!(matches!(

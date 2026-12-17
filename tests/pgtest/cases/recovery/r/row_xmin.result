@@ -27,3 +27,7 @@ leaf_version
 t
 locator	heap_version
 (0,1)	t
+class_writer
+t
+attribute_writer
+t

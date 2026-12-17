@@ -215,6 +215,10 @@ impl<'a> CatalogTransaction<'a> {
 }
 
 impl Edit for CatalogTransaction<'_> {
+    fn writer_xid(&self) -> u32 {
+        self.tx.exposed_id() as u32
+    }
+
     fn is_read_only(&self) -> bool {
         self.tx.is_read_only()
     }

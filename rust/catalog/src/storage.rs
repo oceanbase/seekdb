@@ -300,8 +300,13 @@ impl Writer<'_> {
                 .records(T::DEF.secondary(self.read.db, *index)?)
                 .change(self.tx, k, None, Some(&pk))?;
         }
-        let old = before.map(T::encode).transpose()?;
-        let new = after.map(T::encode).transpose()?;
+        // A metadata-only no-op must not install a new version just because
+        // the writer metadata differs from the reconstructed before image.
+        if before == after {
+            return Ok(());
+        }
+        let old = before.map(|row| row.encode(None)).transpose()?;
+        let new = after.map(|row| row.encode(Some(self.tx.writer_xid()))).transpose()?;
         self.read
             .records(tablet)
             .change(self.tx, &pk, old.as_deref(), new.as_deref())?;

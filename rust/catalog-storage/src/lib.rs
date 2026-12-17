@@ -132,6 +132,7 @@ pub trait View: Sync {
 
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
 pub trait Edit {
+    fn writer_xid(&self) -> u32;
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()>;
