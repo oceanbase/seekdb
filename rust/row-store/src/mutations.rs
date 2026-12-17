@@ -153,14 +153,14 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, false)
+        self.insert_row(table, row, false).map(drop)
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, true)
+        self.insert_row(table, row, true).map(drop)
     }
 
-    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool) -> Result<(), Error> {
+    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool) -> Result<[u8; 8], Error> {
         let mut physical;
         let row =
             if table.codec.columns().first().is_some_and(|c| {
@@ -188,7 +188,8 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 value: &value,
             },
             index_keys(table, &key, None, Some(row)),
-        )
+        )?;
+        Ok(key)
     }
 
     pub fn delete(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
@@ -221,6 +222,13 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 .any(|((old, new), c)| old != new && !assigned.contains(&c.id))
         {
             return Err(Error::InvalidRow);
+        }
+        // A heap locator (ctid) addresses a tuple version. Retiring it also
+        // removes every index posting that still points to the old version.
+        if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
+            self.delete(table, before)?;
+            let next = self.insert_row(table, after, false)?;
+            return self.writes.record_heap_update(table.base.tablet, key, next).map_err(Error::Engine);
         }
         let old = table.codec.encode_before(before)?;
         let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;

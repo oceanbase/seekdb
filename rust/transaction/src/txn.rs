@@ -1491,12 +1491,20 @@ struct DmlDelta {
     counts: DmlCounts,
 }
 
+struct HeapUpdate {
+    tablet: TabletId,
+    sequence: u64,
+    old: [u8; 8],
+    new: [u8; 8],
+}
+
 #[derive(Default)]
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
     dml_stats: Vec<DmlDelta>,
+    heap_updates: Vec<HeapUpdate>,
 }
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
@@ -2636,6 +2644,33 @@ struct RowPublication {
     ticket: TrackedAppendBatch,
 }
 
+impl LiveState {
+    /// Non-key updates allow other transactions to hold FOR KEY SHARE on
+    /// the old tuple until publication. Move these locks under the commit
+    /// latch, preserving each holder's acquisition order for savepoints.
+    fn move_heap_locks<'a>(&mut self, updates: impl Iterator<Item = &'a HeapUpdate>) {
+        let mut redirects = BTreeMap::new();
+        let mut holders = BTreeSet::new();
+        for update in updates {
+            let Some(locks) = self.row_locks.get_mut(&update.tablet) else { continue };
+            let Some((old, owners)) = locks.remove_entry(update.old.as_slice()) else { continue };
+            debug_assert!(owners.exclusive.is_none() && owners.no_key_update.is_none() && owners.shares.is_empty());
+            holders.extend(owners.key_shares.iter().copied());
+            let new = Arc::<[u8]>::from(update.new);
+            redirects.insert((update.tablet, old), new.clone());
+            let previous = locks.insert(new, owners);
+            debug_assert!(previous.is_none());
+        }
+        for holder in holders {
+            for lock in self.locks_by_transaction.get_mut(&holder).unwrap() {
+                while let Some(new) = redirects.get(lock) {
+                    lock.1 = new.clone();
+                }
+            }
+        }
+    }
+}
+
 fn release_decision_resources(
     deadlines: &DeadlineQueue,
     state: &mut State,
@@ -2667,6 +2702,9 @@ fn release_decision_resources(
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
                 }
+            }
+            if !writer.heap_updates.is_empty() && !state.live.row_locks.is_empty() {
+                state.live.move_heap_locks(writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)));
             }
         }
     }
@@ -4034,6 +4072,38 @@ impl Engine {
             }
             state.rows.range_write_blocker(tablet, &range, tx.id, statement.snapshot.version())
         })
+    }
+
+    /// The row store allocated a fresh locator and staged both base writes
+    /// and their secondary indexes under a single statement savepoint.
+    pub fn record_heap_update(
+        &self, tx: &Transaction, statement: &Statement, tablet: TabletId, old: [u8; 8], new: [u8; 8],
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_write_operation(tx, None)?;
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        self.validate_statement(&state, tx.id, statement)?;
+        let mut writer = entry.workspace().writer.lock().unwrap();
+        // Index writes use separate tablets. Only the base table replaces
+        // a logical update by two changes in its per-transaction counters.
+        let mut changes = writer.dml_stats.iter_mut().rev().filter(|d| d.tablet == tablet);
+        let (Some(insert), Some(delete)) = (changes.next(), changes.next()) else {
+            return Err(Error::InvalidBatch);
+        };
+        if insert.counts.inserted != 1 || delete.counts.deleted != 1 || old >= new {
+            return Err(Error::InvalidBatch);
+        }
+        insert.counts.inserted -= 1;
+        insert.counts.updated += 1;
+        delete.counts.deleted -= 1;
+        let sequence = insert.first;
+        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new });
+        Ok(())
     }
 
     /// A non-key update may coexist with a key share. Deletes and key

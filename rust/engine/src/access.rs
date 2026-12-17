@@ -236,6 +236,12 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
             })
     }
 
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {
+        self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new)
+            .map_err(TransactionError::classify)?;
+        Ok(())
+    }
+
     fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
         let ids = self.storage.reserve_row_ids(
             self.tx,

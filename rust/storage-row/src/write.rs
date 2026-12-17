@@ -22,6 +22,10 @@ pub trait StatementWrite {
     /// Stage a base row or an index entry in the same statement.
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure>;
 
+    /// Finish one logical update staged as a deletion and an insertion.
+    /// Both physical keys are in the same heap and statement.
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()>;
+
     /// Allocate a hidden row key, including for a tablet staged by this transaction.
     fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64>;
 }
@@ -41,6 +45,10 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
 
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure> {
         (**self).write(target, mutation)
+    }
+
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {
+        (**self).record_heap_update(tablet, old, new)
     }
 
     fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {

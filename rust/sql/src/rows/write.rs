@@ -466,12 +466,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
-        // Temporary heaps have no concurrent readers in other sessions.
-        // Append the new tuple and retire its old locator on UPDATE.
-        let temporary_heap = source.is_temporary()
-            && source.codec().columns()[source.codec().primary_slot()].visibility
-                == catalog_types::ColumnVisibility::Hidden;
-        if temporary_heap || source.oid() != dest.oid()
+        if source.oid() != dest.oid()
             || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()]
         {
             self.writer.rows.delete(source.leaf()?, before)?;
