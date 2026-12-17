@@ -14,7 +14,7 @@
 
 mod alter_table;
 mod changes;
-pub use changes::retype_column;
+pub use changes::{append_column, retype_column, ColumnAddition};
 
 use super::{rewrite::RowWork, Ddl, DropBehavior};
 use catalog::{
@@ -40,23 +40,23 @@ pub enum ConstraintDrop {
 /// renames and changes to the physical key.
 pub struct Alteration<'a> {
     relation: alter_table::RelationChanges<'a>,
-    pub unique: Vec<catalog::InlineIndex>,
+    unique: Vec<catalog::InlineIndex>,
     adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
     removed: BTreeSet<Vec<u8>>,
     rebind: Option<Box<Rebind<'a>>>,
     type_changes: std::collections::BTreeMap<u64, changes::Conversion>,
-    pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
+    transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
     pub(super) expressions: super::TableExpressions<'a>,
     pub regenerated: BTreeSet<u64>,
     pub identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
     /// Only a column born with IDENTITY assigns values to existing rows.
-    pub identity_backfill: BTreeSet<u64>,
-    pub serials: Vec<(catalog::Oid, i64)>,
+    identity_backfill: BTreeSet<u64>,
+    serials: Vec<(catalog::Oid, i64)>,
     pub schema: VersionedColumns,
-    pub not_null: Vec<NotNullName>,
+    not_null: Vec<NotNullName>,
     primary_name: Option<String>,
     separate_primary: Option<u64>,
-    pub cascade: BTreeSet<u64>,
+    cascade: BTreeSet<u64>,
     dependencies: catalog::RevisionDependencies,
     deletions: Vec<(ObjectAddress, DropBehavior)>,
 }
@@ -115,7 +115,7 @@ impl<'a> Alteration<'a> {
 
     /// Both ADD PRIMARY KEY and a key declared on a new column replace
     /// the physical locator. The final key identity determines the rewrite.
-    pub fn replace_row_id(&mut self, name: Option<&str>) -> error::Result<()> {
+    fn replace_row_id(&mut self, name: Option<&str>) -> error::Result<()> {
         if self.schema.primary_key().is_some() {
             return Err(catalog::Error::MultiplePrimaryKeys.into());
         }

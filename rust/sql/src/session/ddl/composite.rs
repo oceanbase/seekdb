@@ -14,7 +14,7 @@
 
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
-use super::column_changes::{append_column, bind_type};
+use super::column_changes::bind_type;
 use super::{Ddl, Notices, Session};
 use crate::ddl::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};
@@ -97,7 +97,7 @@ impl Session {
                                 return Err(duplicate(std::str::from_utf8(name)?).into());
                             }
                             let column = new_attribute(resolver, definition)?;
-                            append_column(schema, column, schema.generation)?;
+                            ddl::append_column(schema, column, schema.generation)?;
                             continue;
                         }
                         ColumnChange::Drop { name, .. }

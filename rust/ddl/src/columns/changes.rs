@@ -17,7 +17,7 @@
 
 use super::Alteration;
 use catalog_types::column_history::ColumnDefinition;
-use catalog_types::native_table::{VersionedColumn, VersionedColumns};
+use catalog_types::native_table::{ColumnLifetime, VersionedColumn, VersionedColumns};
 use sql_types::SqlType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +161,143 @@ impl<'a> Alteration<'a> {
             }
         }
         *state = Conversion::Bound;
+        Ok(())
+    }
+}
+
+pub fn append_column(
+    schema: &mut catalog_types::native_table::VersionedColumns,
+    mut column: catalog_types::column_history::ColumnDefinition,
+    generation: u32,
+) -> error::Result<u64> {
+    column.id = schema
+        .columns
+        .last()
+        .map_or(0, |c| c.definition.id)
+        .checked_add(1)
+        .ok_or(catalog::Error::IdExhausted)?
+        .max(catalog_types::change::FIRST_USER_COLUMN_ID);
+    let id = column.id as u64;
+    column.storage.id = id;
+    schema.columns.push(VersionedColumn {
+        definition: column,
+        lifetime: ColumnLifetime {
+            added: generation,
+            dropped: None,
+        },
+    });
+    Ok(id)
+}
+
+/// The sequence, constraints and per-row expression belong to the same
+/// addition. Only DDL knows the final SQL attribute number and storage ID.
+pub struct ColumnAddition<'a> {
+    pub column: ColumnDefinition,
+    pub primary_name: Option<String>,
+    pub indexes: Vec<catalog::InlineIndex>,
+    pub not_null: Vec<catalog_types::change::NotNullName>,
+    pub sequence: Option<catalog::Oid>,
+    pub per_row: Option<row_store::RowTransform<'a>>,
+}
+
+impl<'a> Alteration<'a> {
+    pub fn add_column(&mut self, addition: ColumnAddition<'a>) -> error::Result<()> {
+        let ColumnAddition {
+            column,
+            primary_name,
+            indexes,
+            not_null,
+            sequence,
+            per_row,
+        } = addition;
+        let added = if column.key_position != 0 {
+            self.replace_row_id(primary_name.as_deref())?;
+            0
+        } else {
+            self.schema.generation
+        };
+        let identity = column.identity.is_some();
+        let id = append_column(&mut self.schema, column, added)?;
+        if let Some(sequence) = sequence {
+            // Dropped SQL attributes still occupy their original numbers.
+            let attnum = self
+                .schema
+                .columns
+                .iter()
+                .filter(|c| c.definition.visible)
+                .count();
+            self.serials.push((sequence, attnum as i64));
+        }
+        if identity {
+            self.identity_backfill.insert(id);
+        }
+        if let Some(program) = per_row {
+            self.transforms.insert(id, program);
+        }
+        self.not_null.extend(not_null);
+        self.unique.extend(indexes);
+        Ok(())
+    }
+
+    fn live_column(&mut self, id: u64) -> error::Result<&mut VersionedColumn> {
+        let generation = self.schema.generation;
+        self.schema
+            .columns
+            .iter_mut()
+            .find(|c| c.definition.storage.id == id && c.lifetime.contains(generation))
+            .ok_or_else(|| catalog::Error::InvalidCatalog.into())
+    }
+
+    pub fn drop_column(&mut self, id: u64, behavior: catalog::DropBehavior) -> error::Result<()> {
+        let generation = self.schema.generation;
+        let column = self.live_column(id)?;
+        column.lifetime.dropped = Some(generation);
+        if column.definition.key_position != 0 {
+            self.schema
+                .use_row_id()
+                .map_err(|_| catalog::Error::InvalidCatalog)?;
+        }
+        if behavior == catalog::DropBehavior::Cascade {
+            self.cascade.insert(id);
+        }
+        Ok(())
+    }
+
+    pub fn add_index(&mut self, mut index: catalog::InlineIndex, only: bool) {
+        index.only = only;
+        self.unique.push(index);
+    }
+
+    pub fn primary_key(
+        &mut self,
+        relation: &str,
+        name: &[u8],
+        constraint: Option<&str>,
+        secondary: impl FnOnce() -> catalog::InlineIndex,
+    ) -> error::Result<()> {
+        // A non-native primary key keeps the hidden locator.
+        if self
+            .column(name)
+            .is_some_and(|c| !c.data_type.supports_native_index_key())
+        {
+            self.unique.push(secondary());
+            return Ok(());
+        }
+        self.replace_row_id(constraint)?;
+        let id = self
+            .column(name)
+            .ok_or_else(|| {
+                catalog::Error::UnknownAttribute(
+                    String::from_utf8_lossy(name).into_owned(),
+                    relation.into(),
+                )
+            })?
+            .storage
+            .id;
+        let column = self.live_column(id)?;
+        column.definition.key_position = 1;
+        column.definition.nullable = false;
+        column.lifetime.added = 0;
         Ok(())
     }
 }
