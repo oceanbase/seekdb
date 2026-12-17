@@ -356,7 +356,8 @@ impl<'sql> OperandInput<'sql> {
         if let Some((function, name, arguments)) = node.scalar_function().filter(|(function, _, _)| {
             !context.catalog_types || !matches!(function,
                 ScalarFunction::Power | ScalarFunction::StringEdit(
-                    StringEditFunction::Left | StringEditFunction::Right))
+                    StringEditFunction::Left | StringEditFunction::Right
+                    | StringEditFunction::LeftPad | StringEditFunction::RightPad))
         }) {
             let operands = arguments
                 .iter()

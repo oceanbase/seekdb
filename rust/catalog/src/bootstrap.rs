@@ -580,7 +580,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 }
 
 fn procedure(p: Routine) -> Proc {
-    use sql_types::postgres::routines::Implementation;
+    use sql_types::postgres::routines::{Implementation, SessionFunction};
 
     Proc {
         oid: p.oid,
@@ -588,7 +588,7 @@ fn procedure(p: Routine) -> Proc {
         proowner: Oid(10),
         proparallel: match p.implementation {
             Implementation::Sleep
-            | Implementation::Session(sql_types::postgres::routines::SessionFunction::BlockingPids) => "s",
+            | Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Lpad | SessionFunction::Rpad) => "s",
             _ => "u",
         }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,

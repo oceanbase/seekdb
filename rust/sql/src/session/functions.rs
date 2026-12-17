@@ -40,6 +40,29 @@ fn oid_arg(value: &ScalarValue) -> error::Result<catalog::Oid> {
     Ok(catalog::Oid(id as u32))
 }
 
+fn pad_text(input: &str, width: usize, fill: &str, left: bool) -> error::Result<ScalarValue> {
+    use crate::system_view::text;
+    if let Some((end, _)) = input.char_indices().nth(width) {
+        return Ok(text(&input[..end]));
+    }
+    let count = input.chars().count();
+    if width == count || fill.is_empty() {
+        return Ok(text(input));
+    }
+    // PostgreSQL bounds its allocation by the maximum UTF-8 character size.
+    let too_long = || Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "requested length too large");
+    if width > ((1 << 30) - 1 - 4) / 4 {
+        return Err(too_long().into());
+    }
+    let missing = width - count;
+    let mut result = String::new();
+    result.try_reserve(input.len() + missing).map_err(|_| too_long())?;
+    if !left { result.push_str(input); }
+    result.extend(fill.chars().cycle().take(missing));
+    if left { result.push_str(input); }
+    Ok(text(result))
+}
+
 fn quote_value(value: &str) -> String {
     let escaped = value.replace('\'', "''");
     if escaped.contains('\\') {
@@ -382,6 +405,11 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
+            (Lpad | Rpad, [value, count, rest @ ..]) => {
+                let width = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let fill = rest.first().map(text_arg).transpose()?.unwrap_or(" ");
+                pad_text(text_arg(value)?, width.max(0) as usize, fill, function == Lpad)
+            }
             (Left | Right, [value, count]) => {
                 let input = text_arg(value)?;
                 let n = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;

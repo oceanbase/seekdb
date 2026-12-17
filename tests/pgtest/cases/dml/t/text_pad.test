@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT i, 'row-' || lpad(i::text, 4, '0') AS label FROM generate_series(0, 2) AS i ORDER BY i;
+SELECT lpad('猫',6,'界🙂') AS lhs, rpad('🙂猫',4,'甲乙丙') AS rhs, rpad('🙂猫',1,'?') AS short;
+SELECT '['||lpad('z',3)||']' AS leading_pad, '['||rpad('x',3)||']' AS trailing_pad;
+SELECT length(lpad('abc',-2,'xy')) AS negative, rpad('abc',2,'') AS clipped, lpad('abc',8,'') AS unchanged;
+SELECT lpad(NULL, 4) IS NULL AS n1, rpad('a', NULL) IS NULL AS n2, lpad('a',3,NULL) IS NULL AS n3;
+--error 54000
+SELECT length(rpad('a',2147483647,'x'));

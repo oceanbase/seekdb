@@ -257,6 +257,8 @@ pub enum SessionFunction {
     StringToArray,
     Left,
     Right,
+    Lpad,
+    Rpad,
     RegexpReplace,
     Replace,
     PartitionTree,
@@ -418,7 +420,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::Lpad | Self::Rpad | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::BlockingPids | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -675,6 +677,10 @@ routines! {
     882: rtrim(TEXT) -> TEXT, Session(TrimRight);
     884: btrim(TEXT,TEXT) -> TEXT, Session(TrimBoth);
     885: btrim(TEXT) -> TEXT, Session(TrimBoth);
+    873: lpad(TEXT,INT4,TEXT) -> TEXT, Session(Lpad);
+    874: rpad(TEXT,INT4,TEXT) -> TEXT, Session(Rpad);
+    879: lpad(TEXT,INT4) -> TEXT, Session(Lpad);
+    880: rpad(TEXT,INT4) -> TEXT, Session(Rpad);
     3060: left(TEXT,INT4) -> TEXT, Session(Left);
     3061: right(TEXT,INT4) -> TEXT, Session(Right);
     2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
