@@ -672,8 +672,8 @@ impl Session {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
                     statement: Some(&statement),
-                    prepared: None,
-                    settings: None,
+                    prepared: Some(&self.statements),
+                    settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
                     bindings: Default::default(),
                     common: &[],
