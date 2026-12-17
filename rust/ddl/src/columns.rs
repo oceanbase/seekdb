@@ -469,14 +469,18 @@ impl LockedTable<'_> {
         Ok(self.catalog.column_follows_drop(self.target,name,dropped)?)
     }
 
-    pub fn check_type_change(&self, name: &[u8]) -> error::Result<()> {
+    pub fn check_generation_parents(&self, name: &str) -> error::Result<()> {
+        Ok(self.catalog.check_column_parents(self.target.oid(), name, self.affected)?)
+    }
+
+    pub fn check_type_change(&self, name: &[u8], plan: &Alteration<'_>) -> error::Result<()> {
         self.target.check_partition_key(name, false)?;
         if self.target.ordinary() {
             let column = std::str::from_utf8(name).map_err(|_| catalog::Error::MissingColumn)?;
             self.catalog.check_column_parents(self.target.oid(), column, self.affected)?;
         }
         self.catalog
-            .check_generation_dependency(self.target, name)?;
+            .check_generation_dependency(self.target, name, &plan.schema)?;
         Ok(())
     }
 
@@ -680,6 +684,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         } else {
             catalog::AffectedExpressions::default()
         };
+        if !plan.expressions.generated.is_empty() {
+            let target = parent.binding_relation(&plan.schema)?.in_schema(namespace);
+            self.stage_generated(&target, plan.expressions.generated)?;
+        }
         if !affected.checks.is_empty() || !affected.statistics.is_empty() || !plan.expressions.checks.is_empty() {
             let target = parent.binding_relation(&plan.schema)?.in_schema(namespace);
             self.rebind_statistics(&target, affected.statistics, &plan.rebind)?;

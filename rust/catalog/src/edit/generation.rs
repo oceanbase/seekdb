@@ -23,6 +23,7 @@ impl CatalogEdit<'_> {
         &self,
         table: ColumnTarget<'_>,
         name: &[u8],
+        next: &catalog_types::native_table::VersionedColumns,
     ) -> Result<(), Error> {
         let schema = table.schema();
         if !schema
@@ -41,14 +42,17 @@ impl CatalogEdit<'_> {
             return Ok(());
         };
         let address = ObjectAddress::column(table.oid(), (slot + 1).try_into()?)?;
-        if self
-            .writer()
-            .read
-            .incoming(address)?
-            .iter()
-            .any(|d| d.classid == DefaultExpr::DEF.oid && d.deptype == "n")
-        {
-            return Err(Error::GeneratedDependency);
+        let read = self.writer().read;
+        for dep in read.incoming(address)? {
+            if dep.classid == DefaultExpr::DEF.oid && dep.deptype == "n" {
+                let def = read.require::<DefaultExpr>(dep.objid)?;
+                let column = read.require::<Attribute>((i64::from(def.adrelid) << 16) | def.adnum)?;
+                if next.columns.iter().any(|c| c.definition.storage.id == column._id as u64
+                    && c.lifetime.contains(next.generation)) {
+                    return Err(Error::GeneratedDependency(
+                        String::from_utf8_lossy(name).into_owned(), column.attname));
+                }
+            }
         }
         Ok(())
     }

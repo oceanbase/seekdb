@@ -319,7 +319,7 @@ pub enum Error {
     #[error("cannot use generated column in partition key")]
     GeneratedPartitionKey,
     #[error("cannot alter type of a column used by a generated column")]
-    GeneratedDependency,
+    GeneratedDependency(String, String),
     #[error(r#"setval: value {value} is out of bounds for sequence "{name}" ({min}..{max})"#)]
     SequenceValue { name: String, value: i64, min: i64, max: i64 },
     #[error("nextval: reached {bound} value of sequence \"{name}\" ({limit})")]

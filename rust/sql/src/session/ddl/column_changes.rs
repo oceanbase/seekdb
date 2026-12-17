@@ -185,6 +185,22 @@ impl Session {
                                 }
                             }
                             match action {
+                                ColumnChange::Generation { name, expression, .. } => {
+                                    if actions.only && !root { continue; }
+                                    if root && expression.is_none() {
+                                        if actions.only && locked.has_descendants {
+                                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                                                "ALTER TABLE / DROP EXPRESSION must be applied to child tables too").into());
+                                        }
+                                        if let Err(error) = locked.check_generation_parents(std::str::from_utf8(name)?) {
+                                            if matches!(error.downcast_ref(), Some(catalog::Error::InheritedColumn(_))) {
+                                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                                                    "cannot drop generation expression from inherited column").into());
+                                            }
+                                            return Err(error);
+                                        }
+                                    }
+                                }
                                 ColumnChange::NotNull(column, false) if !root && locked.target.ordinary() => {
                                     if !locked.drop_inherited_not_null(column)? { continue; }
                                 }
@@ -236,7 +252,7 @@ impl Session {
                                     }
                                     let value = using.unwrap_or(column);
                                     let explicit = using.is_some();
-                                    locked.check_type_change(name).map_err(|error| {
+                                    locked.check_type_change(name, plan).map_err(|error| {
                                         if let Some(problem @ catalog::Error::PartitionKeyChange { .. }) = error.downcast_ref() {
                                             return sql_error::Diagnostic::error(
                                                 sql_error::SqlState::INVALID_TABLE_DEFINITION, problem.to_string(),
@@ -278,11 +294,8 @@ impl Session {
                     }
                 }
                 let local = root || locked.target.ordinary();
-                let expressions = if local {
-                    self.table_expressions(owner, resolver, edits.generated, edits.checks)?
-                } else {
-                    ddl::TableExpressions::default()
-                };
+                let expressions = self.table_expressions(owner, resolver, edits.generated,
+                    if local { edits.checks } else { Vec::new() })?;
                 plan.bind_expressions(expressions, move |table, sql, usage| {
                     let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
                     let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
@@ -565,6 +578,14 @@ fn apply_column<'a, 'eval>(
             expression,
             if_exists,
         } => {
+            if let Some(slot) = edits.generated.iter().position(|(key, _)| *key == name) {
+                if let Some(value) = expression {
+                    edits.generated[slot].1 = value;
+                } else {
+                    edits.generated.remove(slot);
+                }
+                return Ok(());
+            }
             if !column.generated {
                 let message = format!(
                     r#"column "{}" of relation "{relname}" is not a generated column"#,

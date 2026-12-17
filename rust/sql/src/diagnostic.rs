@@ -470,7 +470,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::GeneratedAction(_) => Some(SqlState::SYNTAX_ERROR),
-            Catalog::VirtualForeignKey | Catalog::GeneratedDependency | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::GeneratedDependency(source, generated) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(format!(r#"Column "{source}" is used by generated column "{generated}"."#));
+                return Ok(report);
+            }
+            Catalog::VirtualForeignKey | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TooManyColumns(_) => Some(SqlState::TOO_MANY_COLUMNS),
             Catalog::IncompatibleForeignKey { columns, .. } => {
                 let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());

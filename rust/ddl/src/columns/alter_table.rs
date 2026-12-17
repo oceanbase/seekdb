@@ -320,8 +320,7 @@ impl<'bind> PreparedAlter<'bind> {
                     }
                 }
                 if index < parents.len()
-                    && (!plan.expressions.generated.is_empty()
-                        || !plan.serials.is_empty()
+                    && (!plan.serials.is_empty()
                         || !plan.unique.is_empty()
                         || plan.schema.primary_key().is_some())
                 {

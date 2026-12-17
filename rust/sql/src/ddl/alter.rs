@@ -165,7 +165,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
         if alter.only && !matches!(command,
             AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
-                | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Identity { .. })
+                | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Generation { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
             | AlterTableCmd::Rename { .. } | AlterTableCmd::ReplicaIdentity(_)
         ) {
