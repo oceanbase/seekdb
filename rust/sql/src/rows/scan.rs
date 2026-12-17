@@ -388,6 +388,15 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             Ok(values)
         };
+        if key.heap_key.is_some() {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            return Ok(Box::new(rows.map(move |row| {
+                let id = row_store::LocatorBitmap::locator(&row?.1)?;
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            })));
+        }
         // An unchanged covering index entry can outlive several base-row versions.
         if key.bitmap || need_xid {
             let mut bitmap = row_store::LocatorBitmap::default();

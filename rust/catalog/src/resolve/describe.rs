@@ -530,6 +530,19 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {
+        use crate::IndexPart;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = self.reader.index_parts(&index)?.parts;
+        Ok(match parts.as_slice() {
+            [IndexPart::Expression(expr, order)] => *order == Default::default() && &expr.value == value,
+            [IndexPart::Column(id, order)] => *order == Default::default()
+                && matches!(value, query::Expr::Column(query::ColumnRef::Column(var))
+                    if var.catalog_id() == Some(query::CatalogColumnId(*id))),
+            _ => false,
+        })
+    }
+
     /// ON CONFLICT infers an index by the set of key attributes and bound
     /// expressions. Sort directions, repetitions and included columns do not
     /// identify a different set of uniqueness keys.

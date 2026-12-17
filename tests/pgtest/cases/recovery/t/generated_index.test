@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE projected (a int, b int GENERATED ALWAYS AS (a * 2) STORED);
+CREATE INDEX projected_b_idx ON projected (b);
+CREATE INDEX projected_expr_idx ON projected ((b * 3));
+CREATE INDEX projected_pred_idx ON projected (a) WHERE b > 0;
+
+INSERT INTO projected VALUES (1), (2), (3);
+SET enable_seqscan TO off;
+SET enable_bitmapscan TO off;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE b = 4;
+SELECT * FROM projected WHERE b = 4;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE b * 3 = 6;
+SELECT * FROM projected WHERE b * 3 = 6;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE a = 1 AND b > 0;
+SELECT * FROM projected WHERE a = 1 AND b > 0;
+
+ALTER TABLE projected ALTER COLUMN b SET EXPRESSION AS (a * 4);
+ANALYZE projected;
+--shutdown
+--start
+SET enable_seqscan TO off;
+SET enable_bitmapscan TO off;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE b = 8;
+SELECT * FROM projected WHERE b = 8;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE b * 3 = 12;
+SELECT * FROM projected WHERE b * 3 = 12;
+EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE a = 1 AND b > 0;
+SELECT * FROM projected WHERE a = 1 AND b > 0;
+RESET enable_seqscan;
+RESET enable_bitmapscan;

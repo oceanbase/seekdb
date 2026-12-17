@@ -241,9 +241,13 @@ pub fn range_bitmap(
 pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>);
 
 impl LocatorBitmap {
-    pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
+    pub fn locator(payload: &[u8]) -> Result<i64, Error> {
         let bytes = payload.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        let id = (u64::from_be_bytes(*bytes) ^ (1 << 63)) as i64;
+        Ok((u64::from_be_bytes(*bytes) ^ (1 << 63)) as i64)
+    }
+
+    pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let id = Self::locator(payload)?;
         *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
         Ok(())
     }

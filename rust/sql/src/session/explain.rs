@@ -63,7 +63,25 @@ pub(super) fn describe(
     })?;
     let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
-    if let Some((scan, index, key, limit)) = plan.tuple_scan() {
+    let heap_scan = plan.tuple_scan().and_then(|(scan, index, key, _)| {
+        key.heap_key.map(|slot| (scan, index, slot))
+    }).or_else(|| plan.point_index().filter(|(scan, _)| !scan.is_virtual() && filters.len() == 1).map(|(scan, index)| (scan, index, 0)));
+    if let Some((scan, oid, slot)) = heap_scan.filter(|(_, _, slot)| *slot < filters.len()) {
+        let table = access.resolve(scan)?;
+        let index = table.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let relation = sql_types::postgres::identifier::quote(table.name.clone());
+        let terms = terms?;
+        lines.push(format!("Index Scan using {name} on {relation}"));
+        lines.push(format!("  Index Cond: {}", terms[slot]));
+        let required = if index.partial { resolver.index_predicate(*oid)? } else { None };
+        let residual = terms.iter().enumerate().filter(|(i, _)| *i != slot &&
+            !matches!(&required, Some(Expr::Predicate(p)) if p.as_ref() == &filters[*i]))
+            .map(|(_, term)| term.as_str()).collect::<Vec<_>>();
+        if !residual.is_empty() {
+            lines.push(format!("  Filter: {}", residual.join(" AND ")));
+        }
+    } else if let Some((scan, index, key, limit)) = plan.tuple_scan() {
         let root = access.resolve(scan)?;
         let binding = access.binding(scan)?;
         let mut leaves = binding.leaves();

@@ -30,6 +30,35 @@ pub(super) fn choose(
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let bitmap = enabled(variables::Key::EnableBitmapscan);
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if !enabled(variables::Key::EnableSeqscan) && enabled(variables::Key::EnableIndexscan) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            let resolver = access.resolver()?;
+            for index in relation.indexes().iter().filter(|i| i.partial || i.column == 0) {
+                let target = relation.index_target(index.oid)?;
+                if target.encoding != row_store::IndexEncoding::Tuple {
+                    continue;
+                }
+                if index.partial {
+                    let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else { continue };
+                    if !filter.contains(&required) { continue; }
+                }
+                for (slot, p) in filter.iter().enumerate() {
+                    let Predicate::Compare { left, right, operator, .. } = p else { continue };
+                    if codegen::key_comparison(*operator) != Some(Comparison::Eq)
+                        || !left.sql_type().is_some_and(|ty| ty.is_signed_integer()) {
+                        continue;
+                    }
+                    let Expr::SignedInteger { value, .. } = right else { continue };
+                    if !resolver.single_index_key_matches(index.oid, left)? { continue; }
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap_key: Some(slot), bound: vec![ScalarValue::bigint(*value)],
+                        comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+            }
+        }
+    }
     if !bitmap && !covering {
         return Ok(None);
     }
@@ -46,6 +75,7 @@ pub(super) fn choose(
                     | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
                 {
                     return Ok(Some((index.oid, TupleSearch {
+                        heap_key: None,
                         bound: vec![probe.bound], comparison: Comparison::Eq, bitmap: true,
                     })));
                 }
@@ -61,6 +91,7 @@ pub(super) fn choose(
                 }
                 if let Some((_, hash)) = trigram_probe(access.resolver()?, index, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
+                        heap_key: None,
                         bound: vec![ScalarValue::integer(hash)],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -83,6 +114,7 @@ pub(super) fn choose(
                     .and_then(|keys| keys.first().copied());
                 if let Some(hash) = hash {
                     return Ok(Some((index.oid, TupleSearch {
+                        heap_key: None,
                         bound: vec![ScalarValue::integer(hash)],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -175,6 +207,7 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
+                    heap_key: None,
                     bound,
                     comparison,
                     bitmap: bitmap && (!prefer_index || !covering),
@@ -214,6 +247,7 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
+                    heap_key: None,
                     bound,
                     comparison: Comparison::Eq,
                     bitmap: !covering,

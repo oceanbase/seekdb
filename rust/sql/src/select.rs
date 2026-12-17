@@ -238,6 +238,19 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
+    pub(crate) fn point_index(&self) -> Option<(&T, &I)> {
+        let mut node = &self.plan.root;
+        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+            node = node.unary_input()?;
+        }
+        match node {
+            PhysicalNode::Scan { table, access: ScanAccess::Secondary {
+                index, key: executor::plan::IndexSearch::Point(_),
+            }} => Some((table, index)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, bool)> {
         let mut node = &self.plan.root;
         let limit = matches!(node, PhysicalNode::Limit { .. });

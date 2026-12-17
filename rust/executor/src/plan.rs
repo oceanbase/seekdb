@@ -49,6 +49,8 @@ pub struct FulltextSearch {
 }
 
 pub struct TupleSearch {
+    /// An exact non-covering probe fetches the heap row for each locator.
+    pub heap_key: Option<usize>,
     pub comparison: scalar::Comparison,
     pub bound: Vec<scalar::ScalarValue>,
     pub bitmap: bool,
