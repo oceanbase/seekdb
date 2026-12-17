@@ -133,3 +133,85 @@ impl CatalogEdit<'_> {
         Ok(Some(address))
     }
 }
+
+impl CatalogEdit<'_> {
+    pub fn stage_foreign_table(
+        &self,
+        name: TableName<'_>,
+        definition: TableDefinition<'_>,
+        server: &str,
+    ) -> Result<crate::Relation, Error> {
+        let w = self.writer();
+        let server = w
+            .read
+            .lookup::<ForeignServer>(Oid(549), server.as_bytes())?
+            .ok_or_else(|| Error::MissingMember("server", server.into()))?;
+        if !self.superuser()? && self.actor != server.srvowner {
+            return Err(Error::RelationPermission("foreign server", server.srvname));
+        }
+        self.lock_record(&server, SchemaMember, AccessShare)?;
+        let schema = definition.schema;
+        if schema.primary_key().is_some()
+            || !definition.indexes.is_empty()
+            || definition.unlogged
+            || !definition.options.is_empty()
+            || temporary_schema(name.schema)
+        {
+            return Err(Error::UnsupportedConstraint);
+        }
+        self.validate_and_lock_columns(None, schema)?;
+        let mut class = Class::relation(
+            w.oid()?,
+            name.table,
+            w.read
+                .namespace(name.schema)?
+                .ok_or(Error::SchemaNotFound)?,
+            LocalTabletId(0),
+            "f",
+            w.oid()?,
+            schema
+                .columns
+                .iter()
+                .filter(|c| c.definition.visible)
+                .count(),
+        );
+        self.catalog
+            .lock_relation(self.tx, class.oid, AccessExclusive, false)?;
+        class.relowner = self.actor;
+        class._generation = schema.generation.into();
+        w.insert_relation(&class)?;
+        self.write_attributes(&class, schema, definition.not_null, None)?;
+        w.insert(&ForeignTable {
+            ftrelid: class.oid,
+            ftserver: server.oid,
+            ftoptions: None,
+        })?;
+        w.record_dependency(
+            ObjectAddress::relation(class.oid),
+            ObjectAddress::whole(ForeignServer::DEF.oid, server.oid),
+            DependencyKind::Normal,
+        )?;
+        crate::Relation::foreign_definition(&class, schema, name.schema)
+    }
+
+    pub fn lock_foreign_table(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
+        let class = self
+            .lock_definition(name, &["f"], AccessExclusive)
+            .map_err(|error| match error {
+                Error::WrongObjectType => {
+                    Error::WrongRelationKind(name.table.into(), "foreign table")
+                }
+                other => other,
+            })?;
+        Ok(ObjectAddress::relation(class.oid))
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn missing_foreign_handler(self, id: Oid) -> Result<Error, Error> {
+        let table = self.require::<ForeignTable>(id)?;
+        let server = self.require::<ForeignServer>(table.ftserver)?;
+        let wrapper = self.require::<ForeignDataWrapper>(server.srvfdw)?;
+        Ok(Error::MissingForeignHandler(wrapper.fdwname))
+    }
+}

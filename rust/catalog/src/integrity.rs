@@ -219,7 +219,7 @@ impl Reader<'_> {
         for row in self.all::<Statistics>()? {
             self.verify_owner(&row)?;
             self.require::<Namespace>(row.stxnamespace)?;
-            ensure(matches!(self.require::<Class>(row.stxrelid)?.relkind.as_str(), "r" | "p"))?;
+            ensure(matches!(self.require::<Class>(row.stxrelid)?.relkind.as_str(), "r" | "p" | "f"))?;
             for dependency in row.dependencies(row.validate(self)?)? {
                 ensure(edges.remove(&dependency))?;
             }
@@ -381,7 +381,7 @@ impl Reader<'_> {
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "p" | "v" | "c") && c.reltype >= first)?;
+            ensure(matches!(c.relkind.as_str(), "r" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
@@ -440,6 +440,12 @@ impl Reader<'_> {
                     ensure(attrs[i] == expected)?;
                 }
                 continue;
+            }
+            if c.relkind == "f" {
+                ensure(c.relfilenode.0 == 0 && c.relhasindex == 0 && c.relam == Oid::INVALID)?;
+                let foreign = self.require::<ForeignTable>(c.oid)?;
+                self.require::<ForeignServer>(foreign.ftserver)?;
+                ensure(edges.remove(&edge(relation, Address::whole(ForeignServer::DEF.oid, foreign.ftserver), Normal)))?;
             }
             let schema = self.column_schema(c)?;
             if c.relkind == "p" {
@@ -540,6 +546,7 @@ impl Reader<'_> {
                         == i64::from(key_count == 1 || !self.index_entries(c.oid)?.is_empty()),
             )?;
         }
+        ensure(classes.values().filter(|c| c.relkind == "f").count() == self.all::<ForeignTable>()?.len())?;
         ensure(
             classes.values().filter(|c| c.relkind == "p").count()
                 == self.all::<Partitioned>()?.len(),
@@ -822,7 +829,7 @@ impl Reader<'_> {
                         && matches!((c.conenforced, c.convalidated), (0, 0) | (1, 0 | 1))
                         && classes
                             .get(&c.conrelid)
-                            .is_some_and(|t| matches!(t.relkind.as_str(), "r" | "p") && t.relnamespace == c.connamespace),
+                            .is_some_and(|t| matches!(t.relkind.as_str(), "r" | "p" | "f") && t.relnamespace == c.connamespace),
                 )?;
                 let (_, refs) = self.check_expression(&c)?;
                 for dependency in DependencyEdge::references(address, &refs, Some(c.conrelid))? {

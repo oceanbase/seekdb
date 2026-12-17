@@ -61,6 +61,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     .map(|check| super::CheckChange::Inherit(check.into())),
             );
             let create = super::CreateTable {
+                foreign_server: None,
                 name,
                 definition: catalog::TableDefinition {
                     unlogged,

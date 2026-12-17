@@ -856,9 +856,10 @@ impl Session {
                 "ALTER TYPE"
             }
             CreateTable(table) => {
+                let foreign = table.foreign_server.is_some();
                 self.create_table(ddl, tx, table, notices, None)?;
                 register_drop(pending)?;
-                "CREATE TABLE"
+                if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
             }
             ClusterTable(table, index) => {
                 ddl.cluster_table(self.existing_name(table)?, index)?;
@@ -979,6 +980,7 @@ impl Session {
                         ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
                     } else {
                         match kind {
+                            DropKind::ForeignTable => ("foreign table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Index => ("index", name.table, SqlState::UNDEFINED_OBJECT),
@@ -995,6 +997,10 @@ impl Session {
                     DropKind::View => {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP VIEW"
+                    }
+                    DropKind::ForeignTable => {
+                        report_dropped(ddl.drop_foreign_tables(names, behavior, self.search_path())?, notices);
+                        "DROP FOREIGN TABLE"
                     }
                     DropKind::Table => {
                         report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);

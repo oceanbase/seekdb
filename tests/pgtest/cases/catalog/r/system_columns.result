@@ -79,7 +79,8 @@ attcompression	0	0	18	1	0	-1	0
 attstattarget	0	0	21	2	0	-1	0
 attacl	0	0	1034	-1	0	-1	0
 attoptions	0	0	1009	-1	0	-1	0
-attrelid	attname	atttypid	attnum	attnotnull	atthasdef	attisdropped	attislocal	attinhcount	atttypmod	attcollation	attidentity	attgenerated	attlen	attstorage	attcompression	attstattarget	attacl	attoptions
+attfdwoptions	0	0	1009	-1	0	-1	0
+attrelid	attname	atttypid	attnum	attnotnull	atthasdef	attisdropped	attislocal	attinhcount	atttypmod	attcollation	attidentity	attgenerated	attlen	attstorage	attcompression	attstattarget	attacl	attoptions	attfdwoptions
 pg_auth_members
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

@@ -1,0 +1,17 @@
+relname	relkind	relfilenode	relhasindex	srvname
+ft1	f	0	f	fs1
+ft2	f	0	f	fs1
+attname	attnotnull	attidentity	attgenerated	atthasdef	attcompression	attstorage
+a	t			f		p
+b	f			f		x
+c	f		s	t		p
+d	t			f		p
+e	f			t		p
+a	c	e
+3	6	1
+relkind
+f
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+count
+0

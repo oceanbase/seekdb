@@ -116,7 +116,7 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "p" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "p" | "f" | "S" | "t");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
@@ -151,6 +151,7 @@ impl Attribute {
             attcompression: String::new(),
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             attnotnull: 1,
             atthasdef: 0,
@@ -186,6 +187,7 @@ impl Attribute {
         let mut attr = Self::new(class.oid, num, column)?;
         if attr.attisdropped == 0 {
             attr.attacl = old.and_then(|prev| prev.attacl.clone());
+            attr.attfdwoptions = old.and_then(|prev| prev.attfdwoptions.clone());
             attr.attstattarget = old.and_then(|prev| prev.attstattarget);
             // The internal version is the generation that introduced this
             // attribute, independent of user changes to planner estimates.
@@ -262,6 +264,7 @@ impl Attribute {
             },
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             _kind: encode_kind(d.data_type).map_err(|_| Error::InvalidCatalog)?,
             _key_position: d.key_position,
@@ -400,7 +403,7 @@ impl Reader<'_> {
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || !matches!(c.relkind.as_str(), "r" | "p" | "c")
+            || !matches!(c.relkind.as_str(), "r" | "p" | "f" | "c")
             || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);

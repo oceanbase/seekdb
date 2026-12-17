@@ -325,6 +325,7 @@ pub enum NodeKind {
     Commit,
     Rollback,
     UseDatabase,
+    ForeignServerName,
     CreateForeignDataWrapper,
     CreateServer,
     DropForeignDataWrapper,

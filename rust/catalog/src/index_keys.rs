@@ -304,6 +304,7 @@ impl Attribute {
         self.atthasdef = 0;
         self.attstattarget = None;
         self.attoptions = None;
+        self.attfdwoptions = None;
         if let Some(key) = sql_types::postgres::Oid::as_builtin(self.atttypid)
             .and_then(|ty| crate::opclass::index_key_type(crate::opclass::BTREE, ty))
         {

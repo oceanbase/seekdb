@@ -1552,6 +1552,14 @@ impl Node {
         ))
     }
 
+    pub fn foreign_server(&self) -> Option<&[u8]> {
+        child(self, Kind::ForeignServerName).map(Node::as_text)
+    }
+
+    pub fn drop_foreign_table(&self) -> bool {
+        self.kind == Kind::DropTable && self.value & 4 != 0
+    }
+
     pub fn server_wrapper(&self) -> Option<&[u8]> {
         (self.kind == Kind::CreateServer).then(|| self.children[0].as_text())
     }

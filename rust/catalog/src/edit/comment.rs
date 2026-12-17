@@ -55,8 +55,8 @@ impl CatalogEdit<'_> {
             CommentTarget::Sequence => &["S"],
             CommentTarget::View => &["v"],
             CommentTarget::Index => &["i", "I"],
-            CommentTarget::Column(_) => &["r", "p", "v"],
-            CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p"],
+            CommentTarget::Column(_) => &["r", "p", "f", "v"],
+            CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p", "f"],
         };
         let class = self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
             .map_err(|error| match error {

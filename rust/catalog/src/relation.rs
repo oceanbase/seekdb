@@ -148,6 +148,7 @@ impl Defaults {
 }
 
 enum Storage {
+    Foreign(RowCodec),
     Leaf(LeafStorage),
     Partitioned {
         codec: RowCodec,
@@ -411,6 +412,22 @@ impl Relation {
         codec: RowCodec,
         routing: Option<Vec<crate::partition::Dispatch>>,
         leaves: Vec<Self>,
+        programs: (Defaults, query::VirtualColumns),
+    ) -> Result<Self> {
+        Self::logical(class, Storage::Partitioned { codec, routing, leaves }, programs)
+    }
+
+    /// Only DDL binds this layout. Opening a foreign scan requires a handler.
+    pub(crate) fn foreign_definition(
+        class: &crate::records::Class, schema: &catalog_types::native_table::VersionedColumns, namespace: &str,
+    ) -> Result<Self> {
+        let codec = RowCodec::new(schema.clone()).map_err(|_| Error::InvalidCatalog)?;
+        Ok(Self::logical(class, Storage::Foreign(codec), Default::default())?.in_schema(namespace))
+    }
+
+    fn logical(
+        class: &crate::records::Class,
+        storage: Storage,
         (defaults, virtuals): (Defaults, query::VirtualColumns),
     ) -> Result<Self> {
         Ok(Self {
@@ -430,7 +447,7 @@ impl Relation {
                 indexes: Vec::new(),
                 revision: NonZeroU64::new(class._revision.try_into()?)
                     .ok_or(Error::InvalidCatalog)?,
-                storage: Storage::Partitioned { codec, routing, leaves },
+                storage,
             }),
         })
     }
@@ -442,13 +459,13 @@ impl Relation {
     pub fn leaf(&self) -> Result<&LeafStorage> {
         match &self.storage {
             Storage::Leaf(leaf) => Ok(leaf),
-            Storage::Partitioned { .. } => Err(Error::WrongObjectType),
+            Storage::Foreign(_) | Storage::Partitioned { .. } => Err(Error::WrongObjectType),
         }
     }
     pub fn codec(&self) -> &RowCodec {
         match &self.storage {
             Storage::Leaf(leaf) => &leaf.codec,
-            Storage::Partitioned { codec, .. } => codec,
+            Storage::Foreign(codec) | Storage::Partitioned { codec, .. } => codec,
         }
     }
     pub fn has_descendants(&self) -> bool {
@@ -460,6 +477,7 @@ impl Relation {
             return family;
         }
         match &self.storage {
+            Storage::Foreign(_) => &[],
             Storage::Leaf(_) => std::slice::from_ref(self),
             Storage::Partitioned { leaves, .. } => leaves,
         }
@@ -472,7 +490,7 @@ impl Relation {
         }
         match &self.storage {
             Storage::Leaf(_) => Ok(self),
-            Storage::Partitioned { routing: None, .. } => Err(Error::WrongObjectType.into()),
+            Storage::Foreign(_) | Storage::Partitioned { routing: None, .. } => Err(Error::WrongObjectType.into()),
             Storage::Partitioned { routing: Some(routing), leaves, .. } =>
                 crate::partition::Dispatch::route(routing, leaves, row),
         }

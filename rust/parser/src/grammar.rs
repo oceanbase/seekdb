@@ -3460,6 +3460,15 @@ peg::parser! {
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
+            / enabled(mode.postgres) kw("create") kw("foreign") kw("table") absent:if_not_exists()?
+                name:relation_name() "(" _ elements:(table_element() ** ("," _)) ")" _ kw("server") server:ident() {?
+                let mut table = ddl::CreateTable {
+                    relation:Node::relation(name)?, elements, storage:None, inherits:None,
+                    options:Vec::new(), partition:None, query:None, temporary:false, if_not_exists:absent.is_some(),
+                }.into_node();
+                table.children.push(Node::new(Kind::ForeignServerName, vec![]).text(server.text));
+                Ok(table)
+            }
             / enabled(mode.postgres) kw("create") kw("foreign") kw("data") kw("wrapper") name:ident() {
                 Node::new(Kind::CreateForeignDataWrapper, vec![]).text(name.text)
             }
@@ -3552,9 +3561,9 @@ peg::parser! {
             / kw("drop") kw("database") exists:if_exists()? name:ident() {
                 Node::new(Kind::DropDatabase, vec![Node::optional(exists), Node::name(name)])
             }
-            / kw("drop") temporary:temporary()? (kw("table") / kw("tables")) exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("drop") temporary:temporary()? foreign:(enabled(mode.postgres && temporary.is_none()) kw("foreign"))? (kw("table") / kw("tables")) exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let tables=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::new(Kind::DropTable, vec![Node::optional(temporary), Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior))
+                Ok(Node::new(Kind::DropTable, vec![Node::optional(temporary), Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior | (u64::from(foreign.is_some()) << 2)))
             }
             / enabled(mode.postgres) kw("cluster") name:relation_name()
               index:(kw("using") idx:ident() { Node::name(idx) })? {?

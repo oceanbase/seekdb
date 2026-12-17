@@ -49,6 +49,8 @@ impl ResolvedRelation<'_, '_> {
             Some(self.open()?)
         } else if self.is_partitioned_table() {
             None
+        } else if self.class.relkind == "f" {
+            return Err(reader.missing_foreign_handler(self.class.oid)?);
         } else if self.class.relkind != "r" {
             return Err(Error::WrongObjectType);
         } else if let Some(cache) = reader.cache {

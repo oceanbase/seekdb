@@ -415,7 +415,7 @@ impl CatalogEdit<'_> {
             let class = writer.read.require::<Class>(address.object_id)?;
             // Authorization belongs to explicit roots. A dependent view can
             // belong to another role even when the source is ours to drop.
-            if matches!(class.relkind.as_str(), "p" | "c" | "S" | "v") {
+            if matches!(class.relkind.as_str(), "p" | "c" | "S" | "v" | "f") {
                 self.lock_relation_path(class, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
         }
@@ -720,6 +720,7 @@ impl DependencyClosure<'_> {
             }
             let row = self.writer.read.require::<Class>(object.object_id)?;
             let kind = match row.relkind.as_str() {
+                "f" => "foreign table",
                 "r" | "p" if row.relispartition == 0 => "table",
                 "i" if dropping_extension
                     && !self.selected.contains(&ObjectAddress::relation(read.require::<IndexEntry>(row.oid)?.indrelid)) => "index",
@@ -903,7 +904,7 @@ impl DependencyClosure<'_> {
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
                     "S" => retired.push(relation.root(read.db)?),
-                    "v" | "c" | "p" | "I" | "t" => {}
+                    "v" | "c" | "p" | "I" | "t" | "f" => {}
                     "i" => {
                         // Standalone secondary indexes must have a locked owner.
                         // A schema cascade also covers the owner in this plan.
@@ -1047,6 +1048,9 @@ impl Writer<'_> {
         match classid {
             id if id == Class::DEF.oid => {
                 let class = self.read.require::<Class>(oid)?;
+                if class.relkind == "f" {
+                    self.remove(&self.read.require::<ForeignTable>(oid)?)?;
+                }
                 if class.relkind == "S" {
                     self.remove(&self.read.require::<Sequence>(oid)?)?;
                 }

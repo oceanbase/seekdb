@@ -249,13 +249,13 @@ impl CatalogEdit<'_> {
             return Ok(());
         }
         let table =
-            self.lock_definition(name, &["r", "p"], ObjectLockMode::ShareUpdateExclusive)?;
+            self.lock_definition(name, &["r", "p", "f"], ObjectLockMode::ShareUpdateExclusive)?;
         let r = self.writer().read;
-        let target = r
-            .resolver()
-            .relation(name)?
-            .ok_or(Error::TableNotFound)?
-            .open()?;
+        let target = if table.relkind == "f" {
+            crate::Relation::foreign_definition(&table, &r.column_schema(&table)?, name.schema)?
+        } else {
+            r.resolver().relation(name)?.ok_or(Error::TableNotFound)?.open()?
+        };
         for stats in &copy.statistics {
             let mut keys = BTreeSet::new();
             for column in &stats.columns {

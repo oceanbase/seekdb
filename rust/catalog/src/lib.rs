@@ -361,6 +361,8 @@ pub enum Error {
     InvalidRolePrivilege(String),
     #[error(r#"must be able to SET ROLE "{0}""#)]
     CannotSetRole(String),
+    #[error(r#"foreign-data wrapper "{0}" has no handler"#)]
+    MissingForeignHandler(String),
     #[error(r#"publication "{0}" already exists"#)]
     PublicationExists(String),
     #[error(r#"publication "{0}" does not exist"#)]

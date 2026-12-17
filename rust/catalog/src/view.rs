@@ -297,6 +297,7 @@ impl Attribute {
             attcompression: String::new(),
             attstattarget: None,
             attoptions: None,
+            attfdwoptions: None,
             attacl: None,
             attnotnull: 0,
             atthasdef: 0,

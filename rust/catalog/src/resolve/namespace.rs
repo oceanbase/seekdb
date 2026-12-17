@@ -593,6 +593,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn table(&self) -> Result<Table> {
+        if self.class.relkind == "f" {
+            return Err(self.reader.missing_foreign_handler(self.class.oid)?);
+        }
         if self.class.relkind != "r" {
             return Err(Error::WrongObjectType);
         }

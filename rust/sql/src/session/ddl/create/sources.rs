@@ -123,13 +123,13 @@ pub(super) fn expand(
             catalog::LikeOptions {
                 defaults: clause.defaults,
                 constraints: clause.constraints,
-                indexes: clause.indexes,
-                identity: clause.identity,
+                indexes: clause.indexes && table.foreign_server.is_none(),
+                identity: clause.identity && table.foreign_server.is_none(),
                 generated: clause.generated,
                 comments: clause.comments,
                 statistics: clause.statistics,
-                storage: clause.storage,
-                compression: clause.compression,
+                storage: clause.storage && table.foreign_server.is_none(),
+                compression: clause.compression && table.foreign_server.is_none(),
             },
         )?;
         copy.checks.sort_by(|a, b| a.name.cmp(&b.name));

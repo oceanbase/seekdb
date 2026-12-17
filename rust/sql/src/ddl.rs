@@ -50,6 +50,7 @@ pub(crate) enum TypeNameChange<'a> {
 }
 
 pub(crate) enum DropKind {
+    ForeignTable,
     Sequence,
     View,
     Table,
@@ -437,6 +438,7 @@ pub(crate) fn prepare_ddl<'a>(
                     (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
+                    foreign_server: None,
                     on_commit_drop: false,
                     storage: Vec::new(),
                     inherits: Vec::new(),
@@ -633,6 +635,8 @@ pub(crate) fn prepare_ddl<'a>(
                 (
                     if view {
                         DropKind::View
+                    } else if node.drop_foreign_table() {
+                        DropKind::ForeignTable
                     } else {
                         DropKind::Table
                     },
