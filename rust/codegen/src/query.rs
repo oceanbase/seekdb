@@ -173,7 +173,9 @@ fn join_inputs<C: PlanCatalog>(
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
     let mut inputs = Vec::new();
-    while let LogicalPlan::Join { left, right, kind, conditions } = node {
+    while let LogicalPlan::Join { left, right, kind, conditions, lock } = node {
+        // A lock must be lifted above the completed join before lowering its inputs.
+        if lock.is_some() { return Err(Unsupported.into()); }
         inputs.push((*right, kind, conditions));
         node = *left;
     }
@@ -553,7 +555,20 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
+            let target = match &mut node {
+                LogicalPlan::Join { lock, .. } => lock.take(),
+                _ => None,
+            };
             let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
+            if let Some((RelationIndex(index), policy)) = target {
+                let origin = origins.get(index).ok_or(Unsupported)?;
+                let (key, policy) = row_lock(policy, origin, &slots[index])?;
+                let base = slots[..index].iter().map(Vec::len).sum::<usize>();
+                spec.lock = Some((base + key, policy));
+                if index != 0 {
+                    spec.lock_source = executor::plan::LockSource::Inner(slots.len() - 1 - index);
+                }
+            }
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);

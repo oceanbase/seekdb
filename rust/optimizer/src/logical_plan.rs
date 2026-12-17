@@ -78,6 +78,7 @@ pub enum LogicalPlan<'sql> {
         test: Box<SubqueryTest>,
     },
     Join {
+        lock: Option<(RelationIndex, query::QueryLock)>,
         left: Box<Self>,
         right: Box<Self>,
         kind: query::JoinKind,

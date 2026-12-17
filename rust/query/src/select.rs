@@ -29,6 +29,8 @@ pub struct Query<'sql> {
     #[serde(skip)]
     pub lock: Option<QueryLock>,
     #[serde(skip)]
+    pub lock_target: Option<super::RelationIndex>,
+    #[serde(skip)]
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub relations: Vec<RangeTableEntry<'sql>>,

@@ -292,6 +292,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         options: SelectOptions::default(),
         hints: crate::options::QueryHints::default(),
         lock: None,
+        lock_target: None,
         output_target: None,
         named_window_columns: Vec::new(),
         projection,

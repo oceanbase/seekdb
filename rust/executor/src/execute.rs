@@ -642,8 +642,8 @@ fn instantiate<R: StatementReader>(
                 crate::groups::row_number(child, partition, input_layout, *output, memory, run)
             })
         }
-        PhysicalNode::LockRows { input, slot, policy } => {
-            let table = locking_table(input)?;
+        PhysicalNode::LockRows { input, slot, policy, source } => {
+            let table = locking_table(input, *source)?;
             reader.prepare_row_lock(table)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| loop {
@@ -705,13 +705,30 @@ fn instantiate<R: StatementReader>(
     }
 }
 
-fn locking_table<T, I>(mut node: &PhysicalNode<T, I>) -> Result<&T, Error> {
-    while let Some(input) = node.unary_input() { node = input; }
-    match node {
-        PhysicalNode::Scan { table, .. } => Ok(table),
-        PhysicalNode::SubqueryFilter { outer, .. }
-        | PhysicalNode::ScalarApply { outer, .. } => locking_table(outer),
-        _ => Err(Error::MissingInput),
+fn locking_table<T, I>(mut node: &PhysicalNode<T, I>, mut source: crate::plan::LockSource) -> Result<&T, Error> {
+    use crate::plan::{Inner, LockSource};
+    loop {
+        while let Some(input) = node.unary_input() { node = input; }
+        let (outer, inner) = match node {
+            PhysicalNode::Scan { table, .. } if matches!(source, LockSource::Base) => return Ok(table),
+            PhysicalNode::SubqueryFilter { outer, .. }
+            | PhysicalNode::ScalarApply { outer, .. } => {
+                node = outer;
+                continue;
+            }
+            PhysicalNode::NestedLoop { outer, inner, .. } => (outer, match inner {
+                Inner::Table(table) => Some(table),
+                Inner::Query(_) => None,
+            }),
+            PhysicalNode::IndexNestedLoopJoin(join) => (&join.outer, Some(&join.inner.table)),
+            _ => return Err(Error::MissingInput),
+        };
+        match source {
+            LockSource::Base => {}
+            LockSource::Inner(0) => return inner.ok_or(Error::MissingInput),
+            LockSource::Inner(n) => source = LockSource::Inner(n - 1),
+        }
+        node = outer;
     }
 }
 
@@ -721,8 +738,8 @@ fn validate_tables<R: StatementReader>(
     reader: &R,
 ) -> Result<(), R::Error> {
     while let Some(input) = node.unary_input() {
-        if matches!(node, PhysicalNode::LockRows { .. }) {
-            reader.prepare_row_lock(locking_table(input)?)?;
+        if let PhysicalNode::LockRows { source, .. } = node {
+            reader.prepare_row_lock(locking_table(input, *source)?)?;
         }
         node = input;
     }

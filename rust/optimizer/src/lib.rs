@@ -85,12 +85,15 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             },
             other => other,
         };
-        let LogicalPlan::Scan { lock, .. } = scan else { return Err(Unsupported) };
         if distinct || !query.having.is_empty() || query.grouping.is_some() || query.projection.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
             return Err(Unsupported);
         }
-        *lock = Some(policy);
+        match scan {
+            LogicalPlan::Scan { lock, .. } => *lock = Some(policy),
+            LogicalPlan::Join { lock, .. } => *lock = Some((query.lock_target.ok_or(Unsupported)?, policy)),
+            _ => return Err(Unsupported),
+        }
     }
     if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
@@ -468,6 +471,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
+                    lock: None,
                     left: Box::new(left), right: Box::new(right), kind, conditions,
                 },
             });

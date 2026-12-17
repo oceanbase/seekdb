@@ -1,0 +1,49 @@
+--disable_query_log
+CREATE TABLE teams(id int PRIMARY KEY, label text);
+CREATE TABLE assignments(id int PRIMARY KEY, team int, n int);
+CREATE TABLE receipts(id int PRIMARY KEY, label text);
+INSERT INTO teams VALUES(1,'a'),(2,'b'),(3,'c');
+INSERT INTO assignments VALUES(11,1,0),(12,2,0),(13,3,0);
+--connect peer
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+SELECT t.label FROM assignments a JOIN teams t ON a.team=t.id WHERE a.id=11 FOR UPDATE OF a;
+--switch peer
+UPDATE teams SET label='changed' WHERE id=1;
+--error 55P03
+UPDATE assignments SET n=2 WHERE id=11;
+SELECT t.label FROM teams t JOIN assignments a ON a.team=t.id ORDER BY t.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED;
+--error 55P03
+SELECT t.label FROM teams t JOIN assignments a ON a.team=t.id WHERE t.id=1 FOR UPDATE OF a NOWAIT;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM assignments a JOIN teams t ON a.team=t.id WHERE a.id=12 FOR UPDATE OF t;
+--switch peer
+UPDATE assignments SET n=3 WHERE id=12;
+--error 55P03
+UPDATE teams SET label='hold' WHERE id=2;
+--switch default
+COMMIT;
+BEGIN;
+WITH chosen AS MATERIALIZED (SELECT a.id,t.label FROM assignments a JOIN teams t ON a.team=t.id WHERE a.id=13 FOR UPDATE OF a), saved AS (INSERT INTO receipts SELECT id,label FROM chosen ON CONFLICT DO NOTHING RETURNING id) UPDATE assignments a SET n=5 FROM chosen WHERE a.id=chosen.id AND (SELECT count(*) FROM saved)>=0 RETURNING a.id,a.n;
+--switch peer
+--error 55P03
+UPDATE assignments SET n=8 WHERE id=13;
+--switch default
+COMMIT;
+BEGIN;
+SELECT first_team.label,last_team.label FROM teams first_team JOIN teams chosen ON chosen.id=first_team.id+1 JOIN teams last_team ON last_team.id=chosen.id+1 WHERE first_team.id=1 FOR UPDATE OF chosen;
+--switch peer
+UPDATE teams SET label='other' WHERE id IN(1,3);
+--error 55P03
+UPDATE teams SET label='hold' WHERE id=2;
+--switch default
+ROLLBACK;
+--error 0A000
+SELECT a.id FROM assignments a LEFT JOIN teams t ON a.team=t.id FOR UPDATE OF t;
+--disconnect peer
+SELECT * FROM receipts;
+SELECT * FROM assignments ORDER BY id;
+DROP TABLE receipts,assignments,teams;

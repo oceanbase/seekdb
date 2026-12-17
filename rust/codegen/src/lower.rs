@@ -52,6 +52,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub distinct: bool,
     pub distinct_on: usize,
     pub lock: Option<(usize, executor::plan::LockPolicy)>,
+    pub lock_source: executor::plan::LockSource,
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
@@ -504,7 +505,7 @@ pub(super) fn project_query<'sql, T, I>(
         }
     }
     if let Some((slot, policy)) = lock {
-        root = PhysicalNode::LockRows { input: Box::new(root), slot, policy };
+        root = PhysicalNode::LockRows { input: Box::new(root), slot, policy, source: query.lock_source };
     }
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };

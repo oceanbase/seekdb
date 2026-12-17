@@ -357,6 +357,15 @@ impl std::fmt::Display for RowBound {
     }
 }
 
+/// Row identity within a left-deep join. An inner input is addressed
+/// by the number of outer links from the final join to the selected join.
+#[derive(Clone, Copy, Default)]
+pub enum LockSource {
+    #[default]
+    Base,
+    Inner(usize),
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -383,7 +392,7 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         output: InputSlot,
     },
-    LockRows { input: Box<Self>, slot: usize, policy: LockPolicy },
+    LockRows { input: Box<Self>, slot: usize, policy: LockPolicy, source: LockSource },
     Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {

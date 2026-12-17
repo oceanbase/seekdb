@@ -18,9 +18,10 @@ pub use query::{QueryLock};
 
 pub(super) fn check_targets(
     query: Query<'_>, tables: &[super::ScopedTable<'_>], context: super::BindingContext<'_>,
-) -> error::Result<()> {
+) -> error::Result<Option<query::RelationIndex>> {
+    let mut selected = None;
     for target in query.lock_targets() {
-        if !tables.iter().any(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) {
+        let Some(table) = tables.iter().find(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) else {
             let clause = match query.lock() {
                 Some(LockClause::KeyShare | LockClause::KeyShareSkipLocked | LockClause::KeyShareNoWait) => "KEY SHARE",
                 Some(LockClause::Share | LockClause::ShareSkipLocked | LockClause::ShareNoWait) => "SHARE",
@@ -31,13 +32,13 @@ pub(super) fn check_targets(
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
                 format!(r#"relation "{name}" in FOR {clause} clause not found in FROM clause"#))
                 .at_offset(target.span().start).into());
+        };
+        if table.null_extended || selected.is_some_and(|id| id != table.id) {
+            return Err(sql_error::unsupported());
         }
+        selected = Some(table.id);
     }
-    // The current physical lock operator can identify rows of one scan.
-    if !query.lock_targets().is_empty() && tables.len() != 1 {
-        return Err(sql_error::unsupported());
-    }
-    Ok(())
+    Ok(selected)
 }
 
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
