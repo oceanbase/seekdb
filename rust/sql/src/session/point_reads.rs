@@ -95,8 +95,10 @@ impl PointReads {
         metadata: &super::PreparedMetadata, value: &values::ScalarValue,
     ) -> error::Result<ReadExecution> {
         let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
+        let compile = || super::plan_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters),
+            super::ScanParameters::Execute(std::slice::from_ref(value)));
         if !self.current(access) {
-            let plan = compile_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters))?;
+            let plan = compile()?;
             metadata.validate_result(plan.columns())?;
             return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
         }
@@ -111,12 +113,15 @@ impl PointReads {
             }
             self.entries.remove(index);
         }
-        let plan = compile_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters))?;
+        let plan = compile()?;
         metadata.validate_result(plan.columns())?;
         if let Some(id) = plan.primary_point_table().filter(|_| {
             matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
         }) {
             let table = access.resolve(id)?;
+            if table.is_partitioned() {
+                return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
+            }
             let plan = Arc::new(plan);
             self.insert(Entry {
                 shape: Shape::Prepared(query.source.to_vec()), settings: query.settings,
@@ -191,8 +196,8 @@ fn compile_template(
     let literal = Expr::signed_integer_type(point.value());
     let parameters = [Some(literal.clone())];
     let resolver = access.resolver().ok()?;
-    // A point plan caches one table version. Reject trees before planning:
-    // the parameterized predicate cannot prune the literal's partitions.
+    // A point plan caches one table version. A partition tree must be
+    // routed again for each literal in the current snapshot.
     let analyzed = crate::select::analyze_select(
         resolver,
         b"",

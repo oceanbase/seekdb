@@ -77,7 +77,7 @@ impl Returning {
         let mut captured = Vec::new();
         let mut expressions = Vec::new();
         let mut needs_query = false;
-        let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, |query| {
+        let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, crate::select::ScanParameters::Execute(&[]), |query| {
             if query.grouping.is_some() || query.relations.is_empty() {
                 return Err(sql_error::unsupported());
             }

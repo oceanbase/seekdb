@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::rows::Access;
+use crate::select::ScanParameters;
 use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use values::ScalarValue;
@@ -158,7 +159,13 @@ fn execution_parameters<'a>(
 fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
     -> error::Result<ReadPlan>
 {
-    crate::prepare_select(access.resolver()?, b"", query, parameters, || Ok(access))
+    plan_read(access, query, parameters, ScanParameters::Execute(&[]))
+}
+
+fn plan_read(
+    access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
+) -> error::Result<ReadPlan> {
+    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
@@ -489,12 +496,12 @@ impl Session {
                 let inputs = if query.node.requires_cte_materialization() {
                     self.describe_writable_query(query, hints, count)?.0
                 } else {
-                    compile_read(&self.read_access()?, query, hints)?.parameter_types(count)
+                    plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)?.parameter_types(count)
                 };
                 (inputs, explain::json_columns())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) } => {
-                let plan = compile_read(&self.read_access()?, query, hints)
+                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), explain::columns())
             }
@@ -502,7 +509,7 @@ impl Session {
                 self.describe_writable_query(query, hints, count).map_err(|err| parsed.locate(err))?
             }
             Statement::Select { query, explain: None } => {
-                let plan = compile_read(&self.read_access()?, query, hints)
+                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
@@ -718,7 +725,7 @@ impl Session {
                         let types = Parameters::Prepared(&statement.metadata.parameters);
                         let generic = statement.metadata.parameters.is_empty() || self.force_generic_plan();
                         self.execute_read(&mut emit, |access, _| {
-                            let plan = compile_read(access, query, types)?;
+                            let plan = plan_read(access, query, types, ScanParameters::Execute(&values))?;
                             statement.metadata.validate_result(plan.columns())?;
                             statement.metadata.usage.record(generic);
                             let values = crate::relation_names::bind(access, types, &values)?.into_owned();
@@ -876,7 +883,7 @@ impl Session {
             // Lock waits can restart this statement. Never expose a partial
             // result or session changes from a discarded snapshot.
             let (columns, rows, changes) = self.with_statement(implicit, |session, access, _, control, pending| {
-                let plan = compile_read(access, query, types)?;
+                let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
                 let parameters = crate::relation_names::bind(access, types, parameters)?;
                 let checks = RefCell::new(crate::rows::DeferredChecks::default());
                 let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -912,7 +919,7 @@ impl Session {
                     return cache.generic(access, query, metadata, value);
                 }
             }
-            let mut plan = compile_read(access, query, types)?;
+            let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
             if custom && !parameters.is_empty() {
                 plan.specialize_primary_key(&parameters);

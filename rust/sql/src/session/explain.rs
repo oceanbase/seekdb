@@ -48,7 +48,7 @@ pub(super) fn describe(
         _ => None,
     };
     let mut output = None;
-    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded| {
+    let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if verbose {
             output = describe_output(resolver, expanded)?;
         }

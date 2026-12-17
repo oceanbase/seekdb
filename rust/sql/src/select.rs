@@ -74,6 +74,12 @@ impl ColumnChecks {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ScanParameters<'a> {
+    Describe,
+    Execute(&'a [ScalarValue]),
+}
+
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
     type Metadata;
@@ -92,7 +98,7 @@ pub(crate) trait ReadCatalog {
     }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
     fn prepare_scan(&mut self, metadata: Self::Metadata, only: bool,
-        filters: &[query::Predicate], virtuals: query::VirtualColumns) -> error::Result<Self::Table>;
+        filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn tuple_index(
@@ -548,14 +554,16 @@ pub fn prepare_select<C: ReadCatalog>(
     schema: &[u8],
     query: QuerySource<'_>,
     parameters: binding::state::Parameters<'_>,
+    scans: ScanParameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?.plan(resolver)
+    let analyzed = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
+    plan_observing_rewrite(resolver, analyzed, scans, |_| Ok(()))
 }
 
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-        plan_observing_rewrite(resolver, self, |_| Ok(()))
+        plan_observing_rewrite(resolver, self, ScanParameters::Execute(&[]), |_| Ok(()))
     }
 }
 
@@ -563,6 +571,7 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'_, C>,
+    scans: ScanParameters<'_>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
@@ -613,7 +622,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables, index_scan };
+    let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan };
     for source in unused_sources {
         storage.take_handle(&source)?;
     }
@@ -627,6 +636,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
+    scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
     catalog: &'a mut C,
@@ -663,7 +673,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
         let table = self.take_handle(source)?;
-        let handle = self.catalog.prepare_scan(table.handle, source.only, filters, table.virtuals)?;
+        let handle = self.catalog.prepare_scan(table.handle, source.only, filters, table.virtuals, self.scans)?;
         Ok(ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns,

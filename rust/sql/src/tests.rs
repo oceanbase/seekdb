@@ -82,7 +82,7 @@ fn prepare_select(
     let resolver = store.catalog().unwrap().resolver(&snapshot);
 
     let parameters = if prepared { Parameters::Prepared(&[]) } else { Parameters::Simple };
-    crate::prepare_select(resolver, b"test", query, parameters, || Ok(LocalCatalog))
+    crate::prepare_select(resolver, b"test", query, parameters, crate::select::ScanParameters::Execute(&[]), || Ok(LocalCatalog))
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -143,7 +143,7 @@ impl ReadCatalog for LocalCatalog {
         })))
     }
 
-    fn prepare_scan(&mut self, _: bool, _: bool, _: &[query::Predicate], _: query::VirtualColumns) -> error::Result<()> { Ok(()) }
+    fn prepare_scan(&mut self, _: bool, _: bool, _: &[query::Predicate], _: query::VirtualColumns, _: crate::select::ScanParameters<'_>) -> error::Result<()> { Ok(()) }
 
     fn authorize_select(&mut self, allowed: &bool) -> error::Result<()> {
         allowed.then_some(()).ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE, "permission denied").into())

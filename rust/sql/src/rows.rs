@@ -14,6 +14,7 @@
 
 use crate::select::ReadSource;
 use crate::RowStore;
+use crate::select::ScanParameters;
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use catalog::{Oid, Relation};
 use catalog_types::FulltextIndex;
@@ -564,7 +565,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn prepare_scan(&mut self, source: Source, only: bool, filters: &[query::Predicate],
-        virtuals: query::VirtualColumns) -> error::Result<BindingId>
+        virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<BindingId>
     {
         let (source, snapshot) = match source {
             Source::Common(version, slot) => return Ok(BindingId { version, source: ScanSource::Common(slot) }),
@@ -572,7 +573,13 @@ impl ReadCatalog for &Access<'_> {
             Source::Virtual(version, source) => return Ok(BindingId { version, source: ScanSource::Virtual(source) }),
         };
         let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let equal = if source.is_partitioned() && !only { partition_equalities(filters) } else { vec![] };
+        // Description needs the root's columns and permissions, never a leaf binding.
+        // Each execution opens its own selection in the current catalog snapshot.
+        let only = only || (source.is_partitioned() && matches!(parameters, ScanParameters::Describe));
+        let equal = match parameters {
+            ScanParameters::Execute(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
+            _ => Vec::new(),
+        };
         let table = source.open(resolver, only, &equal, virtuals)?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
@@ -674,7 +681,9 @@ pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
     Some(column)
 }
 
-fn partition_equalities(filters: &[query::Predicate]) -> Vec<(&query::Expr, catalog::partition::Datum)> {
+fn partition_equalities<'a>(
+    filters: &'a [query::Predicate], parameters: &[values::ScalarValue],
+) -> Vec<(&'a query::Expr, catalog::partition::Datum)> {
     let mut equal = Vec::new();
     for predicate in filters {
         let query::Predicate::Compare {
@@ -685,10 +694,14 @@ fn partition_equalities(filters: &[query::Predicate]) -> Vec<(&query::Expr, cata
         if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
             continue;
         }
-        if let Some(value) = crate::select::constant_value(constant) {
-            if let Ok(datum) = catalog::partition::Datum::from_value(&value) {
-                equal.push((key, datum));
-            }
+        let datum = |value: &values::ScalarValue| catalog::partition::Datum::from_value(value).ok();
+        let value = match constant {
+            query::Expr::Parameter(query::BoundParameter::Prepare { index, .. }
+                | query::BoundParameter::Value { index, .. }) => parameters.get(*index).and_then(datum),
+            _ => crate::select::constant_value(constant).as_ref().and_then(datum),
+        };
+        if let Some(datum) = value {
+            equal.push((key, datum));
         }
     }
     equal
