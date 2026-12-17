@@ -95,8 +95,16 @@ variables = { path = "rust/variables" }
 variable-types = { path = "rust/variable-types" }
 wal = { path = "rust/wal" }
 
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+lto = "off"
+
 [profile.release]
 opt-level = 3
+codegen-units = 1
+lto = "fat"
 debug = true
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
 # Only set on named profiles so the default `cargo test` harness still works.

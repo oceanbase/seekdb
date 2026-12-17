@@ -28,10 +28,9 @@ def git(*args):
 
 
 def build_flags(profile):
-    # The workspace keeps debug info in release builds.
+    # Both workspace profiles enable optimization and keep debug info by default.
     prefix = "CARGO_PROFILE_" + profile.upper().replace("-", "_") + "_"
-    opt_level = os.environ.get(prefix + "OPT_LEVEL")
-    if opt_level == "0" or (opt_level is None and profile in ("dev", "debug", "test")):
+    if os.environ.get(prefix + "OPT_LEVEL") == "0":
         return "Debug"
     debug = os.environ.get(prefix + "DEBUG", "true")
     return "Release" if debug in ("0", "false", "none") else "RelWithDebInfo"
