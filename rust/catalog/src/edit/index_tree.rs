@@ -25,6 +25,19 @@ pub struct IndexBuild {
     pub indexes: Vec<Oid>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BuildMode {
+    Recurse,
+    Only,
+    AttachTable,
+}
+
+impl BuildMode {
+    fn create(only: bool) -> Self {
+        if only { Self::Only } else { Self::Recurse }
+    }
+}
+
 #[derive(Clone)]
 struct Definition {
     // A copied index comment belongs to the new root only.
@@ -273,7 +286,7 @@ impl CatalogEdit<'_> {
             predicate: keys.predicate,
         }.project(r,index.indrelid,root.oid)?;
         definition.comment = comment.map(str::to_owned);
-        self.build_indexes(root,vec![definition],None, false)
+        self.build_indexes(root, vec![definition], None, BuildMode::Recurse)
     }
 
     pub fn create_index_tree(
@@ -301,7 +314,7 @@ impl CatalogEdit<'_> {
             parts,
             predicate,
         };
-        self.build_indexes(root, vec![definition], Some(requested), only)
+        self.build_indexes(root, vec![definition], Some(requested), BuildMode::create(only))
     }
 
     pub fn create_key_tree(
@@ -343,7 +356,7 @@ impl CatalogEdit<'_> {
             parts,
             predicate: None,
         };
-        self.build_indexes(root, vec![definition], Some(&requested), key.only)
+        self.build_indexes(root, vec![definition], Some(&requested), BuildMode::create(key.only))
     }
 
     pub fn check_partition_primary(&self, edit: &crate::PartitionEdit, child: &str) -> Result<(), Error> {
@@ -370,7 +383,7 @@ impl CatalogEdit<'_> {
         if definitions.is_empty() {
             return Ok(Vec::new());
         }
-        self.build_indexes(class, definitions, None, false)
+        self.build_indexes(class, definitions, None, BuildMode::AttachTable)
     }
 
     fn build_indexes(
@@ -378,7 +391,7 @@ impl CatalogEdit<'_> {
         root: Class,
         definitions: Vec<Definition>,
         requested: Option<&str>,
-        only: bool,
+        mode: BuildMode,
     ) -> Result<Vec<IndexBuild>, Error> {
         let w = self.writer();
         let mut pending = vec![(root, definitions, requested)];
@@ -389,7 +402,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::InvalidCatalog);
             }
             let mut descendants = Vec::new();
-            let incomplete = only && !w.read.children::<Inheritance>(Oid(2187), base.oid)?.is_empty();
+            let incomplete = mode == BuildMode::Only && !w.read.children::<Inheritance>(Oid(2187), base.oid)?.is_empty();
             let mut leaf = if base.relkind == "r" {
                 let ns = w.read.require::<Namespace>(base.relnamespace)?;
                 Some(self.open_locked(base.clone(), &ns.nspname)?)
@@ -410,6 +423,11 @@ impl CatalogEdit<'_> {
                 if let Some(parent) = definition.parent {
                     let mut found = None;
                     for (pos, candidate) in candidates.iter().enumerate() {
+                        // ATTACH TABLE must provide complete indexes for
+                        // its parent, even if a matching partial tree exists.
+                        if mode == BuildMode::AttachTable && candidate.indisvalid == 0 {
+                            continue;
+                        }
                         if !definition.matches(w.read, candidate, false)? {
                             continue;
                         }
@@ -528,7 +546,7 @@ impl CatalogEdit<'_> {
                     relation: edit.table().clone().into_descriptor()?,
                     indexes,
                 });
-            } else if !only {
+            } else if mode != BuildMode::Only {
                 for link in w.read.children::<Inheritance>(Oid(2187), base.oid)? {
                     let child = self.lock_child(link.inhrelid, catalog_storage::ObjectLockMode::Share)?;
                     let projected = descendants

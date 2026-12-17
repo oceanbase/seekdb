@@ -1,0 +1,5 @@
+indexrelid	indisvalid	indisreplident	parent
+br_uk	t	f	-
+brleaf_id_idx	t	f	subbr_id_idx
+sub_uk	f	t	-
+subbr_id_idx	t	f	br_uk

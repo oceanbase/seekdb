@@ -167,7 +167,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
                 | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
-            | AlterTableCmd::Rename { .. }
+            | AlterTableCmd::Rename { .. } | AlterTableCmd::ReplicaIdentity(_)
         ) {
             return Err(sql_error::unsupported());
         }

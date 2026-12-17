@@ -133,7 +133,7 @@ impl CatalogEdit<'_> {
                     (entry.indimmediate == 0, "non-immediate"),
                     (entry.indexprs.is_some(), "expression"),
                     (entry.indpred.is_some(), "partial"),
-                    (entry.indisvalid == 0, "invalid"),
+                    (entry.indisvalid == 0 && class.relkind != "p", "invalid"),
                 ] {
                     if invalid {
                         return Err(Error::InvalidReplicaIndex(reason, name.into()));
