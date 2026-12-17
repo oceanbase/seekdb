@@ -866,19 +866,61 @@ pub(super) fn timestamp_difference(left: &ScalarValue, right: &ScalarValue) -> R
     Ok(text(pg_interval::Interval::new(0, days, diff % DAY).to_postgres()))
 }
 
-pub(super) fn extract_epoch(unit: &ScalarValue, value: &ScalarValue) -> Result<ScalarValue, Error> {
-    if !unit.as_bytes()?.is_some_and(|s| s.eq_ignore_ascii_case(b"epoch")) {
-        return Err(Error::InvalidTemporal);
-    }
-    let micros = if let Some(bytes) = value.as_bytes().ok().flatten() {
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+
+pub(super) fn shift_date(date: &ScalarValue, days: &ScalarValue, subtract: bool) -> Result<ScalarValue, Error> {
+    let start = date.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let n = days.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let shifted = if subtract { start.checked_sub(n) } else { start.checked_add(n) }
+        .ok_or(Error::TemporalFieldOverflow)?;
+    let micros = shifted.checked_mul(MICROS_PER_DAY).ok_or(Error::TemporalFieldOverflow)?;
+    values::CalendarDateTime::from_epoch(Some(micros)).ok_or(Error::TemporalFieldOverflow)?;
+    Ok(ScalarValue::bigint(shifted))
+}
+
+pub(super) fn extract(
+    source: Oid,
+    field: &ScalarValue,
+    value: &ScalarValue,
+    zone: Option<&dyn values::TimestampTimeZone>,
+) -> Result<ScalarValue, Error> {
+    let field = field.as_bytes()?.ok_or(Error::TypeMismatch)?.to_ascii_lowercase();
+    let unsupported = || Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED, "unit not supported for this temporal type",
+    )));
+    let integer = |n: i64| ScalarValue::decimal(Decimal::from_integer(n.into())).map_err(Error::from);
+    let micros = if source == Oid::INTERVAL {
+        let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
         let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
         let interval = pg_interval::Interval::from_postgres(raw).map_err(|_| Error::InvalidTemporal)?;
-        // PostgreSQL estimates complete years as 365.25 days and residual months as 30 days.
+        if field == b"hour" {
+            // Interval hours retain their sign and are not reduced modulo 24.
+            return integer(interval.microseconds / 3_600_000_000);
+        }
+        if field != b"epoch" { return Err(unsupported()); }
         let months = i128::from(interval.months);
         let days = i128::from(interval.days) + months % 12 * 30;
         ((months / 12 * 31_557_600 + days * 86_400) * 1_000_000) + i128::from(interval.microseconds)
     } else {
-        i128::from(value.as_i64()?.ok_or(Error::TypeMismatch)?)
+        let raw = value.as_i64()?.ok_or(Error::TypeMismatch)?;
+        if source == Oid::DATE && field == b"epoch" {
+            return integer(raw.checked_mul(86_400).ok_or(Error::TemporalFieldOverflow)?);
+        }
+        if field != b"epoch" {
+            let local = if source == Oid::TIMESTAMPTZ {
+                let offset = zone.map(|z| z.offset_at_utc(raw.div_euclid(1_000_000))).transpose()?.unwrap_or(0);
+                raw.checked_add(i64::from(offset) * 1_000_000).ok_or(Error::TemporalFieldOverflow)?
+            } else { raw };
+            let days = if source == Oid::DATE { raw } else { local.div_euclid(MICROS_PER_DAY) };
+            // Unix day zero was Thursday. ISO weeks start on Monday.
+            return match field.as_slice() {
+                b"hour" if source != Oid::DATE => integer(local.rem_euclid(MICROS_PER_DAY) / 3_600_000_000),
+                b"isodow" => integer((days + 3).rem_euclid(7) + 1),
+                b"dow" => integer((days + 4).rem_euclid(7)),
+                _ => Err(unsupported()),
+            };
+        }
+        i128::from(raw)
     };
     let sign = if micros < 0 { "-" } else { "" };
     let magnitude = micros.unsigned_abs();

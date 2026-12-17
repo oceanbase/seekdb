@@ -361,7 +361,7 @@ impl Implementation {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::Session(function) => function.volatility(),
-            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::JsonbAgg => Volatility::Stable,
+            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::ExtractZoned | Self::JsonbAgg => Volatility::Stable,
             Self::ReferentialTrigger | Self::ClockTimestamp | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
@@ -479,7 +479,9 @@ pub enum Implementation {
     TimezoneLocal,
     TimezoneUtc,
     TimestampDifference,
-    ExtractEpoch,
+    Extract,
+    ExtractZoned,
+    DateShift { subtract: bool, reversed: bool },
     TimestampShift { zoned: bool, subtract: bool, reversed: bool },
     Round,
     Trunc,
@@ -715,9 +717,10 @@ routines! {
     1217: date_trunc(TEXT,TIMESTAMPTZ) -> TIMESTAMPTZ, DateTruncZoned;
     1159: timezone(TEXT,TIMESTAMPTZ) -> TIMESTAMP, TimezoneLocal;
     2069: timezone(TEXT,TIMESTAMP) -> TIMESTAMPTZ, TimezoneUtc;
-    6204: extract(TEXT,INTERVAL) -> NUMERIC, ExtractEpoch;
-    6203: extract(TEXT,TIMESTAMPTZ) -> NUMERIC, ExtractEpoch;
-    6202: extract(TEXT,TIMESTAMP) -> NUMERIC, ExtractEpoch;
+    6199: extract(TEXT,DATE) -> NUMERIC, Extract;
+    6202: extract(TEXT,TIMESTAMP) -> NUMERIC, Extract;
+    6203: extract(TEXT,TIMESTAMPTZ) -> NUMERIC, ExtractZoned;
+    6204: extract(TEXT,INTERVAL) -> NUMERIC, Extract;
     1215: obj_description(OID,NAME) -> TEXT, Session(ObjectDescription);
     1348: obj_description(OID) -> TEXT, Session(ObjectDescription);
     1216: col_description(OID,INT4) -> TEXT, Session(ColumnDescription);
@@ -984,6 +987,18 @@ const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], 
 }
 
 const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
+    (Oid(1100), "+", Routine {
+        oid: Oid(1141), operator: None, name: "date_pli", args: &[Oid::DATE, Oid::INT4],
+        result: Oid::DATE, implementation: Implementation::DateShift { subtract: false, reversed: false },
+    }),
+    (Oid(1101), "-", Routine {
+        oid: Oid(1142), operator: None, name: "date_mii", args: &[Oid::DATE, Oid::INT4],
+        result: Oid::DATE, implementation: Implementation::DateShift { subtract: true, reversed: false },
+    }),
+    (Oid(2555), "+", Routine {
+        oid: Oid(2550), operator: None, name: "integer_pl_date", args: &[Oid::INT4, Oid::DATE],
+        result: Oid::DATE, implementation: Implementation::DateShift { subtract: false, reversed: true },
+    }),
     (Oid(2067), "-", Routine {
         oid: Oid(2031), operator: None, name: "timestamp_mi", args: &[Oid::TIMESTAMP, Oid::TIMESTAMP],
         result: Oid::INTERVAL, implementation: Implementation::TimestampDifference,

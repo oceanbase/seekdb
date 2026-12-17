@@ -571,8 +571,14 @@ impl<'a> Lowering<'a> {
                             self.expression(zone)?, self.expression(time)?),
                     (Implementation::TimestampDifference, [left, right]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
-                    (Implementation::ExtractEpoch, [unit, value]) =>
-                        PhysicalExprKind::Binary(BinaryOp::ExtractEpoch, self.expression(unit)?, self.expression(value)?),
+                    (Implementation::Extract | Implementation::ExtractZoned, [unit, value]) => {
+                        let source = value.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
+                        PhysicalExprKind::Binary(BinaryOp::Extract(source), self.expression(unit)?, self.expression(value)?)
+                    }
+                    (Implementation::DateShift { subtract, reversed }, [left, right]) => {
+                        let (date, days) = if reversed { (right, left) } else { (left, right) };
+                        PhysicalExprKind::Binary(BinaryOp::DateShift { subtract }, self.expression(date)?, self.expression(days)?)
+                    }
                     (Implementation::TimestampShift { zoned, subtract, reversed }, [left, right]) => {
                         let (ts, interval) = if reversed { (right, left) } else { (left, right) };
                         PhysicalExprKind::Binary(BinaryOp::TimestampShift { zoned, subtract },

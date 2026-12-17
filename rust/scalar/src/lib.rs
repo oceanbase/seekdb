@@ -356,7 +356,8 @@ pub enum BinaryOp {
     DateTrunc { zoned: bool },
     TimeZone { to_local: bool },
     TimestampDifference,
-    ExtractEpoch,
+    Extract(sql_types::Oid),
+    DateShift { subtract: bool },
     TimestampShift { zoned: bool, subtract: bool },
     Encode,
     HashTextExtended,
@@ -535,7 +536,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | ExtractEpoch | TimestampShift { .. } | Encode | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | Extract(_) | DateShift { .. } | TimestampShift { .. } | Encode | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayPush(ty, prepend)=>postgres::array_push(ty,prepend,&left,&right),
@@ -550,7 +551,8 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                     DateTrunc { zoned } => time_zone::truncate(&left, &right, if zoned { zone } else { None }),
                     TimeZone { to_local } => time_zone::convert(&left, &right, to_local),
                     TimestampDifference => postgres::timestamp_difference(&left, &right),
-                    ExtractEpoch => postgres::extract_epoch(&left, &right),
+                    Extract(source) => postgres::extract(source, &left, &right, zone),
+                    DateShift { subtract } => postgres::shift_date(&left, &right, subtract),
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonbContains => postgres::jsonb_contains(&left, &right),
                     Encode => postgres::encode(&left, &right),
