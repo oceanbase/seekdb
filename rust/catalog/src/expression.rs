@@ -117,7 +117,7 @@ impl CheckState {
 
 enum CheckTarget {
     Row(Oid),
-    Domain { slot: usize, name: String },
+    Domain { slot: usize, name: String, range: bool },
 }
 
 enum CheckProgram {
@@ -211,6 +211,21 @@ impl Check {
         notice: Option<&dyn Fn(String)>,
         existing_schema: Option<&str>,
     ) -> error::Result<()> {
+        if let CheckTarget::Domain { slot, name, range: true } = &self.target {
+            let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
+            let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else { return Ok(()) };
+            if bytes == b"empty" { return Ok(()); }
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?;
+            let (lo, hi, _) = sql_types::postgres::range_bounds(text).ok_or(Error::InvalidCatalog)?;
+            for endpoint in [lo, hi].into_iter().flatten() {
+                if !self.accepts_domain_value(&ScalarValue::integer(endpoint), notice)? {
+                    return Err(Error::DomainCheckViolation {
+                        domain: name.clone(), constraint: self.name.clone(),
+                    }.into());
+                }
+            }
+            return Ok(());
+        }
         let (input, relation) = match &self.target {
             CheckTarget::Row(owner) => (row, Some((*owner, table))),
             CheckTarget::Domain { slot, .. } => {
@@ -259,13 +274,19 @@ impl crate::storage::Reader<'_> {
     ) -> Result<Vec<Check>> {
         let mut checks = Vec::new();
         for (slot, column) in codec.columns().iter().enumerate() {
-            let Some(ty) = Some(&column.column_type.sql_type).filter(|ty| ty.is_domain()) else {
-                continue;
-            };
-            if !affected(column.id) {
-                continue;
+            if !affected(column.id) { continue; }
+            let ty = &column.column_type.sql_type;
+            if ty.is_domain() {
+                self.append_domain_checks(ty.oid(), slot, &mut checks)?;
+            } else if let Some(domain) = ty.range_subtype().filter(|oid| *oid >= Oid(FIRST)) {
+                let start = checks.len();
+                self.append_domain_checks(domain, slot, &mut checks)?;
+                for check in &mut checks[start..] {
+                    if let CheckTarget::Domain { range, .. } = &mut check.target {
+                        *range = true;
+                    }
+                }
             }
-            self.append_domain_checks(ty.oid(), slot, &mut checks)?;
         }
         Ok(checks)
     }
@@ -276,7 +297,7 @@ impl crate::storage::Reader<'_> {
         let expr = self.domain_check(c)?;
         let compile = self.compiler.ok_or(Error::UnsupportedConstraint)?;
         Ok(Check {
-            target: CheckTarget::Domain { slot, name: name.into() },
+            target: CheckTarget::Domain { slot, range: false, name: name.into() },
             name: c.conname.clone(),
             program: CheckProgram::Expression(compile(&expr, &[1])?),
             calls: expr.called_functions().into_iter().collect(),
@@ -290,7 +311,7 @@ impl crate::storage::Reader<'_> {
         let chain = self.domain_chain(domain)?;
         if chain.iter().any(|d| d.typnotnull != 0) {
             checks.push(Check {
-                target: CheckTarget::Domain { slot, name: name.clone() },
+                target: CheckTarget::Domain { slot, range: false, name: name.clone() },
                 name: String::new(),
                 program: CheckProgram::DomainNotNull { schema: self.require::<crate::records::Namespace>(ns)?.nspname },
                 calls: Box::default(),

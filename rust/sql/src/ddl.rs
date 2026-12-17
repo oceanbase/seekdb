@@ -1012,6 +1012,12 @@ pub(crate) fn resolve_column_type(
         def.sql_type = Some(domain);
     } else {
         let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
+        if let Some(ty) = resolver.range_type(oid)? {
+            let (kind, size) = storage_type(ty.clone())?;
+            def.change_type(kind, size);
+            def.sql_type = Some(ty);
+            return Ok(());
+        }
         if matches!(row.typtype.as_str(), "r" | "m") {
             return Err(sql_error::unsupported());
         }

@@ -47,6 +47,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn regclass_input(&self, text: &str) -> error::Result<Oid>;
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
+    fn range_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(None)
+    }
     fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(None)
     }

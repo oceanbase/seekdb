@@ -56,7 +56,7 @@ pub(super) fn apply(
     target_type: &SqlType,
     context: EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
-    if target_type.is_composite() || target_type.record_element().is_some() || target_type.is_named_enum() || target_type.is_blob() {
+    if target_type.range_subtype().is_some() || target_type.is_composite() || target_type.record_element().is_some() || target_type.is_named_enum() || target_type.is_blob() {
         value.validate_type(target_type)?;
         return Ok(value);
     }

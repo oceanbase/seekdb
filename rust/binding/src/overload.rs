@@ -393,6 +393,26 @@ pub(crate) fn coerce(
     target: SqlType,
     context: Coercion,
 ) -> error::Result<Expr> {
+    if target.range_subtype().is_some() {
+        if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
+        if matches!(value, Expr::Null) { return Ok(value); }
+        if let Expr::Literal(text) = &value {
+            let input = std::str::from_utf8(&text.bytes).map_err(|_| sql_error::invalid_row())?;
+            if input == "empty" {
+                return call(Function::Range, vec![], target);
+            }
+            if let Some((lo, hi, flags)) = sql_types::postgres::range_bounds(input) {
+                let endpoint = |n: Option<i32>| n.map_or(Expr::Null, |value| Expr::SignedInteger {
+                    value: value.into(), length: 11, precision: 10,
+                });
+                let flags = crate::scalar::text_literal(flags.to_vec().into(),
+                    Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?, LiteralForm::Text)
+                    .ok_or_else(sql_error::invalid_row)?;
+                return call(Function::Range, vec![endpoint(lo), endpoint(hi), flags], target);
+            }
+        }
+        return Err(sql_error::unsupported());
+    }
     if target.is_domain() {
         return coerce(catalog, value, target.base_type().clone(), context);
     }
@@ -502,6 +522,9 @@ pub(crate) fn explicit(
     let Some(builtin) = Oid::as_builtin(oid) else {
         if !modifiers.is_empty() {
             return Err(sql_error::unsupported());
+        }
+        if let Some(ty) = catalog.range_type(oid)? {
+            return coerce(catalog, value, ty, Coercion::Explicit);
         }
         if let Some(domain) = catalog.domain_type(oid)? {
             let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
@@ -994,6 +1017,20 @@ pub(super) fn bind_function(
                 target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
         }).map(Signature).collect();
+    let range = if candidates.is_empty() && matches!(values.len(), 0 | 2 | 3) {
+        match catalog.type_oid(syntax.schema, name)? {
+            Some(oid) => catalog.range_type(oid)?,
+            None => None,
+        }
+    } else { None };
+    if let Some(range) = range {
+        let mut arguments = Vec::with_capacity(values.len());
+        for (idx, value) in values.into_iter().enumerate() {
+            let ty = if idx < 2 { Oid::INT4 } else { Oid::TEXT };
+            arguments.push(coerce(catalog, value, ty.sql_type(), Coercion::Implicit)?);
+        }
+        return call(Function::Range, arguments, range).map(BoundCall::Scalar);
+    }
     if let [Signature(Candidate::Builtin(proc))] = candidates.as_slice() {
         if proc.implementation == Implementation::ReferentialTrigger {
             return Err(Diagnostic::error(

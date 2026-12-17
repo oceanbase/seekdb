@@ -32,6 +32,7 @@ pub enum Function {
     ArrayElement,
     ArrayMember,
     Record,
+    Range,
     /// Text fields retain their original input, unlike typed ROW arguments.
     RecordLiteral,
     WholeRow(crate::RelationIndex),

@@ -33,6 +33,15 @@ impl Resolver<'_, '_> {
         Ok(Some(row.oid))
     }
 
+    pub fn range_type(self, oid: Oid) -> Result<Option<SqlType>> {
+        if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| t.typtype == "r") {
+            return Ok(None);
+        }
+        let ty = self.resolve_type(oid, -1, Oid::INVALID)?;
+        let subtype = ty.range_subtype().ok_or(Error::InvalidCatalog)?;
+        Ok((self.resolve_type(subtype, -1, Oid::INVALID)?.base_type().oid() == Oid::INT4).then_some(ty))
+    }
+
     pub fn type_preference(self, ty: Oid) -> Result<(u8, bool)> {
         let row = self.type_definition(ty)?.ok_or(Error::InvalidCatalog)?;
         let [category] = *row.typcategory.as_bytes() else {
@@ -122,6 +131,9 @@ impl Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
             SqlType::record_array(oid, row.typelem)
+        } else if row.typtype == "r" {
+            let range = self.reader.require::<RangeDefinition>(oid)?;
+            SqlType::range(oid, range.rngsubtype)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

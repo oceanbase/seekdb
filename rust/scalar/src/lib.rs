@@ -590,6 +590,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         inputs: Vec<T>,
         element: Oid,
     },
+    Range { inputs: Vec<T> },
     Record {
         inputs: Vec<T>,
         types: Vec<SqlType>,
@@ -721,6 +722,9 @@ impl<T> PhysicalExprKind<T> {
             Self::Array { inputs, element } => PhysicalExprKind::Array {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 element,
+            },
+            Self::Range { inputs } => PhysicalExprKind::Range {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::Record { inputs, types } => PhysicalExprKind::Record {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -880,6 +884,7 @@ impl<T> PhysicalExprKind<T> {
             }
             Self::MinMax { inputs, .. }
             | Self::Array { inputs, .. }
+            | Self::Range { inputs }
             | Self::Record { inputs, .. }
             | Self::FirstNonNull { inputs, .. }
             => inputs.iter().for_each(&mut visit),
@@ -1352,6 +1357,27 @@ impl PhysicalExpr {
                     (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
                 }).collect::<Result<_, _>>()?;
                 Ok(postgres::text(sql_types::postgres::Array { lower: 1, elements }.to_string()))
+            }
+            PhysicalExprKind::Range { inputs } => {
+                let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;
+                let (lo, hi, bounds) = match arguments.as_slice() {
+                    [] => return Ok(postgres::text("empty".into())),
+                    [lo, hi] => (lo, hi, &b"[)"[..]),
+                    [lo, hi, flags] => (lo, hi, flags.as_bytes()?.ok_or(Error::InvalidText)?),
+                    _ => return Err(Error::InvalidText),
+                };
+                // Query execution can check a domain before constructing even an
+                // empty range. Standalone row programs use the relation's checks.
+                if let Some(domain) = self.result_type().range_subtype().filter(|id| *id != Oid::INT4) {
+                    let function = sql_types::postgres::routines::SessionFunction::DomainInput(domain);
+                    for value in [lo, hi] {
+                        context.functions.services.session_value(function, std::slice::from_ref(value)).transpose()?;
+                    }
+                }
+                let text = sql_types::postgres::make_integer_range(lo.as_i64()?, hi.as_i64()?, bounds)
+                    .map_err(|message| Error::Function(Box::new(sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_PARAMETER_VALUE, message))))?;
+                Ok(postgres::text(text))
             }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,

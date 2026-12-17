@@ -484,6 +484,9 @@ impl<'a> Lowering<'a> {
                 let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 PhysicalExprKind::Field { input: self.expression(input)?, slot: *slot, ty: result.clone() }
             }
+            Expr::Call { function: query::Function::Range, operands, .. } => PhysicalExprKind::Range {
+                inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
+            },
             Expr::Call {
                 function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_), operands, ..
             } => PhysicalExprKind::Record {
@@ -719,7 +722,7 @@ impl<'a> Lowering<'a> {
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
-        if target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
+        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
             return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
         }
         if target.is_varbinary() {

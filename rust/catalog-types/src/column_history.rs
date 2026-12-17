@@ -19,6 +19,7 @@ pub enum ColumnKind {
     Float8,
     Date,
     Composite,
+    Range,
     NamedEnum,
     CatalogScalar(sql_types::postgres::Oid),
     PgTimestamp,
@@ -40,6 +41,9 @@ impl ColumnKind {
     pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
         use sql_types::{postgres::Oid, IntegerWidth, LobSize};
         let ty = ty.base_type();
+        if ty.range_subtype().is_some() {
+            return Some((Self::Range, 64));
+        }
         if ty.is_composite() || ty.record_element().is_some() {
             return Some((Self::Composite, u16::MAX.into()));
         }

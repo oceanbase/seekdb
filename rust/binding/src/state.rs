@@ -97,6 +97,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.array_type_oid(element)?)
     }
 
+    fn range_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(self.resolver.range_type(oid)?)
+    }
+
     fn domain_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(self.resolver.domain_type(oid)?)
     }

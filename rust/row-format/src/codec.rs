@@ -158,6 +158,7 @@ impl RowCodec {
 
     pub fn column_type(c: &ColumnDefinition) -> Result<ColumnDesc, Error> {
         let storage = match c.data_type {
+            ColumnKind::Range => sql_types::Oid::INT4_RANGE.sql_type(),
             ColumnKind::Composite => sql_types::Oid::RECORD.sql_type(),
             ColumnKind::NamedEnum => sql_types::Oid::INT8.sql_type(),
             kind => kind.declared_type(c.size).ok_or(Error::Unsupported)?,

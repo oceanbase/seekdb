@@ -103,3 +103,26 @@ impl Int4Range {
         }
     }
 }
+
+/// User-defined integer ranges have no implicit successor function.
+/// Preserve their bounds instead of applying int4range canonicalization.
+pub fn make_integer_range(lo: Option<i64>, hi: Option<i64>, flags: &[u8]) -> Result<String, &'static str> {
+    if !matches!(flags, [b'[' | b'(', b']' | b')']) {
+        return Err("invalid range bound flags");
+    }
+    if let (Some(a), Some(b)) = (lo, hi) {
+        if a > b { return Err("range lower bound must be less than or equal to range upper bound"); }
+        if a == b && flags != b"[]" { return Ok("empty".into()); }
+    }
+    let start = if lo.is_none() { '(' } else { flags[0] as char };
+    let end = if hi.is_none() { ')' } else { flags[1] as char };
+    let value = |n: Option<i64>| n.map(|i| i.to_string()).unwrap_or_default();
+    Ok(format!("{start}{},{}{end}", value(lo), value(hi)))
+}
+
+pub fn range_bounds(input: &str) -> Option<(Option<i32>, Option<i32>, [u8; 2])> {
+    let [left @ (b'[' | b'('), body @ .., right @ (b']' | b')')] = input.as_bytes() else { return None };
+    let (lo, hi) = std::str::from_utf8(body).ok()?.split_once(',')?;
+    let bound = |s: &str| if s.is_empty() { Some(None) } else { s.trim().parse::<i32>().ok().map(Some) };
+    Some((bound(lo)?, bound(hi)?, [*left, *right]))
+}

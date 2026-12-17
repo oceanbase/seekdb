@@ -107,6 +107,7 @@ impl EnumMembers {
 
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
+    Range { oid: Oid, subtype: Oid },
     Composite {
         oid: Oid,
     },
@@ -141,6 +142,18 @@ impl SqlType {
 
     pub fn type_info(&self) -> Option<&TypeInfo> {
         self.0.definition()
+    }
+
+    pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
+        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype }))
+    }
+
+    pub fn range_subtype(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
+            _ => None,
+        }
     }
 
     pub fn composite(oid: Oid) -> Option<Self> {

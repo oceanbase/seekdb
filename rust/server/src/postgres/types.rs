@@ -100,6 +100,9 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
+    if ty.range_subtype().is_some() {
+        return Ok((Type::new("range".into(), ty.oid().0, Kind::Simple, String::new()), -1));
+    }
     if let Some(element) = ty.record_element() {
         let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
         return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));

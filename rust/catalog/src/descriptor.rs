@@ -224,7 +224,7 @@ impl Attribute {
         let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
         // DROP clears atttypid. The physical layout still describes the
         // column and must produce the same storage attributes after reopen.
-        let (attlen, attstorage) = if d.data_type == catalog_types::column_history::ColumnKind::Composite {
+        let (attlen, attstorage) = if matches!(d.data_type, catalog_types::column_history::ColumnKind::Composite | catalog_types::column_history::ColumnKind::Range) {
             (-1, "x")
         } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
             (4, "p")
@@ -311,6 +311,7 @@ impl Attribute {
             self.attnotnull == 0,
         );
         // Dropped composite columns retain the text payload but lose their catalog identity.
+        let range = kind == catalog_types::column_history::ColumnKind::Range;
         let composite = kind == catalog_types::column_history::ColumnKind::Composite;
         let enumeration = kind == catalog_types::column_history::ColumnKind::NamedEnum;
         let ty = if self.attisdropped == 0 {
@@ -319,7 +320,7 @@ impl Attribute {
             return Err(Error::InvalidCatalog);
         } else if enumeration {
             Oid::INT8.sql_type()
-        } else if composite {
+        } else if composite || range {
             SqlType::from_catalog(Oid::TEXT, -1, Oid::INVALID).ok_or(Error::InvalidCatalog)?
         } else {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
@@ -327,6 +328,11 @@ impl Attribute {
         };
         definition.sql_type = Some(if enumeration {
             if self.attisdropped == 0 && !ty.base_type().is_named_enum() {
+                return Err(Error::InvalidCatalog);
+            }
+            ty
+        } else if range {
+            if self.attisdropped == 0 && ty.range_subtype().is_none() {
                 return Err(Error::InvalidCatalog);
             }
             ty
