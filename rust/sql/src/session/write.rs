@@ -98,13 +98,11 @@ impl WritePlan {
             let relation = access.resolve(&table.handle)?;
             let (key, nulls_not_distinct) = write_key(&relation)?;
             let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
-            let source = super::compile_read(access, crate::QuerySource {
-                node: &select, source: write.source, settings: write.settings,
-            }, types)?;
-            let inputs = source_types(&select, &source);
-            let target = crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
-                crate::catalog::Parameters::Prepared(&inputs), |_, _| Ok(table))?;
-            return Ok(Self { target, conflict: None, returning: None, key_width: key.len(), source: Some(source), children: Vec::new() });
+            let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
+            return Self::projected(access, input, types, key.len(), |inputs| {
+                crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
+                    crate::catalog::Parameters::Prepared(inputs), |_, _| Ok(table))
+            });
         }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -136,11 +134,25 @@ impl WritePlan {
             return Ok(Self { target: root, conflict: None, returning: None, key_width: 0, source: None, children });
         };
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
+        Self::projected(access, input, types, 0, |inputs| {
+            let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
+            compile_write(access, crate::WriteSource { node: &node, ..write },
+                crate::catalog::Parameters::Prepared(inputs))
+        })
+    }
+
+    // Assignment columns determine the types of unknown parameters, strings
+    // and NULLs before a standalone SELECT would default them to text.
+    fn projected(
+        access: &Access<'_>,
+        input: crate::QuerySource<'_>,
+        types: crate::catalog::Parameters<'_>,
+        key_width: usize,
+        target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
+    ) -> error::Result<Self> {
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(Some(resolver), b"", input,
-            crate::select::SelectPurpose::InsertSource(types), || Ok(access))?;
-        // A string literal, NULL or untyped parameter in a SELECT feeding
-        // INSERT is assigned directly, just as in a VALUES row.
+            crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -148,9 +160,7 @@ impl WritePlan {
             query::Expr::Parameter(query::BoundParameter::Prepare { sql_type, .. }) => sql_type.clone(),
             _ => column.sql_type.clone(),
         }).collect::<Vec<_>>();
-        let node = write.node.insert_parameter_row(projected.len()).ok_or_else(sql_error::unsupported)?;
-        let target = compile_write(access, crate::WriteSource { node: &node, ..write },
-            crate::catalog::Parameters::Prepared(&projected))?;
+        let target = target(&projected)?;
         let lookup = crate::catalog::Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err::<(), _>(sql_error::unsupported()), types, Some(resolver));
         for ((column, known), assigned) in output.iter_mut().zip(&projected).zip(target.parameter_types(projected.len())) {
@@ -161,7 +171,7 @@ impl WritePlan {
             }
         }
         let source = crate::select::plan_select(analyzed)?;
-        Ok(Self {target, conflict: None, returning: None, key_width: 0, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -251,21 +261,6 @@ fn write_key(table: &catalog::Relation) -> error::Result<(Vec<&str>, bool)> {
         }
     }
     Err(sql_error::unsupported())
-}
-
-fn source_types(query: &parser::Node, source: &super::ReadPlan) -> Vec<Option<sql_types::SqlType>> {
-    let columns = source.columns();
-    let mut types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
-    // A bare NULL acquires its target type on assignment. The standalone
-    // SELECT descriptor would otherwise have already resolved it to text.
-    if let Some(select) = query.as_query().filter(|q| q.set_query().is_none() && q.projections().len() == columns.len()) {
-        for (ty, projection) in types.iter_mut().zip(select.projections()) {
-            if projection.expression().literal().is_some_and(|v| v.kind == parser::LiteralKind::Null) {
-                *ty = None;
-            }
-        }
-    }
-    types
 }
 
 #[derive(Clone, Copy)]

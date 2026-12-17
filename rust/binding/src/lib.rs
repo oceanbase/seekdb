@@ -302,8 +302,8 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
     Some((parallel, timeout))
 }
 
-/// INSERT resolves untyped output parameters against target columns.
-pub fn bind_insert_source<'sql, C: CatalogSnapshot + ParameterFacts>(
+/// A write resolves untyped output parameters against target columns.
+pub fn bind_write_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
     mut context: BindingContext<'sql>,
@@ -331,7 +331,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'sql>,
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
-    let Some(mut bound) = bind_insert_source(node, source, context, catalog)? else {
+    let Some(mut bound) = bind_write_source(node, source, context, catalog)? else {
         return Ok(None);
     };
     for column in &mut bound.projection {
