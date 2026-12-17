@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE outer_jobs (id int PRIMARY KEY, bucket int);
+CREATE TABLE job_map (id int PRIMARY KEY, job_id int, bucket int);
+CREATE TABLE valid_buckets(id int PRIMARY KEY, bucket int);
+INSERT INTO outer_jobs VALUES(1,1),(2,2),(3,1),(4,4);
+INSERT INTO job_map VALUES(1,1,1),(2,2,2),(3,NULL,1),(4,3,2);
+INSERT INTO valid_buckets VALUES(1,1),(2,NULL),(3,1);
+SELECT id FROM outer_jobs WHERE id IN (SELECT job_id FROM job_map WHERE bucket IN (SELECT bucket FROM valid_buckets)) ORDER BY id;
+SELECT id FROM outer_jobs WHERE id NOT IN (SELECT job_id FROM job_map WHERE bucket IN (SELECT bucket FROM valid_buckets)) ORDER BY id;
+SELECT id FROM outer_jobs WHERE id NOT IN (SELECT job_id FROM job_map WHERE bucket IN (SELECT bucket FROM valid_buckets WHERE id=0)) ORDER BY id;
+SELECT id FROM outer_jobs WHERE id IN (SELECT job_id FROM job_map) AND bucket IN (SELECT bucket FROM valid_buckets) ORDER BY id;
+SELECT id FROM outer_jobs j WHERE id IN (SELECT job_id FROM job_map m WHERE m.bucket=j.bucket AND m.bucket IN (SELECT bucket FROM valid_buckets b WHERE b.bucket=m.bucket)) ORDER BY id;
+BEGIN;
+WITH selected AS (SELECT bucket FROM valid_buckets WHERE id=1), removed AS (DELETE FROM outer_jobs WHERE id IN (SELECT job_id FROM job_map WHERE bucket IN (SELECT bucket FROM selected))) DELETE FROM job_map WHERE bucket IN (SELECT bucket FROM selected);
+SELECT id FROM outer_jobs ORDER BY id;
+SELECT id FROM job_map ORDER BY id;
+ROLLBACK;
+SELECT count(*) AS restored FROM outer_jobs;
+DROP TABLE valid_buckets;
+DROP TABLE job_map;
+DROP TABLE outer_jobs;

@@ -36,8 +36,12 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         return Err(Unsupported);
     }
     let mut distinct = query.options.distinct;
+    // The semi-join path has a single, flat inner scan. Nested and
+    // sibling subqueries need independent probes on the current row.
+    let probes = query.subqueries.len() > 1
+        || query.subqueries.iter().any(|child| !child.subqueries.is_empty());
     for predicate in &mut query.filter {
-        nested_membership(predicate, false);
+        nested_membership(predicate, probes);
     }
     let targets = probe_kinds(&query);
     let mut root = if let Some(set) = query.set.take() {
@@ -253,6 +257,9 @@ fn plan_probes<'sql>(
                 kind, children: Vec::new(), order: Vec::new(), count: 1, independent: true,
                 input, predicates: Vec::new(), target,
             });
+        }
+        for predicate in &mut child.filter {
+            nested_membership(predicate, true);
         }
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
