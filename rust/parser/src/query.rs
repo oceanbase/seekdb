@@ -252,30 +252,31 @@ impl Node {
         self.recursive_exists().unwrap_or(self).with_clause()
     }
 
-    // Inline planning gives subqueries separate namespaces. Share the
-    // result once for sibling reads or a lateral child referencing an
-    // outer WITH definition across the join boundary.
-    fn shared_subquery_input(&self, visible: &[Self]) -> bool {
-        let mut seen = std::collections::HashSet::new();
+    // Inline planning moves each definition into one consumer. Share rows
+    // for repeated reads (including later CTEs) and lateral references
+    // across a join boundary. A nested WITH can shadow an outer name.
+    fn shared_cte_input<'a>(&'a self, visible: &'a [Self], seen: &mut std::collections::HashSet<&'a [u8]>) -> bool {
         let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause)
-            .map(|n| (n, false)).collect();
-        while let Some((node, lateral)) = pending.pop() {
-            if node.kind != Kind::Select {
-                let lateral = lateral || table_lateral(node);
-                pending.extend(node.children.iter().map(|n| (n, lateral)));
-                continue;
-            }
-            let Some(query) = node.as_query() else { continue };
-            for relation in query.relations() {
-                if relation.schema.is_some() { continue; }
+            .map(|n| (n, false, 0)).collect();
+        let mut shadowed = Vec::new();
+        while let Some((node, lateral, depth)) = pending.pop() {
+            shadowed.truncate(depth);
+            if node.kind == Kind::Relation {
+                let relation = RelationName::from_node(node);
                 let name = relation.name.as_text();
-                if query.with_clause().definitions().any(|cte| cte.name.as_text() == name) { continue; }
-                if visible.iter().any(|cte| cte_name(cte).as_text() == name)
+                if relation.schema.is_none() && !shadowed.contains(&name)
+                    && visible.iter().any(|cte| cte_name(cte).as_text() == name)
                     && (lateral || !seen.insert(name))
                 {
                     return true;
                 }
+                continue;
             }
+            if node.kind == Kind::Select {
+                shadowed.extend(node.with_clause().definitions().map(|cte| cte.name.as_text()));
+            }
+            let lateral = lateral || table_lateral(node);
+            pending.extend(node.children.iter().map(|n| (n, lateral, shadowed.len())));
         }
         false
     }
@@ -283,17 +284,18 @@ impl Node {
     pub fn requires_cte_materialization(&self) -> bool {
         if self.materialized_with_clause().is_recursive() { return true; }
         let Some(clause) = self.with_clause().0 else { return false };
+        let mut seen = std::collections::HashSet::new();
         // A subquery in the write body can refer back to the outer WITH
         // definitions. They must be accessible below that query boundary.
         matches!(self.kind, Kind::Update | Kind::Delete)
             && (self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
                 || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some())
-            || self.kind == Kind::Select && self.shared_subquery_input(&clause.children)
+            || self.kind == Kind::Select && self.shared_cte_input(&clause.children, &mut seen)
             || clause.children.iter().enumerate().any(|(i, cte)| {
                 let body = cte_query(cte);
                 // A nonrecursive definition can only read earlier siblings.
                 cte.value != 0 || matches!(body.kind, Kind::Insert | Kind::Delete | Kind::Update)
-                    || i > 0 && body.shared_subquery_input(&clause.children[..i])
+                    || i > 0 && body.shared_cte_input(&clause.children[..i], &mut seen)
             })
     }
 

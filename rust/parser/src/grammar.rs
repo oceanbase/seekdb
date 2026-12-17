@@ -1642,13 +1642,14 @@ peg::parser! {
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
-            materialized:(enabled(mode.postgres && level == 0) kw("materialized"))? "(" _
+            materialized:(enabled(mode.postgres && level == 0)
+                flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
                   &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
                 let columns = columns.unwrap_or_default();
                 match body {
-                    Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(u64::from(materialized.is_some()))),
+                    Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(u64::from(materialized.unwrap_or(false)))),
                     Err(write) => Ok(Node::new(Kind::CommonTable,vec![
                         Node::name(name),
                         Node::list(Kind::ColumnList,columns.into_iter().map(Node::name).collect()),
