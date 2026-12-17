@@ -316,8 +316,6 @@ pub enum Error {
     TooManyColumns(usize),
     #[error("cannot use generated column \"{0}\" in column generation expression")]
     GeneratedReference(String),
-    #[error("cannot use generated column in partition key")]
-    GeneratedPartitionKey,
     #[error("cannot alter type of a column used by a generated column")]
     GeneratedDependency(String, String),
     #[error(r#"setval: value {value} is out of bounds for sequence "{name}" ({min}..{max})"#)]

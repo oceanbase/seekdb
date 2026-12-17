@@ -140,6 +140,10 @@ impl CatalogEdit<'_> {
                     // field is checked first, before whole-type consumers.
                     let owner = r.require::<Class>(dep.objid)?;
                     if owner.relkind == "p" {
+                        let attr = r.require::<Attribute>((i64::from(class.oid) << 16) | number)?;
+                        if attr.attgenerated == "v" {
+                            return Err(record_in_use(class, format!("table {}", owner.relname)));
+                        }
                         return Err(Error::UnexpectedColumnDependent(owner.relname));
                     }
                 }

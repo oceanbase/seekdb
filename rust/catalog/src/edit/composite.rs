@@ -209,7 +209,17 @@ impl CatalogEdit<'_> {
                     }
                     // Existing composite values retain stored fields. Replacing their
                     // generation expression requires more than an identity projection.
-                    requires_value |= a.attgenerated == "s" && generated(&c.definition.name);
+                    if !a.attgenerated.is_empty() && generated(&c.definition.name) {
+                        for dep in r.incoming(ObjectAddress::column(class.oid, a.attnum)?)? {
+                            if dep.classid == Class::DEF.oid && dep.objsubid == 0 && dep.objid != class.oid {
+                                let owner = r.require::<Class>(dep.objid)?;
+                                if owner.relkind == "p" {
+                                    return Err(Error::UnexpectedColumnDependent(owner.relname));
+                                }
+                            }
+                        }
+                        requires_value |= a.attgenerated == "s";
+                    }
                     projection.push(Some(width));
                 } else {
                     requires_value |= generated(&c.definition.name)
@@ -255,6 +265,15 @@ impl CatalogEdit<'_> {
                 return Err(Error::DependentObjects);
             }
             for dep in r.record_dependents(ty)? {
+                // Local checks and expression indexes are rebound and
+                // validated by this table's own ALTER plan.
+                if dep.classid == Constraint::DEF.oid && r.require::<Constraint>(dep.objid)?.conrelid == class.oid {
+                    continue;
+                }
+                if dep.classid == Class::DEF.oid && dep.objsubid == 0
+                    && r.get::<IndexEntry>(dep.objid)?.is_some_and(|i| i.indrelid == class.oid) {
+                    continue;
+                }
                 if class.relkind == "p"
                     && dep.classid == Class::DEF.oid
                     && dep.objid == class.oid

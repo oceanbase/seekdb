@@ -131,15 +131,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             if definition.unlogged {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
-            let table = catalog.stage_parent(name, schema, definition.not_null, membership)?;
-            let keys = (key.bind)(&table)?;
+            let mut table = catalog.stage_parent(name, schema, definition.not_null, membership)?;
             for declaration in &expressions.generated {
-                let column = table.columns.iter().find(|c| c.name == declaration.name)
+                let column = table.columns.iter_mut().find(|c| c.name == declaration.name)
                     .ok_or(catalog::Error::MissingColumn)?;
-                if keys.iter().any(|k| k.expression.references_column(query::CatalogColumnId(column.id))) {
-                    return Err(catalog::Error::GeneratedPartitionKey.into());
-                }
+                column.generated = true;
             }
+            let keys = (key.bind)(&table)?;
             self.create_identities(name, schema)?;
             self.with_catalog(|catalog| {
                 Ok(catalog.stage_partition_key(&table, schema, key.strategy, keys)?)

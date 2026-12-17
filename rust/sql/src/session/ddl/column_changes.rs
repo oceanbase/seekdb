@@ -294,12 +294,32 @@ impl Session {
                     }
                 }
                 let local = root || locked.target.ordinary();
-                let expressions = self.table_expressions(owner, resolver, edits.generated,
+                let mut expressions = self.table_expressions(owner, resolver, edits.generated,
                     if local { edits.checks } else { Vec::new() })?;
+                // Errors in a stored expression refer to the definition, not the ALTER statement.
+                expressions.generated = expressions.generated.into_iter().map(|item| {
+                    ddl::GeneratedColumn {
+                        name: item.name,
+                        bind: Box::new(move |table, slot| (item.bind)(table, slot).map_err(|error| {
+                            match error.downcast::<sql_error::LocatedDiagnostic>() {
+                                Ok(located) => located.diagnostic.into(),
+                                Err(error) => error,
+                            }
+                        })),
+                    }
+                }).collect();
+                // Index expressions are rebound against the new layout before
+                // generation definitions are published. Keep their Vars consistent
+                // with queries bound against the final table.
+                let generated: Vec<_> = expressions.generated.iter().map(|item| item.name).collect();
                 plan.bind_expressions(expressions, move |table, sql, usage| {
                     let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
                     let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
-                    self.bind_row_expression(name, resolver, table.metadata(), syntax.root(), usage)
+                    let mut metadata = table.metadata();
+                    for column in &mut metadata.columns {
+                        column.generated |= generated.contains(&column.name.as_slice());
+                    }
+                    self.bind_row_expression(name, resolver, metadata, syntax.root(), usage)
                 });
                 if local {
                     for command in &actions.commands {
@@ -425,7 +445,7 @@ fn apply_column<'a, 'eval>(
                 r#"Column "{}" is a generated column."#,
                 String::from_utf8_lossy(column_name)
             ));
-            return Err(report.into());
+            return Err(report.at_offset(column.span().start).into());
         }
         if plan.changes_type(old.storage.id) {
             return Err(sql_error::Diagnostic::error(
@@ -663,9 +683,11 @@ pub(super) fn bind_default(
             ),
         );
         let action = if value.is_some() { "SET" } else { "DROP" };
-        report.hint = Some(format!(
-            "Use ALTER TABLE ... ALTER COLUMN ... {action} EXPRESSION instead."
-        ));
+        if !column.storage.virtual_only || value.is_some() {
+            report.hint = Some(format!(
+                "Use ALTER TABLE ... ALTER COLUMN ... {action} EXPRESSION instead."
+            ));
+        }
         return Err(report.into());
     }
     crate::ddl::defaults::current(resolver, context, column, value)

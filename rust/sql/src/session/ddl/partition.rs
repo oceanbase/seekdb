@@ -163,6 +163,15 @@ impl Session {
                     )
                     .into());
                 }
+                for generated in table.columns.iter().filter(|column| column.generated) {
+                    if expr.references_column(query::CatalogColumnId(generated.id)) {
+                        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                            "cannot use generated column in partition key");
+                        report.detail = Some(format!("Column \"{}\" is a generated column.",
+                            std::str::from_utf8(&generated.name)?));
+                        return Err(report.at_offset(node.span().start).into());
+                    }
+                }
                 let mut logical = expr.sql_type().ok_or_else(sql_error::unsupported)?;
                 if let Some(collate) = collate {
                     crate::ddl::resolve_collation(resolver, collate, &mut logical)?;

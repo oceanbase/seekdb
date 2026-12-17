@@ -644,6 +644,19 @@ impl<'a> Lowering<'a> {
                     input, members, all: *negated,
                 }
             }
+            // Row IS NULL and IS NOT NULL test each field. A row with
+            // both null and non-null fields satisfies neither predicate.
+            Predicate::NullTest {
+                operand: Expr::Call { function: query::Function::WholeRow(_) | query::Function::Record, operands, .. },
+                negated,
+            } if !operands.is_empty() => {
+                let fields = operands.iter().map(|field| {
+                    let input = self.expression(field)?;
+                    Self::build(if *negated { PhysicalExprKind::IsNotNull(input) }
+                        else { PhysicalExprKind::IsNull(input) }, Oid::BOOL.sql_type())
+                }).collect::<Result<_, _>>()?;
+                PhysicalExprKind::And(fields)
+            }
             Predicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
                 if *negated {

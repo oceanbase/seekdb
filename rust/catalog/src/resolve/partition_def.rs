@@ -19,6 +19,7 @@ use crate::partition::{Bound, Datum, KeyDefinition, Strategy};
 use values::Temporal;
 
 struct Key {
+    date_style: DateStyle,
     wrap: bool,
     whole_row: bool,
     class: Option<String>,
@@ -36,7 +37,7 @@ impl crate::partition::PartitionMap {
         values
             .iter()
             .zip(self.types())
-            .map(|(v, &ty)| literal(v, ty, None))
+            .map(|(v, &ty)| literal(v, ty, None, DateStyle::Iso))
             .collect::<Result<Vec<_>>>()
             .map(|v| v.join(", "))
     }
@@ -119,6 +120,7 @@ impl Resolver<'_, '_> {
                     }
                 };
                 Ok(Key {
+                    date_style: self.date_style,
                     name,
                     wrap,
                     whole_row,
@@ -288,7 +290,7 @@ fn combine(mut terms: Vec<String>, separator: &str) -> String {
     }
 }
 
-fn literal(value: &Datum, ty: Oid, cast: Option<&str>) -> Result<String> {
+fn literal(value: &Datum, ty: Oid, cast: Option<&str>, style: DateStyle) -> Result<String> {
     let raw = match value {
         Datum::Null => return Ok("NULL".into()),
         Datum::Min => return Ok("MINVALUE".into()),
@@ -302,9 +304,9 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>) -> Result<String> {
             Oid::BOOL => return Ok((*n != 0).to_string()),
             Oid::MONEY => sql_types::postgres::Money(*n).to_string(),
             Oid::INT4 if *n >= 0 => return Ok(n.to_string()),
-            Oid::DATE => Temporal::Date(Some((*n).try_into()?))
+            Oid::DATE => style.format(Temporal::Date(Some((*n).try_into()?))
                 .iso_text()
-                .ok_or(Error::InvalidCatalog)?,
+                .ok_or(Error::InvalidCatalog)?),
             Oid::TIMESTAMP => Temporal::DateTime(Some(*n))
                 .iso_text()
                 .ok_or(Error::InvalidCatalog)?,
@@ -320,7 +322,7 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>) -> Result<String> {
 
 impl Key {
     fn literal(&self, value: &Datum, cast: bool) -> Result<String> {
-        let mut text = literal(value, self.ty, cast.then_some(&self.type_name))?;
+        let mut text = literal(value, self.ty, cast.then_some(&self.type_name), self.date_style)?;
         if cast {
             if let Some(collation) = &self.collation {
                 text.push_str(&format!(" COLLATE {collation}"));

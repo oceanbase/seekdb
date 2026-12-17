@@ -120,13 +120,22 @@ impl<'s> Resolver<'s, '_> {
         self,
         table: crate::ColumnTarget<'_>,
     ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
-        self.schema_renderer(table.schema(), name)
+        self.definition_renderer(table.schema(), name, true)
     }
 
     pub(crate) fn schema_renderer(
         self,
         schema: &crate::VersionedColumns,
         identifier: fn(&[u8]) -> Result<String>,
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+        self.definition_renderer(schema, identifier, false)
+    }
+
+    fn definition_renderer(
+        self,
+        schema: &crate::VersionedColumns,
+        identifier: fn(&[u8]) -> Result<String>,
+        rebind: bool,
     ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
         let mut fields = BTreeMap::new();
         for column in &schema.columns {
@@ -136,7 +145,11 @@ impl<'s> Resolver<'s, '_> {
             }
         }
         let resolver = self.reader.resolver();
-        Ok(move |expression: &Expr| Definition::new(resolver, Some(&fields)).expr(expression))
+        Ok(move |expression: &Expr| {
+            let mut definition = Definition::new(resolver, Some(&fields));
+            definition.rebind = rebind;
+            definition.expr(expression)
+        })
     }
 
     /// Bind base column names or the projected expressions of a view by
@@ -231,6 +244,7 @@ struct Definition<'a, 's, 'p> {
     scopes: Vec<&'a Query<'a>>,
     fields: Option<&'a BTreeMap<u64, String>>,
     pretty: bool,
+    rebind: bool,
     expand_rows: bool,
     show_operators: bool,
     columns: BTreeMap<Oid, BTreeMap<u64, String>>,
@@ -258,7 +272,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, expand_rows: false, show_operators: false }
+        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -833,7 +847,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let ty = self.resolver.reader.require::<super::TypeDefinition>(result.oid())?;
                     let table = self.resolver.reader.require::<Class>(ty.typrelid)?;
-                    format!("{}.*", super::identifier::quote(table.relname))
+                    let name = super::identifier::quote(table.relname);
+                    if self.rebind { name } else { format!("{name}.*") }
                 }
                 Function::RegprocLiteral => {
                     let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
