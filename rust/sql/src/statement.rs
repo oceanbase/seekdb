@@ -168,6 +168,11 @@ impl ParsedStatement<'_> {
         let ParsedSyntax::Sql(parsed) = &self.syntax else {
             return Ok(0);
         };
+        // Placeholders inside PREPARE belong to its body, not to the
+        // protocol message that registers the named statement.
+        if parsed.root().prepared_types().is_some() {
+            return Ok(0);
+        }
         if parsed.named_parameters() {
             return Err(PrepareError::Unsupported);
         }
@@ -241,8 +246,8 @@ pub(crate) enum SessionCommand<'sql> {
     ResetParameter(&'sql [u8]),
     SetParameter(&'sql Node),
     AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
-    Prepare { name: &'sql [u8], query: &'sql [u8] },
-    Execute(&'sql [u8]),
+    Prepare { name: &'sql [u8], query: &'sql [u8], types: &'sql [Node] },
+    Execute { name: &'sql [u8], args: &'sql [Node] },
     Deallocate(&'sql [u8]),
     DeallocateAll,
     UseDatabase(&'sql [u8]),
@@ -307,12 +312,12 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         }
         _ => {}
     }
-    if root.prepared_select() {
+    if let Some(types) = root.prepared_types() {
         let span = root.span();
-        return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)? });
+        return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, types });
     }
-    if let Some(name) = root.named_execution() {
-        return Some(SessionCommand::Execute(name));
+    if let Some(args) = root.execution_arguments() {
+        return Some(SessionCommand::Execute { name: root.as_text(), args });
     }
     if root.kind() == NodeKind::Deallocate {
         return Some(if root.as_text().is_empty() {

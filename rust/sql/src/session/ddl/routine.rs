@@ -18,18 +18,7 @@ use ddl::DropBehavior;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::Volatility, SqlType};
 
-pub(super) fn signature_type(resolver: Resolver<'_, '_>, node: &parser::Node) -> error::Result<SqlType> {
-    let mut column = binding::ddl::bind_column_type(1, b"arg", node, true, true)
-        .map_err(crate::ddl::column_error)?;
-    crate::ddl::resolve_column_type(resolver, node, &mut column)?;
-    let ty = column.sql_type.ok_or_else(sql_error::unsupported)?;
-    if let Some(t) = ty.builtin() {
-        if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
-        return Ok(t.sql_type());
-    }
-    resolver.composite_fields(ty.oid())?;
-    Ok(ty)
-}
+pub(super) use crate::ddl::signature_type;
 
 pub(super) fn resolve_function(
     resolver: Resolver<'_, '_>,

@@ -45,7 +45,7 @@ impl Session {
         let name = resolver.creation_target(crate::rows::table_name(target)?)?;
         // CTAS analyzes its query even when creation will be skipped.
         // Execution and volatile expressions still require a new target.
-        let statement = query.node.named_execution().map(|name| self.select_statement(name)).transpose()?;
+        let statement = query.node.named_execution().map(|name| self.require_statement(name, 0)).transpose()?;
         let parsed;
         let query = if let Some(saved) = &statement {
             parsed = saved.parse(query.settings)?;

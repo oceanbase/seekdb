@@ -279,8 +279,15 @@ impl Node {
         (self.kind == Kind::ReindexIndex).then(|| TableNameSyntax::from_relation(&self.children[0]))
     }
 
-    pub fn prepared_select(&self) -> bool {
-        self.kind == Kind::Prepare && child(self, Kind::Select).is_some()
+    pub fn prepared_types(&self) -> Option<&[Node]> {
+        let (body, types) = self.children.split_last()?;
+        (self.kind == Kind::Prepare && matches!(body.kind,
+            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
+    }
+
+    pub fn execution_arguments(&self) -> Option<&[Node]> {
+        (self.kind == Kind::Execute && (self.value == 1 || self.children.is_empty()))
+            .then_some(&self.children)
     }
 
     pub fn named_execution(&self) -> Option<&[u8]> {

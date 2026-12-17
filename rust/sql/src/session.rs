@@ -549,19 +549,32 @@ impl Session {
                 self.alter_defaults(database, role, action)?;
                 Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
             }
-            Statement::Session(SessionCommand::Prepare { name, query }) => {
-                self.prepare_select(name, query)?;
+            Statement::Session(SessionCommand::Prepare { name, query, types }) => {
+                self.prepare_named(name, query, types)?;
                 Ok(Reply::Command("PREPARE", None))
             }
-            Statement::Session(SessionCommand::Execute(name)) => {
-                let statement = self.select_statement(name)?;
+            Statement::Session(SessionCommand::Execute { name, args }) => {
+                let statement = self.require_statement(name, args.len())?;
+                let values = self.execute_arguments(&statement.metadata, args)
+                    .map_err(|err| parsed.locate(err))?;
                 let parsed = statement.parse(settings)?;
-                let query = statement.select(&parsed)?;
-                self.execute_read(&mut emit, |access, _| {
-                    let plan = compile_read(access, query, Parameters::Simple)?;
-                    statement.validate_result(plan.columns())?;
-                    Ok(ReadExecution::Ordinary(plan, Vec::new()))
-                })
+                match parsed.classify()? {
+                    Statement::Select { query, explain: None } => {
+                        let types = Parameters::Prepared(&statement.metadata.parameters);
+                        self.execute_read(&mut emit, |access, _| {
+                            let plan = compile_read(access, query, types)?;
+                            statement.validate_result(plan.columns())?;
+                            let values = crate::relation_names::bind(access, types, &values)?.into_owned();
+                            Ok(ReadExecution::Ordinary(plan, values))
+                        })
+                    }
+                    Statement::Write(write) => {
+                        self.mode_fixed = true;
+                        self.write(write, Some((&statement.metadata, &values)))
+                            .map_err(|err| parsed.locate(err))
+                    }
+                    _ => Err(sql_error::unsupported()),
+                }
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
             Statement::Session(SessionCommand::DiscardSequences) => {

@@ -1145,6 +1145,21 @@ pub fn bind_row_expression(
     bind_schema_expression(node, &tables, context, catalog)
 }
 
+/// EXECUTE arguments are scalar expressions in the caller's session,
+/// with no tables from the prepared statement in scope.
+pub fn bind_execute_argument(
+    node: &Node,
+    mut context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    context.set_catalog_mode(true);
+    if node.contains_subquery() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot use subquery in EXECUTE parameter").at_offset(node.span().start).into());
+    }
+    bind_schema_expression(node, &[], context, catalog)
+}
+
 pub fn bind_default(
     node: &Node,
     mut context: BindingContext<'_>,

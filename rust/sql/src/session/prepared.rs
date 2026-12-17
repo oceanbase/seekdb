@@ -60,16 +60,91 @@ impl Session {
         self.statements.get(name)?.clone()
     }
 
-    pub(super) fn prepare_select(&mut self, key: &[u8], query: &[u8]) -> error::Result<()> {
-        let metadata = self.describe_prepared(query, &[])?;
-        if !metadata.parameters.is_empty() {
-            return Err(sql_error::unsupported());
+    pub(super) fn prepare_named(
+        &mut self,
+        key: &[u8],
+        query: &[u8],
+        types: &[parser::Node],
+    ) -> error::Result<()> {
+        let declared = {
+            let access = self.read_access()?;
+            let resolver = access.resolver()?;
+            types
+                .iter()
+                .map(|ty| crate::ddl::signature_type(resolver, ty).map(Some))
+                .collect::<error::Result<Vec<_>>>()?
+        };
+        let mut metadata = self.describe_prepared(query, &declared)?;
+        // Declared but unused trailing parameters still belong to the signature.
+        metadata
+            .parameters
+            .extend(declared.into_iter().skip(metadata.parameters.len()));
+        if let Some(index) = metadata.parameters.iter().position(Option::is_none) {
+            return Err(Diagnostic::error(
+                SqlState::INDETERMINATE_DATATYPE,
+                format!("could not determine data type of parameter ${}", index + 1),
+            )
+            .into());
         }
         let sql = name(query)?.to_owned();
         self.register_statement(
             name(key)?,
             Some(Arc::new(PreparedStatement { sql, metadata })),
         )
+    }
+
+    pub(super) fn execute_arguments(
+        &self,
+        metadata: &PreparedMetadata,
+        args: &[parser::Node],
+    ) -> error::Result<Vec<values::ScalarValue>> {
+        if args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let access = self.read_access()?;
+        let resolver = access.resolver()?;
+        let catalog = crate::catalog::Snapshot::new(
+            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
+            crate::catalog::Parameters::Simple,
+            Some(resolver),
+        );
+        let context = self.compile_settings().binding(b"", false);
+        let mut programs = Vec::with_capacity(args.len());
+        for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {
+            let ty = ty.as_ref().ok_or_else(sql_error::unsupported)?;
+            let expr = binding::bind_execute_argument(node, context, &catalog)?;
+            let input = expr.sql_type().and_then(|ty| ty.builtin());
+            let value =
+                binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {
+                    let Some(from) = input.filter(|_| {
+                        e.downcast_ref::<Diagnostic>()
+                            .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
+                    }) else {
+                        return e;
+                    };
+                    let mut report =
+                        Diagnostic::error(
+                            SqlState::DATATYPE_MISMATCH,
+                            format!(
+                    "parameter ${} of type {} cannot be coerced to the expected type {}",
+                    slot + 1, from.display_name(), ty.oid().display_name()),
+                        );
+                    report.hint = Some("You will need to rewrite or cast the expression.".into());
+                    report.at_offset(node.span().start).into()
+                })?;
+            programs.push(codegen::row_assignment(&value, &[], ty.clone())?);
+        }
+        let functions = super::functions::Calls::new(self, &access);
+        let values = functions.evaluate(|eval| {
+            programs
+                .iter()
+                .map(|p| Ok(p.evaluate_with_context(&[], eval)?))
+                .collect()
+        })?;
+        if functions.changes().is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(values)
     }
 
     pub(super) fn deallocate(&mut self, key: &[u8]) -> error::Result<super::Reply> {
@@ -80,15 +155,21 @@ impl Session {
         Ok(super::Reply::Deallocate(name.to_owned()))
     }
 
-    pub(super) fn select_statement(&self, key: &[u8]) -> error::Result<Arc<PreparedStatement>> {
+    pub(super) fn require_statement(
+        &self,
+        key: &[u8],
+        count: usize,
+    ) -> error::Result<Arc<PreparedStatement>> {
         let name = name(key)?;
         let statement = self.named_statement(name).ok_or_else(|| missing(name))?;
-        if !statement.metadata.parameters.is_empty() {
-            return Err(Diagnostic::error(
+        let expected = statement.metadata.parameters.len();
+        if expected != count {
+            let mut report = Diagnostic::error(
                 SqlState::SYNTAX_ERROR,
-                format!("wrong number of parameters for prepared statement \"{name}\""),
-            )
-            .into());
+                format!(r#"wrong number of parameters for prepared statement "{name}""#),
+            );
+            report.detail = Some(format!("Expected {expected} parameters but got {count}."));
+            return Err(report.into());
         }
         Ok(statement)
     }

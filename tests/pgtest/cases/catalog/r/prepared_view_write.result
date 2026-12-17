@@ -1,0 +1,22 @@
+[Failing row contains (5, {6,7}).]
+[Failing row contains (4, {0,5}).]
+k	a
+3	{1,2}
+4	{4,8}
+a
+{4,8}
+[Expected 1 parameters but got 0.]
+[Expected 1 parameters but got 2.]
+k	a
+3	{1,2}
+value
+5
+[Expected 2 parameters but got 1.]
+value
+13
+id	a
+1	{1,4}
+2	[-2:-2]={44}
+id	a
+1	{1,4}
+2	[-2:-2]={3}

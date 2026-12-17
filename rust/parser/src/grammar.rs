@@ -3909,8 +3909,15 @@ peg::parser! {
                 Node::new(Kind::Execute,vec![]).text(name.text).at(name.start,name.end)
             }
         rule prepared_statement() -> Node
-            = enabled(mode.postgres) kw("prepare") name:ident() kw("as") start:position!() query:select(0) end:position!() {
-                Node::new(Kind::Prepare,vec![query]).text(name.text).at(start,end)
+            = enabled(mode.postgres) kw("prepare") name:ident()
+              types:("(" _ types:(data_type() ++ ("," _)) ")" _ { types })? kw("as")
+              start:position!() query:(select(0) / insert() / update() / delete()) end:position!() {
+                let mut children = types.unwrap_or_default();
+                children.push(query);
+                Node::new(Kind::Prepare, children).text(name.text).at(start,end)
+            }
+            / enabled(mode.postgres) kw("execute") name:ident() "(" _ args:expr_list(0) ")" _ {
+                Node::new(Kind::Execute, args).text(name.text).value(1)
             }
             / kw("prepare") name:ident() kw("from") source:(string() / quiet!{binary_literal()} / user_variable()) {
                 Node::new(Kind::Prepare,vec![source]).text(name.text)
