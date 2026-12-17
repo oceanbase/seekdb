@@ -22,6 +22,7 @@ pub(super) struct Conflict {
     arbiters: Vec<engine::TabletId>,
     keys: Vec<usize>,
     expressions: Vec<row_store::RowExpression>,
+    excluded: Vec<(usize, row_store::RowExpression)>,
     partial: bool,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
@@ -39,13 +40,12 @@ impl Conflict {
         types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
         if table.has_descendants()
-            || table.is_partitioned()
             || !table.record_fields().is_empty()
         {
             return Err(sql_error::unsupported());
         }
-        let leaf = table.leaf()?;
-        let columns = leaf.codec.columns();
+        let columns = table.codec().columns();
+        let mut partition_nulls = false;
         use parser::query::ConflictTarget;
         let mut keys = Vec::new();
         let mut syntax = Vec::new();
@@ -54,6 +54,8 @@ impl Conflict {
         let mut partial = false;
         match target {
             ConflictTarget::Constraint(name) => {
+                if table.is_partitioned() { return Err(sql_error::unsupported()); }
+                let leaf = table.leaf()?;
                 let oid = access
                     .resolver()?
                     .unique_constraint_index(table.oid(), name)?;
@@ -72,7 +74,7 @@ impl Conflict {
                         // Only DO NOTHING can use this arbiter. The index
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
-                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), partial: false,
+                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), excluded: Vec::new(), partial: false,
                             guard: Vec::new(), nulls_not_distinct: false, update: None, parameters: Vec::new(),
                         });
                     }
@@ -145,38 +147,47 @@ impl Conflict {
                     }
                     Ok(predicate)
                 }).transpose()?;
-                if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
-                    arbiters.push(leaf.base.tablet);
-                }
-                let fields: Vec<_> = if expressions.is_empty() { Vec::new() }
-                    else { keys.iter().map(|&i| columns[i].id).collect() };
-                let mut full = !arbiters.is_empty();
-                for (index, descriptor) in leaf.indexes.iter().zip(table.indexes()) {
-                    if descriptor.exclusion || (!index.unique && descriptor.timing == catalog::ConstraintTiming::Immediate) {
-                        continue;
+                if table.is_partitioned() {
+                    if !expressions.is_empty() || inference.is_some() {
+                        return Err(sql_error::unsupported());
                     }
-                    if expressions.is_empty() {
-                        let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
-                        slots.sort_unstable();
-                        slots.dedup();
-                        if slots != keys { continue; }
-                    } else if !index.parts.iter().any(|part| matches!(part, row_store::KeyPart::Expression(..)))
-                        || !resolver.index_keys_match(descriptor.oid, &fields, &expressions)? {
-                        continue;
+                    let ids = keys.iter().map(|&slot| columns[slot].id).collect::<Vec<_>>();
+                    (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids)?;
+                } else {
+                    let leaf = table.leaf()?;
+                    if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
+                        arbiters.push(leaf.base.tablet);
                     }
-                    if index.predicate.is_some() {
-                        if inference.is_none() || resolver.index_predicate(descriptor.oid)? != inference {
+                    let fields: Vec<_> = if expressions.is_empty() { Vec::new() }
+                        else { keys.iter().map(|&i| columns[i].id).collect() };
+                    let mut full = !arbiters.is_empty();
+                    for (index, descriptor) in leaf.indexes.iter().zip(table.indexes()) {
+                        if descriptor.exclusion || (!index.unique && descriptor.timing == catalog::ConstraintTiming::Immediate) {
                             continue;
                         }
-                    } else {
-                        full = true;
+                        if expressions.is_empty() {
+                            let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
+                            slots.sort_unstable();
+                            slots.dedup();
+                            if slots != keys { continue; }
+                        } else if !index.parts.iter().any(|part| matches!(part, row_store::KeyPart::Expression(..)))
+                            || !resolver.index_keys_match(descriptor.oid, &fields, &expressions)? {
+                            continue;
+                        }
+                        if index.predicate.is_some() {
+                            if inference.is_none() || resolver.index_predicate(descriptor.oid)? != inference {
+                                continue;
+                            }
+                        } else {
+                            full = true;
+                        }
+                        if descriptor.timing != catalog::ConstraintTiming::Immediate {
+                            return Err(crate::diagnostic::deferred_arbiter(table, descriptor));
+                        }
+                        arbiters.push(index.tablet);
                     }
-                    if descriptor.timing != catalog::ConstraintTiming::Immediate {
-                        return Err(crate::diagnostic::deferred_arbiter(table, descriptor));
-                    }
-                    arbiters.push(index.tablet);
+                    partial = !full;
                 }
-                partial = !full;
             }
         }
         if write.node.conflict_select() {
@@ -193,14 +204,25 @@ impl Conflict {
             .iter()
             .map(|c| c.name.as_slice())
             .collect::<Vec<_>>();
-        let nulls_not_distinct = leaf
-            .indexes
-            .iter()
-            .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet));
+        let nulls_not_distinct = partition_nulls || (!table.is_partitioned() && table.leaf()?.indexes.iter()
+            .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet)));
         let action = write
             .node
             .conflict_action(&names, &keys, &syntax, nulls_not_distinct, partial)
             .ok_or_else(sql_error::unsupported)?;
+        // EXCLUDED is bound to parameters in parent column order. Only
+        // evaluate virtual fields actually referenced by the conflict action.
+        let mut excluded = Vec::new();
+        if !table.virtual_columns().is_empty() {
+            let ids = columns.iter().map(|c| c.id).collect::<Vec<_>>();
+            for (slot, column) in columns.iter().enumerate() {
+                if let Some(expr) = table.virtual_columns().expression(column.id) {
+                    if write.node.find_row_reference(b"excluded", |field| field == column.name).is_some() {
+                        excluded.push((slot, crate::compile_row_expression(expr, &ids)?));
+                    }
+                }
+            }
+        }
         let mut programs = Vec::new();
         let mut parameters = Vec::new();
         let mut guard = Vec::new();
@@ -270,6 +292,7 @@ impl Conflict {
             arbiters,
             keys,
             expressions: programs,
+            excluded,
             partial,
             guard,
             nulls_not_distinct,
@@ -290,10 +313,17 @@ impl Conflict {
     ) -> error::Result<bool> {
         let Some(candidate) = writer.writer.before_insert(table, row)? else { return Ok(false) };
         let (inserted, excluded) = writer.insert_with_arbiters(table, &candidate, Some(&self.arbiters))?;
-        let row = excluded.as_ref();
         let Some(update) = &self.update else {
             return Ok(inserted);
         };
+        let mut image = table.route(&candidate)?.parent_values(&excluded)?;
+        if !inserted {
+            for (slot, program) in &self.excluded {
+                let value = program.evaluate(&image)?;
+                image.to_mut()[*slot] = value;
+            }
+        }
+        let row = image.as_ref();
         if inserted && self.partial {
             let target = table.leaf()?.indexes.iter().find(|index| self.arbiters.contains(&index.tablet))
                 .ok_or_else(sql_error::invalid_row)?;
@@ -333,7 +363,8 @@ impl Conflict {
                 &update.operation, values, writer, table, eval, control, |writer, before| {
                     found = true;
                     if self.guard.is_empty() { return Ok(true); }
-                    writer.writer.reserve_old_key(table, before.values())?;
+                    let leaf = table.route(before.values())?;
+                    writer.writer.reserve_old_key(leaf, &leaf.leaf_values(before.values())?)?;
                     Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
                 })?;
             if !found {

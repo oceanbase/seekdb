@@ -530,6 +530,30 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    /// Infer uniqueness on the named relation, then map only attached
+    /// descendants of the matching indexes to storage-level arbiters.
+    pub fn partition_arbiters(
+        self, table: &crate::Relation, fields: &[u64],
+    ) -> Result<(Vec<storage_row::TabletId>, bool)> {
+        let mut targets = Vec::new();
+        let mut nulls_not_distinct = false;
+        for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
+            if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+                || index.indpred.is_some() || !self.index_keys_match(index.indexrelid, fields, &[])? {
+                continue;
+            }
+            nulls_not_distinct |= index.indnullsnotdistinct != 0;
+            let children = self.partition_tree(index.indexrelid)?.into_iter()
+                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+            for leaf in table.leaves() {
+                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                    .ok_or(Error::InvalidCatalog)?;
+                targets.push(leaf.index_target(child.oid)?.tablet);
+            }
+        }
+        Ok((targets, nulls_not_distinct))
+    }
+
     pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {
         use crate::IndexPart;
         let index = self.reader.require::<IndexEntry>(oid)?;
