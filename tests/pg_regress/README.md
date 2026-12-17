@@ -84,47 +84,11 @@ expanded output, query buffers, bindings and pipeline results. It rolls back
 its fixtures before reconnecting. Input and expected output live under
 `local/`. The schedule runs only when explicitly selected.
 
-### Required PostgreSQL cases on seekrust
-
-Each CI run downloads prebuilt Linux x86_64 clients compatible with glibc 2.17 from conda-forge.
-The download script pins each package by SHA256. Both tools must report the
-`pg_version` in `UPSTREAM_VERSION`. The upstream commit still identifies the test
-inputs. To reproduce the CI run with curl, unzip, zstd and GNU tar installed, run
-
-```bash
-mkdir -p build/pg19-client
-.github/script/seekdb/pg19-client.sh build/pg19-client.tar.gz
-tar -xzf build/pg19-client.tar.gz -C build/pg19-client
-./tests/pg_regress/run.sh --schedule ci --max-connections 8 \
-  --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
-  --pg-bin-dir build/pg19-client/bin
-```
-
-Add a passing case to `schedules/ci.schedule` in the order and parallel group
-used by upstream. Each required case must pass pg_regress and match its expected
-file byte for byte. CI starts one fresh database and permits file COPY from the
-upstream regression data directory.
-
-Only entries in `schedules/setup.list` may have output differences. Each needs
-a `checks/<name>.sql` file whose queries return true for the required fixtures
-at the end of the run. Missing results, incomplete input echoes, failed checks,
-client failures, disconnections and internal errors still fail CI. To promote
-a setup case, remove its name from the list.
-
-For an intentional product difference, add a complete `overrides/expected/<name>.out`
-or `overrides/sql/<name>.sql`. The CI schedule resolves each file independently
-and writes `overrides.diff` for review. Other schedules use upstream inputs.
-
-The `pg-regress-ci` artifact contains the raw pg_regress results, diffs,
-server logs, and `ci.md`. Top-level counts and `pg_regress_exit_code` in
-`summary.json` describe the unmodified runner verdict. The `ci` object records
-the gate decision and each case's role and status.
-
 ## Outputs and exit codes
 
 Each run writes `summary.json`, `pg_regress.log`, `results/`, and (on diffs) `regression.diffs` under `--output-dir` (or `<run-dir>/pg_<suite>_output`, or `build/pg_regress_runtime/` by default).
 
-- `0`: All tests passed, or the CI schedule passed with only permitted setup differences.
+- `0`: All executed tests passed with no fatal server error.
 - `1`: One or more tests failed (non-fatal diff, syntax error, or unsupported feature).
 - `2`: Invalid arguments or missing prerequisites.
 - `3`: Fatal server error detected (crash, unexpected disconnect, `XX000` internal error, or failed post-run health check).

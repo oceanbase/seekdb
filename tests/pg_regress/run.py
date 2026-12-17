@@ -25,9 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple, Union
-
-from ci_schedule import CiSchedule, write_report
+from typing import Dict, List, Optional, Set, Tuple
 
 
 TAP_RESULT_RE = re.compile(r"^(not ok|ok)\s+\d+\s+[-+]\s+(\S+)(?:\s+(\d+)\s*ms)?")
@@ -155,7 +153,7 @@ def run_psql_query(
     port: int,
     user: str,
     dbname: str,
-    sql: Union[str, Path],
+    sql: str,
     timeout: int = 15,
 ) -> subprocess.CompletedProcess:
     cmd = [
@@ -174,8 +172,8 @@ def run_psql_query(
         "-A",
         "-v",
         "ON_ERROR_STOP=1",
-        "-f" if isinstance(sql, Path) else "-c",
-        str(sql),
+        "-c",
+        sql,
     ]
     return subprocess.run(
         cmd,
@@ -323,8 +321,6 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         if suite == "isolation":
             return upstream_dir / "isolation" / "isolation_schedule"
         return schedules_dir / "basic_track.schedule"
-    if schedule_arg == "ci":
-        return schedules_dir / "ci.schedule"
     if schedule_arg == "psql":
         return schedules_dir / "psql.schedule"
     if schedule_arg == "gate":
@@ -442,7 +438,7 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="ci | psql | gate | basic | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="", help="psql | gate | basic | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -459,8 +455,6 @@ def main() -> int:
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
     if local_psql and args.suite != "regress":
         parser.error("--schedule psql requires --suite regress")
-    if args.schedule == "ci" and args.suite != "regress":
-        parser.error("--schedule ci requires --suite regress")
     has_db = bool(args.database or os.environ.get("DATABASE") or (os.environ.get("DB_HOST") and os.environ.get("DB_PORT")))
     has_seekdb = bool(args.seekdb)
     if has_db and has_seekdb:
@@ -512,13 +506,6 @@ def main() -> int:
         output_dir = (repo_root / "build" / "pg_regress_runtime" / f"run-{args.suite}-{stamp}-{os.getpid()}").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    ci = None
-    if args.schedule == "ci":
-        try:
-            ci = CiSchedule(schedule_path, input_dir, output_dir)
-        except (ValueError, OSError) as exc:
-            parser.error(str(exc))
-
     env = build_client_env(pg_bin_dir, user)
     spawned_proc: Optional[subprocess.Popen] = None
     server_log_fh = None
@@ -550,8 +537,6 @@ def main() -> int:
             }
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
-            if ci:
-                popen_kwargs["env"] = dict(os.environ, SEEKDB_COPY_ROOT=str(input_dir / "data"))
             spawned_proc = subprocess.Popen(seekdb_cmd, **popen_kwargs)
             wait_for_pg_ready(psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout)
         else:
@@ -571,8 +556,6 @@ def main() -> int:
             f"--dbname={dbname}",
             f"--schedule={schedule_path}",
         ]
-        if ci:
-            cmd.append(f"--expecteddir={output_dir}")
         if args.suite == "regress":
             if args.dlpath:
                 cmd.append(f"--dlpath={Path(args.dlpath).resolve()}")
@@ -592,10 +575,6 @@ def main() -> int:
         runner_output = runner_proc.stdout or ""
         (output_dir / "pg_regress.log").write_text(runner_output, encoding="utf-8")
 
-        if ci:
-            failed_checks = ci.check_setup(
-                lambda path: run_psql_query(psql_bin, env, host, port, user, dbname, path)
-            )
         if spawned_proc is not None and spawned_proc.poll() is not None:
             server_crashed = True
 
@@ -659,9 +638,6 @@ def main() -> int:
     if not post_probe_ok:
         fatal_reasons.append(f"post-run health check failed: {post_probe_err}")
 
-    if ci and has_seekdb:
-        fatal_reasons.extend(ci.server_errors(run_dir))
-
     total_tests = len(passed_tests) + len(failed_tests)
     has_fatal_server_error = len(fatal_reasons) > 0
 
@@ -686,12 +662,6 @@ def main() -> int:
         "output_dir": str(output_dir),
     }
 
-    if ci:
-        verdict = ci.evaluate(runner_proc, passed_tests, detailed_failures, failed_checks)
-        verdict["success"] = not (verdict["errors"] or fatal_reasons)
-        summary["ci"] = verdict
-        write_report(output_dir / "ci.md", verdict, fatal_reasons)
-        print((output_dir / "ci.md").read_text())
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -713,8 +683,6 @@ def main() -> int:
 
     if has_fatal_server_error:
         return 3
-    if ci:
-        return 1 if verdict["errors"] else 0
     if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0:
         return 1
     return 0
