@@ -79,6 +79,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         // The two-input semi-join has no slot for a lateral parent.
         let simple_exists = !lateral && query.relations.len() == 1
             && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
+            && simple_subquery(&query.subqueries[0])
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
@@ -371,8 +372,15 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
     let set = child.set.take();
-    if !simple_subquery(&child) { return Err(Unsupported); }
-    let mut inner = if set.is_none() { Some(source(&mut child)?) } else { None };
+    // A flat scan can apply correlated predicates to each outer row. A
+    // standalone join or ordered batch must instead produce its own rows
+    // once, with locking and limits applied before the comparison.
+    let projected = set.is_none() && (child.relations.len() > 1 || !simple_subquery(&child));
+    if projected {
+        if !independent_probe(&child, 0) { return Err(Unsupported); }
+    } else if !simple_subquery(&child) {
+        return Err(Unsupported);
+    }
     let mut test = None;
     let mut remaining = Vec::new();
     for predicate in std::mem::take(&mut query.filter) {
@@ -402,7 +410,19 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
                 if !matches!(input, Expr::Subquery { index: 0, width: 1, .. }) {
                     return Err(Unsupported);
                 }
-                *input = child.projection.first().ok_or(Unsupported)?.expression.clone();
+                let column = child.projection.first().ok_or(Unsupported)?;
+                *input = if projected {
+                    let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
+                    Expr::Column(query::ColumnRef::Column(query::Var {
+                        relation: RelationIndex(0),
+                        identity: query::ColumnIdentity::Output(query::OutputOrdinal(0)),
+                        column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
+                        width: column.expression.width(),
+                        generated: false,
+                    }))
+                } else {
+                    column.expression.clone()
+                };
                 SubqueryTest::Quantified { left, operator, right, any }
             }
             other => { remaining.push(other); continue; }
@@ -410,20 +430,22 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         if test.replace(check).is_some() { return Err(Unsupported); }
     }
     query.filter = remaining;
-    let predicates = std::mem::take(&mut child.filter);
-    if let Some(set) = set {
-        child.set = Some(set);
-        inner = Some(LogicalPlan::Inline {
+    let predicates = if projected { Vec::new() } else { std::mem::take(&mut child.filter) };
+    let inner = if projected || set.is_some() {
+        child.set = set;
+        LogicalPlan::Inline {
             lateral: false,
             input: Box::new(optimize(child)?),
             schema: Vec::new(),
             name: Vec::new(),
             alias: Vec::new(),
-        });
-    }
+        }
+    } else {
+        source(&mut child)?
+    };
     Ok(LogicalPlan::SubqueryFilter {
         outer: Box::new(source(query)?),
-        inner: Box::new(inner.ok_or(Unsupported)?),
+        inner: Box::new(inner),
         predicates,
         test: Box::new(test.ok_or(Unsupported)?),
     })
