@@ -51,8 +51,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub distinct_on: usize,
-    pub lock: Option<(usize, executor::plan::LockPolicy)>,
-    pub lock_source: executor::plan::LockSource,
+    pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
@@ -461,12 +460,14 @@ pub(super) fn project_query<'sql, T, I>(
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
     // Preserve physical identity through ORDER BY, even for a hidden row key.
-    let lock = query.lock.map(|(key, policy)| {
-        let slot = slots.len();
-        slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(key), Oid::INT8.sql_type()));
-        columns.push(ColumnDesc::new(Oid::INT8.sql_type(), false));
+    let lock = query.lock.map(|(mut marks, policy)| {
+        for mark in &mut marks {
+            let key = std::mem::replace(&mut mark.slot, slots.len());
+            slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(key), Oid::INT8.sql_type()));
+            columns.push(ColumnDesc::new(Oid::INT8.sql_type(), false));
+        }
         has_hidden_columns = true;
-        (slot, policy)
+        (marks.into_boxed_slice(), policy)
     });
     let projection = if filter_count == 0 {
         share_projection(slots, &columns)?
@@ -527,8 +528,8 @@ pub(super) fn project_query<'sql, T, I>(
             }
         }
     }
-    if let Some((slot, policy)) = lock {
-        root = PhysicalNode::LockRows { input: Box::new(root), slot, policy, source: query.lock_source };
+    if let Some((marks, policy)) = lock {
+        root = PhysicalNode::LockRows { input: Box::new(root), marks, policy };
     }
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };

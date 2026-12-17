@@ -689,17 +689,25 @@ fn instantiate<R: StatementReader>(
                 crate::groups::row_number(child, partition, input_layout, *output, memory, run)
             })
         }
-        PhysicalNode::LockRows { input, slot, policy, source } => {
-            let table = locking_table(input, *source)?;
-            reader.prepare_row_lock(table)?;
+        PhysicalNode::LockRows { input, marks, policy } => {
+            let mut targets = Vec::with_capacity(marks.len());
+            for mark in marks {
+                let table = locking_table(input, mark.source)?;
+                reader.prepare_row_lock(table)?;
+                targets.push((table, mark.slot));
+            }
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| loop {
                     let Some(batch) = child(max)? else { return Ok(None) };
                     let mut locked = Vec::with_capacity(batch.len());
-                    for row in batch {
-                        let key = row.get(*slot).ok_or(Error::MissingInput)?
-                            .as_i64().map_err(Error::from)?.ok_or(Error::MissingInput)?;
-                        if reader.lock_row(table, key, *policy)? { locked.push(row); }
+                    'candidate: for row in batch {
+                        // SKIP LOCKED keeps locks already taken on this candidate.
+                        for &(table, slot) in &targets {
+                            let key = row.get(slot).ok_or(Error::MissingInput)?
+                                .as_i64().map_err(Error::from)?.ok_or(Error::MissingInput)?;
+                            if !reader.lock_row(table, key, *policy)? { continue 'candidate; }
+                        }
+                        locked.push(row);
                     }
                     if !locked.is_empty() { return Ok(Some(locked)); }
                 })
@@ -787,8 +795,10 @@ fn validate_tables<R: StatementReader>(
     reader: &R,
 ) -> Result<(), R::Error> {
     while let Some(input) = node.unary_input() {
-        if let PhysicalNode::LockRows { source, .. } = node {
-            reader.prepare_row_lock(locking_table(input, *source)?)?;
+        if let PhysicalNode::LockRows { marks, .. } = node {
+            for mark in marks {
+                reader.prepare_row_lock(locking_table(input, mark.source)?)?;
+            }
         }
         node = input;
     }

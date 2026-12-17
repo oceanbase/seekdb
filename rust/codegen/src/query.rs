@@ -18,7 +18,7 @@ use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
-    Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    LockPolicy, LockSource, RowMark, Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use scalar::InputSlot;
 
@@ -367,8 +367,7 @@ fn lower_probes<C: PlanCatalog>(
         let (input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
         let lock = if let Some(policy) = policy {
             // BindOuter prefixes the candidate's physical key with the parent row.
-            let (key, policy) = row_lock(policy, &origins[0], &slots[0])?;
-            Some((width + key, policy))
+            Some(scan_lock(policy, &origins[0], &slots[0], width)?)
         } else {
             None
         };
@@ -421,9 +420,9 @@ pub fn generate<'sql, C: PlanCatalog>(
     generate_block(node, catalog, parallel, &[])
 }
 
-fn take_lock(node: &mut LogicalPlan<'_>) -> Option<(RelationIndex, query::QueryLock)> {
+fn take_lock(node: &mut LogicalPlan<'_>) -> Option<(Vec<RelationIndex>, query::QueryLock)> {
     match node {
-        LogicalPlan::Scan { lock, .. } => lock.take().map(|policy| (RelationIndex(0), policy)),
+        LogicalPlan::Scan { lock, .. } => lock.take().map(|policy| (vec![RelationIndex(0)], policy)),
         LogicalPlan::Join { lock, .. } => lock.take(),
         _ => None,
     }
@@ -431,29 +430,42 @@ fn take_lock(node: &mut LogicalPlan<'_>) -> Option<(RelationIndex, query::QueryL
 
 fn bind_lock(
     spec: &mut ProjectionSpec<'_>,
-    target: Option<(RelationIndex, query::QueryLock)>,
+    target: Option<(Vec<RelationIndex>, query::QueryLock)>,
     origins: &[ColumnOrigin],
     slots: &[Vec<u64>],
 ) -> Result<(), Unsupported> {
-    let Some((RelationIndex(index), policy)) = target else { return Ok(()) };
-    let origin = origins.get(index).ok_or(Unsupported)?;
-    let (key, policy) = row_lock(policy, origin, slots.get(index).ok_or(Unsupported)?)?;
-    let base = slots[..index].iter().map(Vec::len).sum::<usize>();
-    spec.lock = Some((base + key, policy));
-    if index != 0 {
-        spec.lock_source = executor::plan::LockSource::Inner(slots.len() - 1 - index);
+    let Some((targets, policy)) = target else { return Ok(()) };
+    let mut marks = Vec::with_capacity(targets.len());
+    for RelationIndex(index) in targets {
+        let origin = origins.get(index).ok_or(Unsupported)?;
+        let key = row_key(origin, slots.get(index).ok_or(Unsupported)?)?;
+        let base = slots[..index].iter().map(Vec::len).sum::<usize>();
+        let source = if index == 0 {
+            LockSource::Base
+        } else {
+            LockSource::Inner(slots.len() - 1 - index)
+        };
+        marks.push(RowMark { source, slot: base + key });
     }
+    spec.lock = Some((marks, lock_policy(policy)?));
     Ok(())
 }
 
-fn row_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64])
-    -> Result<(usize, executor::plan::LockPolicy), Unsupported>
+fn scan_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64], prefix: usize)
+    -> Result<(Vec<RowMark>, LockPolicy), Unsupported>
 {
-    use executor::plan::LockPolicy;
-    use query::QueryLock;
+    let slot = prefix + row_key(origin, slots)?;
+    Ok((vec![RowMark { source: LockSource::Base, slot }], lock_policy(policy)?))
+}
+
+fn row_key(origin: &ColumnOrigin, slots: &[u64]) -> Result<usize, Unsupported> {
     let pk = origin.primary_key.ok_or(Unsupported)?;
-    let slot = slots.iter().position(|&id| id == pk).ok_or(Unsupported)?;
-    let policy = match policy {
+    slots.iter().position(|&id| id == pk).ok_or(Unsupported)
+}
+
+fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
+    use query::QueryLock;
+    Ok(match policy {
         QueryLock::Share => LockPolicy::Share,
         QueryLock::ShareNoWait => LockPolicy::ShareNoWait,
         QueryLock::ShareSkipLocked => LockPolicy::ShareSkipLocked,
@@ -467,8 +479,7 @@ fn row_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64])
         QueryLock::WaitMicros(0) => LockPolicy::NoWait,
         QueryLock::SkipLocked => LockPolicy::SkipLocked,
         _ => return Err(Unsupported),
-    };
-    Ok((slot, policy))
+    })
 }
 
 fn generate_block<'sql, C: PlanCatalog>(
@@ -574,7 +585,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut input = catalog.take_table(&table)?;
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
-                spec.lock = Some(row_lock(policy, &input.origin, &input.slots)?);
+                spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
             let access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel,
@@ -636,7 +647,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             };
             let outer = input(outer, &[], &[], catalog, &mut parameters)?;
             if let Some(policy) = lock {
-                spec.lock = Some(row_lock(policy, &outer.origin, &outer.slots)?);
+                spec.lock = Some(scan_lock(policy, &outer.origin, &outer.slots, 0)?);
             }
             let inner = input(*inner, &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::new(&outer.slots);

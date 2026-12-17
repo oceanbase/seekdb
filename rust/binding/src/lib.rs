@@ -813,12 +813,12 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
-    let lock_target = lock::check_targets(query, &scope, context)?;
+    let lock_targets = lock::check_targets(query, &scope, context)?;
     Ok(Some(Query {
         options,
         hints,
         lock: lock::bind_query_lock(query),
-        lock_target,
+        lock_targets,
         output_target,
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),

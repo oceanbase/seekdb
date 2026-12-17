@@ -360,6 +360,12 @@ pub enum LockSource {
     Inner(usize),
 }
 
+/// The table to lock and the slot carrying its physical row key.
+pub struct RowMark {
+    pub source: LockSource,
+    pub slot: usize,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -393,7 +399,7 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         output: InputSlot,
     },
-    LockRows { input: Box<Self>, slot: usize, policy: LockPolicy, source: LockSource },
+    LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
     Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {

@@ -18,8 +18,8 @@ pub use query::{QueryLock};
 
 pub(super) fn check_targets(
     query: Query<'_>, tables: &[super::ScopedTable<'_>], context: super::BindingContext<'_>,
-) -> error::Result<Option<query::RelationIndex>> {
-    let mut selected = None;
+) -> error::Result<Vec<query::RelationIndex>> {
+    let mut selected = Vec::new();
     if context.catalog_types && query.lock().is_some() && query.lock_targets().is_empty() && tables.len() > 1 {
         // A CTE contributes rows, not row locks on the tables that produced
         // them. Materialized definitions arrive as tables without a catalog OID.
@@ -27,10 +27,9 @@ pub(super) fn check_targets(
             match &table.relation {
                 query::RangeTableEntry::CommonTable { .. } => continue,
                 query::RangeTableEntry::Table(t) if t.id == catalog_types::Oid::INVALID => continue,
-                query::RangeTableEntry::Table(_) if !table.null_extended && selected.is_none() => {
-                    selected = Some(table.id);
+                query::RangeTableEntry::Table(_) if !table.null_extended => {
+                    selected.push(table.id);
                 }
-                // Never silently lock just one of several base relations.
                 _ => return Err(sql_error::unsupported()),
             }
         }
@@ -49,10 +48,13 @@ pub(super) fn check_targets(
                 format!(r#"relation "{name}" in FOR {clause} clause not found in FROM clause"#))
                 .at_offset(target.span().start).into());
         };
-        if table.null_extended || selected.is_some_and(|id| id != table.id) {
+        if table.null_extended {
             return Err(sql_error::unsupported());
         }
-        selected = Some(table.id);
+        // Preserve OF order, including when a later lock skips this row.
+        if !selected.contains(&table.id) {
+            selected.push(table.id);
+        }
     }
     Ok(selected)
 }

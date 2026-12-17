@@ -112,7 +112,9 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         }
         match scan {
             LogicalPlan::Scan { lock, .. } => *lock = Some(policy),
-            LogicalPlan::Join { lock, .. } => *lock = Some((query.lock_target.ok_or(Unsupported)?, policy)),
+            LogicalPlan::Join { lock, .. } if !query.lock_targets.is_empty() => {
+                *lock = Some((std::mem::take(&mut query.lock_targets), policy));
+            }
             _ => return Err(Unsupported),
         }
     }
