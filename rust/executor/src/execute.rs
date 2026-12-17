@@ -228,6 +228,7 @@ fn instantiate<R: StatementReader>(
         _ => (applied, &[][..]),
     };
     if let PhysicalNode::ScalarApply { outer, probes } = applied {
+        let filters = scalar::bind_filter_constants(filters, params, eval)?;
         // Each invocation owns its snapshot and its optional key sets.
         // Keep the first scan lazy even for an unused CASE branch.
         let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
@@ -301,7 +302,7 @@ fn instantiate<R: StatementReader>(
                             value.as_ref().map_err(|_| Error::InvalidRow)
                         };
                         let row = (|| -> Result<_, Error> {
-                            for filter in filters {
+                            for filter in filters.iter() {
                                 let result = filter.evaluate_with_borrowed_input(
                                     |slot, ty| Ok(get(slot.0)?.view(ty)?),
                                     params,
@@ -407,12 +408,13 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Append { .. } => unreachable!(),
         PhysicalNode::Filter { input, predicates } => {
+            let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
                     collect_rows(max, |request| {
                         check()?;
                         child(request)?
-                            .map(|b| filter(b, predicates, params, eval))
+                            .map(|b| filter(b, &predicates, params, eval))
                             .transpose()
                             .map_err(R::Error::from)
                     })

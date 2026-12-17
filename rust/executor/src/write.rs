@@ -184,6 +184,7 @@ fn read_images<W: StatementWriter>(
     eval: EvalContext<'_>,
     control: ExecContext<'_>,
 ) -> Result<Vec<Row>, W::Error> {
+    let condition = scalar::bind_filter_constants(&input.condition, parameters, eval)?;
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
     let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
@@ -191,7 +192,7 @@ fn read_images<W: StatementWriter>(
     };
     writer.visit(storage, selection, |row| {
         control.check()?;
-        if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
+        if scalar::matches_filter(&condition, &row, parameters, eval)? {
             rows.push(Row::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }
         Ok(())

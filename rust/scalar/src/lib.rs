@@ -25,6 +25,8 @@ pub use sql_types::postgres::Comparison;
 
 pub mod interval;
 mod postgres;
+mod filter_constants;
+pub use filter_constants::bind_filter_constants;
 mod time_zone;
 pub use time_zone::NamedTimeZone;
 pub mod record;
@@ -79,9 +81,8 @@ pub struct EvalContext<'a> {
     pub outer: Option<&'a [ScalarValue]>,
     pub statement_timestamp: Option<i64>,
     pub notice: Option<&'a dyn Fn(String)>,
-    pub functions: FunctionContext<'a>,
-    pub state: &'a ExpressionState,
-    pub warning: Option<&'a dyn Fn(Warning<'_>)>,
+    pub generic_plan: bool,
+    pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
     pub assignment_site: Option<AssignmentSite>,
     pub control: ExecControl<'a>,

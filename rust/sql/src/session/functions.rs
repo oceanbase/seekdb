@@ -189,7 +189,9 @@ impl<'a> Calls<'a> {
     ) -> error::Result<T> {
         let zone = self.session.statement_clock();
         self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
-            run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
+            let generic_plan = matches!(self.session.settings.get(Key::PlanCacheMode),
+                Some(variables::Value::Text(mode)) if mode == "force_generic_plan");
+            run(scalar::EvalContext { functions: Some(self), generic_plan, notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
         })
     }
 
