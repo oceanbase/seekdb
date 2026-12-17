@@ -20,6 +20,22 @@ pub(super) fn check_targets(
     query: Query<'_>, tables: &[super::ScopedTable<'_>], context: super::BindingContext<'_>,
 ) -> error::Result<Option<query::RelationIndex>> {
     let mut selected = None;
+    if context.catalog_types && query.lock().is_some() && query.lock_targets().is_empty() && tables.len() > 1 {
+        // A CTE contributes rows, not row locks on the tables that produced
+        // them. Materialized definitions arrive as tables without a catalog OID.
+        for table in tables {
+            match &table.relation {
+                query::RangeTableEntry::CommonTable { .. } => continue,
+                query::RangeTableEntry::Table(t) if t.id == catalog_types::Oid::INVALID => continue,
+                query::RangeTableEntry::Table(_) if !table.null_extended && selected.is_none() => {
+                    selected = Some(table.id);
+                }
+                // Never silently lock just one of several base relations.
+                _ => return Err(sql_error::unsupported()),
+            }
+        }
+        return Ok(selected);
+    }
     for target in query.lock_targets() {
         let Some(table) = tables.iter().find(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) else {
             let clause = match query.lock() {

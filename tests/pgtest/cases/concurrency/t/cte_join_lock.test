@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE requests(id int PRIMARY KEY, token int, finished boolean);
+CREATE TABLE tokens(id int PRIMARY KEY, batch int, used boolean);
+CREATE TABLE batches(id int PRIMARY KEY, remaining int CHECK (remaining >= 0));
+INSERT INTO requests VALUES (1,10,false),(2,20,false),(3,30,false);
+INSERT INTO tokens VALUES (10,100,false),(20,100,false),(30,200,false);
+INSERT INTO batches VALUES (100,2),(200,0);
+--connect peer
+SET lock_timeout='300ms';
+--switch default
+BEGIN;
+WITH marked AS (UPDATE requests SET finished=true WHERE id<3 RETURNING token),
+picked AS MATERIALIZED (SELECT t.id,t.batch FROM tokens t JOIN marked m ON t.id=m.token WHERE NOT t.used FOR UPDATE),
+spent AS (UPDATE tokens t SET used=true FROM picked s WHERE t.id=s.id AND EXISTS(SELECT 1 FROM batches b WHERE b.id=s.batch) RETURNING s.batch),
+totals AS (SELECT batch,count(*) AS n FROM spent GROUP BY batch),
+settled AS (UPDATE batches b SET remaining=remaining-x.n FROM totals x WHERE b.id=x.batch RETURNING b.id)
+SELECT token FROM marked ORDER BY token;
+SELECT * FROM batches ORDER BY id;
+ROLLBACK;
+BEGIN;
+WITH ids AS MATERIALIZED (SELECT token FROM requests WHERE id=1)
+SELECT t.batch FROM ids JOIN tokens t ON ids.token=t.id FOR UPDATE;
+--switch peer
+UPDATE requests SET finished=true WHERE id=1;
+--error 55P03
+SELECT batch FROM tokens WHERE id=10 FOR UPDATE NOWAIT;
+WITH ids AS MATERIALIZED (SELECT token FROM requests)
+SELECT t.id FROM tokens t JOIN ids ON ids.token=t.id ORDER BY t.id LIMIT 1 FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+--switch peer
+SELECT id FROM tokens WHERE id=10 FOR UPDATE NOWAIT;
+--switch default
+--error 23514
+WITH marked AS (UPDATE requests SET finished=true WHERE id=3 RETURNING token),
+picked AS MATERIALIZED (SELECT t.id,t.batch FROM tokens t JOIN marked m ON t.id=m.token FOR UPDATE),
+spent AS (UPDATE tokens t SET used=true FROM picked s WHERE t.id=s.id RETURNING s.batch),
+settled AS (UPDATE batches b SET remaining=remaining-1 FROM spent s WHERE b.id=s.batch RETURNING b.id)
+SELECT count(*) FROM marked;
+SELECT * FROM requests ORDER BY id;
+SELECT * FROM tokens ORDER BY id;
+SELECT * FROM batches ORDER BY id;
+--disconnect peer
+DROP TABLE requests,tokens,batches;
