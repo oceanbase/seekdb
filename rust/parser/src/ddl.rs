@@ -2823,7 +2823,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<&'a [u8]>, arguments: &'a [Node] },
+    Create { replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2842,7 +2842,7 @@ impl Node {
                 replace: self.value & TRIGGER_REPLACE != 0, event: (self.value & !TRIGGER_REPLACE) as i64,
                 old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
                 columns: &self.children[4].children,
-                condition: (self.children[5].kind == Kind::Where).then(|| self.children[5].as_text()),
+                condition: (self.children[5].kind == Kind::Where).then(|| (self.children[5].as_text(), &self.children[5].children[0])),
                 arguments: &self.children[6..],
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {

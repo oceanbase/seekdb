@@ -242,6 +242,21 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn find_row_reference(&self, relation: &[u8], matches: impl Fn(&[u8]) -> bool) -> Option<(&Self, Option<&Self>)> {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if let Some(path) = node.column_path().or_else(|| node.wildcard_path()) {
+                match path {
+                    [row, field] if row.as_text() == relation && matches(field.as_text()) => return Some((row, Some(field))),
+                    [row] if row.as_text() == relation => return Some((row, None)),
+                    _ => (),
+                }
+            }
+            pending.extend(node.children.iter().rev());
+        }
+        None
+    }
+
     pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
         self.find_column_reference(|path| matches!(path, [name] if matches(name.as_text()))).is_some()
     }

@@ -95,10 +95,25 @@ pub(super) fn execute(
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
             let columns = columns.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            let condition = condition.map(text).transpose()?;
-            if let Some(condition) = condition {
-                session.validate_row_condition(tx, &target.open()?, event, condition)?;
+            if let Some((source, expr)) = condition {
+                let table = target.open()?;
+                let columns = table.codec().columns();
+                if event & 2 != 0 && columns.iter().any(|column| column.generated) {
+                    if let Some((row, field)) = expr.find_row_reference(b"new", |name|
+                        columns.iter().any(|c| c.generated && c.name == name)) {
+                        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                            "BEFORE trigger's WHEN condition cannot reference NEW generated columns")
+                            .at_offset(row.span().start);
+                        report.diagnostic.detail = Some(match field {
+                            Some(field) => format!(r#"Column "{}" is a generated column."#, text(field.as_text())?),
+                            None => "A whole-row reference is used and the table contains generated columns.".into(),
+                        });
+                        return Err(report.into());
+                    }
+                }
+                session.validate_row_condition(tx, &table, event, text(source)?)?;
             }
+            let condition = condition.map(|(source, _)| text(source)).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments,
                 old_table.map(text).transpose()?, &columns, condition, replace)?;
             Ok("CREATE TRIGGER")

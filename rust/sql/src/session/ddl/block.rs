@@ -647,7 +647,36 @@ impl Session {
     ) -> error::Result<bool> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        self.row_condition(tx, condition, &Self::row_records(resolver, table, old, new)?, false)
+        self.test_row_condition(tx, resolver, table, condition, old, new)
+    }
+
+    // WHEN references see expanded virtual fields, but the transition
+    // record passed to a trigger function contains only stored values.
+    fn test_row_condition(
+        &self, tx: &engine::Transaction, resolver: Resolver<'_, '_>,
+        table: &catalog::Relation, condition: &str,
+        old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>,
+    ) -> error::Result<bool> {
+        let mut records = Self::row_records(resolver, table, old, new)?;
+        if !table.virtual_columns().is_empty() {
+            let source = format!("SELECT ({condition}\n)");
+            let parsed = parse(source.as_bytes(), self.compile_settings())?;
+            let crate::Statement::Select { query, .. } = parsed.classify()? else { return Err(sql_error::syntax()) };
+            let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            for (name, image) in [("old", old), ("new", new)] {
+                let Some(values) = image else { continue };
+                let Some(Variable { value: Datum::Row(fields), .. }) = records.get_mut(name) else { continue };
+                for (field, ty, value) in fields {
+                    let Some(column) = table.codec().columns().iter().find(|c| c.name == field.as_bytes()) else { continue };
+                    let Some(expr) = table.virtual_columns().expression(column.id) else { continue };
+                    if query.node.find_row_reference(name.as_bytes(), |n| n == field.as_bytes()).is_some() {
+                        let raw = codegen::row_expression(expr, &slots)?.evaluate(values)?;
+                        *value = Datum::read(resolver, ty.clone(), raw)?;
+                    }
+                }
+            }
+        }
+        self.row_condition(tx, condition, &records, false)
     }
 
     /// BEFORE may rewrite or cancel the operation. AFTER runs against
@@ -667,6 +696,13 @@ impl Session {
         };
         let mut candidate = Cow::Borrowed(input);
         let before = queued.is_none();
+        if before && new.is_some() && table.row_triggers(event).any(|trigger| trigger.before()) {
+            for (slot, column) in table.codec().columns().iter().enumerate() {
+                if column.generated {
+                    candidate.to_mut()[slot] = ScalarValue::NULL;
+                }
+            }
+        }
         for (index, trigger) in table.row_triggers(event).enumerate() {
             if let Some(queued) = queued {
                 if queued.binary_search(&index).is_err() { continue; }
@@ -689,13 +725,16 @@ impl Session {
             }
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-            let mut variables = Self::row_records(resolver, table, old, new.map(|_| candidate.as_ref()))?;
             if let Some(condition) = trigger.condition.as_ref().filter(|_| before) {
-                if !self.row_condition(tx, condition, &variables, false)? { continue; }
+                if !self.test_row_condition(tx, resolver, table, condition, old, new.map(|_| candidate.as_ref()))? {
+                    continue;
+                }
             }
+            let mut variables = Self::row_records(resolver, table, old, new.map(|_| candidate.as_ref()))?;
             let mut define = |name: String, text: &str| {
                 variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
             };
+            define("tg_name".into(), &trigger.name);
             define("tg_op".into(), op);
             define("tg_table_name".into(), &table.name);
             define("tg_table_schema".into(), &table.schema_name);
@@ -723,7 +762,9 @@ impl Session {
                         let slot = table.codec().columns().iter()
                             .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
                             .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
-                        candidate.to_mut()[slot] = value;
+                        if !table.codec().is_virtual(slot) && !(old.is_some() && table.codec().columns()[slot].generated) {
+                            candidate.to_mut()[slot] = value;
+                        }
                     }
                 }
                 Some(Datum::Named(oid, values)) if oid == resolver.relation_type_oid(table.oid())? => {
@@ -1076,7 +1117,7 @@ impl Session {
                         .ok_or_else(sql_error::syntax)?
                         .assign(value)?;
                 }
-                BlockStatement::Raise { exception, format, arguments, options } => {
+                BlockStatement::Raise { info, exception, format, arguments, options } => {
                     let mut chars = std::str::from_utf8(format)?.chars().peekable();
                     let mut args = arguments.into_iter();
                     let mut text = String::new();
@@ -1087,7 +1128,7 @@ impl Session {
                             text.push('%');
                         } else {
                             let arg = args.next().ok_or_else(sql_error::syntax)?;
-                            if let Some(local) = frame.variables.get(std::str::from_utf8(arg)?) {
+                            if let Some(local) = frame.variables.get(&std::str::from_utf8(arg)?.to_ascii_lowercase()) {
                                 text.push_str(&local.value.display(resolver)?);
                             } else {
                                 let query = [b"SELECT ".as_slice(), arg].concat();
@@ -1118,7 +1159,12 @@ impl Session {
                         report.constraint = constraint;
                         return Err(report.into());
                     }
-                    notices.push((state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION), text));
+                    let state = state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION);
+                    if *info {
+                        notices.0.push(super::super::Notice::new("INFO", state, text));
+                    } else {
+                        notices.push((state, text));
+                    }
                 }
                 BlockStatement::ReturnVoid => return Ok(Some(Datum::Void)),
                 BlockStatement::ReturnRow { old } => {

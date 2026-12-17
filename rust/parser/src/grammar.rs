@@ -40,7 +40,7 @@ pub enum BlockStatement {
     Continue,
     ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
-    Raise { exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
+    Raise { info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility(Vec<u8>),
     Execute(Vec<u8>),
     ExecuteInto { query: Vec<u8>, name: String },
@@ -301,6 +301,9 @@ peg::parser! {
                 / opaque_comment_token() { vec![] }
                 / ((![b'\''|b'"'|b'`'|b'/'|b'-'|b'#'] [_])+ / !"/*!" [_]) { vec![] }
             )* { spans.into_iter().flatten().collect() }
+        rule captured(start: usize) -> &'input [u8] = #{|input: &[u8], pos| {
+            peg::RuleResult::Matched(pos, &input[start..pos])
+        }}
         rule syntax_text(value: rule<&'input [u8]>) -> &'input str
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule space() = [b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c']
@@ -3105,11 +3108,11 @@ peg::parser! {
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
-            / kw("raise") exception:(kw("notice") { false } / kw("exception") { true })
+            / kw("raise") severity:(kw("notice") { 0 } / kw("exception") { 1 } / kw("info") { 2 })
               message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })*
               options:(kw("using") pairs:((name:(kw("errcode") { "errcode" } / kw("constraint") { "constraint" })
                   ("=" / ":=") _ value:$(expr(level+1)) { (name.to_owned(), [b"SELECT ".as_slice(),value].concat()) }) ++ ("," _)) { pairs })? {
-                BlockStatement::Raise { exception, format:message.as_text().to_vec(), arguments, options:options.unwrap_or_default() }
+                BlockStatement::Raise { info: severity == 2, exception: severity == 1, format:message.as_text().to_vec(), arguments, options:options.unwrap_or_default() }
             }
             / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
                 BlockStatement::SelectInto {
@@ -3277,8 +3280,8 @@ peg::parser! {
                 old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
                 row:(kw("for") kw("each")?
                     level:(kw("statement") {0} / kw("row") {1}) {level})?
-                condition:(kw("when") "(" _ value:syntax_text(<$(expr(0))>) ")" _ {
-                    Node::new(Kind::Where, vec![]).text(value.trim().to_owned())
+                condition:(kw("when") "(" _ start:position!() expression:expr(0) value:syntax_text(<captured(start)>) ")" _ {
+                    Node::new(Kind::Where, vec![expression]).text(value.trim().to_owned())
                 })?
                 kw("execute") (kw("procedure") / kw("function")) function:relation_name() "(" _
                 args:((string() / number() / name:ident() { Node::name(name) }) ** ("," _)) ")" _ {?

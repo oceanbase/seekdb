@@ -707,11 +707,24 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     continue;
                 }
                 let function = self.reader.require::<Proc>(trigger.tgfoid)?;
+                let mut columns = Vec::new();
+                for attr in trigger.update_attributes(self.reader)? {
+                    columns.push(u64::try_from(attr._id)?);
+                    if !attr.attgenerated.is_empty() {
+                        let value = self.reader.attribute_default(self.oid(), attr.attnum)?;
+                        let expr = resolver.generation_expression(self.oid(), value.adbin.as_bytes())?;
+                        for input in table.codec().columns() {
+                            if expr.references_column(query::CatalogColumnId(input.id)) {
+                                columns.push(input.id);
+                            }
+                        }
+                    }
+                }
                 triggers.push(crate::StatementTrigger {
+                    name: trigger.tgname.clone(),
                     kind: trigger.tgtype,
                     condition: trigger.tgqual.clone(),
-                    columns: trigger.update_attributes(self.reader)?.iter()
-                        .map(|a| u64::try_from(a._id)).collect::<std::result::Result<Vec<_>, _>>()?,
+                    columns,
                     arguments: std::str::from_utf8(&trigger.tgargs)
                         .map_err(|_| Error::InvalidCatalog)?
                         .split_terminator('\0').map(str::to_owned).collect(),
