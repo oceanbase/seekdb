@@ -332,6 +332,8 @@ pub enum SessionFunction {
     SetConfig,
     IsBlocked,
     MakeInterval,
+    JsonbSet,
+    JsonbDeleteKey,
 }
 
 impl Implementation {
@@ -403,7 +405,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -625,6 +627,7 @@ routines! {
     3968: json_typeof(JSON) -> TEXT, JsonTypeOf;
     3210: jsonb_typeof(JSONB) -> TEXT, JsonTypeOf;
     1269: pg_column_size(ANY) -> INT4, ColumnSize;
+    3305: jsonb_set(JSONB,TEXT_ARRAY,JSONB,BOOL) -> JSONB, Session(JsonbSet);
     3262: jsonb_strip_nulls(JSONB) -> JSONB, JsonbStripNulls;
     3271: jsonb_build_array(ANY) -> JSONB, Session(JsonBuildArray);
     3272: jsonb_build_array() -> JSONB, Session(JsonBuildArray);
@@ -1138,6 +1141,11 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
         .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
         .chain([
+            (Oid(3285), "-", Routine {
+                operator: None, oid: Oid(3302), name: "jsonb_delete",
+                args: &[Oid::JSONB, Oid::TEXT], result: Oid::JSONB,
+                implementation: Implementation::Session(SessionFunction::JsonbDeleteKey),
+            }),
             (Oid(3284), "||", Routine {
                 operator: None, oid: Oid(3301), name: "jsonb_concat",
                 args: &[Oid::JSONB, Oid::JSONB], result: Oid::JSONB,

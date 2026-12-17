@@ -133,3 +133,15 @@ impl Calls<'_> {
         }
     }
 }
+
+pub(super) fn mutation_error(error: ::json::postgres::MutationError, scalar_message: &str) -> error::Error {
+    use ::json::postgres::MutationError::*;
+    match error {
+        Scalar => Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, scalar_message.to_owned()).into(),
+        NullPath(index) => Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED,
+            format!("path element at position {index} is null")).into(),
+        InvalidIndex(index, value) => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"path element at position {index} is not an integer: "{value}""#)).into(),
+        InvalidDocument => sql_error::invalid_row(),
+    }
+}

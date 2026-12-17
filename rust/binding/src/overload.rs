@@ -1001,6 +1001,12 @@ pub(crate) fn bind_at(
         if source.iter().any(|node| node.named_argument().is_some()) {
             return Err(sql_error::unsupported());
         }
+        let mut values = values;
+        if matches!(schema, None | Some("pg_catalog"))
+            && matches!(name, CallName::Function("jsonb_set")) && values.len() == 3
+        {
+            values.push(Expr::Boolean(true));
+        }
         values
     };
     if let (None, CallName::Function(label @ ("greatest" | "least"))) = (schema, name) {

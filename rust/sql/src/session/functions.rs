@@ -346,6 +346,17 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 let start = if function == Right { width - take } else { 0 };
                 Ok(text(input.chars().skip(start).take(take).collect::<String>()))
             }
+            (JsonbSet, [document, path, value, create]) => {
+                let path = sql_types::postgres::Array::parse(text_arg(path)?, Oid::TEXT_ARRAY)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let create = create.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                ::json::postgres::set_path(text_arg(document)?, &path.elements, text_arg(value)?, create != 0)
+                    .map(text).map_err(|e| json::mutation_error(e, "cannot set path in scalar"))
+            }
+            (JsonbDeleteKey, [document, key]) => {
+                ::json::postgres::delete_key(text_arg(document)?, text_arg(key)?)
+                    .map(text).map_err(|e| json::mutation_error(e, "cannot delete from scalar"))
+            }
             (MakeInterval, [parts @ .., seconds]) if parts.len() == 6 => {
                 let mut units = [0; 6];
                 for (unit, value) in units.iter_mut().zip(parts) {
