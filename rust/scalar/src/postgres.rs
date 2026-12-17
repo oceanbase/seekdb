@@ -253,8 +253,17 @@ fn membership_result(
     if key.is_null() {
         return Ok(ScalarValue::NULL);
     }
-    let needle = render(key, ty.array_element().ok_or(Error::InvalidProgram)?)?;
-    Ok(if contains(&needle) {
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    // For numeric = ANY(integer[]), equality promotes the array elements
+    // to numeric. Only an exact integer can match a key in the cached set.
+    let matched = match (element, key.as_decimal()) {
+        (Oid::INT2 | Oid::INT4 | Oid::INT8, Ok(Some(value))) => value
+            .truncated_coefficient_i64(0)
+            .filter(|n| value.compare(&values::Decimal::from_integer((*n).into())).is_eq())
+            .is_some_and(|n| contains(&n.to_string())),
+        _ => contains(&render(key, element)?),
+    };
+    Ok(if matched {
         ScalarValue::boolean(true)
     } else if has_null {
         ScalarValue::NULL

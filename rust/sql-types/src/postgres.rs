@@ -108,6 +108,7 @@ impl Oid {
     pub const FIRST_USER: Self = Self(16384);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
+    pub const POSIX_COLLATION: Self = Self(951);
 }
 
 impl From<Oid> for i64 {
@@ -334,7 +335,7 @@ impl std::fmt::Display for TupleId {
 pub const COLLATIONS: &[(Oid, &str, &str)] = &[
     (Oid(100), "default", "d"),
     (Oid(950), "C", "c"),
-    (Oid(951), "POSIX", "c"),
+    (Oid::POSIX_COLLATION, "POSIX", "c"),
 ];
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
