@@ -167,7 +167,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 row
             };
         let key = row_key(&table.codec, row)?;
-        let value = table.codec.encode(row, None)?;
+        let value = table.codec.encode(row, None, self.writes.writer_xid())?;
         self.write_row(
             table.base,
             RowWrite::Insert {
@@ -210,7 +210,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
             return Err(Error::InvalidRow);
         }
         let old = table.codec.encode_before(before)?;
-        let new = table.codec.encode(after, Some(assigned))?;
+        let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;
         self.write_row(
             table.base,
             RowWrite::Update {

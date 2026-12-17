@@ -54,10 +54,14 @@ pub struct RowCursor<'a, I> {
 
 impl<'a, I: Iterator<Item = error::Result<storage_row::ScannedRow>>> RowCursor<'a, I> {
     pub fn advance(&mut self) -> Result<Option<Row>, Error> {
+        Ok(self.advance_with_writer()?.map(|(row, _)| row))
+    }
+
+    pub fn advance_with_writer(&mut self) -> Result<Option<(Row, Option<u32>)>, Error> {
         let Some((key, row)) = self.rows.next().transpose().map_err(Error::Engine)? else {
             return Ok(None);
         };
-        self.codec.decode(&key, &row, self.columns).map(Some)
+        self.codec.decode_with_writer(&key, &row, self.columns).map(Some)
     }
 }
 

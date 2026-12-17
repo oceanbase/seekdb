@@ -16,7 +16,7 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
-use storage_row::{Encoder, Layout, Selection, StorageType};
+use storage_row::{Encoder, Layout, StorageType};
 use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
@@ -281,15 +281,21 @@ impl RowCodec {
     /// Before images must round-trip rows predating NOT VALID constraints.
     /// Only a newly written row must satisfy every enabled constraint.
     pub fn encode_before(&self, values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
-        self.encode_fields(values, None, false)?.finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
+        let mut fields = self.encode_fields(values, None, false)?;
+        // Before images are reconstructed from logical values. Reserve the
+        // field for the replacement supplied by every update delta.
+        fields.push(Layout::WRITER_XID, None).ok_or(Error::InvalidRow)?;
+        fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow)
     }
 
     pub fn encode(
         &self,
         values: &[ScalarValue],
         assigned: Option<&[u64]>,
+        writer: u32,
     ) -> Result<Vec<u8>, Error> {
-        let fields = self.encode_fields(values, assigned, true)?;
+        let mut fields = self.encode_fields(values, assigned, true)?;
+        fields.push(Layout::WRITER_XID, Some(&writer.to_le_bytes())).ok_or(Error::InvalidRow)?;
         match assigned {
             None => fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow),
             Some(_) => Ok(fields.finish()),
@@ -319,7 +325,7 @@ impl RowCodec {
         }
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
-        let mut size = storage_row::IMAGE_HEADER_BYTES;
+        let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
         for (slot, value) in values.iter().enumerate() {
             // Old images never carry virtual fields, even for NOT NULL.
             if self.is_virtual(slot) {
@@ -400,6 +406,15 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<Row, Error> {
+        self.decode_with_writer(key, row, selected).map(|(row, _)| row)
+    }
+
+    pub fn decode_with_writer(
+        &self,
+        key: &[u8],
+        row: &[u8],
+        selected: Option<&[u32]>,
+    ) -> Result<(Row, Option<u32>), Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
         let primary_type = &self
             .layout
@@ -410,11 +425,11 @@ impl RowCodec {
         primary.validate_type(primary_type).map_err(|_| Error::InvalidRow)?;
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         values[self.primary_slot] = primary;
-        self.visit_values(row, selected, |slot, column, bytes| {
+        let writer = self.visit_values(row, selected, |slot, column, bytes| {
             values[slot] = decode_value(bytes, column)?;
             Some(())
         })?;
-        Ok(Row::from_values(values))
+        Ok((Row::from_values(values), writer))
     }
 
     fn visit_values(
@@ -422,7 +437,7 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
         mut write: impl FnMut(usize, &ColumnDesc, Option<&[u8]>) -> Option<()>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<u32>, Error> {
         let mut slot = 0;
         let emit = |id: u32, bytes: Option<&[u8]>| {
             while self.columns.get(slot)?.id < u64::from(id) {
@@ -435,11 +450,7 @@ impl RowCodec {
             slot += 1;
             Some(())
         };
-        match selected {
-            Some(ids) => self.physical.visit_projected(row, ids, emit),
-            None => self.physical.visit(row, Selection::All, emit),
-        }
-        .ok_or(Error::InvalidRow)
+        self.physical.visit_with_writer(row, selected, emit).ok_or(Error::InvalidRow)
     }
 
     /// Convert the supported native physical representations at the DDL boundary.
@@ -663,6 +674,7 @@ pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use storage_row::Selection;
     use catalog_types::column_history::ColumnKind;
     use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
@@ -689,9 +701,15 @@ mod tests {
                 ScalarValue::integer(id),
                 ScalarValue::bigint(i64::from(id) * 10),
             ];
-            let image = codec.encode(&row, None).unwrap();
+            let image = codec.encode(&row, None, 42).unwrap();
             let key = key(i64::from(id));
-            assert_eq!(codec.decode(&key, &image, None).unwrap().values(), row);
+            let (stored, writer) = codec.decode_with_writer(&key, &image, None).unwrap();
+            assert_eq!(stored.values(), row);
+            assert_eq!(writer, Some(42));
+            let before = codec.encode_before(&row).unwrap();
+            let delta = codec.encode(&row, Some(&[18]), 43).unwrap();
+            let updated = storage_row::merge(&before, &delta).unwrap();
+            assert_eq!(codec.decode_with_writer(&key, &updated, None).unwrap().1, Some(43));
             let mut ids = codec.projection(&[1, 2]).unwrap().unwrap();
             assert_eq!(ids, [18]);
             // A projected tablet read always carries the image generation.

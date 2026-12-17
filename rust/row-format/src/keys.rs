@@ -509,7 +509,7 @@ mod tests {
                 ];
                 let primary = crate::key(i64::from(id));
                 let encoded = index.entries(&codec, &primary, &row).unwrap();
-                let image = codec.encode(&row, None).unwrap();
+                let image = codec.encode(&row, None, 42).unwrap();
                 let rebuilt = index.backfill(&codec, &primary, &image).unwrap();
                 assert!(encoded == rebuilt);
                 assert_eq!(encoded.len(), 1);

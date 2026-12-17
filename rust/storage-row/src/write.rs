@@ -16,6 +16,9 @@ use crate::{Mutation, TabletId, WriteTarget};
 
 /// Writes belong to one active statement. The caller owns its lifetime and retries.
 pub trait StatementWrite {
+    /// Low 32 bits of the writer's exposed transaction ID for row versions.
+    fn writer_xid(&self) -> u32;
+
     /// Stage a base row or an index entry in the same statement.
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure>;
 
@@ -32,6 +35,10 @@ pub enum WriteFailure {
 }
 
 impl<W: StatementWrite + ?Sized> StatementWrite for &W {
+    fn writer_xid(&self) -> u32 {
+        (**self).writer_xid()
+    }
+
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure> {
         (**self).write(target, mutation)
     }
