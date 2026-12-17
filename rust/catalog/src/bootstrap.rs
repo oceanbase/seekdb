@@ -209,7 +209,7 @@ impl ClusterCatalog {
             for c in reader
                 .all::<Class>()?
                 .into_iter()
-                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "S"))
+                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "m" | "S"))
             {
                 if c.relkind == "S" {
                     let id = c.root(reader.db)?;

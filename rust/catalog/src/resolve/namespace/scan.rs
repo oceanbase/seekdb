@@ -51,7 +51,7 @@ impl ResolvedRelation<'_, '_> {
             None
         } else if self.class.relkind == "f" {
             return Err(reader.missing_foreign_handler(self.class.oid)?);
-        } else if self.class.relkind != "r" {
+        } else if self.class.relkind != "r" && !self.is_materialized_view() {
             return Err(Error::WrongObjectType);
         } else if let Some(cache) = reader.cache {
             cache.lookup::<Relation>(

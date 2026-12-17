@@ -201,6 +201,13 @@ impl<'a> Calls<'a> {
         }
     }
 
+    pub(super) fn restrict_search_path(&self) {
+        let mut settings = self.session.settings.clone();
+        let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+        settings.assign(Key::SearchPath, Some(path), true, true);
+        *self.pending().borrow_mut() = Some(Box::new(settings));
+    }
+
     pub(super) fn with_checks(mut self, checks: &'a RefCell<crate::rows::DeferredChecks>) -> Self {
         self.checks = Some(checks);
         self

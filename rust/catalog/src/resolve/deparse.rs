@@ -76,7 +76,7 @@ impl<'s> Resolver<'s, '_> {
 
     pub fn view_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        if class.relkind != "v" || super::SystemView::from_oid(oid).is_some() {
+        if !matches!(class.relkind.as_str(), "v" | "m") || super::SystemView::from_oid(oid).is_some() {
             return Ok(None);
         }
         let (mut query, _) = self.reader.view_definition(&class)?;

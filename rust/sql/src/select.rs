@@ -416,6 +416,7 @@ pub(crate) enum SelectPurpose<'a> {
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
+    stored_owner: Option<catalog_types::Oid>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
     tables: Vec<ReadTable<C::Metadata>>,
@@ -538,6 +539,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     checks.enforce(&bound)?;
     Ok(AnalyzedSelect {
         query: bound,
+        stored_owner: None,
         views,
         catalog,
         tables,
@@ -567,6 +569,20 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     }
 }
 
+/// Stored rules have no live table handles. Reopen all referenced relations
+/// using the rule owner's permissions before planning the refresh.
+pub(crate) fn plan_stored<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>, catalog: C, owner: catalog_types::Oid, query: query::Query<'static>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    for oid in query.called_functions() {
+        resolver.require_execute(oid)?;
+    }
+    AnalyzedSelect {
+        query, catalog, stored_owner: Some(owner), views: Default::default(), tables: Vec::new(),
+        parallel: false, index_scan: true, timeout_hint_us: None,
+    }.plan(resolver)
+}
+
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -576,6 +592,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
+        stored_owner,
         views,
         mut catalog,
         mut tables,
@@ -583,12 +600,12 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         index_scan,
         timeout_hint_us,
     } = analyzed;
-    let expanded = !views.is_empty();
+    let expanded = stored_owner.is_some() || !views.is_empty();
     if expanded {
         let mut references = 0usize;
         let mut checks = ColumnChecks::default();
         rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
-            if stack.is_empty() && !views.contains(&reference.id) {
+            if stored_owner.is_none() && stack.is_empty() && !views.contains(&reference.id) {
                 return Ok(None);
             }
             if stack.contains(&reference.id) {
@@ -606,7 +623,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
                 )
                 .into());
             }
-            match catalog.stored_source(reference, stack.last().copied(), &mut checks)? {
+            match catalog.stored_source(reference, stack.last().copied().or(stored_owner), &mut checks)? {
                 ReadSource::Base(table) => {
                     catalog.authorize_select(&table.handle)?;
                     tables.push(table);

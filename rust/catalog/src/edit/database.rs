@@ -48,7 +48,7 @@ impl ClusterEdit<'_> {
             .filter(|c| c.oid >= Oid(FIRST))
         {
             match class.relkind.as_str() {
-                "r" => tablets.extend(reader.open(class)?.tablets()),
+                "r" | "m" => tablets.extend(reader.open(class)?.tablets()),
                 "S" => tablets.push(class.root(reader.db)?),
                 _ => {}
             }

@@ -54,6 +54,37 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn materialize(
+        &self, name: TableName<'_>, query: query::Query<'_>, populated: bool,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.materialize(name, query, populated)?))
+    }
+
+    pub fn refresh_materialized_view(
+        &self, name: TableName<'_>, populated: bool,
+    ) -> error::Result<(catalog::Oid, query::Query<'static>)> {
+        self.execute(|catalog| {
+            let (mut edit, query) = catalog.lock_refresh(name)?;
+            let table = edit.table();
+            let oid = table.oid;
+            let old = table.tablets().collect::<Vec<_>>();
+            let roots = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
+            edit.replace_tablets(&roots)?;
+            catalog.stage_table(edit, catalog::TableChange::Storage)?;
+            self.retire(&old)?;
+            self.with_catalog(|edit| Ok(edit.set_populated(oid, populated)?))?;
+            Ok((oid, query))
+        })
+    }
+
+    pub fn drop_materialized_views(
+        &self, names: Vec<TableName<'_>>, if_exists: bool, behavior: DropBehavior, path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
+            catalog.lock_materialized_view_for_drop(name)
+        })
+    }
+
     pub fn drop_views(
         &self,
         names: Vec<TableName<'_>>,

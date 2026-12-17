@@ -727,7 +727,7 @@ relations! {
         relisshared: BOOL, relpersistence: CHAR, relispartition: BOOL, relhassubclass: BOOL, relhasrules: BOOL,
         relam: OID, reltuples: FLOAT4, relchecks: INT2, relhastriggers: BOOL, relrowsecurity: BOOL,
         relforcerowsecurity: BOOL, reltablespace: OID, reloftype: OID, reltoastrelid: OID,
-        relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl,
+        relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl, relispopulated: BOOL,
         _revision: HiddenInt,
         _generation: HiddenInt,
     }

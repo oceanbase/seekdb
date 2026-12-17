@@ -296,6 +296,19 @@ impl Node {
         (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
     }
 
+    pub fn materialized_view(&self) -> Option<(TableNameSyntax<'_>, &Node, &[Node], bool, bool)> {
+        (self.kind == Kind::CreateMaterializedView).then(|| (
+            TableNameSyntax::from_relation(&self.children[0]), &self.children[1], &self.children[2..],
+            self.value & 1 != 0, self.value & 2 != 0,
+        ))
+    }
+
+    pub fn refresh_materialized_view(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        (self.kind == Kind::RefreshMaterializedView).then(|| (
+            TableNameSyntax::from_relation(&self.children[0]), self.value != 0,
+        ))
+    }
+
     pub fn reindex_table(&self) -> Option<TableNameSyntax<'_>> {
         (self.kind == Kind::ReindexTable).then(|| TableNameSyntax::from_relation(&self.children[0]))
     }
@@ -1716,7 +1729,7 @@ pub(crate) fn drop_temporary(node: &Node) -> bool {
     child(node, Kind::Temporary).is_some()
 }
 pub(crate) fn drop_relations(node: &Node) -> &[Node] {
-    if node.kind == Kind::DropView {
+    if matches!(node.kind, Kind::DropView | Kind::DropMaterializedView) {
         &node.children[2].children
     } else {
         list(node, Kind::TableList)
@@ -2016,7 +2029,7 @@ pub enum TableMutationSyntax<'a> {
 impl Node {
     pub fn table_mutation(&self) -> Option<TableMutationSyntax<'_>> {
         match self.kind {
-            Kind::DropView | Kind::DropTable => Some(TableMutationSyntax::Drop {
+            Kind::DropView | Kind::DropMaterializedView | Kind::DropTable => Some(TableMutationSyntax::Drop {
                 relations: drop_relations(self),
                 view: self.kind == Kind::DropView,
                 temporary: self.kind == Kind::DropTable && drop_temporary(self),

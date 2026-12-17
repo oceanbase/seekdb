@@ -294,7 +294,7 @@ impl Reader<'_> {
         let mut views = 0;
         let mut toast = BTreeMap::new();
         for owner in classes.values().filter(|class| class.reltoastrelid != Oid::INVALID) {
-            ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
+            ensure(matches!(owner.relkind.as_str(), "r" | "m") && toast.insert(owner.reltoastrelid, owner).is_none())?;
         }
         let first = Oid(FIRST);
         for c in classes.values() {
@@ -308,7 +308,8 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            ensure(c.relhasrules == i64::from(c.relkind == "v"))?;
+            ensure(c.relhasrules == i64::from(matches!(c.relkind.as_str(), "v" | "m")))?;
+            ensure(c.relispopulated == 1 || (c.relkind == "m" && c.relispopulated == 0))?;
             if c.oid < first {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
                 continue;
@@ -381,7 +382,7 @@ impl Reader<'_> {
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
+            ensure(matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
@@ -416,30 +417,32 @@ impl Reader<'_> {
                 }
                 continue;
             }
-            if c.relkind == "v" {
+            if matches!(c.relkind.as_str(), "v" | "m") {
                 views += 1;
-                ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
                 let (query, dependencies) = self.view_definition(c)?;
                 for dependency in dependencies {
                     ensure(edges.remove(&dependency))?;
                 }
                 ensure(query.projection.len() == usize::try_from(c.relnatts)?)?;
-                let attrs = self.attributes(c.oid)?;
-                ensure(attrs.len() == query.projection.len())?;
-                for (i, target) in query.projection.iter().enumerate() {
-                    // ALTER VIEW RENAME COLUMN changes pg_attribute, not the SELECT target.
-                    let mut expected = Attribute::view_output(c.oid, i, target)?;
-                    check_name(&attrs[i].attname)?;
-                    expected.attname.clone_from(&attrs[i].attname);
-                    expected.attacl.clone_from(&attrs[i].attacl);
-                    self.verify_column_grants(c, &attrs[i])?;
-                    if attrs[i].atthasdef != 0 {
-                        expected.atthasdef = 1;
-                        ensure(defaults.insert((c.oid, expected.attnum)))?;
+                if c.relkind == "v" {
+                    ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
+                    let attrs = self.attributes(c.oid)?;
+                    ensure(attrs.len() == query.projection.len())?;
+                    for (i, target) in query.projection.iter().enumerate() {
+                        // ALTER VIEW RENAME COLUMN changes pg_attribute, not the SELECT target.
+                        let mut expected = Attribute::view_output(c.oid, i, target)?;
+                        check_name(&attrs[i].attname)?;
+                        expected.attname.clone_from(&attrs[i].attname);
+                        expected.attacl.clone_from(&attrs[i].attacl);
+                        self.verify_column_grants(c, &attrs[i])?;
+                        if attrs[i].atthasdef != 0 {
+                            expected.atthasdef = 1;
+                            ensure(defaults.insert((c.oid, expected.attnum)))?;
+                        }
+                        ensure(attrs[i] == expected)?;
                     }
-                    ensure(attrs[i] == expected)?;
+                    continue;
                 }
-                continue;
             }
             if c.relkind == "f" {
                 ensure(c.relfilenode.0 == 0 && c.relhasindex == 0 && c.relam == Oid::INVALID)?;
@@ -566,7 +569,7 @@ impl Reader<'_> {
         let rules = self.all::<Rewrite>()?;
         for rule in rules.iter().filter(|r| r.ev_type != "1") {
             ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.ev_type)))?;
-            ensure(self.require::<Class>(rule.ev_class)?.relkind == "v")?;
+            ensure(matches!(self.require::<Class>(rule.ev_class)?.relkind.as_str(), "v" | "m"))?;
             let action = crate::rule::InsertAction::decode(rule)?;
             action.project(self, rule.ev_class)?;
             for dep in action.dependencies(rule)? {
@@ -1022,7 +1025,7 @@ impl Reader<'_> {
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidCatalog)?;
             ensure(
-                base.relkind == "r"
+                matches!(base.relkind.as_str(), "r" | "m")
                     && base.oid >= first
                     && num > 0
                     && num <= base.relnatts

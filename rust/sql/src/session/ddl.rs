@@ -660,7 +660,12 @@ impl Session {
                 ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
                 "ALTER SEQUENCE"
             }
+            RefreshMaterializedView(target, data) => {
+                self.refresh_materialized_view(&ddl, self.existing_name(target)?, data)?;
+                "REFRESH MATERIALIZED VIEW"
+            }
             CreateAs {
+                materialized,
                 on_commit_drop: _,
                 storage,
                 target,
@@ -671,7 +676,7 @@ impl Session {
                 unlogged,
             } => {
                 let rows =
-                    self.create_as(ddl, target, query, aliases, data, if_not_exists, unlogged, &storage, notices, settings)?;
+                    self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists, unlogged, &storage, notices, settings)?;
                 register_drop(pending)?;
                 return Ok((super::Reply::Command("SELECT", Some(rows)), None));
             }
@@ -1028,6 +1033,7 @@ impl Session {
                         match kind {
                             DropKind::ForeignTable => ("foreign table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
+                            DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Index => ("index", name.table, SqlState::UNDEFINED_OBJECT),
                             DropKind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
@@ -1039,6 +1045,10 @@ impl Session {
                     DropKind::Sequence => {
                         report_dropped(ddl.drop_sequences(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP SEQUENCE"
+                    }
+                    DropKind::MaterializedView => {
+                        report_dropped(ddl.drop_materialized_views(names, if_exists, behavior, self.search_path())?, notices);
+                        "DROP MATERIALIZED VIEW"
                     }
                     DropKind::View => {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);

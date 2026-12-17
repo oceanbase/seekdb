@@ -320,7 +320,7 @@ impl Access<'_> {
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
                 // Point plans only store a relation version. Rebind the
                 // projection and predicate when grants are column-specific.
-                if r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()?
+                if r.is_view() || r.is_materialized_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()
                 {
                     Ok(None)
@@ -334,6 +334,7 @@ impl Access<'_> {
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
         self.read_relation(table_name(source)?, |r| {
             r.authorize(self.actor()?, None, Privileges::SELECT)?;
+            require_populated(&r)?;
             Ok(r.open()?)
         })
     }
@@ -343,6 +344,7 @@ impl Access<'_> {
     ) -> error::Result<(Relation, Option<catalog::ColumnAccess>)> {
         self.read_relation(table_name(source)?, |r| {
             let access = r.column_access(self.actor()?, None, Privileges::SELECT, false)?;
+            require_populated(&r)?;
             Ok((r.open()?, access))
         })
     }
@@ -378,6 +380,12 @@ impl Access<'_> {
         let mut actions = Vec::new();
         let mut views = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
+            if relation.is_materialized_view() {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::WRONG_OBJECT_TYPE,
+                    format!(r#"cannot change materialized view "{}""#, name.table),
+                ).into());
+            }
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, views::privilege(kind), true)?;
             }
@@ -707,7 +715,18 @@ fn partition_equalities<'a>(
     equal
 }
 
+fn require_populated(relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<()> {
+    if !relation.is_populated() {
+        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            format!(r#"materialized view "{}" has not been populated"#, relation.name().table));
+        report.hint = Some("Use the REFRESH MATERIALIZED VIEW command.".into());
+        return Err(report.into());
+    }
+    Ok(())
+}
+
 fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot) -> error::Result<ReadTable<Source>> {
+    require_populated(&relation)?;
     let name = relation.name().table.as_bytes().to_vec();
     let catalog::ScanDefinition { mut columns, mut slots, virtuals, primary_key, hidden_key, source } = relation.scan_definition()?;
     // Explicit names can resolve system attributes. Star expansion and

@@ -225,7 +225,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for (schema, table) in owners {
                 let owner = TableName { schema, table: &table };
                 if catalog.lock_partition_tree(owner)?.is_none() {
-                    edits.push(catalog.table(owner)?);
+                    edits.push(catalog.lock_index_owner(owner, catalog_storage::ObjectLockMode::AccessExclusive)?);
                 }
             }
             self.remove_indexes(catalog, edits, &roots, behavior)
@@ -379,7 +379,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             } else {
                 catalog_storage::ObjectLockMode::Share
             };
-            let mut edit = catalog.lock_table(name, mode)?;
+            let mut edit = catalog.lock_index_owner(name, mode)?;
             edit.require_identity(expected)?;
             // Resolve namespace collisions before allocating a root or
             // checking data uniqueness. The catalog key arbitrates concurrent DDL.

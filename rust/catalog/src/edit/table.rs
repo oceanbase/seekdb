@@ -145,7 +145,7 @@ impl CatalogEdit<'_> {
         &self, name: TableName<'_>, columns: &[&str], mode: catalog_storage::ObjectLockMode,
     ) -> Result<TableEdit, Error> {
         let class = self.lock_with_privilege(
-            name, &["r"], mode, Privileges::MAINTAIN,
+            name, &["r", "m"], mode, Privileges::MAINTAIN,
         )?;
         let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {
@@ -177,6 +177,13 @@ impl CatalogEdit<'_> {
 
     pub fn table(&self, name: TableName<'_>) -> Result<TableEdit, Error> {
         self.lock_table(name, catalog_storage::ObjectLockMode::AccessExclusive)
+    }
+
+    pub fn lock_index_owner(
+        &self, name: TableName<'_>, mode: catalog_storage::ObjectLockMode,
+    ) -> Result<TableEdit, Error> {
+        let before = self.lock_definition(name, &["r", "m"], mode)?;
+        self.open_locked(before, name.schema)
     }
 
     pub fn lock_table(

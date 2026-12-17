@@ -33,6 +33,7 @@ impl Session {
         query: QuerySource<'_>,
         aliases: &[parser::Node],
         data: bool,
+        materialized: bool,
         if_not_exists: bool,
         unlogged: bool,
         options: &[catalog::RelationOption<'_>],
@@ -53,6 +54,13 @@ impl Session {
             saved.select(&parsed)?
         } else {
             query
+        };
+        // The stored rule keeps the unexpanded view references. Planning
+        // consumes a separate tree and may inline and rewrite them.
+        let definition = if materialized {
+            Some(crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || Ok(&access))?.query)
+        } else {
+            None
         };
         let plan = super::super::compile_read(&access, query, Parameters::Simple)?;
         if let Some(saved) = &statement {
@@ -105,38 +113,13 @@ impl Session {
                     ..(&schema).into()
                 },
             )?;
+            if let Some(definition) = definition {
+                ddl.materialize(name, definition, data)?;
+            }
             if !data {
                 return Ok(0);
             }
-            let current = engine.catalog_snapshot(tx)?;
-            let table = self
-                .instance
-                .catalog()?
-                .resolver(&current)
-                .with_search_path(self.search_path())
-                .relation(name)?
-                .ok_or(catalog::Error::InvalidCatalog)?
-                .open()?;
-            let statement = engine.begin_statement(tx)?;
-            let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
-            let mut count = 0;
-            let functions = super::super::functions::Calls::new(self, &access);
-            let result = functions.evaluate(|eval| {
-                plan.execute(&[], &access, Default::default(), eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
-                        for mut row in batch {
-                            row.insert(0, ScalarValue::NULL);
-                            writer.insert(table.leaf()?, &row)?;
-                            count += 1;
-                        }
-                    }
-                    Ok(())
-                })
-            });
-            engine.end_statement(tx, &statement, result.is_err())?;
-            result?;
-            *settings = functions.changes();
-            Ok(count)
+            self.populate_heap(name, plan, &access, materialized, settings)
         });
         match result {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
@@ -144,5 +127,59 @@ impl Session {
             }
             other => other,
         }
+    }
+
+    pub(super) fn refresh_materialized_view(
+        &self, ddl: &Ddl<'_>, name: catalog::TableName<'_>, data: bool,
+    ) -> error::Result<()> {
+        let (owner, query) = ddl.refresh_materialized_view(name, data)?;
+        if data {
+            let access = self.read_access()?;
+            let plan = crate::select::plan_stored(access.resolver()?, &access, owner, query)?;
+            self.populate_heap(name, plan, &access, true, &mut None)?;
+        }
+        Ok(())
+    }
+
+    fn populate_heap(
+        &self, name: catalog::TableName<'_>, plan: super::super::ReadPlan, access: &crate::rows::Access<'_>,
+        materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<u64> {
+        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let engine = self.instance.engine();
+        let current = engine.catalog_snapshot(tx)?;
+        let table = self
+            .instance
+            .catalog()?
+            .resolver(&current)
+            .with_search_path(self.search_path())
+            .relation(name)?
+            .ok_or(catalog::Error::InvalidCatalog)?
+            .open()?;
+        let statement = engine.begin_statement(tx)?;
+        let writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement));
+        let mut count = 0;
+        let functions = super::super::functions::Calls::new(self, access);
+        if materialized {
+            functions.restrict_search_path();
+        }
+        let result = functions.evaluate(|eval| {
+            plan.execute(&[], access, Default::default(), eval, |mut batches| {
+                while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
+                    for mut row in batch {
+                        row.insert(0, ScalarValue::NULL);
+                        writer.insert(table.leaf()?, &row)?;
+                        count += 1;
+                    }
+                }
+                Ok(())
+            })
+        });
+        engine.end_statement(tx, &statement, result.is_err())?;
+        result?;
+        if !materialized {
+            *settings = functions.changes();
+        }
+        Ok(count)
     }
 }

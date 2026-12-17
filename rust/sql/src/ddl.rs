@@ -53,6 +53,7 @@ pub(crate) enum DropKind {
     ForeignTable,
     Sequence,
     View,
+    MaterializedView,
     Table,
     Index,
 }
@@ -132,7 +133,9 @@ pub(crate) enum DdlStatement<'sql> {
         target: TableReference<'sql>,
         unlogged: bool,
     },
+    RefreshMaterializedView(TableReference<'sql>, bool),
     CreateAs {
+        materialized: bool,
         on_commit_drop: bool,
         storage: Vec<catalog::RelationOption<'sql>>,
         unlogged: bool,
@@ -526,6 +529,7 @@ pub(crate) fn prepare_ddl<'a>(
                     return Err(sql_error::unsupported());
                 }
                 DdlStatement::CreateAs {
+                    materialized: false,
                     on_commit_drop: syntax.on_commit_drop,
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
@@ -555,6 +559,21 @@ pub(crate) fn prepare_ddl<'a>(
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
             let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
             DdlStatement::AttachIndex { parent, child, if_exists }
+        }
+        NodeKind::CreateMaterializedView => {
+            let (name, query, aliases, data, if_not_exists) = node.materialized_view().ok_or_else(sql_error::syntax)?;
+            DdlStatement::CreateAs {
+                materialized: true, on_commit_drop: false, storage: Vec::new(), unlogged: false,
+                target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
+                query: crate::QuerySource { node: query, source, settings },
+                aliases, data, if_not_exists,
+            }
+        }
+        NodeKind::RefreshMaterializedView => {
+            let (name, data) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
+            DdlStatement::RefreshMaterializedView(TableReference {
+                schema: name.schema.map(Node::as_text), name: name.table.as_text(),
+            }, data)
         }
         NodeKind::ReindexTable => {
             let name = node.reindex_table().ok_or_else(sql_error::syntax)?;
@@ -632,7 +651,7 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
             }
         }
-        NodeKind::DropView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
+        NodeKind::DropView | NodeKind::DropMaterializedView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
             let (kind, relations, if_exists) = if matches!(node.kind(), NodeKind::DropNamedIndex | NodeKind::DropSequence) {
                 let (names, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
                 let kind = if node.kind() == NodeKind::DropSequence { DropKind::Sequence } else { DropKind::Index };
@@ -648,7 +667,9 @@ pub(crate) fn prepare_ddl<'a>(
                     return Err(sql_error::unsupported());
                 };
                 (
-                    if view {
+                    if node.kind() == NodeKind::DropMaterializedView {
+                        DropKind::MaterializedView
+                    } else if view {
                         DropKind::View
                     } else if node.drop_foreign_table() {
                         DropKind::ForeignTable

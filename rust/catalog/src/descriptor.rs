@@ -88,6 +88,7 @@ impl Class {
             relispartition: 0,
             relhassubclass: 0,
             relpartbound: None,
+            relispopulated: 1,
             relhasrules: (kind == "v").into(),
             _revision: 1,
             _generation: 0,
@@ -116,7 +117,7 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "p" | "f" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "m" | "p" | "f" | "S" | "t");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
@@ -403,7 +404,7 @@ impl Reader<'_> {
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || !matches!(c.relkind.as_str(), "r" | "p" | "f" | "c")
+            || !matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "c")
             || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);
@@ -443,7 +444,7 @@ impl Reader<'_> {
     }
 
     pub fn open(self, c: &Class) -> Result<Table> {
-        if c.relkind != "r" {
+        if !matches!(c.relkind.as_str(), "r" | "m") {
             return Err(Error::WrongObjectType);
         }
         self.open_with_columns(c, self.column_schema(c)?)

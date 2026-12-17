@@ -3472,9 +3472,23 @@ peg::parser! {
                 children.extend(action.1);
                 Ok(Node::new(Kind::AlterView,children).value(action.0))
             }
-            / kw("drop") kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / enabled(mode.postgres) kw("create") kw("materialized") kw("view")
+              absent:if_not_exists()? name:relation_name()
+              columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
+              kw("as") start:position!() query:select(0) end:position!()
+              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
+                let mut children = vec![Node::relation(name)?, query.at(start,end)];
+                children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
+                Ok(Node::new(Kind::CreateMaterializedView, children)
+                    .value(u64::from(data.unwrap_or(true)) | (u64::from(absent.is_some()) << 1)))
+            }
+            / enabled(mode.postgres) kw("refresh") kw("materialized") kw("view") name:relation_name()
+              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
+                Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?]).value(data.unwrap_or(true).into()))
+            }
+            / kw("drop") materialized:(enabled(mode.postgres) kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
-                Ok(Node::new(Kind::DropView,vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
+                Ok(Node::new(if materialized.is_some() { Kind::DropMaterializedView } else { Kind::DropView },vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
             / enabled(mode.postgres) kw("create") persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
                 absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?

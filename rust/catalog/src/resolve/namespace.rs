@@ -490,7 +490,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
         let role = if let Some(id) = via {
             let view = self.reader.require::<Class>(id)?;
-            if view.relkind != "v" {
+            if !matches!(view.relkind.as_str(), "v" | "m") {
                 return Err(Error::InvalidCatalog);
             }
             let invoker = view.reloptions.as_deref().is_some_and(|options|
@@ -534,6 +534,14 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     pub fn is_sequence(&self) -> bool {
         self.class.relkind == "S"
+    }
+
+    pub fn is_materialized_view(&self) -> bool {
+        self.class.relkind == "m"
+    }
+
+    pub fn is_populated(&self) -> bool {
+        self.class.relispopulated != 0
     }
 
     pub fn is_view(&self) -> bool {
@@ -600,7 +608,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         if self.class.relkind == "f" {
             return Err(self.reader.missing_foreign_handler(self.class.oid)?);
         }
-        if self.class.relkind != "r" {
+        if self.class.relkind != "r" && !self.is_materialized_view() {
             return Err(Error::WrongObjectType);
         }
         if !self.is_system() {

@@ -92,7 +92,7 @@ fn drop_dependents(
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
                 if rule.ev_type != "1" || dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
-                format!("view {}", name(rule.ev_class)?)
+                format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?)
             }
             oid if oid == Class::DEF.oid && object.sub_id == 0 => {
                 let Some(index) = read.get::<IndexEntry>(id)? else { continue };
@@ -223,6 +223,7 @@ impl CatalogEdit<'_> {
                     let kind = match class.relkind.as_str() {
                         "S" => "sequence",
                         "v" => "view",
+                        "m" => "materialized view",
                         _ => "table",
                     };
                     let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
@@ -265,7 +266,7 @@ impl CatalogEdit<'_> {
                     if rule.ev_type != "1" { continue; }
                     let view = ObjectAddress::relation(rule.ev_class);
                     if roots.contains_key(&view) || !seen.insert(view) { continue; }
-                    let label = format!("view {}", name(rule.ev_class)?);
+                    let label = format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?);
                     pending.push_back((view, Some(label.clone())));
                     label
                 } else if row.classid == DefaultExpr::DEF.oid {
@@ -747,6 +748,7 @@ impl DependencyClosure<'_> {
                 // Include indirect views as well as the first layer. The
                 // closure contains each relation once, even for joins.
                 "v" => "view",
+                "m" => "materialized view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {
@@ -919,7 +921,7 @@ impl DependencyClosure<'_> {
             {
                 let relation = read.require::<Class>(object.object_id)?;
                 match relation.relkind.as_str() {
-                    "r" => {
+                    "r" | "m" => {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
@@ -951,7 +953,7 @@ impl DependencyClosure<'_> {
     }
 
     fn dependent_table(&self, catalog: &CatalogEdit<'_>, name: TableName<'_>, oid: Oid) -> Result<TableEdit, Error> {
-        let class = catalog.lock_checked(name, &["r"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
+        let class = catalog.lock_checked(name, &["r", "m"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
         if class.oid != oid {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
