@@ -36,6 +36,7 @@ const CRATES: &[Crate] = &[
     member("server"),
     member("sql").used_by(&["server"])
         .private(&[
+            member("sql_session"),
             member("codegen"),
             member("executor").used_and_exposed_by(&["codegen"]),
             member("scalar").used_and_exposed_by(&["codegen", "executor"]),
