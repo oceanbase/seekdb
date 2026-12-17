@@ -85,102 +85,6 @@ impl fmt::Display for Int4Range {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RangeOperator {
-    Equal,
-    Overlaps,
-    Adjacent,
-}
-
-impl RangeOperator {
-    pub fn from_oid(oid: super::Oid) -> Option<Self> {
-        match oid.0 {
-            3882 => Some(Self::Equal),
-            3888 => Some(Self::Overlaps),
-            3897 => Some(Self::Adjacent),
-            _ => None,
-        }
-    }
-
-    pub fn oid(self) -> super::Oid {
-        super::Oid(match self {
-            Self::Equal => 3882,
-            Self::Overlaps => 3888,
-            Self::Adjacent => 3897,
-        })
-    }
-
-    pub fn symbol(self) -> &'static str {
-        match self {
-            Self::Equal => "=",
-            Self::Overlaps => "&&",
-            Self::Adjacent => "-|-",
-        }
-    }
-}
-
-/// Two bits per key for PostgreSQL's maximum of 32 index columns.
-/// The catalog stores the original operator OIDs in pg_constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RangeExclusion(u64);
-
-impl RangeExclusion {
-    pub fn new(ops: &[RangeOperator]) -> Option<Self> {
-        if ops.is_empty() || ops.len() > 32 {
-            return None;
-        }
-        Some(Self(ops.iter().rev().fold(0, |bits, op| (bits << 2) | match op {
-            RangeOperator::Equal => 1,
-            RangeOperator::Overlaps => 2,
-            RangeOperator::Adjacent => 3,
-        })))
-    }
-
-    pub fn operators(self) -> impl Iterator<Item = RangeOperator> {
-        let mut bits = self.0;
-        std::iter::from_fn(move || {
-            let next = match bits & 3 {
-                1 => RangeOperator::Equal,
-                2 => RangeOperator::Overlaps,
-                3 => RangeOperator::Adjacent,
-                _ => return None,
-            };
-            bits >>= 2;
-            Some(next)
-        })
-    }
-
-    pub fn key_count(self) -> usize {
-        self.operators().count()
-    }
-
-    pub fn split_key(self, key: &[u8]) -> Option<(&[u8], &[u8])> {
-        key.split_at_checked(self.key_count() * 17)
-    }
-
-    pub fn decode(self, key: &[u8]) -> Option<Vec<Int4Range>> {
-        self.split_key(key)?.0.chunks_exact(17).map(Int4Range::read_key).collect()
-    }
-
-    pub fn conflicts(self, left: &[u8], right: &[u8]) -> Option<bool> {
-        if left.len() < self.key_count() * 17 || right.len() < self.key_count() * 17 {
-            return None;
-        }
-        for ((op, a), b) in self.operators().zip(left.chunks_exact(17)).zip(right.chunks_exact(17)) {
-            let (a, b) = (Int4Range::read_key(a)?, Int4Range::read_key(b)?);
-            let conflict = match op {
-                RangeOperator::Equal => a == b,
-                RangeOperator::Overlaps => a.overlaps(b),
-                RangeOperator::Adjacent => a.adjacent(b),
-            };
-            if !conflict {
-                return Some(false);
-            }
-        }
-        Some(true)
-    }
-}
-
 impl Int4Range {
     pub fn append_key(self, key: &mut Vec<u8>) {
         key.push(u8::from(self.0.is_some()));
@@ -190,7 +94,7 @@ impl Int4Range {
         }
     }
 
-    fn read_key(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn read_key(bytes: &[u8]) -> Option<Self> {
         let decode = |part: &[u8]| Some((u64::from_be_bytes(part.try_into().ok()?) ^ (1 << 63)) as i64);
         match bytes[0] {
             0 => Some(Self(None)),

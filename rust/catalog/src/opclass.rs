@@ -34,7 +34,7 @@ const BRIN: Oid = Oid(3580);
 pub enum IndexAccess {
     Btree,
     Gist,
-    GistRange(sql_types::postgres::RangeExclusion),
+    GistExclusion(sql_types::postgres::ExclusionOps),
     Spgist,
     HashInt4,
     HashRecord,
@@ -49,7 +49,7 @@ pub enum IndexAccess {
 impl IndexAccess {
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
-            Self::GistRange(ops) => Some(row_store::IndexEncoding::RangeExclusion(ops)),
+            Self::GistExclusion(ops) => Some(row_store::IndexEncoding::ExclusionOps(ops)),
             Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
             Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
             Self::BrinText => Some(row_store::IndexEncoding::TextRange),
@@ -65,7 +65,7 @@ impl IndexAccess {
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
-            Self::Gist | Self::GistRange(_) => GIST,
+            Self::Gist | Self::GistExclusion(_) => GIST,
             Self::Spgist | Self::SpgistText => SPGIST,
             Self::BrinText => BRIN,
             Self::HashRecord | Self::HashInt4 => HASH,

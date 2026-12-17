@@ -77,7 +77,7 @@ impl StoredIndex {
         for part in &mut index.parts {
             if let IndexPart::Expression(_, order) = part {
                 let value = values.next().ok_or(Error::InvalidCatalog)?.clone();
-                *part = IndexPart::expression(catalog.writer().read, value, *order)?;
+                *part = IndexPart::expression(catalog.writer().read, edit.before.oid, value, *order)?;
             }
         }
         if let Some(predicate) = &mut index.predicate {

@@ -70,7 +70,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for &id in ids {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
-            let exclusion = range_exclusion(&source, index)?;
+            let exclusion = gist_exclusion(&source, index)?;
             if concurrent && (exclusion.is_some() || source.deferred_index(index.tablet)) {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
@@ -222,7 +222,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let target = self.storage.stage_index(index.tablet)?;
                 self.backfill_index(target, IndexSource {
                     tablet: source, revision, concurrent_lock: None,
-                }, index.unique, None, range_exclusion(&relation, index)?,
+                }, index.unique, None, gist_exclusion(&relation, index)?,
                     &mut checked_projection(&relation, index))?;
             }
         }
@@ -353,9 +353,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
             };
             if !separate_build {
-                let exclusion = if let catalog::IndexAccess::GistRange(_) = access {
+                let exclusion = if let catalog::IndexAccess::GistExclusion(_) = access {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
-                    range_exclusion(&relation, relation.index_target(oid)?)?
+                    gist_exclusion(&relation, relation.index_target(oid)?)?
                 } else {
                     None
                 };
@@ -429,15 +429,14 @@ fn checked_projection<'a>(
     }
 }
 
-fn range_exclusion(
+fn gist_exclusion(
     relation: &catalog::Relation, target: &row_store::IndexTarget,
-) -> error::Result<Option<super::index_backfill::RangeBuild>> {
-    let row_store::IndexEncoding::RangeExclusion(ops) = target.encoding else { return Ok(None) };
-    let (name, slots) = relation.unique_key(target.tablet).ok_or(catalog::Error::InvalidCatalog)?;
-    let columns = slots.ok_or(catalog::Error::InvalidCatalog)?.iter().map(|&i| {
-        String::from_utf8_lossy(&relation.codec().columns()[i].name).into_owned()
-    }).collect();
-    Ok(Some(super::index_backfill::RangeBuild {
+) -> error::Result<Option<super::index_backfill::GistBuild>> {
+    let row_store::IndexEncoding::ExclusionOps(ops) = target.encoding else { return Ok(None) };
+    let index = relation.index_for_tablet(target.tablet).ok_or(catalog::Error::InvalidCatalog)?;
+    let name = String::from_utf8_lossy(&index.name).into_owned();
+    let columns = index.exclusion_fields.clone();
+    Ok(Some(super::index_backfill::GistBuild {
         ops, name, schema: relation.schema_name.to_string(), table: relation.name.to_string(), columns,
     }))
 }

@@ -122,17 +122,25 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
-        if let super::IndexEncoding::RangeExclusion(ops) = self.encoding {
+        if let super::IndexEncoding::ExclusionOps(ops) = self.encoding {
             let mut key = Vec::new();
             if self.parts.len() != ops.key_count() {
                 return Err(Error::InvalidRow);
             }
-            for part in &self.parts {
-                let KeyPart::Column(slot, _) = part else { return Err(Error::InvalidRow) };
-                let Some(bytes) = row.get(*slot).ok_or(Error::InvalidRow)?.as_bytes().map_err(|_| Error::InvalidRow)?
-                    else { return Ok(Default::default()) };
-                let range = sql_types::postgres::Int4Range::from_bytes(bytes).ok_or(Error::InvalidRow)?;
-                range.append_key(&mut key);
+            for (part, op) in self.parts.iter().zip(ops.operators()) {
+                let computed;
+                let field = match part {
+                    KeyPart::Column(slot, _) => row.get(*slot).ok_or(Error::InvalidRow)?,
+                    KeyPart::Expression(eval, _) => {
+                        computed = eval.evaluate(row).map_err(Error::Engine)?;
+                        &computed
+                    }
+                    _ => return Err(Error::InvalidRow),
+                };
+                let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
+                    return Ok(Default::default());
+                };
+                op.append(&mut key, bytes).ok_or(Error::InvalidRow)?;
             }
             key.extend_from_slice(primary);
             return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));

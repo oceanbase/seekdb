@@ -267,9 +267,9 @@ pub enum Error {
     #[error(r#"column "{column}" of relation "{table}" contains null values"#)]
     ExistingNull { schema: String, table: String, column: String },
     #[error(r#"could not create exclusion constraint "{name}""#)]
-    RangeBuildConflict {
+    GistBuildConflict {
         name: String, schema: String, table: String, columns: Vec<String>,
-        first: Vec<sql_types::postgres::Int4Range>, second: Vec<sql_types::postgres::Int4Range>,
+        first: Vec<String>, second: Vec<String>,
     },
     #[error(r#"could not create exclusion constraint "{name}""#)]
     ExclusionBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },

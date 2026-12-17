@@ -162,6 +162,7 @@ enum Storage {
 }
 
 pub struct IndexDescriptor {
+    pub exclusion_fields: Vec<String>,
     pub timing: crate::ConstraintTiming,
     pub exclusion: bool,
     pub partial: bool,
@@ -246,7 +247,20 @@ impl Table {
             } else {
                 (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
             };
+            let mut exclusion_fields = Vec::new();
+            if matches!(index.access, crate::IndexAccess::GistExclusion(_)) {
+                for part in &index.parts {
+                    let label = match part {
+                        crate::IndexPart::Column(id, _) => codec.columns().iter().find(|c| c.id == *id)
+                            .map(|c| String::from_utf8_lossy(&c.name).into_owned()),
+                        crate::IndexPart::Expression(expr, _) => expr.label.clone(),
+                        _ => None,
+                    };
+                    exclusion_fields.push(label.ok_or(Error::UnsupportedConstraint)?);
+                }
+            }
             indexes.push(IndexDescriptor {
+                exclusion_fields,
                 timing: index.timing,
                 exclusion: index.exclusion,
                 partial: index.predicate.is_some(),

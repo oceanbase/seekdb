@@ -102,7 +102,7 @@ impl Definition {
                     IndexPart::Included(id) => {
                         IndexPart::Included(*mapping.get(id).ok_or(Error::InvalidCatalog)?)
                     }
-                    IndexPart::Expression(expr, order) => IndexPart::expression(reader, *project(&expr.value)?, *order)?,
+                    IndexPart::Expression(expr, order) => IndexPart::expression(reader, target, *project(&expr.value)?, *order)?,
                 })
             })
             .collect::<Result<_, Error>>()?;
@@ -140,7 +140,7 @@ impl Definition {
     }
 
     fn exclusion(&self) -> bool {
-        matches!(self.access, crate::IndexAccess::GistRange(_))
+        matches!(self.access, crate::IndexAccess::GistExclusion(_))
     }
 
     fn primary(&self) -> bool {
@@ -194,9 +194,9 @@ impl Definition {
                         if *id == attr._id as u64 && options.collation.is_none()) {
                         return false;
                     }
-                    if let crate::IndexAccess::GistRange(ops) = self.access {
+                    if let crate::IndexAccess::GistExclusion(ops) = self.access {
                         mismatch = ops.operators().nth(slot);
-                        return mismatch == Some(sql_types::postgres::RangeOperator::Equal);
+                        return mismatch == Some(sql_types::postgres::ExclusionOperator::Equal);
                     }
                     true
                 });
@@ -342,9 +342,9 @@ impl CatalogEdit<'_> {
             access,
             comment: None,
             timing: Default::default(),
-            constraint: matches!(access, crate::IndexAccess::GistRange(_)).then_some((false, Oid::INVALID)),
+            constraint: matches!(access, crate::IndexAccess::GistExclusion(_)).then_some((false, Oid::INVALID)),
             parent: None,
-            unique: unique && !matches!(access, crate::IndexAccess::GistRange(_)),
+            unique: unique && !matches!(access, crate::IndexAccess::GistExclusion(_)),
             nulls_not_distinct,
             parts,
             predicate,

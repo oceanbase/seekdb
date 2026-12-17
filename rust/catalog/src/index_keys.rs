@@ -39,6 +39,7 @@ pub enum IndexPart {
 /// Only the query tree is serialized into pg_index.
 #[derive(Clone, PartialEq)]
 pub struct IndexExpression {
+    pub(crate) label: Option<String>,
     pub(crate) value: Expr,
     record: Option<row_store::RecordKey>,
     pub(crate) name: std::borrow::Cow<'static, str>,
@@ -55,7 +56,7 @@ impl IndexExpression {
 }
 
 impl IndexPart {
-    pub(crate) fn expression(reader: Reader<'_>, value: Expr, order: KeyOrder) -> Result<Self> {
+    pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, order: KeyOrder) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
         let key = if let Some(element) = ty.record_element() {
             Some(reader.resolver().record_key(element)?.into_array())
@@ -73,7 +74,9 @@ impl IndexPart {
             Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
             _ => "expr".into(),
         };
-        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name }), order))
+        let label = matches!(ty.builtin(), Some(Oid::CIRCLE | Oid::INT4_RANGE))
+            .then(|| reader.resolver().index_expression_label(relation, &value, true)).transpose()?;
+        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name, label }), order))
     }
 
     fn option(&self) -> Option<String> {
@@ -257,8 +260,8 @@ impl Reader<'_> {
     }
 
     pub(crate) fn exclusion_operators(self, access: crate::IndexAccess, attrs: &[Attribute]) -> Result<String> {
-        if let crate::IndexAccess::GistRange(ops) = access {
-            if attrs.len() != ops.key_count() || attrs.iter().any(|attr| attr.atttypid != Oid::INT4_RANGE) {
+        if let crate::IndexAccess::GistExclusion(ops) = access {
+            if attrs.len() != ops.key_count() || attrs.iter().zip(ops.operators()).any(|(attr, op)| attr.atttypid != op.input_type()) {
                 return Err(Error::UnsupportedConstraint);
             }
             return Ok(format!("{{{}}}", ops.operators().map(|op| op.oid().to_string()).collect::<Vec<_>>().join(",")));
@@ -283,14 +286,14 @@ impl Reader<'_> {
 
     pub(crate) fn index_access(self, method: Oid, entry: &IndexEntry) -> Result<crate::IndexAccess> {
         if method == crate::opclass::GIST && entry.indisexclusion != 0 {
-            use sql_types::postgres::{RangeExclusion, RangeOperator};
+            use sql_types::postgres::{ExclusionOps, ExclusionOperator};
             let constraint = self.children::<Constraint>(Oid(2665), entry.indrelid)?.into_iter()
                 .find(|c| c.contype == "x" && c.conindid == entry.indexrelid).ok_or(Error::InvalidCatalog)?;
             let codes = constraint.conexclop.as_deref().and_then(|s| s.strip_prefix('{')?.strip_suffix('}'))
                 .ok_or(Error::InvalidCatalog)?;
-            let operators = codes.split(',').map(|s| RangeOperator::from_oid(Oid(s.parse().ok()?)))
+            let operators = codes.split(',').map(|s| ExclusionOperator::from_oid(Oid(s.parse().ok()?)))
                 .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
-            return Ok(crate::IndexAccess::GistRange(RangeExclusion::new(&operators).ok_or(Error::InvalidCatalog)?));
+            return Ok(crate::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or(Error::InvalidCatalog)?));
         }
         if method == crate::opclass::HASH {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
@@ -349,7 +352,7 @@ impl Reader<'_> {
                 None
             };
             if num == 0 {
-                parts.push(IndexPart::expression(self, exprs.next().ok_or(Error::InvalidCatalog)?, *orders.get(slot).ok_or(Error::InvalidCatalog)?)?);
+                parts.push(IndexPart::expression(self, entry.indrelid, exprs.next().ok_or(Error::InvalidCatalog)?, *orders.get(slot).ok_or(Error::InvalidCatalog)?)?);
             } else {
                 let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
                 if attr.attisdropped != 0 || num < 1 {

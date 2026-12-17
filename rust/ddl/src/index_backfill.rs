@@ -15,8 +15,8 @@
 use catalog_storage::IndexSource;
 use super::Ddl;
 
-pub(super) struct RangeBuild {
-    pub ops: sql_types::postgres::RangeExclusion,
+pub(super) struct GistBuild {
+    pub ops: sql_types::postgres::ExclusionOps,
     pub name: String,
     pub schema: String,
     pub table: String,
@@ -51,7 +51,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         source: IndexSource,
         unique: bool,
         conflict_table: Option<&catalog::Table>,
-        exclusion: Option<RangeBuild>,
+        exclusion: Option<GistBuild>,
         project: &mut IndexKey<'_>,
     ) -> error::Result<()> {
         // The table is locked against writes during exclusion builds. Keys
@@ -59,11 +59,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let mut seen = Vec::<Vec<u8>>::new();
         let mut checked = |primary: &[u8], row: &[u8]| -> error::Result<_> {
             let entries = project(primary, row)?;
-            if let Some(RangeBuild { ops, name, schema, table, columns }) = &exclusion {
+            if let Some(GistBuild { ops, name, schema, table, columns }) = &exclusion {
                 for entry in &entries {
                     for other in &seen {
                         if ops.conflicts(&entry.key, other).ok_or(catalog::Error::InvalidCatalog)? {
-                            return Err(catalog::Error::RangeBuildConflict {
+                            return Err(catalog::Error::GistBuildConflict {
                                 name: name.clone(), schema: schema.clone(), table: table.clone(),
                                 columns: columns.clone(),
                                 first: ops.decode(other).ok_or(catalog::Error::InvalidCatalog)?,

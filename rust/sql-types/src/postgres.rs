@@ -511,6 +511,8 @@ comparisons! {
 }
 
 mod range;
-pub use range::{Int4Range, RangeExclusion, RangeOperator};
+mod exclusion;
+pub use exclusion::{ExclusionOps, ExclusionOperator};
+pub use range::Int4Range;
 mod array;
 pub use array::{Array, decode_text_array, encode_text_array};

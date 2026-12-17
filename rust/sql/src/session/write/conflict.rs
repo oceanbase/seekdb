@@ -63,6 +63,19 @@ impl Conflict {
                     if key.timing != catalog::ConstraintTiming::Immediate {
                         return Err(crate::diagnostic::deferred_arbiter(table, key));
                     }
+                    if key.exclusion {
+                        if write.node.conflict_select() || write.node.conflict_update() {
+                            let action = if write.node.conflict_select() { "SELECT" } else { "UPDATE" };
+                            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                                format!("ON CONFLICT DO {action} not supported with exclusion constraints")).into());
+                        }
+                        // Only DO NOTHING can use this arbiter. The index
+                        // computes both its predicate and its expression keys.
+                        return Ok(Self {
+                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), partial: false,
+                            guard: Vec::new(), nulls_not_distinct: false, update: None, parameters: Vec::new(),
+                        });
+                    }
                     if !target.unique || target.predicate.is_some() {
                         return Err(sql_error::unsupported());
                     }
@@ -165,6 +178,9 @@ impl Conflict {
                 }
                 partial = !full;
             }
+        }
+        if write.node.conflict_select() {
+            return Err(sql_error::unsupported());
         }
         if arbiters.is_empty() {
             return Err(Diagnostic::error(

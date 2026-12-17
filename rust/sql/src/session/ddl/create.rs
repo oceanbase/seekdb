@@ -335,21 +335,25 @@ impl Session {
                 return Err(sql_error::unsupported());
             }
             IndexMethod::Gist if matches!(kind, ::ddl::IndexKind::Exclusion(_)) && index.include.is_empty() => {
-                use sql_types::postgres::{RangeExclusion, RangeOperator};
+                use sql_types::postgres::{ExclusionOps, ExclusionOperator};
                 let mut operators = Vec::new();
                 for key in &index.keys {
-                    let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
-                    if def.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4_RANGE) {
-                        return Err(sql_error::unsupported());
-                    }
-                    operators.push(match key.exclusion_operator {
-                        b"=" => RangeOperator::Equal,
-                        b"&&" => RangeOperator::Overlaps,
-                        b"-|-" => RangeOperator::Adjacent,
+                    let ty = if let Some(field) = key.plain_name {
+                        column(field, key.expression)?.column_type.sql_type.builtin()
+                    } else {
+                        self.bind_row_expression(
+                            name, access.resolver()?, table.metadata(), key.expression, ddl::ExpressionUse::Index,
+                        )?.sql_type().and_then(|t| t.builtin())
+                    };
+                    operators.push(match (ty, key.exclusion_operator) {
+                        (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
+                        (Some(sql_types::Oid::INT4_RANGE), b"&&") => ExclusionOperator::Overlaps,
+                        (Some(sql_types::Oid::INT4_RANGE), b"-|-") => ExclusionOperator::Adjacent,
+                        (Some(sql_types::Oid::CIRCLE), b"&&") => ExclusionOperator::CircleOverlap,
                         _ => return Err(sql_error::unsupported()),
                     });
                 }
-                catalog::IndexAccess::GistRange(RangeExclusion::new(&operators).ok_or_else(sql_error::unsupported)?)
+                catalog::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or_else(sql_error::unsupported)?)
             }
             IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree => {
                 if index.method == IndexMethod::Rtree {
@@ -368,7 +372,7 @@ impl Session {
             }
         };
         let exclusion = matches!(kind, ::ddl::IndexKind::Exclusion(_));
-        if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistRange(_)) {
+        if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistExclusion(_)) {
             return Err(sql_error::unsupported());
         }
         let generated;
@@ -378,7 +382,15 @@ impl Session {
             let fields = index.keys.iter().map(|key| {
                 match key.plain_name {
                     Some(name) => std::str::from_utf8(name),
-                    None => Ok(key.expression.function_call().map_or("expr", |(_, name, _)| name)),
+                    None => {
+                        let mut expr = key.expression;
+                        while let Some((arg, _)) = expr.cast_parts() { expr = arg; }
+                        if let Some(last) = expr.column_path().and_then(|parts| parts.last()) {
+                            std::str::from_utf8(last.as_text())
+                        } else {
+                            Ok(expr.function_call().map_or("expr", |(_, name, _)| name))
+                        }
+                    }
                 }
             }).chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -403,7 +415,7 @@ impl Session {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    parts.push(resolver.index_expression(expr, option.order)?);
+                    parts.push(resolver.index_expression(table.oid(), expr, option.order)?);
                 }
             }
             if matches!(method, catalog::IndexAccess::HashRecord | catalog::IndexAccess::GinRecordArray)

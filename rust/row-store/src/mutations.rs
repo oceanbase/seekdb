@@ -108,7 +108,7 @@ impl<W: StatementWrite> RowWriter<W> {
         &self, tablet: TabletId, encoding: crate::IndexEncoding,
         entries: &[storage_row::IndexRow], primary: &[u8],
     ) -> Result<(), Error> {
-        let crate::IndexEncoding::RangeExclusion(ops) = encoding else { return Ok(()) };
+        let crate::IndexEncoding::ExclusionOps(ops) = encoding else { return Ok(()) };
         let mut existing = None;
         self.writes.check_index(tablet, &mut |key| {
             if ops.split_key(key).ok_or(Error::InvalidRow)?.1 == primary {
@@ -118,11 +118,11 @@ impl<W: StatementWrite> RowWriter<W> {
             if !ops.conflicts(&row.key, key).ok_or(Error::InvalidRow)? {
                 return Ok(false);
             }
-            existing = ops.decode(key);
+            existing = ops.decode(&row.key).zip(ops.decode(key));
             Ok(true)
         }).map_err(|error| match error {
-            WriteFailure::DuplicateKey => existing.map_or(Error::InvalidRow, |existing| {
-                Error::RangeConflict { tablet, existing }
+            WriteFailure::DuplicateKey => existing.map_or(Error::InvalidRow, |(attempted, existing)| {
+                Error::ExclusionConflict { tablet, attempted, existing }
             }),
             WriteFailure::Storage(error) => Error::Engine(error),
         })

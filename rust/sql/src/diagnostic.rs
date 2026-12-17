@@ -105,7 +105,7 @@ fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> 
         NumericOverflow => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
         NotNull { .. } => SqlState::NOT_NULL_VIOLATION,
         DuplicateKey { .. } => SqlState::UNIQUE_VIOLATION,
-        RangeConflict { .. } => SqlState::EXCLUSION_VIOLATION,
+        ExclusionConflict { .. } => SqlState::EXCLUSION_VIOLATION,
         RowTooLarge => SqlState::PROGRAM_LIMIT_EXCEEDED,
         Engine(cause) => return Err(cause),
     };
@@ -462,14 +462,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingKeyColumn(_) => Some(SqlState::UNDEFINED_COLUMN),
-            Catalog::RangeBuildConflict { name, schema, table, columns, first, second } => {
+            Catalog::GistBuildConflict { name, schema, table, columns, first, second } => {
                 let mut report = Diagnostic::error(SqlState::EXCLUSION_VIOLATION, catalog.to_string());
                 report.constraint = Some(name.clone());
                 report.schema = Some(schema.clone());
                 report.table = Some(table.clone());
                 let names = columns.join(", ");
                 report.detail = Some(format!("Key {} conflicts with key {}.",
-                    range_key(&names, first), range_key(&names, second)));
+                    exclusion_key(&names, first), exclusion_key(&names, second)));
                 return Ok(report);
             }
             Catalog::ExclusionBuildConflict { name, schema, table, key } => {
@@ -685,8 +685,8 @@ fn stored_key(columns: &[(String, Option<sql_types::postgres::Oid>, values::Scal
     Some(format!("Key ({names})=({})", values.join(", ")))
 }
 
-fn range_key(columns: &str, ranges: &[sql_types::postgres::Int4Range]) -> String {
-    let values = ranges.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+fn exclusion_key(columns: &str, fields: &[String]) -> String {
+    let values = fields.join(", ");
     format!("({columns})=({values})")
 }
 
@@ -726,7 +726,7 @@ pub(crate) fn write_failure(
             report.detail = failing_row(details, style, table, row);
             report
         }
-        RowStoreError::DuplicateKey { tablet } | RowStoreError::RangeConflict { tablet, .. } => {
+        RowStoreError::DuplicateKey { tablet } | RowStoreError::ExclusionConflict { tablet, .. } => {
             let Some((constraint, slots)) = table.unique_key(tablet) else {
                 return error.into();
             };
@@ -739,20 +739,21 @@ pub(crate) fn write_failure(
                     format!(r#"duplicate key value violates unique constraint "{constraint}""#))
             };
             report.constraint = Some(constraint);
-            if let Some(slots) = slots.filter(|slots| slots.iter().all(|&i| {
+            let visible = slots.as_ref().is_some_and(|slots| slots.iter().all(|&i| {
                 details.can_read(&table.codec().columns()[i].name)
-            })) {
+            }));
+            if let RowStoreError::ExclusionConflict { attempted, existing, .. } = &error {
+                if visible || matches!(details, RowDetails::All) {
+                    if let Some(index) = table.index_for_tablet(tablet) {
+                        let columns = index.exclusion_fields.join(", ");
+                        report.detail = Some(format!("Key {} conflicts with existing key {}.",
+                            exclusion_key(&columns, attempted), exclusion_key(&columns, existing)));
+                    }
+                }
+            } else if let Some(slots) = slots.filter(|_| visible) {
                 report.detail = key_description(table, slots.iter().map(|&i| (i, &row[i])))
                     .map(|key| if exclusion {
-                        let existing = match &error {
-                            RowStoreError::RangeConflict { existing, .. } => {
-                                let columns = slots.iter().map(|&i| String::from_utf8_lossy(&table.codec().columns()[i].name))
-                                    .collect::<Vec<_>>().join(", ");
-                                range_key(&columns, existing)
-                            }
-                            _ => key.trim_start_matches("Key ").to_owned(),
-                        };
-                        format!("{key} conflicts with existing key {existing}.")
+                        format!("{key} conflicts with existing key {}.", key.trim_start_matches("Key "))
                     } else { format!("{key} already exists.") });
             }
             report

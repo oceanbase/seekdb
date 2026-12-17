@@ -494,6 +494,15 @@ impl Resolver<'_, '_> {
         Ok(text)
     }
 
+    pub(crate) fn index_expression_label(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
+        let sql = self.render_expression(owner, expr, pretty)?;
+        Ok(match expr {
+            query::Expr::Call { function: query::Function::Sql { .. }, .. } => sql,
+            query::Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_none() => sql,
+            _ => format!("({sql})"),
+        })
+    }
+
     fn index_keys(self, index: &IndexEntry, pretty: bool) -> Result<Vec<String>> {
         let Some(node) = &index.indexprs else {
             return self.key_names(index.indrelid, &index.indkey);
@@ -504,12 +513,7 @@ impl Resolver<'_, '_> {
         index.indkey.split_ascii_whitespace().map(|key| {
             if key == "0" {
                 let expr = expressions.next().ok_or(Error::InvalidCatalog)?;
-                let sql = self.render_expression(index.indrelid, expr, pretty)?;
-                Ok(match expr {
-                    query::Expr::Call { function: query::Function::Sql { .. }, .. } => sql,
-                    query::Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_none() => sql,
-                    _ => format!("({sql})"),
-                })
+                self.index_expression_label(index.indrelid, expr, pretty)
             } else {
                 self.key_names(index.indrelid, key)?.pop().ok_or(Error::InvalidCatalog)
             }
@@ -690,7 +694,7 @@ impl Resolver<'_, '_> {
                 let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
                 let method = self.reader.require::<Class>(c.conindid)?.relam;
                 let (method, keys) = match self.reader.index_access(method, &index)? {
-                    crate::IndexAccess::GistRange(ops) => ("gist", keys.iter().zip(ops.operators())
+                    crate::IndexAccess::GistExclusion(ops) => ("gist", keys.iter().zip(ops.operators())
                         .map(|(s, op)| format!("{s} WITH {}", op.symbol())).collect::<Vec<_>>()),
                     _ => ("btree", keys.iter().map(|s| format!("{s} WITH =")).collect()),
                 };

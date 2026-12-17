@@ -162,8 +162,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
         row_store::RecordKey::new(fields).map_err(|_| Error::UnsupportedConstraint)
     }
 
-    pub fn index_expression(self, value: query::Expr, order: row_store::KeyOrder) -> Result<crate::IndexPart> {
-        crate::IndexPart::expression(self.reader, value, order)
+    pub fn index_expression(self, relation: Oid, value: query::Expr, order: row_store::KeyOrder) -> Result<crate::IndexPart> {
+        crate::IndexPart::expression(self.reader, relation, value, order)
     }
 
     pub fn relation_type_oid(self, relation: Oid) -> Result<Oid> {

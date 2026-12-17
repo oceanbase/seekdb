@@ -25,7 +25,7 @@ pub enum IndexEncoding {
     IntArray,
     TextPrefix,
     TextRange,
-    RangeExclusion(sql_types::postgres::RangeExclusion),
+    ExclusionOps(sql_types::postgres::ExclusionOps),
     IntegerHash,
     RecordHash,
     RecordArray,
@@ -83,8 +83,8 @@ pub enum Error {
     NotNull { slot: usize },
     #[error("duplicate key")]
     DuplicateKey { tablet: TabletId },
-    #[error("conflicting range key")]
-    RangeConflict { tablet: TabletId, existing: Vec<sql_types::postgres::Int4Range> },
+    #[error("conflicting exclusion key")]
+    ExclusionConflict { tablet: TabletId, attempted: Vec<String>, existing: Vec<String> },
     #[error("row storage failed: {0}")]
     Engine(error::Error),
 }

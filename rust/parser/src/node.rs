@@ -630,6 +630,15 @@ impl Node {
         Some((target, insert))
     }
 
+    pub fn conflict_select(&self) -> bool {
+        self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value != 0)
+    }
+
+    pub fn conflict_update(&self) -> bool {
+        self.children.iter().any(|n| n.kind == Kind::ConflictTarget
+            && n.children.iter().any(|c| c.kind == Kind::AssignList))
+    }
+
     pub fn conflict_predicate(&self) -> Option<&Self> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         clause.children.iter().find(|n| n.kind == Kind::ConflictPredicate)?.children.first()

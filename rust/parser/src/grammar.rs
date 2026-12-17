@@ -1851,8 +1851,10 @@ peg::parser! {
                 keys:("(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
                     (Node::new(Kind::InsertColumns,keys),pred)
                 } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
-                action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
-                    guard:(kw("where") value:expr(0) { value })? { Some((list,guard)) }) {
+                action:(kw("nothing") { (false, None) }
+                    / enabled(keys.is_some()) kw("select") { (true, None) }
+                    / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
+                    guard:(kw("where") value:expr(0) { value })? { (false, Some((list,guard))) }) {
                     (keys,action)
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
@@ -1876,7 +1878,7 @@ peg::parser! {
                     .map(|mut node| {
                         node.children.extend(command_with);
                         match conflict {
-                            Some((Some((keys, predicate)), action)) => {
+                            Some((Some((keys, predicate)), (select, action))) => {
                                 let mut parts = vec![keys];
                                 if let Some(predicate) = predicate {
                                     parts.push(Node::new(Kind::ConflictPredicate, vec![predicate]));
@@ -1885,7 +1887,7 @@ peg::parser! {
                                     parts.push(Node::new(Kind::AssignList, assignments));
                                     if let Some(guard) = guard { parts.push(Node::new(Kind::Where, vec![guard])); }
                                 }
-                                node.children.push(Node::new(Kind::ConflictTarget, parts));
+                                node.children.push(Node::new(Kind::ConflictTarget, parts).value(select.into()));
                             }
                             Some((None, _)) => node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])),
                             None => {}
