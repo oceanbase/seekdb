@@ -102,6 +102,15 @@ pub(crate) fn query_width() -> error::Error {
     .into()
 }
 
+pub(crate) fn generated_insert(table: &[u8], column: &[u8], catalog_types: bool) -> error::Error {
+    let mut report = sql_error::generated_column(column, true);
+    if !catalog_types {
+        report.table = Some(String::from_utf8_lossy(table).into_owned());
+        report.column = Some(String::from_utf8_lossy(column).into_owned());
+    }
+    report.into()
+}
+
 pub(crate) fn grouping() -> error::Error {
     Diagnostic::error(
         SqlState::GROUPING_ERROR,

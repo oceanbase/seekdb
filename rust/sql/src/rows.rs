@@ -302,31 +302,26 @@ impl Access<'_> {
         kind: &crate::WriteKind,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
-        let required = match kind {
-            crate::WriteKind::Insert => Privileges::INSERT,
-            crate::WriteKind::Update => Privileges::UPDATE,
-            crate::WriteKind::Delete => Privileges::DELETE,
-        };
-        self.open_write(source, Some(required), descendants)
+        self.open_write(source, Some(kind), descendants)
     }
 
     fn open_write(
         &self,
         source: TableReference<'_>,
-        required: Option<Privileges>,
+        kind: Option<&crate::WriteKind>,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
         let mode = engine::ObjectLockMode::RowExclusive;
-        let insert = required == Some(Privileges::INSERT);
+        let insert = matches!(kind, Some(crate::WriteKind::Insert));
         let mut access = None;
         let mut actions = Vec::new();
-        let mut insert_views = Vec::new();
+        let mut views = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
-            if let Some(required) = required {
-                access = relation.column_access(self.actor()?, None, required, true)?;
+            if let Some(kind) = kind {
+                access = relation.column_access(self.actor()?, None, views::privilege(kind), true)?;
             }
-            if relation.is_view() && (insert || required == Some(Privileges::UPDATE)) {
+            if let Some(kind) = kind.filter(|_| relation.is_view()) {
                 let schema = relation.name().schema.as_bytes().to_vec();
                 if insert {
                     if let Some(rule) = relation.insert_projection()? {
@@ -341,13 +336,10 @@ impl Access<'_> {
                         return Ok((dest, Some((schema, rule.columns))));
                     }
                 }
-                let route = self.writable_view(relation, insert, 0)?;
-                if insert {
-                    insert_views = route.inserts;
-                    return Ok((route.base, None));
-                }
+                let route = self.writable_view(relation, kind, 0)?;
+                views = route.views;
                 actions = route.actions;
-                return Ok((route.base, Some((schema, route.columns))));
+                return Ok((route.base, None));
             }
             if !insert && relation.has_ordinary_children() {
                 if let Some(children) = descendants {
@@ -388,7 +380,7 @@ impl Access<'_> {
             })
             .collect();
         let mut catalog = table.metadata();
-        let via_view = projection.is_some() || !insert_views.is_empty();
+        let via_view = projection.is_some() || !views.is_empty();
         if let Some((schema, fields)) = projection {
             catalog.schema = schema;
             let mut visible = Vec::with_capacity(fields.len());
@@ -397,18 +389,15 @@ impl Access<'_> {
                     .ok_or(catalog::Error::InvalidCatalog)?.clone();
                 attr.name = field.name.into_bytes();
                 visible.push(attr);
-                if insert {
-                    let dest = columns.iter_mut().find(|c| c.id == field.target_id)
-                        .ok_or(catalog::Error::InvalidCatalog)?;
-                    // NEW in an explicit rule starts at NULL.
-                    if let Some(value) = field.default {
-                        dest.default = ColumnDefault::Expression {
-                            value: value.into(), program: Default::default(),
-                        };
-                    } else {
-                        dest.default = ColumnDefault::Constant(values::ScalarValue::NULL);
-                    }
-                }
+                let dest = columns.iter_mut().find(|c| c.id == field.target_id)
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                // NEW in an explicit rule starts at NULL.
+                dest.default = match field.default {
+                    Some(value) => ColumnDefault::Expression {
+                        value: value.into(), program: Default::default(),
+                    },
+                    None => ColumnDefault::Constant(values::ScalarValue::NULL),
+                };
             }
             if let Some(access) = &mut access {
                 access.project(visible.iter().map(|c| c.id));
@@ -417,7 +406,7 @@ impl Access<'_> {
         }
         Ok(WriteTable {
             via_view,
-            insert_views,
+            views,
             access,
             virtuals: table.virtual_columns().clone(),
             catalog,
@@ -428,7 +417,7 @@ impl Access<'_> {
     }
 }
 
-fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
     let mut columns = Vec::new();
     for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
         columns.push(catalog_types::Column {

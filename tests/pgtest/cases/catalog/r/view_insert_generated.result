@@ -1,3 +1,4 @@
+generated [Column "c" is a generated column.] []
 x	i	y	z
 10	1	9	10
 14	2	13	14

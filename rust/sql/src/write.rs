@@ -21,14 +21,14 @@ use sql_types::SqlType;
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::InsertView;
+pub(crate) use view::WriteView;
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
     pub via_view: bool,
-    pub insert_views: Vec<InsertView>,
+    pub views: Vec<WriteView>,
     pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
     pub handle: T,
@@ -63,8 +63,8 @@ pub fn prepare_write<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-    let table = resolve((&target.source).into(), &target.kind)?;
-    let input = table.insert_views.last().map_or(&table.catalog, |v| &v.metadata);
+    let mut table = resolve((&target.source).into(), &target.kind)?;
+    let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
         query: settings.binding(&input.schema, false),
         safe_updates: false,
@@ -82,11 +82,9 @@ pub fn prepare_write<T>(
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
     }
-    if let query::BoundWrite::Insert(rows) = &mut bound {
-        for (i, view) in table.insert_views.iter().enumerate().rev() {
-            let destination = if i == 0 { &table.catalog } else { &table.insert_views[i - 1].metadata };
-            view.project(resolver, destination, rows)?;
-        }
+    while let Some(view) = table.views.pop() {
+        let destination = table.views.last().map_or(&table.catalog, |v| &v.metadata);
+        view.project(resolver, destination, &mut bound)?;
     }
     let details = table.row_details(|| {
         let assignments = match &bound {

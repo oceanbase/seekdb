@@ -15,14 +15,14 @@
 //! A stored view still exposes the columns it was defined with. Resolve each
 //! view's output independently so a rule can consume columns hidden by callers.
 use super::{Access, Privileges, Relation};
+use crate::{write::WriteView, WriteKind};
 use catalog::ResolvedRelation;
 use engine::ObjectLockMode::RowExclusive;
 
 pub(super) struct ViewWrite {
     pub base: Relation,
-    pub columns: Vec<catalog::InsertField>,
+    pub views: Vec<WriteView>,
     pub actions: Vec<UpdateAction>,
-    pub inserts: Vec<crate::write::InsertView>,
 }
 
 #[derive(Clone)]
@@ -31,93 +31,80 @@ pub(crate) struct UpdateAction {
     pub slots: Vec<(usize, usize)>,
 }
 
+pub(super) fn privilege(kind: &WriteKind) -> Privileges {
+    match kind {
+        WriteKind::Insert => Privileges::INSERT,
+        WriteKind::Update => Privileges::UPDATE,
+        WriteKind::Delete => Privileges::DELETE,
+    }
+}
+
 impl Access<'_> {
     pub(super) fn writable_view(
         &self,
         view: ResolvedRelation<'_, '_>,
-        insert: bool,
+        kind: &WriteKind,
         depth: usize,
     ) -> error::Result<ViewWrite> {
-        let query = view.view_query()?;
-        let [query::RangeTableEntry::Table(source)] = query.relations.as_slice() else {
-            return Err(sql_error::unsupported());
-        };
-        if depth >= 64
-            || query.options.distinct
-            || query.grouping.is_some()
-            || query.limit.is_some()
-            || (!insert && !query.filter.is_empty())
-            || !query.having.is_empty()
-            || query.set.is_some()
-            || !query.common_tables.is_empty()
-            || !query.subqueries.is_empty()
-        {
+        if depth >= 64 {
             return Err(sql_error::unsupported());
         }
+        let denied = |why| WriteView::denied(view.name().table, kind, why);
+        let mapping = catalog::ViewMapping::analyze(view.view_query()?).map_err(denied)?;
+        if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
+            return Err(denied(
+                "Views that have no updatable columns are not automatically updatable.",
+            ));
+        }
+        let source = &mapping.source;
         let name = catalog::TableName {
             schema: std::str::from_utf8(&source.schema)?,
             table: std::str::from_utf8(&source.name)?,
         };
-        let (base, inner, mut actions, mut inserts) = self
+        let (mut route, access) = self
             .locked_relation(name, RowExclusive, false, |relation| {
-                let required = if insert { Privileges::INSERT } else { Privileges::UPDATE };
-                relation.authorize(self.actor()?, Some(view.oid()), required)?;
                 if relation.oid() != source.id || relation.revision()? != source.version {
                     return Err(engine::TransactionError::Outcome(
                         error::transaction::Failure::StaleSchema,
                     )
                     .into());
                 }
-                if relation.is_view() {
-                    // Explicit INSERT rules have their own NEW row semantics.
-                    if insert && relation.insert_projection()?.is_some() {
+                if relation.is_sequence() || relation.is_system() {
+                    return Err(denied(catalog::ViewMapping::NO_SOURCE));
+                }
+                let access = relation.column_access(
+                    self.actor()?,
+                    Some(view.oid()),
+                    privilege(kind),
+                    true,
+                )?;
+                let route = if relation.is_view() {
+                    if matches!(kind, WriteKind::Insert) && relation.insert_projection()?.is_some()
+                    {
                         return Err(sql_error::unsupported());
                     }
-                    let view = self.writable_view(relation, insert, depth + 1)?;
-                    Ok((view.base, Some(view.columns), view.actions, view.inserts))
-                } else if relation.has_ordinary_children() {
-                    Err(sql_error::unsupported())
+                    self.writable_view(relation, kind, depth + 1)?
                 } else {
-                    Ok((relation.open_for_write(self.path)?, None, Vec::new(), Vec::new()))
-                }
+                    if relation.has_ordinary_children() {
+                        return Err(sql_error::unsupported());
+                    }
+                    ViewWrite {
+                        base: relation.open_for_write(self.path)?,
+                        actions: Vec::new(),
+                        views: Vec::new(),
+                    }
+                };
+                Ok((route, access))
             })?
             .ok_or(catalog::Error::TableNotFound)?;
 
-        let mut columns = Vec::new();
-        if insert {
-            let metadata = super::view_metadata(&view)?;
-            let defaults = view.view_defaults()?;
-            let mut targets = Vec::with_capacity(query.projection.len());
-            for entry in query.projection {
-                if entry.expression.contains_aggregate() || entry.expression.contains_window() {
-                    return Err(sql_error::unsupported());
-                }
-                targets.push(match entry.expression {
-                    query::Expr::Column(query::ColumnRef::Column(var)) => var.catalog_id()
-                        .map(|id| id.0).filter(|&id| id != catalog::TABLE_OID_COLUMN),
-                    _ => None,
-                });
-            }
-            inserts.push(crate::write::InsertView::new(
-                view.name().table, name.table, metadata, defaults, targets,
-            )?);
-            return Ok(ViewWrite { base, columns, actions, inserts });
+        route
+            .views
+            .push(WriteView::new(&view, kind, mapping, access)?);
+        if !matches!(kind, WriteKind::Update) {
+            return Ok(route);
         }
-        for ((name, _), target) in view.view_columns()?.into_iter().zip(query.projection) {
-            let query::Expr::Column(query::ColumnRef::Column(var)) = target.expression else {
-                return Err(sql_error::unsupported());
-            };
-            let id = var.catalog_id().ok_or(catalog::Error::InvalidCatalog)?.0;
-            let target_id = match &inner {
-                None => id,
-                Some(fields) => fields
-                    .get(id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize)
-                    .ok_or(catalog::Error::InvalidCatalog)?.target_id,
-            };
-            columns.push(catalog::InsertField { name, target_id, default: None });
-        }
-        let rule = view.update_projection()?;
-        if let Some(rule) = rule {
+        if let Some(rule) = view.update_projection()? {
             let name = catalog::TableName {
                 schema: &rule.schema,
                 table: &rule.name,
@@ -138,14 +125,18 @@ impl Access<'_> {
                 .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
             if target.has_triggers()
                 || target.is_system()
-                || target.oid() == base.oid()
+                || target.oid() == route.base.oid()
                 || rule.columns.len() != visible.count()
-                || rule.columns.len() > columns.len()
+                || rule.columns.len() > view.view_columns()?.len()
             {
                 return Err(sql_error::unsupported());
             }
             let mut slots = Vec::new();
-            for (field, dest) in columns.iter().zip(rule.columns) {
+            for (index, dest) in rule.columns.into_iter().enumerate() {
+                let mut id = index as u64 + 1;
+                for layer in route.views.iter().rev() {
+                    id = layer.target(id, false)?;
+                }
                 let slot = |r: &Relation, id| {
                     r.codec()
                         .columns()
@@ -153,15 +144,10 @@ impl Access<'_> {
                         .position(|c| c.id == id)
                         .ok_or(catalog::Error::InvalidCatalog)
                 };
-                slots.push((slot(&base, field.target_id)?, slot(&target, dest.target_id)?));
+                slots.push((slot(&route.base, id)?, slot(&target, dest.target_id)?));
             }
-            actions.push(UpdateAction { target, slots });
+            route.actions.push(UpdateAction { target, slots });
         }
-        Ok(ViewWrite {
-            base,
-            columns,
-            actions,
-            inserts,
-        })
+        Ok(route)
     }
 }

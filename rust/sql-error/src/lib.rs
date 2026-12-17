@@ -236,15 +236,16 @@ pub fn syntax() -> error::Error {
     Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid SQL").into()
 }
 
-pub fn generated_column(table: &[u8], column: &[u8]) -> error::Error {
-    let mut report = Diagnostic::error(
-        SqlState::GENERATED_ALWAYS,
-        format!(r#"cannot insert a non-DEFAULT value into column "{}""#, String::from_utf8_lossy(column)),
-    );
-    report.detail = Some(format!(r#"Column "{}" is a generated column."#, String::from_utf8_lossy(column)));
-    report.table = Some(String::from_utf8_lossy(table).into_owned());
-    report.column = Some(String::from_utf8_lossy(column).into_owned());
-    report.into()
+pub fn generated_column(column: &[u8], insert: bool) -> Diagnostic {
+    let name = String::from_utf8_lossy(column);
+    let message = if insert {
+        format!(r#"cannot insert a non-DEFAULT value into column "{name}""#)
+    } else {
+        format!(r#"column "{name}" can only be updated to DEFAULT"#)
+    };
+    let mut report = Diagnostic::error(SqlState::GENERATED_ALWAYS, message);
+    report.detail = Some(format!(r#"Column "{name}" is a generated column."#));
+    report
 }
 
 pub fn undefined_column(name: &[u8]) -> error::Error {

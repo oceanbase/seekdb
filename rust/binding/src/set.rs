@@ -101,7 +101,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Err(crate::diagnostic::values_width());
                 }
                 if let Some(column) = context.values_target.iter().find(|column| column.generated) {
-                    return Err(sql_error::generated_column(column.table, column.name));
+                    return Err(crate::diagnostic::generated_insert(column.table, column.name, context.catalog_types));
                 }
             }
             for (index, column) in branch.projection.iter_mut().enumerate() {

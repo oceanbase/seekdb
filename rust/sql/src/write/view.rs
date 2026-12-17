@@ -12,126 +12,203 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::WriteKind;
 use catalog_types::Table;
-use query::{Assignment, AssignmentValue, CatalogColumnId, Expr};
+use query::{Assignment, AssignmentValue, BoundWrite, CatalogColumnId, Expr};
 use sql_error::{Diagnostic, SqlState};
+use std::collections::BTreeSet;
 
-/// One automatic INSERT rewrite. Column numbers belong to this view until
-/// this layer has applied its own defaults and checked writable targets.
-pub(crate) struct InsertView {
+/// One layer of an automatic view write. The caller's permissions refer to
+/// this view's attribute numbers. Only after binding and checking those
+/// numbers can we replace them with columns of the immediate source.
+pub(crate) struct WriteView {
     name: String,
-    source: String,
     pub metadata: Table,
+    mapping: catalog::ViewMapping,
     defaults: Vec<(usize, Expr)>,
-    targets: Vec<Option<u64>>,
+    access: Option<catalog::ColumnAccess>,
 }
 
-impl InsertView {
+impl WriteView {
+    pub fn denied(name: &str, kind: &WriteKind, detail: &str) -> error::Error {
+        let (verb, action, event) = match kind {
+            WriteKind::Insert => ("insert into", "inserting into", "INSERT"),
+            WriteKind::Update => ("update", "updating", "UPDATE"),
+            WriteKind::Delete => ("delete from", "deleting from", "DELETE"),
+        };
+        let mut report = Diagnostic::error(
+            SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            format!(r#"cannot {verb} view "{name}""#),
+        );
+        report.detail = Some(detail.into());
+        report.hint = Some(format!("To enable {action} the view, provide an INSTEAD OF {event} trigger or an unconditional ON {event} DO INSTEAD rule."));
+        report.into()
+    }
+
     pub fn new(
-        name: &str,
-        source: &str,
-        metadata: Table,
-        defaults: Vec<Option<Expr>>,
-        targets: Vec<Option<u64>>,
+        view: &catalog::ResolvedRelation<'_, '_>,
+        kind: &WriteKind,
+        mapping: catalog::ViewMapping,
+        access: Option<catalog::ColumnAccess>,
     ) -> error::Result<Self> {
-        if metadata.columns.len() != targets.len() || defaults.len() != targets.len() {
+        let metadata = crate::rows::view_metadata(view)?;
+        if metadata.columns.len() != mapping.columns.len() {
             return Err(catalog::Error::InvalidCatalog.into());
         }
-        if targets.iter().all(Option::is_none) {
-            let mut report = Diagnostic::error(
-                SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                format!(r#"cannot insert into view "{name}""#),
-            );
-            report.detail = Some(
-                "Views that have no updatable columns are not automatically updatable.".into(),
-            );
-            report.hint = Some("To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.".into());
-            return Err(report.into());
-        }
-        let defaults = defaults
-            .into_iter()
-            .enumerate()
-            .filter_map(|(slot, value)| value.map(|v| (slot, v)))
-            .collect();
+        let defaults = if matches!(kind, WriteKind::Delete) {
+            Vec::new()
+        } else {
+            view.view_defaults()?
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, value)| value.map(|v| (slot, v)))
+                .collect()
+        };
         Ok(Self {
-            name: name.into(),
-            source: source.into(),
+            name: view.name().table.into(),
             metadata,
+            mapping,
             defaults,
-            targets,
+            access,
         })
     }
 
-    pub(super) fn project(
+    pub fn target(&self, id: u64, insert: bool) -> error::Result<u64> {
+        let slot = id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize;
+        let field = self
+            .mapping
+            .columns
+            .get(slot)
+            .ok_or(catalog::Error::InvalidCatalog)?;
+        match field.target {
+            Ok(id) => Ok(id),
+            Err(reason) => {
+                let name = std::str::from_utf8(&self.metadata.columns[slot].name)?;
+                let verb = if insert { "insert into" } else { "update" };
+                let mut report = Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    format!(r#"cannot {verb} column "{name}" of view "{}""#, self.name),
+                );
+                report.detail = Some(reason.into());
+                Err(report.into())
+            }
+        }
+    }
+
+    fn assignments(
         &self,
+        destination: &Table,
+        row: &mut Vec<Assignment>,
+        insert: bool,
+        calls: &mut BTreeSet<catalog::Oid>,
+    ) -> error::Result<()> {
+        for (slot, expr) in &self.defaults {
+            let column = &self.metadata.columns[*slot];
+            match row.iter_mut().find(|a| a.column.0 == column.id) {
+                Some(item) if matches!(item.value, AssignmentValue::Default) => {
+                    item.value = AssignmentValue::Scalar(expr.clone());
+                }
+                None if insert => row.push(Assignment {
+                    column: CatalogColumnId(column.id),
+                    target_type: column.column_type.sql_type.clone(),
+                    value: AssignmentValue::Scalar(expr.clone()),
+                }),
+                _ => continue,
+            }
+            calls.extend(expr.called_functions());
+        }
+
+        let mut assigned = BTreeSet::new();
+        for assignment in row {
+            let id = self.target(assignment.column.0, insert)?;
+            if !assigned.insert(id) {
+                return Err(super::duplicate_assignment(destination, id));
+            }
+            // UPDATE resolves DEFAULT on the named view. INSERT leaves an
+            // unresolved default for the next layer, including identities.
+            if !insert && matches!(assignment.value, AssignmentValue::Default) {
+                assignment.value = AssignmentValue::Scalar(Expr::Null);
+            }
+            let column = destination
+                .columns
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or(catalog::Error::InvalidCatalog)?;
+            if column.generated && !matches!(assignment.value, AssignmentValue::Default) {
+                return Err(sql_error::generated_column(&column.name, insert).into());
+            }
+            assignment.column = CatalogColumnId(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn project(
+        mut self,
         resolver: catalog::Resolver<'_, '_>,
         destination: &Table,
-        rows: &mut [Vec<Assignment>],
+        write: &mut BoundWrite,
     ) -> error::Result<()> {
-        for row in rows {
-            for (slot, expr) in &self.defaults {
-                let column = &self.metadata.columns[*slot];
-                let item = row.iter_mut().find(|a| a.column.0 == column.id);
-                if item
-                    .as_ref()
-                    .is_some_and(|a| !matches!(a.value, AssignmentValue::Default))
-                {
-                    continue;
-                }
-                for oid in expr.called_functions() {
-                    resolver.require_execute(oid)?;
-                }
-                let value = AssignmentValue::Scalar(expr.clone());
-                if let Some(assignment) = item {
-                    assignment.value = value;
-                } else {
-                    row.push(Assignment {
-                        column: CatalogColumnId(column.id),
-                        target_type: column.column_type.sql_type.clone(),
-                        value,
-                    });
-                }
+        let mut calls = BTreeSet::new();
+        if let BoundWrite::Insert(rows) = write {
+            for row in rows {
+                self.assignments(destination, row, true, &mut calls)?;
             }
-
-            let mut assigned = std::collections::BTreeSet::new();
-            for assignment in row {
-                let slot = assignment
-                    .column
-                    .0
-                    .checked_sub(1)
-                    .ok_or(catalog::Error::InvalidCatalog)? as usize;
-                let Some(id) = *self
-                    .targets
-                    .get(slot)
-                    .ok_or(catalog::Error::InvalidCatalog)?
-                else {
-                    let name = std::str::from_utf8(&self.metadata.columns[slot].name)?;
-                    let mut report = Diagnostic::error(
-                        SqlState::FEATURE_NOT_SUPPORTED,
-                        format!(
-                            r#"cannot insert into column "{name}" of view "{}""#,
-                            self.name
-                        ),
-                    );
-                    report.detail = Some("View columns that are not columns of their base relation are not updatable.".into());
-                    return Err(report.into());
+        } else {
+            let mut invalid = false;
+            let mut replace = |var: query::Var, levels: usize| {
+                let field = var
+                    .catalog_id()
+                    .and_then(|id| id.0.checked_sub(1))
+                    .and_then(|slot| self.mapping.columns.get(slot as usize))
+                    .filter(|_| levels == 0 && var.relation.0 == 0);
+                let Some(field) = field else {
+                    invalid = true;
+                    return None;
                 };
-                if !assigned.insert(id) {
-                    return Err(super::duplicate_assignment(destination, id));
+                calls.extend(field.expression.called_functions());
+                Some(field.expression.clone())
+            };
+            let filter = match write {
+                BoundWrite::Update {
+                    assignments,
+                    filter,
+                } => {
+                    for assignment in assignments {
+                        if let AssignmentValue::Scalar(expr) = &mut assignment.value {
+                            expr.substitute_columns(&mut replace);
+                        }
+                    }
+                    filter
                 }
-                let column = destination
-                    .columns
-                    .iter()
-                    .find(|c| c.id == id)
-                    .ok_or(catalog::Error::InvalidCatalog)?;
-                if column.generated && !matches!(assignment.value, AssignmentValue::Default) {
-                    return Err(sql_error::generated_column(
-                        self.source.as_bytes(),
-                        &column.name,
-                    ));
-                }
-                assignment.column = CatalogColumnId(id);
+                BoundWrite::Delete { filter } => filter,
+                BoundWrite::Insert(_) => unreachable!(),
+            };
+            for predicate in filter.iter_mut() {
+                predicate.substitute_columns(&mut replace);
             }
+            if invalid {
+                return Err(sql_error::unsupported());
+            }
+            // These predicates already use source IDs. They must not be
+            // substituted again at this level or see the newly assigned row.
+            for predicate in &self.mapping.filter {
+                predicate.any_operand(|expr| {
+                    calls.extend(expr.called_functions());
+                    false
+                });
+            }
+            let mut source_filter = std::mem::take(&mut self.mapping.filter);
+            source_filter.append(filter);
+            *filter = source_filter;
+            if let BoundWrite::Update { assignments, .. } = write {
+                self.assignments(destination, assignments, false, &mut calls)?;
+            }
+        }
+        if let Some(access) = &self.access {
+            super::check_write_columns(access, write)?;
+        }
+        for oid in calls {
+            resolver.require_execute(oid)?;
         }
         Ok(())
     }

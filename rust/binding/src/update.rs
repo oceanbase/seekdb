@@ -99,11 +99,7 @@ impl<'sql> AssignmentInput<'sql> {
         let assignment = BoundAssignment { target, value };
         if context.catalog_types && assignment.rejects_generated_write() {
             let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
-            let name = String::from_utf8_lossy(name);
-            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::GENERATED_ALWAYS,
-                format!(r#"column "{name}" can only be updated to DEFAULT"#));
-            report.detail = Some(format!(r#"Column "{name}" is a generated column."#));
-            return Err(report.into());
+            return Err(sql_error::generated_column(name, false).into());
         }
         Ok(Some(assignment))
     }

@@ -532,7 +532,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 }
                 match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
                     Ok(Some(_)) if column.generated => {
-                        error = Some(sql_error::generated_column(&target.name, &column.name));
+                        error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
                         break;
                     }
                     Ok(Some(value)) => prefix.push(AssignmentValue::Scalar(value)),

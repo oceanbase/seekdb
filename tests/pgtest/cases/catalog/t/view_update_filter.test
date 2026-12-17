@@ -1,0 +1,29 @@
+--disable_query_log
+create table vbase(k int primary key, n int default 4, b text default 'normal');
+insert into vbase values(-1,7,'outside'),(1,2,'one'),(2,3,'two'),(3,4,'three');
+create view vedit as select k as id,n as a,n as alt,n+1 as next,upper(b) as label,b from vbase where k>0;
+create view vsub as select a as x,next as after,id as code,b as name,label from vedit where a<4;
+update vsub set x=after,name=label where after=3;
+--error 0A000
+update vedit set next=default;
+--error 0A000
+update vsub set after=3;
+--error 42601
+update vedit set a=1,alt=4;
+select * from vbase order by k;
+alter view vedit alter a set default 9;
+update vsub set x=default where code=1;
+alter view vsub alter x set default 6;
+update vsub set x=default where code=2;
+delete from vsub;
+select * from vbase order by k;
+delete from vedit where next=5;
+create view vexpr as select n+1 as plus from vbase where k>0;
+--error 55000
+update vexpr set plus=3;
+delete from vexpr where plus=10;
+select * from vbase order by k;
+delete from vexpr;
+select * from vbase;
+drop view vexpr,vsub,vedit;
+drop table vbase;

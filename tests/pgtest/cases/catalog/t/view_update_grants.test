@@ -1,0 +1,25 @@
+--disable_query_log
+create role vu_limited;
+create table vu_a(k int, b int);
+insert into vu_a values(1,3),(2,4),(3,9);
+create view vu_edit as select k,b as alias,b as same,b+1 as step from vu_a where b<9;
+grant update(alias),select(k,step),delete on vu_edit to vu_limited;
+set role vu_limited;
+update vu_edit set alias=step where k=1;
+--error 42501
+update vu_edit set same=0;
+--error 42501
+update vu_edit set alias=same;
+--error 42501
+delete from vu_edit where alias>0;
+delete from vu_edit where step=5;
+reset role;
+select * from vu_a order by k;
+alter view vu_edit set (security_invoker=true);
+set role vu_limited;
+--error 42501
+delete from vu_edit;
+reset role;
+drop view vu_edit;
+drop table vu_a;
+drop role vu_limited;
