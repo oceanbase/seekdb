@@ -21,12 +21,14 @@ import (
 	"context"
 	"encoding/binary"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func connect(t *testing.T) (context.Context, *pgconn.PgConn) {
@@ -165,4 +167,71 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("parse bind ROLLBACK T", &pgproto3.Parse{Query: "ROLLBACK TO SAVEPOINT a"}, &pgproto3.Bind{}, run, sync)
 	exchange("bind row=7 SELECT 1 T", bind, run, sync)
 	exchange("ROLLBACK I", rollback)
+}
+
+// Multica's SetIssueMetadataKey uses an extended-protocol UPDATE RETURNING.
+// Reuse the statement across format changes and verify the handler can tell
+// a mutation from a no-op or a request scoped to another workspace.
+func TestMulticaIssueMetadata(t *testing.T) {
+	ctx, c := connect(t)
+	const setup = `CREATE TEMP TABLE issue (
+		id uuid PRIMARY KEY, workspace_id uuid, metadata jsonb, revision bigint);
+		INSERT INTO issue VALUES ('00000000-0000-0000-0000-000000000001',
+			'00000000-0000-0000-0000-000000000002', '{}', 7)`
+	if _, err := c.Exec(ctx, setup).ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	const update = `UPDATE issue
+		SET metadata = jsonb_set(metadata, ARRAY[$3::text], $4::jsonb), revision = revision + 1
+		WHERE id = $1 AND workspace_id = $2 AND metadata -> $3::text IS DISTINCT FROM $4::jsonb
+		RETURNING metadata, revision`
+	stmt, err := c.Prepare(ctx, "set_key", update, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stmt.ParamOIDs, []uint32{pgtype.UUIDOID, pgtype.UUIDOID, pgtype.TextOID, pgtype.JSONBOID}) ||
+		len(stmt.Fields) != 2 || stmt.Fields[0].DataTypeOID != pgtype.JSONBOID || stmt.Fields[1].DataTypeOID != pgtype.Int8OID {
+		t.Fatalf("unexpected description: %+v", stmt)
+	}
+	types := pgtype.NewMap()
+	uuid := func(id byte) pgtype.UUID {
+		return pgtype.UUID{Bytes: [16]byte{15: id}, Valid: true}
+	}
+	for _, tc := range []struct {
+		format          int16
+		workspace       byte
+		value, revision string
+	}{
+		{0, 2, `"open"`, "8"},
+		{1, 2, `"open"`, ""},
+		{1, 3, `"hidden"`, ""},
+		{1, 2, `"done"`, "9"},
+		{0, 2, `"done"`, ""},
+		{0, 3, `"hidden"`, ""},
+		{0, 2, `null`, "10"},
+		{1, 2, `null`, ""},
+	} {
+		values := []any{uuid(1), uuid(tc.workspace), "state", []byte(tc.value)}
+		args := make([][]byte, len(values))
+		for i, value := range values {
+			args[i], err = types.Encode(stmt.ParamOIDs[i], tc.format, value, nil)
+			if err != nil {
+				t.Fatalf("parameter %d, format %d: %v", i+1, tc.format, err)
+			}
+		}
+		r := c.ExecPrepared(ctx, stmt.Name, args, []int16{tc.format}, nil).Read()
+		if r.Err != nil {
+			t.Fatalf("%+v: %v", tc, r.Err)
+		}
+		if tc.revision == "" {
+			if len(r.Rows) != 0 || r.CommandTag.String() != "UPDATE 0" {
+				t.Fatalf("%+v: expected no change, got %s %q", tc, r.CommandTag, r.Rows)
+			}
+			continue
+		}
+		if r.CommandTag.String() != "UPDATE 1" || len(r.Rows) != 1 || len(r.Rows[0]) != 2 ||
+			string(r.Rows[0][0]) != `{"state": `+tc.value+"}" || string(r.Rows[0][1]) != tc.revision {
+			t.Fatalf("%+v: unexpected update %s %q", tc, r.CommandTag, r.Rows)
+		}
+	}
 }
