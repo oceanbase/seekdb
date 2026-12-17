@@ -13,27 +13,48 @@
 // limitations under the License.
 
 use super::*;
+use catalog_types::acl::{ACL_ID_PUBLIC, Acl};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn ensure(valid: bool) -> Result<()> {
     valid.then_some(()).ok_or(Error::InvalidCatalog)
 }
 
+/// A null ACL is the default; otherwise PUBLIC or a known role must hold
+/// every item and a known role must have granted it.
+fn acl_references(acl: &Option<Acl>, role_oids: &BTreeSet<Oid>) -> bool {
+    acl.as_ref().is_none_or(|acl| {
+        acl.iter().all(|item| {
+            (item.grantee == ACL_ID_PUBLIC || role_oids.contains(&item.grantee))
+                && role_oids.contains(&item.grantor)
+        })
+    })
+}
+
 impl Reader<'_> {
-    pub(super) fn verify_ownership(self) -> Result<()> {
-        let mut owners = self.all::<SharedDependency>()?;
+    /// Shared-catalog checks. Returns every role OID for the local checks.
+    pub(super) fn verify_ownership(self) -> Result<BTreeSet<Oid>> {
+        let roles = self.all::<Role>()?;
+        let role_oids: BTreeSet<Oid> = roles.iter().map(|role| role.oid).collect();
         ensure(
-            self.all::<Role>()?
-                == [Role {
-                    oid: Oid(10),
-                    rolname: "root".into(),
-                    rolsuper: 1,
-                    rolcanlogin: 1,
-                }]
-                && self.all::<Membership>()?.is_empty(),
+            roles
+                .iter()
+                .any(|role| role.oid == Oid(10) && role.rolname == "root" && role.rolsuper != 0),
         )?;
+        for role in &roles {
+            ensure(!role.rolname.is_empty() && role.rolconnlimit >= -1)?;
+        }
+        for membership in self.all::<Membership>()? {
+            ensure(
+                role_oids.contains(&membership.roleid)
+                    && role_oids.contains(&membership.member)
+                    && role_oids.contains(&membership.grantor),
+            )?;
+        }
+        let mut owners = self.all::<SharedDependency>()?;
         for db in self.all::<Database>()? {
-            ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
+            ensure(role_oids.contains(&db.datdba) && db.datallowconn == 1)?;
+            ensure(acl_references(&db.datacl, &role_oids))?;
             let slot = owners
                 .iter()
                 .position(|d| d._key == i64::from(db.oid))
@@ -48,12 +69,43 @@ impl Reader<'_> {
                     && edge.deptype == "o",
             )?;
         }
-        ensure(owners.is_empty())
+        ensure(owners.is_empty())?;
+        Ok(role_oids)
+    }
+
+    /// Every owner and ACL principal in this database is a known role.
+    pub(super) fn verify_local_ownership(self, role_oids: &BTreeSet<Oid>) -> Result<()> {
+        for namespace in self.all::<Namespace>()? {
+            ensure(
+                role_oids.contains(&namespace.nspowner)
+                    && acl_references(&namespace.nspacl, role_oids),
+            )?;
+        }
+        for class in self.all::<Class>()? {
+            ensure(
+                role_oids.contains(&class.relowner) && acl_references(&class.relacl, role_oids),
+            )?;
+        }
+        for attribute in self.all::<Attribute>()? {
+            ensure(acl_references(&attribute.attacl, role_oids))?;
+        }
+        for default_acl in self.all::<DefaultAcl>()? {
+            ensure(
+                role_oids.contains(&default_acl.defaclrole)
+                    && acl_references(&Some(default_acl.defaclacl), role_oids),
+            )?;
+            // Namespace zero means "every schema".
+            ensure(
+                default_acl.defaclnamespace == Oid(0)
+                    || self.get::<Namespace>(default_acl.defaclnamespace)?.is_some(),
+            )?;
+        }
+        Ok(())
     }
 
     /// Consume complete edges, including subobject identity. Only the current
     /// single-column constraints require a unique owning column.
-    pub(super) fn verify_dependencies(self) -> Result<()> {
+    pub(super) fn verify_dependencies(self, role_oids: &BTreeSet<Oid>) -> Result<()> {
         use DependencyKind::{Auto, Internal, Normal};
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();
@@ -94,7 +146,7 @@ impl Reader<'_> {
                 continue;
             }
             ensure(
-                c.relowner == Oid(10)
+                role_oids.contains(&c.relowner)
                     && c.relisshared == 0
                     && c.relpersistence == "p"
                     && c.relispartition == 0,

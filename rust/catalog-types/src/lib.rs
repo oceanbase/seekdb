@@ -14,6 +14,7 @@
 
 //! Catalog relation metadata and historical record interpretation.
 
+pub mod acl;
 pub mod change;
 pub mod column_history;
 pub mod grants;
@@ -26,6 +27,18 @@ pub use column_width::{integer_display_precision, ColumnWidth};
 pub use sql_types::ColumnDesc;
 pub use charset::TextCollation;
 use std::num::NonZeroU64;
+
+pub use acl::{
+    acl_in, acl_out, aclconcat, acldefault, aclequal, aclitem_in, aclitem_out, aclmask, aclmembers,
+    aclmerge, aclupdate, Acl, AclDropBehavior, AclError, AclItem, AclMode, AclModeChg, ObjectType,
+    ACL_ALL_RIGHTS_COLUMN, ACL_ALL_RIGHTS_DATABASE, ACL_ALL_RIGHTS_FDW,
+    ACL_ALL_RIGHTS_FOREIGN_SERVER, ACL_ALL_RIGHTS_FUNCTION, ACL_ALL_RIGHTS_LANGUAGE,
+    ACL_ALL_RIGHTS_LARGEOBJECT, ACL_ALL_RIGHTS_PARAMETER_ACL, ACL_ALL_RIGHTS_RELATION,
+    ACL_ALL_RIGHTS_SCHEMA, ACL_ALL_RIGHTS_SEQUENCE, ACL_ALL_RIGHTS_TABLESPACE, ACL_ALL_RIGHTS_TYPE,
+    ACL_ALTER_SYSTEM, ACL_CONNECT, ACL_CREATE, ACL_CREATE_TEMP, ACL_DELETE, ACL_EXECUTE,
+    ACL_ID_PUBLIC, ACL_INSERT, ACL_MAINTAIN, ACL_NO_RIGHTS, ACL_REFERENCES, ACL_SELECT, ACL_SET,
+    ACL_TRIGGER, ACL_TRUNCATE, ACL_UPDATE, ACL_USAGE,
+};
 pub use sql_types::postgres::Oid;
 
 #[derive(Clone, Copy)]

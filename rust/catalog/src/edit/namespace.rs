@@ -76,6 +76,7 @@ impl CatalogEdit<'_> {
             oid: w.oid()?,
             nspname: name.into(),
             nspowner: Oid(10),
+            nspacl: None,
         })
     }
 

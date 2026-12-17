@@ -26,11 +26,13 @@ use catalog_types::change::NotNullName;
 use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 
+mod acl;
 mod attributes;
 mod create;
 mod database;
 mod indexes;
 mod publication;
+mod role;
 mod table;
 mod types;
 mod view;
@@ -40,6 +42,7 @@ pub use database::DatabaseDrop;
 pub use dependencies::{DependencyClosure, DropBehavior};
 pub use indexes::ConstraintTarget;
 pub use publication::TableChange;
+pub use role::RoleOptions;
 pub use table::TableEdit;
 
 impl<'storage> DatabaseCatalog<'storage> {

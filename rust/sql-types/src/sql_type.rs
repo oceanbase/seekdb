@@ -124,6 +124,10 @@ impl SqlType {
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
                 | Oid::INT4_ARRAY
+                | Oid::ACL_ITEM
+                | Oid::ACL_ITEM_ARRAY
+                | Oid::TEXT_ARRAY
+                | Oid::REGROLE
         ) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {
