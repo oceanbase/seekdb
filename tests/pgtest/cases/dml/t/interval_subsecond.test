@@ -1,0 +1,23 @@
+--disable_query_log
+SELECT timestamp '2026-01-01 00:00:00' + interval '1 microsecond' AS shifted;
+SELECT timestamp '2026-01-01 00:00:00' - interval '1 millisecond' AS shifted;
+SELECT interval '1 second 2 milliseconds 4 microseconds' AS mixed;
+SELECT interval '1 day -2 MS 1 us' AS mixed;
+SELECT interval '1.25ms' AS fractional, interval '-1.8 usecs' AS negative;
+SELECT interval '1.2345 msec' AS lower, interval '1.2355 msecs' AS upper;
+SELECT interval '1 month 1ms 2us' AS calendar;
+--error 22007
+SELECT interval '1 microsecond 1 us';
+--error 22007
+SELECT interval '1.1 seconds 2 ms';
+--error 22007
+SELECT interval '00:00:01 2 ms';
+--error 22007
+SELECT interval '1 us 2 microsecs';
+SELECT interval '.5 ms' AS fractional, interval '1.5 us' AS half;
+--error 22015
+SELECT interval '9223372036854776 ms';
+--error 22015
+SELECT interval '9223372036854775808 us';
+--error 22015
+SELECT interval '9223372036854775000 us 1 ms';

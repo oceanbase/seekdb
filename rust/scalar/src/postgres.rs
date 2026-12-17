@@ -125,6 +125,91 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::boolean(flag))
 }
 
+fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
+    use pg_interval::Interval;
+    if input.starts_with('P') {
+        return Interval::from_iso(input).map_err(|_| Error::InvalidTemporal);
+    }
+    if input.starts_with('@') {
+        return Interval::from_postgres_verbose(input).map_err(|_| Error::InvalidTemporal);
+    }
+
+    if !input.contains(['m', 'M', 'u', 'U']) {
+        return Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal);
+    }
+
+    // pg_interval lacks subsecond units. Keep those fields in integer
+    // microseconds and let it parse the remaining calendar and clock fields.
+    let mut fields: Vec<&str> = Vec::new();
+    let (mut millis, mut micros) = (None, None);
+    let mut clock = false;
+    for token in input.split_ascii_whitespace() {
+        let offset = token.find(|ch: char| ch.is_ascii_alphabetic()).unwrap_or(token.len());
+        let (number, unit) = token.split_at(offset);
+        let (slot, scale) = match unit.to_ascii_lowercase().as_str() {
+            "ms" | "msec" | "msecs" | "msecond" | "mseconds" | "millisecond" | "milliseconds" => (&mut millis, 1000),
+            "us" | "usec" | "usecs" | "usecond" | "useconds" | "microsecond" | "microseconds" => (&mut micros, 1),
+            _ => {
+                clock |= token.contains(':');
+                // A fractional second already specifies both subsecond fields.
+                if unit.eq_ignore_ascii_case("second") || unit.eq_ignore_ascii_case("seconds") {
+                    let value = if number.is_empty() { fields.last().copied().unwrap_or("") } else { number };
+                    clock |= value.split_once('.').is_some_and(|(_, f)| f.bytes().any(|b| b != b'0'));
+                }
+                fields.push(if token.eq_ignore_ascii_case("month") { "mon" } else { token });
+                continue;
+            }
+        };
+        if slot.is_some() {
+            return Err(Error::InvalidTemporal);
+        }
+        let value = if number.is_empty() { fields.pop().ok_or(Error::InvalidTemporal)? } else { number };
+        *slot = Some(subsecond_micros(value, scale)?);
+    }
+    if clock && (millis.is_some() || micros.is_some()) {
+        return Err(Error::InvalidTemporal);
+    }
+    let mut interval = if fields.is_empty() {
+        Interval::new(0, 0, 0)
+    } else {
+        Interval::from_postgres(&fields.join(" ")).map_err(|_| Error::InvalidTemporal)?
+    };
+    interval.microseconds = interval.microseconds.checked_add(millis.unwrap_or(0))
+        .and_then(|n| n.checked_add(micros.unwrap_or(0))).ok_or_else(interval_overflow)?;
+    Ok(interval)
+}
+
+fn interval_overflow() -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INTERVAL_FIELD_OVERFLOW, "interval field value out of range",
+    )))
+}
+
+fn subsecond_micros(value: &str, scale: i64) -> Result<i64, Error> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let whole = if whole.is_empty() && value.starts_with('.') {
+        0
+    } else {
+        whole.parse::<i64>().map_err(|e| match e.kind() {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => interval_overflow(),
+            _ => Error::InvalidTemporal,
+        })?
+    };
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::InvalidTemporal);
+    }
+    let mut micros = whole.checked_mul(scale).ok_or_else(interval_overflow)?;
+    if !fraction.is_empty() {
+        // PostgreSQL rounds exact half-microseconds toward zero here.
+        let decimal = &value[value.len() - fraction.len() - 1..];
+        let scaled = decimal.parse::<f64>().map_err(|_| Error::InvalidTemporal)? * scale as f64;
+        let part = scaled as i64 + i64::from(scaled.fract() > 0.5);
+        micros = micros.checked_add(if value.starts_with('-') { -part } else { part })
+            .ok_or_else(interval_overflow)?;
+    }
+    Ok(micros)
+}
+
 fn convert(
     value: ScalarValue,
     source_type: &SqlType,
@@ -161,22 +246,7 @@ fn convert(
             if input.is_empty() {
                 return Err(Error::InvalidTemporal);
             }
-            let interval = if input.starts_with('P') {
-                pg_interval::Interval::from_iso(input)
-            } else if input.starts_with('@') {
-                pg_interval::Interval::from_postgres_verbose(input)
-            } else {
-                // pg_interval accepts mon, mons and months, but omits month.
-                let normalized;
-                let input = if input.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("month")) {
-                    normalized = input.split_ascii_whitespace()
-                        .map(|s| if s.eq_ignore_ascii_case("month") { "mon" } else { s })
-                        .collect::<Vec<_>>().join(" ");
-                    &normalized
-                } else { input };
-                pg_interval::Interval::from_postgres(input)
-            }
-            .map_err(|_| Error::InvalidTemporal)?;
+            let interval = parse_interval(input)?;
             Ok(text(interval.to_postgres()))
         }
         Oid::PG_SNAPSHOT => {
