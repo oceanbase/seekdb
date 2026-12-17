@@ -628,8 +628,20 @@ impl<'a> Lowering<'a> {
                     }
                     (Implementation::TimestampShift { zoned, subtract, reversed }, [left, right]) => {
                         let (ts, interval) = if reversed { (right, left) } else { (left, right) };
+                        let mut input = self.expression(ts)?;
+                        if ts.sql_type().and_then(|ty| ty.builtin()) == Some(Oid::DATE) {
+                            // Date + interval starts at local midnight and returns
+                            // a timestamp, unlike date + integer which returns a date.
+                            input = Self::build(
+                                PhysicalExprKind::Unary {
+                                    input, function: Implementation::Convert,
+                                    source: Oid::DATE, result: return_type.clone(),
+                                },
+                                return_type.clone(),
+                            )?;
+                        }
                         PhysicalExprKind::Binary(BinaryOp::TimestampShift { zoned, subtract },
-                            self.expression(ts)?, self.expression(interval)?)
+                            input, self.expression(interval)?)
                     }
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;

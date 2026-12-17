@@ -166,6 +166,8 @@ casts! {
     10160: BYTEA => INT8, Explicit, 6372;
     10163: CHAR => INT4, Explicit, 77;
     10164: INT4 => CHAR, Explicit, 78;
+    10174: DATE => TIMESTAMP, Implicit, 2024;
+    10175: DATE => TIMESTAMPTZ, Implicit, 1174;
     10176: TIMESTAMP => DATE, Assignment, 2029;
     10178: TIMESTAMP => TIMESTAMPTZ, Implicit, 2028;
     10179: TIMESTAMPTZ => DATE, Assignment, 1178;
@@ -1020,7 +1022,8 @@ unary! {
 
 const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], subtract: bool) -> Routine {
     let reversed = matches!(args[0], Oid::INTERVAL);
-    let result = args[reversed as usize];
+    let time = args[reversed as usize];
+    let result = if matches!(time, Oid::DATE) { Oid::TIMESTAMP } else { time };
     Routine {
         oid: Oid(oid), operator: None, name, args, result,
         implementation: Implementation::TimestampShift {
@@ -1095,6 +1098,9 @@ const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
         oid: Oid(1188), operator: None, name: "timestamptz_mi", args: &[Oid::TIMESTAMPTZ, Oid::TIMESTAMPTZ],
         result: Oid::INTERVAL, implementation: Implementation::TimestampDifference,
     }),
+    (Oid(1076), "+", timestamp_shift(2071, "date_pl_interval", &[Oid::DATE, Oid::INTERVAL], false)),
+    (Oid(1077), "-", timestamp_shift(2072, "date_mi_interval", &[Oid::DATE, Oid::INTERVAL], true)),
+    (Oid(2551), "+", timestamp_shift(2546, "interval_pl_date", &[Oid::INTERVAL, Oid::DATE], false)),
     (Oid(2066), "+", timestamp_shift(2032, "timestamp_pl_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], false)),
     (Oid(2068), "-", timestamp_shift(2033, "timestamp_mi_interval", &[Oid::TIMESTAMP, Oid::INTERVAL], true)),
     (Oid(2553), "+", timestamp_shift(2548, "interval_pl_timestamp", &[Oid::INTERVAL, Oid::TIMESTAMP], false)),
