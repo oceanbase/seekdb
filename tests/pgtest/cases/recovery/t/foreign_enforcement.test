@@ -12,19 +12,31 @@ ALTER TABLE fk VALIDATE CONSTRAINT link;
 --error 23503
 ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
 SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
 INSERT INTO pk VALUES(1);
 BEGIN;
 ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
 SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
 --kill
 --start
 SELECT conenforced,convalidated FROM pg_constraint WHERE conname='link';
 SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
 ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
 --kill
 --start
 SELECT conenforced,convalidated,condeferrable,condeferred FROM pg_constraint WHERE conname='link';
 SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
 BEGIN;
 INSERT INTO fk VALUES(2);
 --error 23503
@@ -37,6 +49,9 @@ INSERT INTO fk VALUES(2);
 --start
 SELECT conenforced,convalidated,condeferrable,condeferred FROM pg_constraint WHERE conname='link';
 SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
 --error 23503
 ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
 DELETE FROM fk;
