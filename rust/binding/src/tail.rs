@@ -176,7 +176,7 @@ impl<'sql> TailInput<'sql> {
             let operand = |node: &'sql parser::Node| {
                 matches!(
                     node.kind(),
-                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
+                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter | NodeKind::Cast
                 )
                 // LIMIT/OFFSET use the host's limit expression context, which permits markers.
                 .then(|| OperandInput::read(node, BindingContext { view_definition: false, ..context }))

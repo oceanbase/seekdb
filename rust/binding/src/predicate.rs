@@ -310,12 +310,20 @@ impl<'sql> PredicateInput<'sql> {
                 }
             };
         }
+        let boolean = |expr: Expr| -> error::Result<Expr> {
+            if matches!(expr, Expr::Parameter(query::BoundParameter::Prepare { sql_type: None, .. })) {
+                let Some(catalog) = parameters.builtins() else { return Ok(expr) };
+                return crate::overload::coerce(catalog, expr, sql_types::postgres::Oid::BOOL.sql_type(),
+                    sql_types::postgres::routines::Coercion::Implicit);
+            }
+            Ok(expr)
+        };
         let predicate = match self {
             Self::NullTest(value, negated) => {
                 Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
             }
             Self::BooleanTest(value, expected, negated) => {
-                let left = bind!(value);
+                let left = boolean(bind!(value))?;
                 if let Some(actual) = left.sql_type().and_then(|ty| ty.builtin()) {
                     if actual != sql_types::postgres::Oid::BOOL {
                         let test = if *expected { "TRUE" } else { "FALSE" };
@@ -332,9 +340,9 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
-            Self::Truth(value) => Predicate::Truth(bind!(value)),
+            Self::Truth(value) => Predicate::Truth(boolean(bind!(value))?),
             Self::Not(value) => {
-                let value = bind!(value);
+                let value = boolean(bind!(value))?;
                 if let Expr::Predicate(test) = &value {
                     if let Predicate::Exists { query, negated } = test.as_ref() {
                         return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
@@ -400,7 +408,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Logical(operator, values) => {
                 let mut operands = Vec::with_capacity(values.len());
                 for value in values {
-                    operands.push(bind!(value));
+                    operands.push(boolean(bind!(value))?);
                 }
                 Predicate::Logical {
                     operator: *operator,

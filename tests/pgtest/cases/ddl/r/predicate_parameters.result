@@ -1,0 +1,6 @@
+second_job	last_job
+2	3
+enabled	disabled	unknown_flag
+1	2	2
+accepted	rejected	unknown_flag
+1	NULL	NULL

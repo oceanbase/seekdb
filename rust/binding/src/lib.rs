@@ -293,7 +293,7 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
     }
     if let Some(limit) = query.limit() {
         for bound in std::iter::once(limit.count).chain(limit.offset) {
-            if bound.kind() != parser::NodeKind::Parameter {
+            if !matches!(bound.kind(), parser::NodeKind::Parameter | parser::NodeKind::Cast) {
                 bound.literal()
                     .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
             }

@@ -1311,7 +1311,14 @@ peg::parser! {
             Node::new(Kind::NamedWindow,vec![Node::name(name),window])
         }
         rule limit_value() -> Node = parameter() / type_size()
-        rule limit_expr() -> Node = limit_value() / enabled(pl) value:column() { value }
+        rule limit_expr() -> Node
+            = value:limit_value() target:(enabled(mode.postgres) "::" _ ty:pg_cast_type() { ty })? {?
+                let Some(target) = target else { return Ok(value) };
+                let (start,end) = (value.start, target.end);
+                let name = Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
+                Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
+            }
+            / enabled(pl) value:column() { value }
         rule select_limit() -> Node
             = limit()
             / enabled(mode.postgres) start:position!() kw("offset") offset:limit_expr()
