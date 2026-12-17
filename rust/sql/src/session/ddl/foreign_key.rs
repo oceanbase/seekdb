@@ -64,7 +64,8 @@ pub(super) fn bind<'a>(
     };
     let parent = resolver
         .relation(name)?
-        .ok_or(catalog::Error::TableNotFound)?;
+        .ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
+            format!(r#"relation "{}" does not exist"#, name.table)))?;
     let mut delete = None;
     let mut update = None;
     for (event, action) in key.actions() {

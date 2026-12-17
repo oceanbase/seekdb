@@ -27,6 +27,7 @@ pub struct PartitionKey<'a> {
 
 #[derive(Default)]
 pub struct PartitionOptions<'a> {
+    pub generated: Vec<super::GeneratedColumn<'a>>,
     pub partition: Option<PartitionKey<'a>>,
     pub not_null: Vec<catalog_types::change::NotNullName>,
     pub indexes: Vec<catalog_types::change::InlineIndex>,
@@ -41,7 +42,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         unlogged: bool,
         options: &[catalog::RelationOption<'_>],
         bind: impl FnOnce(&catalog::partition::PartitionMap) -> error::Result<Bound>,
-        configure: impl FnOnce(&mut VersionedColumns) -> error::Result<PartitionOptions<'a>>,
+        configure: impl FnOnce(&mut VersionedColumns, &VersionedColumns) -> error::Result<PartitionOptions<'a>>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
             let edit = catalog.lock_parent(parent)?;
@@ -53,11 +54,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             self.validate_default(&catalog, &edit, &bound)?;
             let mut schema = edit.new_leaf_schema()?;
             let PartitionOptions {
+                generated,
                 not_null,
                 indexes,
                 mut checks,
                 partition,
-            } = configure(&mut schema)?;
+            } = configure(&mut schema, &edit.schema)?;
             if indexes.iter().any(|key| key.primary) {
                 catalog.check_partition_primary(&edit, name.table)?;
             }
@@ -76,7 +78,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     ..(&schema).into()
                 },
                 partition,
-                expressions: super::TableExpressions { checks, ..Default::default() },
+                expressions: super::TableExpressions { checks, generated },
             };
             let merged = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
             self.inherit_indexes(name)?;

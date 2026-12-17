@@ -2611,7 +2611,7 @@ peg::parser! {
             Node::list(Kind::TableOptions,values.into_iter().filter(|value| value.kind!=Kind::Missing).collect())
         }
         rule pg_partition_element() -> Node = check_constraint()
-            / name:ident() (kw("with") kw("options"))? options:column_attribute()* {
+            / name:ident() (kw("with") kw("options"))? options:pg_column_attribute()* {
                 Node::new(Kind::PgPartitionColumn,options).text(name.text).at(name.start,name.end)
             }
         rule pg_partition_column() -> Node

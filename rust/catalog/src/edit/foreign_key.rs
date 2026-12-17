@@ -159,6 +159,18 @@ impl CatalogEdit<'_> {
         }
         let w = self.writer();
         let cols = attributes(w.read, child.oid, &key.columns)?;
+        for column in cols.iter().filter(|column| !column.attgenerated.is_empty()) {
+            use crate::ReferenceAction::{Cascade, SetDefault, SetNull};
+            if matches!(key.update, Cascade | SetDefault | SetNull) {
+                return Err(Error::GeneratedAction("UPDATE"));
+            }
+            if matches!(key.delete, SetDefault | SetNull) {
+                return Err(Error::GeneratedAction("DELETE"));
+            }
+            if column.attgenerated == "v" {
+                return Err(Error::VirtualForeignKey);
+            }
+        }
         let mut target = attributes(w.read, parent.oid, &key.referenced_columns)?;
         let requested = target.iter().map(|a| a.attnum).collect::<BTreeSet<_>>();
         let mut found = None;

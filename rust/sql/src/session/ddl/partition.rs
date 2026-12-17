@@ -282,8 +282,8 @@ impl Session {
                 bind_bound(node, map, target.table, eval_datum)
             };
             let result = if let Some((unlogged, options, partition, storage)) = create {
-                ddl.create_partition(target, parent, unlogged, storage, bind, |schema| {
-                    let mut options = self.partition_options(target, resolver, schema, options)?;
+                ddl.create_partition(target, parent, unlogged, storage, bind, |schema, parent| {
+                    let mut options = self.partition_options(target, resolver, schema, parent, options)?;
                     options.partition = self.prepare_partition_key(tx, target, unlogged, partition)?;
                     Ok(options)
                 })

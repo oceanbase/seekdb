@@ -24,9 +24,11 @@ impl Session {
         target: TableName<'a>,
         resolver: Resolver<'a, 'a>,
         schema: &mut VersionedColumns,
+        parent: &VersionedColumns,
         options: &'a [Node],
     ) -> error::Result<::ddl::PartitionOptions<'a>> {
         let mut result = ::ddl::PartitionOptions::default();
+        let mut generated = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         let context = self
             .compile_settings()
@@ -61,6 +63,9 @@ impl Session {
                         format!(r#"column "{label}" does not exist"#),
                     )
                 })?;
+            let inherited = parent.columns.iter().find(|c|
+                c.lifetime.contains(parent.generation) && c.definition.name == name)
+                .ok_or(catalog::Error::InvalidCatalog)?.definition.generated;
             let mut default = None;
             let mut required = None;
             // PARTITION OF inherits the parent's type and collation. Only
@@ -75,6 +80,13 @@ impl Session {
                 }
                 match attr.kind() {
                     NodeKind::Collation => (),
+                    NodeKind::GeneratedColumn => {
+                        let (kind, value) = attr.partition_generation().ok_or_else(sql_error::syntax)?;
+                        super::super::column_changes::check_generation(
+                            label, inherited, column.storage.virtual_only, kind, None,
+                        )?;
+                        generated.push((name, value));
+                    }
                     NodeKind::ColumnPrimaryKey => {
                         if result.indexes.iter().any(|key| key.primary) {
                             return Err(catalog::Error::PartitionPrimaryConflict(target.table.into()).into());
@@ -111,10 +123,14 @@ impl Session {
                 }
             }
             if let Some(value) = default {
+                super::super::column_changes::check_generation(
+                    label, inherited, column.storage.virtual_only, parser::ColumnGeneration::None, Some("default"),
+                )?;
                 let expression = crate::ddl::defaults::current(resolver, context, column, Some(value))?;
                 column.storage.replace_default_expression(expression);
             }
         }
+        result.generated = self.prepare_generation(target, resolver, generated);
         Ok(result)
     }
 }

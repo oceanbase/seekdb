@@ -175,7 +175,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 }
             })?;
             if let Some(owner) = inherited {
-                self.with_catalog(|catalog| Ok(catalog.inherit_generated(owner, &table)?))?;
+                let overrides = expressions.generated.iter().map(|column| column.name).collect::<Vec<_>>();
+                self.with_catalog(|catalog| Ok(catalog.inherit_generated(owner, &table, &overrides)?))?;
             }
             self.stage_generated(&table, expressions.generated)?;
             if !expressions.checks.is_empty() {

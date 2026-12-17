@@ -405,6 +405,11 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateTypedTable => {
             let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
             check_column_overrides(options, "typed tables")?;
+            if options.iter().filter_map(Node::partition_column_options).flatten()
+                .any(|attr| attr.kind() == NodeKind::GeneratedColumn) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "generated columns are not supported on typed tables").into());
+            }
             if !options.is_empty() {
                 return Err(sql_error::unsupported());
             }

@@ -299,6 +299,10 @@ pub enum Error {
     MissingPrimaryKey(String),
     #[error("number of referencing and referenced columns for foreign key disagree")]
     ForeignKeyArity,
+    #[error("invalid ON {0} action for foreign key constraint containing generated column")]
+    GeneratedAction(&'static str),
+    #[error("foreign key constraints on virtual generated columns are not supported")]
+    VirtualForeignKey,
     #[error(r#"foreign key constraint "{constraint}" cannot be implemented"#)]
     IncompatibleForeignKey { constraint: String, columns: Box<(String, String, Oid, Oid)> },
     #[error(r#"insert or update on table "{table}" violates foreign key constraint "{constraint}""#)]

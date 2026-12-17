@@ -34,7 +34,7 @@ impl Session {
         })
     }
 
-    fn prepare_generation<'a>(
+    pub(super) fn prepare_generation<'a>(
         &'a self,
         owner: TableName<'a>,
         resolver: Resolver<'a, 'a>,

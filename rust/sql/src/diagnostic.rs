@@ -469,7 +469,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some("Virtual generated columns that make use of user-defined types are not yet supported.".into());
                 return Ok(report);
             }
-            Catalog::GeneratedDependency | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::GeneratedAction(_) => Some(SqlState::SYNTAX_ERROR),
+            Catalog::VirtualForeignKey | Catalog::GeneratedDependency | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TooManyColumns(_) => Some(SqlState::TOO_MANY_COLUMNS),
             Catalog::IncompatibleForeignKey { columns, .. } => {
                 let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());

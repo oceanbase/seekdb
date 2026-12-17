@@ -53,13 +53,14 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn inherit_generated(&self, parent: &PartitionEdit, child: &crate::Relation) -> Result<(), Error> {
+    pub fn inherit_generated(&self, parent: &PartitionEdit, child: &crate::Relation, overrides: &[&[u8]]) -> Result<(), Error> {
         let source = parent.binding_relation(&parent.schema)?;
         let resolver = self.writer().read.resolver();
         let mut expressions = Vec::new();
         for column in &parent.schema.columns {
             let def = &column.definition;
-            if !def.generated || !column.lifetime.contains(parent.schema.generation) {
+            if !def.generated || !column.lifetime.contains(parent.schema.generation)
+                || overrides.contains(&def.name.as_slice()) {
                 continue;
             }
             let value = resolver.generation_expression(source.oid(), &def.storage.current_default)?;

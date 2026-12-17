@@ -681,6 +681,16 @@ impl Node {
         })
     }
 
+    pub fn partition_generation(&self) -> Option<(ColumnGeneration, &Node)> {
+        if self.kind != Kind::GeneratedColumn { return None; }
+        let kind = if child(self, Kind::StoredColumn).is_some() {
+            ColumnGeneration::Stored
+        } else {
+            ColumnGeneration::Virtual
+        };
+        Some((kind, self.children.first()?))
+    }
+
     pub fn generation_offset(&self) -> Option<usize> {
         child(self, Kind::GeneratedColumn).map(|node| node.span().start)
     }
