@@ -34,7 +34,6 @@ pub(crate) struct Definition {
     pub name: &'static str,
     pub shared: bool,
     pub schema: fn() -> VersionedColumns,
-    pub validate: fn(super::Reader<'_>) -> Result<()>,
 }
 
 impl Definition {
@@ -344,7 +343,6 @@ macro_rules! relations {
                         keys: &[$(stringify!($part)),+], unique: $unique, primary: false,
                     },)*
                 ],
-                validate: super::storage::validate_records::<$row>,
                 schema: || {
                     let mut columns = vec![column::<i64>(stringify!($key), 0, field_type!($key_ty))];
                     $(columns.push(column::<stored!($ty)>(stringify!($field), columns.len(), field_type!($ty)));)+
