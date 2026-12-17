@@ -719,13 +719,10 @@ mod tests {
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
         let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR, Oid::INTERVAL, Oid::INTERVAL].map(Oid::sql_type);
-        let prepared = std::sync::Arc::new(sql::PreparedStatement {
-            sql: "SELECT $1, $2, $3, $4, $5, $6".into(),
-            metadata: sql::PreparedMetadata {
-                parameters: types.iter().cloned().map(Some).collect(),
-                columns: Vec::new(),
-            },
-        });
+        let prepared = std::sync::Arc::new(sql::PreparedStatement::protocol(
+            "SELECT $1, $2, $3, $4, $5, $6".into(),
+            sql::PreparedMetadata::new(types.iter().cloned().map(Some).collect(), Vec::new()),
+        ));
         let statement = StoredStatement::new(String::new(), prepared, vec![Some(Type::OID)]);
         let bind = Bind::new(
             None,

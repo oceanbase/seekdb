@@ -329,6 +329,7 @@ mod tests {
         let names = vec!["public".to_string()];
         let access = || Access {
             statement: None,
+            prepared: None,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
             bindings: Default::default(),

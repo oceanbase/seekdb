@@ -16,11 +16,43 @@
 //! binds against the current catalog snapshot and checks the result shape.
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+
+#[derive(Default)]
+pub(super) struct PlanUsage {
+    generic: AtomicI64,
+    custom: AtomicI64,
+}
+
+impl PlanUsage {
+    pub(super) fn record(&self, generic: bool) {
+        let counter = if generic { &self.generic } else { &self.custom };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) type Statements = std::collections::HashMap<String, Option<Arc<PreparedStatement>>>;
+
+pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
+    use crate::system_view::text;
+    use values::ScalarValue;
+
+    statements.iter().filter_map(|(name, statement)| {
+        let statement = statement.as_ref()?;
+        let usage = &statement.metadata.usage;
+        let source = statement.declaration.as_deref().unwrap_or(&statement.sql);
+        Some(vec![
+            text(name), text(source), ScalarValue::bigint(statement.declaration.is_some().into()),
+            ScalarValue::bigint(usage.generic.load(Ordering::Relaxed)),
+            ScalarValue::bigint(usage.custom.load(Ordering::Relaxed)),
+        ])
+    }).collect()
+}
 
 pub struct PreparedStatement {
     pub sql: String,
     pub metadata: PreparedMetadata,
+    declaration: Option<String>,
 }
 
 fn name(bytes: &[u8]) -> error::Result<&str> {
@@ -60,7 +92,7 @@ impl Session {
         self.statements.get(name)?.clone()
     }
 
-    pub(super) fn prepare_select(&mut self, key: &[u8], query: &[u8]) -> error::Result<()> {
+    pub(super) fn prepare_select(&mut self, key: &[u8], query: &[u8], declaration: &[u8]) -> error::Result<()> {
         let metadata = self.describe_prepared(query, &[])?.ok_or_else(sql_error::unsupported)?;
         if !metadata.parameters.is_empty() {
             return Err(sql_error::unsupported());
@@ -68,7 +100,7 @@ impl Session {
         let sql = name(query)?.to_owned();
         self.register_statement(
             name(key)?,
-            Some(Arc::new(PreparedStatement { sql, metadata })),
+            Some(Arc::new(PreparedStatement { sql, metadata, declaration: Some(name(declaration)?.to_owned()) })),
         )
     }
 
@@ -156,6 +188,10 @@ impl Session {
 }
 
 impl PreparedStatement {
+    pub fn protocol(sql: String, metadata: PreparedMetadata) -> Self {
+        Self { sql, metadata, declaration: None }
+    }
+
     pub(super) fn parse(
         &self,
         settings: crate::CompileSettings,

@@ -98,6 +98,7 @@ pub(crate) struct CommonRows {
 }
 
 pub(crate) struct Access<'a> {
+    pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub common: &'a [CommonRows],
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
@@ -126,6 +127,7 @@ impl Access<'_> {
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
+            prepared: self.prepared,
             statement: self.statement,
             common, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,

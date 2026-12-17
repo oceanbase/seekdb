@@ -33,6 +33,7 @@ impl Session {
         let access = crate::rows::Access {
             statement: None,
             path: self.search_path(),
+            prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),
             common: &[],

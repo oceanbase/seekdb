@@ -124,6 +124,11 @@ system_views! {
         ("correlation", Oid::FLOAT4, true), ("most_common_elems", Oid::ANYARRAY, true),
         ("most_common_elem_freqs", Oid::FLOAT4_ARRAY, true), ("elem_count_histogram", Oid::FLOAT4_ARRAY, true),
     ];
+    PreparedStatements 12095 "pg_prepared_statements" 12097 11 [
+        ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
+        ("from_sql", Oid::BOOL, false), ("generic_plans", Oid::INT8, false),
+        ("custom_plans", Oid::INT8, false),
+    ];
     Activity 12083 "pg_stat_activity" 12085 11 [
         ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
         ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false),

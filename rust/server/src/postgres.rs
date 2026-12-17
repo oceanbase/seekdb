@@ -564,7 +564,7 @@ impl QueryParser for QueryHandler {
         if supplied.len() > metadata.parameters.len() {
             return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));
         }
-        Ok(Some(Arc::new(PreparedStatement { sql: sql.to_owned(), metadata })))
+        Ok(Some(Arc::new(PreparedStatement::protocol(sql.to_owned(), metadata))))
     }
 
     fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {

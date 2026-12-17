@@ -35,7 +35,7 @@ use crate::system_view;
 
 mod ddl;
 mod point_reads;
-mod prepared;
+pub(crate) mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
@@ -113,6 +113,13 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
+    usage: Arc<prepared::PlanUsage>,
+}
+
+impl PreparedMetadata {
+    pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
+        Self { parameters, columns, usage: Arc::default() }
+    }
 }
 
 fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
@@ -190,7 +197,7 @@ pub struct Session {
     next: TransactionOverrides,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     point_reads: PointReads,
-    statements: std::collections::HashMap<String, Option<Arc<PreparedStatement>>>,
+    statements: prepared::Statements,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
 }
@@ -473,10 +480,7 @@ impl Session {
                 slot.clone_from(hint);
             }
         }
-        Ok(Some(PreparedMetadata {
-            parameters,
-            columns,
-        }))
+        Ok(Some(PreparedMetadata::new(parameters, columns)))
     }
 
     fn read_access<'s>(
@@ -484,6 +488,7 @@ impl Session {
     ) -> error::Result<Access<'s>> {
         Ok(Access {
             statement: None,
+            prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
             bindings: Default::default(),
@@ -509,6 +514,11 @@ impl Session {
             "warning" => *severity == "WARNING",
             _ => true,
         })
+    }
+
+    fn force_generic_plan(&self) -> bool {
+        matches!(self.settings.get(Key::PlanCacheMode),
+            Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
     pub fn query(
@@ -559,6 +569,11 @@ impl Session {
             | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))))
         {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted").into());
+        }
+        // Planning is deferred to execution. Count the selected mode once,
+        // after validation, independent of retries or rows returned.
+        if let Some((metadata, _)) = prepared {
+            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
         }
         match statement {
             Statement::Transaction(command) => {
@@ -649,8 +664,8 @@ impl Session {
                 self.alter_defaults(database, role, action)?;
                 Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
             }
-            Statement::Session(SessionCommand::Prepare { name, query, offset, types }) => {
-                self.prepare_named(name, query, types).map_err(|e| parsed.locate_body(offset, e))?;
+            Statement::Session(SessionCommand::Prepare { name, query: source }) => {
+                self.prepare_select(name, source, query)?;
                 Ok(Reply::Command("PREPARE", None))
             }
             Statement::Session(SessionCommand::Execute { name, args }) => {
@@ -662,6 +677,7 @@ impl Session {
                 self.execute_read(&mut emit, |access, _| {
                     let plan = compile_read(access, query, Parameters::Simple)?;
                     statement.metadata.validate_result(plan.columns())?;
+                    statement.metadata.usage.record(true);
                     Ok(ReadExecution::Ordinary(plan, Vec::new()))
                 })
             }
@@ -877,6 +893,7 @@ impl Session {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
                 statement: None,
+                prepared: Some(&self.statements),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -920,6 +937,7 @@ impl Session {
         let result = (|| {
             let mut access = Access {
                 statement: None,
+                prepared: Some(&self.statements),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),

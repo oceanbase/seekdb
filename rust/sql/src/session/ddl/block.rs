@@ -612,6 +612,7 @@ impl Session {
         records: &BTreeMap<String, Variable>, validate_only: bool,
     ) -> error::Result<bool> {
         let access = Access {
+            prepared: Some(&self.statements),
             statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(), common: &[], owner: Some(tx), reads: None, instance: &self.instance,
             snapshot: self.instance.engine().catalog_snapshot(tx)?,
@@ -830,6 +831,7 @@ impl Session {
             let access = Access {
                 statement: None,
                 path: self.search_path(),
+                prepared: Some(&self.statements),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 bindings: Default::default(),
                 common: &[],
