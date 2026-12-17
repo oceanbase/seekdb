@@ -1,0 +1,22 @@
+conenforced	convalidated
+t	f
+conenforced	convalidated	condeferrable	condeferred
+f	f	t	t
+triggers
+0
+triggers
+4
+conenforced	convalidated
+f	f
+triggers
+0
+conenforced	convalidated	condeferrable	condeferred
+t	t	t	t
+triggers
+4
+cascaded
+0
+conenforced	convalidated	condeferrable	condeferred
+f	f	f	f
+triggers
+0
