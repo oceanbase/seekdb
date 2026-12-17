@@ -84,7 +84,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
             let probes = plan_probes(&mut query, targets)?;
-            let probes = attach_join_probes(&mut outer, probes)?;
+            let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
                 outer
             } else {
@@ -214,14 +214,25 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
     }
 }
 
-// ON must decide whether the pair matched before an outer join can
-// null-extend either side. Leave WHERE and projection probe IDs stable.
-fn attach_join_probes<'sql>(
+// Function arguments need their probes before the scan produces any rows.
+// ON needs its probes before null extension. Leave WHERE and SELECT IDs stable.
+fn attach_source_probes<'sql>(
     mut node: &mut LogicalPlan<'sql>,
     probes: Vec<ScalarProbe<'sql>>,
 ) -> Result<Vec<(usize, ScalarProbe<'sql>)>, Unsupported> {
     let mut pending = probes.into_iter().map(Some).collect::<Vec<_>>();
-    while let LogicalPlan::Join { left, conditions, exists, .. } = node {
+    let bind_arguments = |input: &mut LogicalPlan<'sql>, pending: &mut [Option<ScalarProbe<'sql>>]| {
+        if let LogicalPlan::FunctionScan { argument, probes, .. } = input {
+            let mut kinds = vec![None; pending.len()];
+            collect_expr(argument, &mut kinds);
+            for (id, _) in kinds.iter().enumerate().filter(|(_, kind)| kind.is_some()) {
+                probes.push((id, pending[id].take().ok_or(Unsupported)?));
+            }
+        }
+        Ok::<_, Unsupported>(())
+    };
+    while let LogicalPlan::Join { left, right, conditions, exists, .. } = node {
+        bind_arguments(right, &mut pending)?;
         for predicate in conditions.extract_if(.., |p| matches!(p, Predicate::Exists { .. })) {
             let Predicate::Exists { query: Expr::Subquery { index, kind: SubqueryKind::Set, .. }, negated } = predicate
                 else { return Err(Unsupported) };
@@ -230,12 +241,18 @@ fn attach_join_probes<'sql>(
         }
         node = left;
     }
+    bind_arguments(node, &mut pending)?;
     Ok(pending.into_iter().enumerate().filter_map(|(id, p)| Some((id, p?))).collect())
 }
 
 fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     let mut kinds = vec![None; query.subqueries.len()];
     if kinds.is_empty() { return kinds; }
+    for relation in &query.relations {
+        if let RangeTableEntry::Generator { argument, .. } = relation {
+            collect_expr(argument, &mut kinds);
+        }
+    }
     for target in &query.projection {
         collect_expr(&target.expression, &mut kinds);
     }
@@ -350,6 +367,7 @@ fn plan_probes<'sql>(
             target.sql_type = target.expression.try_return_type().cloned();
         }
         let mut input = source(&mut child)?;
+        let children = attach_source_probes(&mut input, children)?;
         if policy.is_some() {
             let LogicalPlan::Scan { lock, .. } = &mut input else { return Err(Unsupported) };
             *lock = policy;
@@ -560,7 +578,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
             });
         }
         RangeTableEntry::Generator { argument, ordinality, function_source: true, .. } =>
-            return Ok(LogicalPlan::FunctionScan {argument, ordinality}),
+            return Ok(LogicalPlan::FunctionScan { argument, ordinality, probes: Vec::new() }),
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, .. } => {
             return Ok(LogicalPlan::Inline {

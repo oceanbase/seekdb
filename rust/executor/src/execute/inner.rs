@@ -48,7 +48,7 @@ pub(super) fn prepare<'a, R: StatementReader>(
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?)),
         Inner::Query(plan) => {
-            if let PhysicalNode::FunctionScan { function, ordinality } = &plan.root {
+            if let PhysicalNode::FunctionScan { input: None, function, ordinality } = &plan.root {
                 let mut lateral = false;
                 function.visit_inputs(&mut |_| lateral = true);
                 if lateral {

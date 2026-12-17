@@ -361,7 +361,12 @@ pub enum LockSource {
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
-    FunctionScan { function: Arc<PhysicalExpr>, ordinality: bool },
+    FunctionScan {
+        /// A one-row projection for arguments containing subqueries.
+        input: Option<Box<Self>>,
+        function: Arc<PhysicalExpr>,
+        ordinality: bool,
+    },
     Append { children: Vec<Self> },
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
     /// Already evaluated row images from the statement's writer.
@@ -413,8 +418,8 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
+            Self::FunctionScan { input, .. } => input.as_deref(),
             Self::Append { .. }
-            | Self::FunctionScan { .. }
             | Self::ScalarApply { .. }
             | Self::OneRow
             | Self::Images { .. }

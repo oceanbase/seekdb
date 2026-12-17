@@ -383,8 +383,20 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::FunctionScan { function, ordinality } => {
-            let mut rows = function_rows(function, *ordinality, params, eval)?;
+        PhysicalNode::FunctionScan { input, function, ordinality } => {
+            let mut rows = if let Some(input) = input {
+                let mut result = None;
+                instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                    let args = child(NonZeroUsize::MIN)?.and_then(|mut rows| rows.pop())
+                        .ok_or(Error::MissingInput)?;
+                    let context = EvalContext { outer: Some(&args), ..eval };
+                    result = Some(function_rows(function, *ordinality, params, context)?);
+                    Ok(())
+                })?;
+                result.ok_or(Error::MissingInput)?
+            } else {
+                function_rows(function, *ordinality, params, eval)?
+            };
             send_rows(
                 Scan(|| {
                     check()?;

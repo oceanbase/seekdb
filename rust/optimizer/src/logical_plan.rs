@@ -40,14 +40,18 @@ pub struct RowProbe<'sql> {
     pub input: LogicalPlan<'sql>,
     pub predicates: Vec<Predicate>,
     pub kind: query::SubqueryKind,
-    pub children: Vec<ScalarProbe<'sql>>,
+    pub children: Vec<(usize, ScalarProbe<'sql>)>,
     pub order: Vec<SortKey>,
     pub target: TargetEntry<'sql>,
 }
 
 pub enum LogicalPlan<'sql> {
     OneRow,
-    FunctionScan { argument: Expr, ordinality: bool },
+    FunctionScan {
+        argument: Expr,
+        ordinality: bool,
+        probes: Vec<(usize, ScalarProbe<'sql>)>,
+    },
     Scan {
         lock: Option<query::QueryLock>,
         relation: RelationIndex,

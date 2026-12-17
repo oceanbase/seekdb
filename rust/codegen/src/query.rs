@@ -98,6 +98,38 @@ fn outer_node<T, I>(source: Inner<T, I>) -> PhysicalNode<T, I> {
     }
 }
 
+// Keep each argument intact in the projection. ScalarApply supplies lazy
+// slots so CASE and COALESCE still choose which subqueries to evaluate.
+fn project_arguments<T, I>(
+    function: &mut std::sync::Arc<scalar::PhysicalExpr>,
+    outer: PhysicalNode<T, I>,
+    probes: Vec<executor::plan::ScalarProbe<T, I>>,
+) -> Result<PhysicalNode<T, I>, LoweringError> {
+    use scalar::{PhysicalExpr, PhysicalExprKind};
+    let (arguments, call) = match function.kind() {
+        PhysicalExprKind::SessionCall { function, arguments }
+            if function.returns_set() || !function.output_fields().is_empty() =>
+                (arguments.clone(), Some(*function)),
+        _ => (vec![function.clone()], None),
+    };
+    let columns: Vec<_> = arguments.iter().map(|arg| sql_types::ColumnDesc {
+        sql_type: arg.result_type().clone(), nullable: true,
+    }).collect();
+    let expressions = executor::plan::Projection::bind(arguments, &columns, 0)?;
+    let slot = |i: usize| PhysicalExprKind::Input(InputSlot(i));
+    let kind = if let Some(call) = call {
+        let arguments = columns.into_iter().enumerate()
+            .map(|(i, column)| PhysicalExpr::try_new(slot(i), column.sql_type))
+            .collect::<Result<_, _>>()?;
+        PhysicalExprKind::SessionCall { function: call, arguments }
+    } else {
+        slot(0)
+    };
+    *function = PhysicalExpr::try_new(kind, function.result_type().clone())?;
+    let input = PhysicalNode::ScalarApply { outer: Box::new(outer), probes };
+    Ok(PhysicalNode::Projection { input: Box::new(input), expressions })
+}
+
 // Both sides of a join may be an authorized table or an independent
 // query block. Only tables expose physical keys and index probes.
 fn input<C: PlanCatalog>(
@@ -124,9 +156,22 @@ fn input<C: PlanCatalog>(
             slots: Vec::new(),
             origin: ColumnOrigin::default(),
         }),
-        LogicalPlan::FunctionScan { argument, ordinality } => {
-            let mut lower = Lowering::correlated(parents, previous);
-            let function = lower.function_scan(&argument)?;
+        LogicalPlan::FunctionScan { argument, ordinality, probes } => {
+            let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
+            let mut lower = Lowering::correlated(parents, previous).with_scalar_ids(ids);
+            let mut function = lower.function_scan(&argument)?;
+            let input = if probes.is_empty() {
+                None
+            } else {
+                let mut scopes = parents.to_vec();
+                scopes.push(previous);
+                let plans = lower_probes(probes, &scopes, false, catalog, parameters)?;
+                let mut row = PhysicalNode::OneRow;
+                if !parents.is_empty() || !previous.is_empty() {
+                    row = PhysicalNode::BindOuter { input: Box::new(row) };
+                }
+                Some(Box::new(project_arguments(&mut function, row, plans)?))
+            };
             parameters.extend(lower.parameter_types());
             let fields = argument.output_fields();
             let mut output = if fields.is_empty() {
@@ -145,7 +190,7 @@ fn input<C: PlanCatalog>(
             Ok(Input {
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
-                    root: PhysicalNode::FunctionScan { function, ordinality },
+                    root: PhysicalNode::FunctionScan { input, function, ordinality },
                     output: sql_types::RowLayout::new(output),
                 })),
                 origin: ColumnOrigin::default(),
@@ -187,16 +232,10 @@ fn join_inputs<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, exists));
         node = *left;
     }
-    let (mut root, mut slots, mut origins) = if let LogicalPlan::FunctionScan { argument, ordinality } = node {
-        let mut lower = Lowering::correlated(parents, &[]);
-        let function = lower.function_scan(&argument)?;
-        parameters.extend(lower.parameter_types());
-        let width = argument.output_fields().len().max(1) + usize::from(ordinality);
-        (PhysicalNode::FunctionScan { function, ordinality }, vec![(0..width as u64).collect()], vec![ColumnOrigin::default()])
-    } else {
-        let outer = input(node, &[], &[], catalog, parameters)?;
-        (outer_node(outer.source), vec![outer.slots], vec![outer.origin])
-    };
+    let outer = input(node, &[], parents, catalog, parameters)?;
+    let mut root = outer_node(outer.source);
+    let mut slots = vec![outer.slots];
+    let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
     for (right, kind, conditions, exists) in inputs.into_iter().rev() {
@@ -212,7 +251,8 @@ fn join_inputs<C: PlanCatalog>(
             root = PhysicalNode::Filter { input: Box::new(root), predicates };
         }
         let relation = RelationIndex(slots.len());
-        let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. });
+        let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. })
+            || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty());
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
             return Err(Unsupported.into());
         }
@@ -332,9 +372,10 @@ fn lower_probes<C: PlanCatalog>(
         } else {
             None
         };
-        let mut child = Lowering::correlated(parents, &slots).with_scalars(probe.children.len());
+        let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
+        let mut child = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
         if lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.count == 1
-            && probe.children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
+            && children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some(kind) = child.first_integer(&probe.predicates, &probe.target.expression, width) {
                 parameters.extend(child.parameter_types());
@@ -342,7 +383,7 @@ fn lower_probes<C: PlanCatalog>(
                 continue;
             }
         }
-        if cache_membership && probe.kind == query::SubqueryKind::Set && probe.children.is_empty()
+        if cache_membership && probe.kind == query::SubqueryKind::Set && children.is_empty()
             && probe.count != 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
@@ -353,10 +394,10 @@ fn lower_probes<C: PlanCatalog>(
             }
         }
         let mut root = PhysicalNode::BindOuter { input: Box::new(input) };
-        if !probe.children.is_empty() {
+        if !children.is_empty() {
             let mut scopes = parents.to_vec();
             scopes.push(&slots);
-            let nested = lower_probes(probe.children, &scopes, true, catalog, parameters)?;
+            let nested = lower_probes(children, &scopes, true, catalog, parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: nested };
         }
         let projection = ProjectionSpec {
@@ -645,7 +686,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut lowering = Lowering::new(&[]);
             let expr = &spec.projection[0].expression;
             let output = vec![lower::output_column(expr)?];
-            let root = PhysicalNode::FunctionScan { function: lowering.expression(expr)?, ordinality: false };
+            let root = PhysicalNode::FunctionScan { input: None, function: lowering.expression(expr)?, ordinality: false };
             Ok((
                 lower::finish_set(spec, root, output, limit, lowering.parameter_types())?,
                 ColumnOrigins::Relations(Vec::new()),
