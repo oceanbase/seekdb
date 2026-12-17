@@ -823,7 +823,22 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -
     })
 }
 
-pub(crate) fn infer_comparison_array(
+pub(crate) fn infer_array_member(
+    catalog: &dyn Builtins,
+    array: &mut Expr,
+    member: &mut Expr,
+) -> error::Result<()> {
+    infer_comparison_array(catalog, array, member)?;
+    if input(member).is_none() {
+        let element = array.sql_type().and_then(|ty| ty.oid().array_element())
+            .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                "op ANY/ALL (array) requires array on right side"))?;
+        *member = coerce(catalog, std::mem::replace(member, Expr::Null), element.sql_type(), Coercion::Implicit)?;
+    }
+    Ok(())
+}
+
+fn infer_comparison_array(
     catalog: &dyn Builtins,
     array: &mut Expr,
     left: &Expr,

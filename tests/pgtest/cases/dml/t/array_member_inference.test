@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE receipts (id int PRIMARY KEY, ids uuid[], nums int[]);
+INSERT INTO receipts VALUES (1,'{12345678-90ab-cdef-1234-567890abcdef}','{1,2}'), (2,'{}','{}'), (3,'{NULL}',NULL);
+SELECT id, '12345678-90AB-CDEF-1234-567890ABCDEF' = ANY(ids) AS found, '01' = ANY(nums) AS numbered, NULL = ANY(ids) AS missing FROM receipts ORDER BY id;
+--error 22P02
+SELECT 'not-an-id' = ANY(ids) FROM receipts;
+DROP TABLE receipts;

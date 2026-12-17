@@ -836,7 +836,7 @@ impl<'sql> OperandInput<'sql> {
                         Self::Array(function, _) => {
                             if matches!(function, query::Function::ArrayMember) {
                                 let (array, left) = values.split_at_mut(1);
-                                crate::overload::infer_comparison_array(catalog, &mut array[0], &left[0])?;
+                                crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
                             }
                             let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
                                 .ok_or_else(sql_error::unsupported)?;
