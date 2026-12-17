@@ -27,9 +27,15 @@ pub(super) enum Prepared<'a, S> {
         outer: &'a [scalar::InputSlot],
         layout: RowLayout,
         entries: Vec<Entry>,
+        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
         _memory: Reservation<'a>,
     },
     Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool),
+    Buffered {
+        layout: RowLayout,
+        values: Vec<Vec<ScalarValue>>,
+        _memory: Reservation<'a>,
+    },
     Rows {
         layout: &'a RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -209,6 +215,35 @@ impl IntegerKeys<'_> {
 }
 
 impl<'m, S> Prepared<'m, S> {
+    pub(super) fn reuse<R: StatementReader<Storage = S>>(
+        self, reader: &R, strategy: crate::plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
+    ) -> Result<Self, R::Error> {
+        use crate::plan::InnerReuse;
+        if strategy == InnerReuse::Scan { return Ok(self); }
+        let Self::Table(storage) = &self else { return Ok(self) };
+        let layout = R::layout(storage).clone();
+        let mut values = Vec::new();
+        let mut reservation = memory.reserve();
+        if strategy == InnerReuse::Materialize {
+            let mut retained = layout.heap_bytes();
+            let mut complete = true;
+            let mut rows = reader.scan(storage, ScanBounds::Full)?;
+            while let Some(row) = rows.advance()? {
+                control.check()?;
+                let row = row.into_row_values(&layout).map_err(scalar::Error::from)?;
+                retained = retained.saturating_add(row_bytes(&row));
+                if retained > control.memory_budget_bytes() / 4 || reservation.resize(retained).is_err() {
+                    complete = false;
+                    break;
+                }
+                values.push(row);
+            }
+            drop(rows);
+            if !complete { return Ok(self); }
+        }
+        Ok(Self::Buffered { layout, values, _memory: reservation })
+    }
+
     /// Secondary ordering by original position preserves duplicate order.
     /// A failed reservation drops all retained rows before the normal rescan.
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
@@ -255,8 +290,18 @@ impl<'m, S> Prepared<'m, S> {
             return Ok(self);
         }
         entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
+        let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
+        let mut buckets = std::collections::HashMap::new();
+        if reservation.grow(distinct.saturating_mul(64)).is_err() || buckets.try_reserve(distinct).is_err() {
+            return Ok(self);
+        }
+        let mut start = 0;
+        for group in entries.chunk_by(|a, b| a.0 == b.0) {
+            buckets.insert(group[0].0, start..start + group.len());
+            start += group.len();
+        }
         Ok(Self::Lookup {
-            outer,
+            buckets, outer,
             layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
             entries,
             _memory: reservation,
@@ -307,7 +352,7 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> &RowLayout {
         match self {
             Self::Table(s) => R::layout(s),
-            Self::Lookup { layout, .. } => layout,
+            Self::Buffered { layout, .. } | Self::Lookup { layout, .. } => layout,
             Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
         }
     }
@@ -322,17 +367,13 @@ impl<'m, S> Prepared<'m, S> {
             Self::Lookup {
                 outer: slots,
                 layout,
-                entries,
+                entries, buckets,
                 ..
             } => {
                 let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
                 let matches = |slot: scalar::InputSlot| match left.get(slot.0).map(ScalarValue::as_i64).transpose().map_err(scalar::Error::from)? {
                     Some(None) => Ok(&entries[..0]),
-                    Some(Some(key)) => {
-                        let lo = entries.partition_point(|v| v.0 < key);
-                        let hi = entries.partition_point(|v| v.0 <= key);
-                        Ok(&entries[lo..hi])
-                    }
+                    Some(Some(key)) => Ok(buckets.get(&key).map_or(&entries[..0], |range| &entries[range.clone()])),
                     _ => Err(R::invalid_row()),
                 };
                 if let [slot] = slots {
@@ -371,6 +412,9 @@ impl<'m, S> Prepared<'m, S> {
                     },
                 )?;
                 Ok(Rows::Generated(layout, rows, None))
+            }
+            Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
+                Ok(Rows::Saved(layout, values.iter()))
             }
             Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))

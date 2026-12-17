@@ -563,7 +563,8 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                let storage = inner::prepare(inner, params, reader, control, eval, memory)?
+                    .reuse(reader, condition.reuse, control, memory)?;
                 let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
                     storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
                 } else {

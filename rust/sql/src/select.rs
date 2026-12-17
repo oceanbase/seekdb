@@ -710,6 +710,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.aggregate(function.oid)?)
     }
 
+    fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_rows(source.id)?)
+    }
+
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
     }

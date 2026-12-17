@@ -23,6 +23,10 @@ fn mapped_node(class: &Class) -> Option<Oid> {
 }
 
 impl Resolver<'_, '_> {
+    pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
+        Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
+    }
+
     pub fn namespace_oid(self, name: &str) -> Result<Option<Oid>> {
         self.reader.namespace(name)
     }

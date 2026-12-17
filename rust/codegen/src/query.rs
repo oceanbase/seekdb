@@ -56,6 +56,7 @@ pub struct ScanTable<T> {
 }
 
 pub trait PlanCatalog {
+    fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
     type Index;
@@ -264,6 +265,13 @@ fn join_inputs<C: PlanCatalog>(
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
             return Err(Unsupported.into());
         }
+        // On a small analyzed inner table the startup cost of repeated
+        // probes dominates. Reuse its rows or hash them for a filtered join.
+        let small = if let LogicalPlan::Scan { table, .. } = &right {
+            preserve_left && left_nulls.is_none() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 16.0)
+        } else { false };
+        let empty = preserve_left && left_nulls.is_none() && !lateral
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
         let inner = input(right, &slots, parents, catalog, parameters)?;
         let mut probe = None;
         let mut index_probe = None;
@@ -286,13 +294,15 @@ fn join_inputs<C: PlanCatalog>(
             }).collect::<Result<Vec<_>, Unsupported>>()?;
             let ty=&outer_keys[0].column_type.sql_type;
             if let ([slot], Some(primary)) = (outer_slots.as_slice(), inner.origin.primary_key) {
-                if primary == key && ty.is_integer() {
+                if !small && primary == key && ty.is_integer() {
                     probe = Some(*slot);
                 }
-                index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
+                if !small {
+                    index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
+                }
             }
             if index_probe.is_none() && probe.is_none()
-                && ty.is_signed_integer()
+                && (!small || !filters.is_empty()) && ty.is_signed_integer()
             {
                 lookup = inner.slots.iter().position(|id| *id == key).map(|i| (outer_slots, InputSlot(i)));
             }
@@ -317,7 +327,15 @@ fn join_inputs<C: PlanCatalog>(
             let plans = lower_probes(probes, &scopes, false, catalog, parameters)?;
             negated.into_iter().zip(plans).collect()
         };
+        let reuse = if empty {
+            executor::plan::InnerReuse::Empty
+        } else if small && lookup.is_none() {
+            executor::plan::InnerReuse::Materialize
+        } else {
+            executor::plan::InnerReuse::Scan
+        };
         let condition = executor::plan::JoinCondition {
+            reuse,
             exists, predicates, output, left_nulls, lookup, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };

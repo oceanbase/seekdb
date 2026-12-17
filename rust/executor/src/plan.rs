@@ -144,7 +144,15 @@ pub enum JoinOutput {
     Anti,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InnerReuse {
+    Scan,
+    Materialize,
+    Empty,
+}
+
 pub struct JoinCondition<T, I> {
+    pub reuse: InnerReuse,
     /// A true flag negates the correlated existence test.
     pub exists: Vec<(bool, ScalarProbe<T, I>)>,
     /// A derived right input must be evaluated for each left row.
