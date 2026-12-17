@@ -22,6 +22,10 @@ const CAPACITY: usize = 2048;
 const SLOT_BYTES: usize = 32 * 1024;
 
 pub(crate) trait CacheValue: Clone + Send + Sync + 'static {
+    fn position(slot: u16) -> usize {
+        usize::from(slot)
+    }
+
     fn heap_bytes(&self) -> usize;
 }
 
@@ -32,6 +36,13 @@ impl<T: Record> CacheValue for Option<T> {
 }
 
 impl CacheValue for Relation {
+    // A class tuple and its compiled descriptor share one invalidation
+    // generation. Place them in opposite halves of the same fixed budget
+    // so opening one does not evict the other.
+    fn position(slot: u16) -> usize {
+        usize::from(slot) ^ (CAPACITY / 2)
+    }
+
     fn heap_bytes(&self) -> usize {
         self.retained_bytes()
     }
@@ -89,7 +100,7 @@ impl Cache {
         let Some(generation) = snapshot.cache_generation(id) else {
             return read();
         };
-        let cell = &self.entries[usize::from(id)];
+        let cell = &self.entries[T::position(id)];
         if let Some(hit) =
             cell.lock().unwrap().as_ref().filter(|hit| {
                 hit.tablet == tablet && hit.key == key && hit.generation == generation

@@ -127,8 +127,7 @@ impl<'a> Reader<'a> {
                 .transpose()
         };
         match self.cache {
-            // The class primary key is reserved for its executable descriptor.
-            Some(cache) if T::DEF.oid != Class::DEF.oid => {
+            Some(cache) => {
                 cache.load(self.snapshot, T::DEF.tablet(self.db), &pk, read)
             }
             _ => read(),
