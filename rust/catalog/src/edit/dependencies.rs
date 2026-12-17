@@ -83,7 +83,16 @@ fn drop_dependents(
                 }
                 match constraint.contype.as_str() {
                     "c" if edge.referenced == root => {}
-                    "f" if constraint.confrelid == root.object_id && constraint.conparentid == Oid::INVALID => {}
+                    "f" if constraint.confrelid == root.object_id => {
+                        let mut owner = constraint;
+                        while owner.conparentid != Oid::INVALID {
+                            owner = read.require::<Constraint>(owner.conparentid)?;
+                        }
+                        if !dropping(ObjectAddress::relation(owner.conrelid)) {
+                            objects.push((owner.oid, format!("constraint {} on table {}", quote(owner.conname), name(owner.conrelid)?)));
+                        }
+                        continue;
+                    }
                     _ => continue,
                 }
                 if constraint.contypid != Oid::INVALID {

@@ -41,7 +41,7 @@ pub(crate) struct Action {
     deferred: bool,
     key: ForeignKey,
     slots: Vec<usize>,
-    changes: BTreeMap<Vec<u8>, Option<Vec<ScalarValue>>>,
+    changes: BTreeMap<Vec<u8>, (catalog::Oid, Option<Vec<ScalarValue>>)>,
 }
 
 pub(super) fn project(row: &[ScalarValue], slots: &[usize]) -> Vec<ScalarValue> {
@@ -62,9 +62,11 @@ pub(super) fn still_referenced(
     parent: &Relation,
     child: &Relation,
     values: &[ScalarValue],
+    restrict: bool,
 ) -> error::Result<error::Error> {
+    let setting = if restrict { "RESTRICT setting of " } else { "" };
     let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FOREIGN_KEY_VIOLATION,
-        format!(r#"update or delete on table "{}" violates foreign key constraint "{}" on table "{}""#,
+        format!(r#"update or delete on table "{}" violates {setting}foreign key constraint "{}" on table "{}""#,
             parent.name, fk.name, child.name));
     let key = if resolver.can_read_columns(fk.parent, &fk.referenced)? {
         let values = fk.slots(parent, true)?.into_iter().zip(values);
@@ -72,7 +74,8 @@ pub(super) fn still_referenced(
     } else {
         None
     };
-    report.detail = Some(format!(r#"{} is still referenced from table "{}"."#,
+    let still = if restrict { "" } else { "still " };
+    report.detail = Some(format!(r#"{} is {still}referenced from table "{}"."#,
         key.as_deref().unwrap_or("Key"), child.name));
     report.constraint = Some(fk.name.clone());
     report.table = Some(child.name.clone());
@@ -84,6 +87,7 @@ impl References {
     pub(super) fn record(
         &mut self,
         leaf: catalog::Oid,
+        moved: bool,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
     ) -> error::Result<()> {
@@ -121,7 +125,8 @@ impl References {
                 if rule == ReferenceAction::NoAction && action.deferred {
                     self.deferred.record(&action.key, &previous, true)?;
                 } else {
-                    action.changes.insert(key, next);
+                    let parent = if moved { action.key.parent } else { leaf };
+                    action.changes.insert(key, (parent, next));
                 }
             }
         }
@@ -259,7 +264,7 @@ impl Action {
     /// Each writer processes one SQL event. SET NULL and SET DEFAULT
     /// always issue an UPDATE, including when initiated by a DELETE.
     pub(crate) fn event(&self) -> Option<catalog::TriggerEvent> {
-        let update = self.changes.first_key_value()?.1.is_some();
+        let update = self.changes.first_key_value()?.1.1.is_some();
         match if update { self.key.update } else { self.key.delete } {
             ReferenceAction::NoAction | ReferenceAction::Restrict => None,
             ReferenceAction::Cascade if !update => Some(catalog::TriggerEvent::Delete),
@@ -297,15 +302,17 @@ impl Action {
                 let Some(key) = row_store::equality_key(&project(old, &slots))? else {
                     continue;
                 };
-                let Some(next) = self.changes.get(&key) else {
+                let Some((source, next)) = self.changes.get(&key) else {
                     continue;
                 };
                 let rule = if next.is_some() { fk.update } else { fk.delete };
                 if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
                     let values = project(old, &slots);
                     if rule == ReferenceAction::NoAction && still_present(&values)? { continue; }
-                    let parent = catalog.key_relation(snapshot, fk.parent)?;
-                    return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
+                    let action = catalog.foreign_branch(snapshot, &fk, *source, true)?;
+                    let parent = catalog.key_relation(snapshot, action.parent)?;
+                    return Err(still_referenced(writer.resolver, &action, &parent, child, &values,
+                        rule == ReferenceAction::Restrict)?);
                 }
                 if rule == ReferenceAction::Cascade && next.is_none() {
                     writer.direct().delete(child, old)?;
@@ -345,7 +352,7 @@ impl Action {
                     let values = project(old, &slots);
                     if !still_present(&values)? {
                         let parent = catalog.key_relation(snapshot, fk.parent)?;
-                        return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
+                        return Err(still_referenced(writer.resolver, &fk, &parent, child, &values, false)?);
                     }
                 }
                 writer.direct().update(child, old, &after, updated)?;

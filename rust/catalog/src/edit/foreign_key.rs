@@ -155,9 +155,6 @@ impl CatalogEdit<'_> {
                 self.lock_hierarchy(root.clone(), ShareRowExclusive)?;
             }
         }
-        if child.relispartition != 0 || parent.relispartition != 0 {
-            return Err(Error::UnsupportedConstraint);
-        }
         if let Some(message) = crate::foreign_key::persistence_error(&child.relpersistence, &parent.relpersistence) {
             return Err(Error::ForeignKeyPersistence(message.into()));
         }

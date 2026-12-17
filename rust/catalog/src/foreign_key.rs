@@ -302,9 +302,16 @@ impl DatabaseCatalog<'_> {
     pub fn leaf_check(
         &self, snapshot: &dyn catalog_storage::View, root: &ForeignKey, leaf: Oid,
     ) -> Result<ForeignKey> {
-        if root.child == leaf { return Ok(root.clone()); }
+        self.foreign_branch(snapshot, root, leaf, false)
+    }
+
+    pub fn foreign_branch(
+        &self, snapshot: &dyn catalog_storage::View, root: &ForeignKey, leaf: Oid, action: bool,
+    ) -> Result<ForeignKey> {
+        let (table, index) = if action { (root.parent, Oid(5003)) } else { (root.child, Oid(2665)) };
+        if table == leaf { return Ok(root.clone()); }
         let read = self.reader(snapshot);
-        for check in read.children::<Constraint>(Oid(2665), leaf)? {
+        for check in read.children::<Constraint>(index, leaf)? {
             if check.contype != "f" { continue; }
             let mut owner = check.conparentid;
             while owner != Oid::INVALID {

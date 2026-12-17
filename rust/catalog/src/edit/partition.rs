@@ -397,6 +397,19 @@ impl CatalogEdit<'_> {
             }
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
             parent.map.validate(bound)?;
+            for key in w.read.children::<Constraint>(Oid(2665), parent.parent.oid)? {
+                if key.contype != "f" { continue; }
+                if key.confrelid == id {
+                    return Err(Error::PartitionMembership(format!(
+                        r#"cannot attach table "{}" as a partition because it is referenced by foreign key "{}""#,
+                        before.relname, key.conname,
+                    )));
+                }
+                if let Some(target) = child.tables.iter().map(|t| &t.before)
+                    .chain(child.parents.iter().map(|p| &p.parent)).find(|c| c.oid == key.confrelid) {
+                    return Err(Error::ActiveRelation("ALTER TABLE", target.relname.clone()));
+                }
+            }
             crate::partition::AttributeMap::validate(
                 &parent.schema,
                 schema,

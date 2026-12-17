@@ -40,7 +40,14 @@ impl CatalogEdit<'_> {
         for (side, index) in [(Side::Check, Oid(2665)), (Side::Action, Oid(5003))] {
             for key in r.children::<Constraint>(index, parent)? {
                 if key.contype == "f" && side.follows(r, &key)? {
-                    self.copy_foreign_branch(&key, &leaf, side)?;
+                    // A prior branch may already have installed triggers on
+                    // the same leaf, notably for self-referential keys.
+                    let snapshot = self.tx.view()?;
+                    let current = CatalogEdit {
+                        actor: self.actor, path: self.path, catalog: self.catalog,
+                        tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
+                    };
+                    current.copy_foreign_branch(&key, &leaf, side)?;
                 }
             }
         }
@@ -122,8 +129,13 @@ impl CatalogEdit<'_> {
                     && c.confupdtype == next.confupdtype && c.confdeltype == next.confdeltype
                     && c.confdelsetcols == next.confdelsetcols && c.confmatchtype == next.confmatchtype
                     && c.condeferrable == next.condeferrable && c.condeferred == next.condeferred
-                    && c.conenforced == next.conenforced
             }) {
+                if existing.conenforced != next.conenforced {
+                    return Err(Error::PartitionMembership(format!(
+                        r#"constraint "{}" enforceability conflicts with constraint "{}" on relation "{}""#,
+                        key.conname, existing.conname, leaf.relname,
+                    )));
+                }
                 let mut attached = existing.clone();
                 attached.conparentid = key.oid;
                 attached.conislocal = 0;

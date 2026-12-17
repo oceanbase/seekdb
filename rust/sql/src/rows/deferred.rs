@@ -257,7 +257,7 @@ impl DeferredChecks {
                     if fk.needs_probe(&values, &child.schema_name, &child.name)? && !lookup.contains(&values)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
-                                resolver, &fk, &parent, &child, &values,
+                                resolver, &fk, &parent, &child, &values, false,
                             )?);
                         }
                         return Err(super::references::missing_reference(resolver, &fk, &child, &parent, &slots, values)?);
