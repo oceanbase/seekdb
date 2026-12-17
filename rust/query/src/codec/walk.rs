@@ -229,7 +229,7 @@ impl<C: Catalog> Context<'_, C> {
                 match operator {
                     ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
-                        if self.row_expression && left.sql_type().is_some_and(|ty| {
+                        if left.sql_type().is_some_and(|ty| {
                             ty.is_composite() && right.sql_type().as_ref() == Some(&ty)
                         }) => {}
                     _ => self.comparison(*operator, left, std::slice::from_ref(right))?,

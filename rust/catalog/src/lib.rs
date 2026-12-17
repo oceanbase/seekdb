@@ -329,6 +329,8 @@ pub enum Error {
     ColumnUsedByView,
     #[error("cannot alter table \"{0}\" because {1} uses its row type")]
     RowTypeInUse(String, String),
+    #[error("unexpected object depending on column: table {0}")]
+    UnexpectedColumnDependent(String),
     #[error("cannot alter type \"{0}\" because {1} uses it")]
     CompositeTypeInUse(String, String),
     #[error("dependent objects still exist")]

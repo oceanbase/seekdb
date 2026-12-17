@@ -1355,6 +1355,14 @@ impl PhysicalExpr {
                     if left.result_type().builtin() == Some(Oid::TEXT) && right.result_type().builtin() == Some(Oid::TEXT) {
                         return record::compare(*operation, a, b, operand);
                     }
+                    // Named composites compare fields by value, with two
+                    // null fields considered equal (unlike anonymous ROW).
+                    if left.result_type().is_composite() && left.result_type() == right.result_type()
+                        && matches!(operation, Comparison::Eq | Comparison::Ne)
+                    {
+                        let equal = record::compare(Comparison::NullSafeEq, a, b, operand)?;
+                        return Ok(ScalarValue::boolean((equal.truth()? == Truth::True) == (*operation == Comparison::Eq)));
+                    }
                 }
                 let comparison = PreparedComparison::Native(*operation, *collation);
                 let value = child(left)?;
