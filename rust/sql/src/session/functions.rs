@@ -362,6 +362,27 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
                 Ok(ScalarValue::bigint(index as i64))
             }
+            (ArrayPosition(ty), [array, value, rest @ ..]) => {
+                if array.is_null() {
+                    return Ok(ScalarValue::NULL);
+                }
+                let array = sql_types::postgres::Array::parse(text_arg(array)?, ty)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let lower = i64::from(array.lower);
+                let start = match rest.first() {
+                    None => lower,
+                    Some(arg) => arg.as_i64().map_err(scalar::Error::from)?.ok_or_else(|| {
+                        Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED, "initial position must not be null")
+                    })?,
+                };
+                let element = ty.array_element().ok_or_else(sql_error::invalid_row)?;
+                let needle = (!value.is_null()).then(|| scalar::postgres_text(value, element)).transpose()?;
+                let skip = (start - lower).max(0) as usize;
+                // Canonical array elements preserve NULL separately from the string "NULL".
+                let found = array.elements.iter().enumerate().skip(skip)
+                    .find(|(_, item)| **item == needle);
+                Ok(found.map_or(ScalarValue::NULL, |(i, _)| ScalarValue::bigint(lower + i as i64)))
+            }
             (StringToArray, [input, delimiter, rest @ ..]) => {
                 if input.is_null() { return Ok(ScalarValue::NULL); }
                 let input = text_arg(input)?;

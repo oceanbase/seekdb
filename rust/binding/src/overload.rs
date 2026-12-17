@@ -1220,6 +1220,19 @@ fn apply_signature(
             .iter()
             .zip(inputs)
             .find_map(|(arg, input)| if *arg == Oid::ANYARRAY { *input } else { None });
+    // A compatible array argument need not also be the result type.
+    // Only the polymorphic arguments participate (not e.g. a start index).
+    let compatible_array = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
+        let mut arrays = proc.args.iter().zip(&inputs)
+            .filter_map(|(arg, ty)| (*arg == Oid::ANYCOMPATIBLEARRAY).then_some(*ty).flatten());
+        let ty = arrays.next().or_else(|| proc.args.iter().zip(&inputs).find_map(|(arg, ty)| {
+            if *arg == Oid::ANYCOMPATIBLE { ty.and_then(Oid::array_type) } else { None }
+        })).unwrap_or(Oid::TEXT_ARRAY);
+        if arrays.any(|other| other != ty) { return Err(sql_error::unsupported()); }
+        Some(ty)
+    } else {
+        None
+    };
     let result = match proc.result {
         Oid::ANYARRAY => inputs[0]
             .ok_or_else(|| {
@@ -1231,14 +1244,7 @@ fn apply_signature(
             .array_type()
             .ok_or_else(sql_error::unsupported)?,
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
-        Oid::ANYCOMPATIBLEARRAY => {
-            let mut arrays = proc.args.iter().zip(&inputs)
-                .filter_map(|(arg, ty)| (*arg == Oid::ANYCOMPATIBLEARRAY).then_some(*ty).flatten());
-            let ty = arrays.next().or_else(|| inputs.iter().flatten().find_map(|ty| ty.array_type()))
-                .ok_or_else(sql_error::unsupported)?;
-            if arrays.any(|other| other != ty) { return Err(sql_error::unsupported()); }
-            ty
-        }
+        Oid::ANYCOMPATIBLEARRAY => compatible_array.ok_or_else(sql_error::unsupported)?,
         ty => ty,
     };
     let result_type = result_collation(result.sql_type(), values.iter())?;
@@ -1257,10 +1263,11 @@ fn apply_signature(
                     _ => Ok(value),
                 }
             } else if *target == Oid::ANYCOMPATIBLE {
-                let element = result.array_element().ok_or_else(sql_error::unsupported)?;
+                let element = compatible_array.and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?;
                 coerce(catalog, value, element.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
-                coerce(catalog, value, result.sql_type(), Coercion::Implicit)
+                let array = compatible_array.ok_or_else(sql_error::unsupported)?;
+                coerce(catalog, value, array.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
                 if value.sql_type().is_none()
                     || matches!(&value, Expr::Literal(l) if l.form == LiteralForm::Text)

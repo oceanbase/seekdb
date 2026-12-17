@@ -588,7 +588,8 @@ fn procedure(p: Routine) -> Proc {
         proowner: Oid(10),
         proparallel: match p.implementation {
             Implementation::Sleep
-            | Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Lpad | SessionFunction::Rpad) => "s",
+            | Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Lpad
+                | SessionFunction::Rpad | SessionFunction::ArrayPosition(_)) => "s",
             _ => "u",
         }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,

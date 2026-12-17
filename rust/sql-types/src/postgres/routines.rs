@@ -237,6 +237,7 @@ pub enum SessionFunction {
     GenerateSeries,
     AvailableExtensions,
     Unnest(Oid),
+    ArrayPosition(Oid),
     JsonbArrayElements,
     JsonbEach,
     JsonbEachText,
@@ -415,12 +416,12 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::Lpad | Self::Rpad | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::ArrayPosition(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::Lpad | Self::Rpad | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::BlockingPids | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -658,6 +659,8 @@ routines! {
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;
     3538: string_agg(TEXT,TEXT) -> TEXT, StringAgg;
     3082: pg_available_extensions() -> RECORD, Session(AvailableExtensions);
+    3277: array_position(ANYCOMPATIBLEARRAY,ANYCOMPATIBLE) -> INT4, Session(ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
+    3278: array_position(ANYCOMPATIBLEARRAY,ANYCOMPATIBLE,INT4) -> INT4, Session(ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
     2331: unnest(ANYARRAY) -> ANYELEMENT, Session(Unnest(Oid::ANYARRAY));
     1403: current_schemas(BOOL) -> NAME_ARRAY, Session(CurrentSchemas);
     3968: json_typeof(JSON) -> TEXT, JsonTypeOf;

@@ -584,6 +584,10 @@ impl<'a> Lowering<'a> {
                                     arguments[0].sql_type().map(|t| t.base_type().oid()),
                                 )
                             }
+                            SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(
+                                arguments[0].sql_type().and_then(|ty| ty.builtin())
+                                    .ok_or(LoweringError::Unsupported)?,
+                            ),
                             sql_types::postgres::routines::SessionFunction::Unnest(_) => {
                                 sql_types::postgres::routines::SessionFunction::Unnest(
                                     arguments[0]

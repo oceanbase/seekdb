@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT array_position(ARRAY['a','b','a'],'a') AS first_pos, array_position(ARRAY['a','b','a'],'a',2) AS next_pos, array_position(ARRAY['a','b'],'x') IS NULL AS missing;
+SELECT array_position(ARRAY['a',NULL,'c'],NULL) AS null_pos, array_position(NULL::text[],'a') IS NULL AS null_arr, array_position('{}'::integer[],1) IS NULL AS empty_arr;
+SELECT array_position('[-2:1]={1,3,2,3}'::integer[],3) AS lower_pos, array_position('[-2:1]={1,3,2,3}'::integer[],3,0) AS later_pos, array_position('{x,y}','y') AS inferred;
+SELECT array_position(ARRAY['12345678-90ab-cdef-1234-567890abcdef']::uuid[],'1234567890abcdef1234567890ABCDEF') AS uuid_pos;
+SELECT array_position('{1,2}',2) AS by_member, array_position('{a,b}', 'a',-1) AS by_default;
+--error 22004
+SELECT array_position(ARRAY[1,2],1,NULL);
