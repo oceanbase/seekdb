@@ -260,6 +260,11 @@ impl PartitionEdit {
                 continue;
             }
             let mut def = column.definition.clone();
+            // An empty partition has no historical NULLs. Its physical
+            // layout must agree with the validated constraint on CREATE.
+            if def.has_unvalidated_not_null() {
+                def.not_null_validated = true;
+            }
             if def.visible {
                 def.id = id;
                 def.storage.id = id.try_into()?;

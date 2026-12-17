@@ -45,3 +45,12 @@ SELECT convalidated, coninhcount, conislocal FROM pg_constraint WHERE conrelid='
 ALTER TABLE p VALIDATE CONSTRAINT nn;
 SELECT convalidated, coninhcount, conislocal FROM pg_constraint WHERE conrelid='d'::regclass AND contype='n';
 DROP TABLE p,l,r,d;
+CREATE TABLE partition_parent (a int, b int) PARTITION BY LIST (a);
+ALTER TABLE partition_parent ADD CONSTRAINT nn NOT NULL a NOT VALID;
+CREATE TABLE partition_leaf PARTITION OF partition_parent FOR VALUES IN (1,2);
+INSERT INTO partition_parent VALUES (1,42);
+--kill
+--start
+SELECT conrelid::regclass AS owner, convalidated FROM pg_constraint WHERE conname='nn' ORDER BY conrelid;
+SELECT a,b FROM partition_leaf;
+DROP TABLE partition_parent;

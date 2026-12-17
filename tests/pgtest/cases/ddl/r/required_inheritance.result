@@ -30,3 +30,8 @@ convalidated	coninhcount	conislocal
 f	2	f
 convalidated	coninhcount	conislocal
 t	2	f
+owner	convalidated
+partition_parent	f
+partition_leaf	t
+a	b
+1	42
