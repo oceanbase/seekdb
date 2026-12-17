@@ -315,6 +315,7 @@ pub enum TriggerEvent {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum TriggerProgram {
+    SuppressRedundantUpdates,
     Statement(Vec<(usize, String)>),
     Block(String),
     UpdateRow(Vec<(String, bool)>),

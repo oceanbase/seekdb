@@ -35,7 +35,9 @@ impl Operator {
     }
 
     pub(crate) fn accepts(&self, p: &Proc) -> bool {
-        p.user_defined()
+        p.prokind == sql_types::postgres::routines::ProcedureKind::Function
+            && (p.user_defined() || sql_types::postgres::builtins::procedure::signature(p.oid)
+                .is_some_and(|s| !s.support_only))
             && p.proretset == 0
             && p.prorettype == self.oprresult
             && p.proargtypes == format!("{} {}", self.oprleft, self.oprright)
@@ -66,7 +68,9 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        if function >= Oid(FIRST) {
+            self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        }
         let p = w.read.require::<Proc>(function)?;
         let op = Operator {
             oid: w.oid()?,

@@ -112,20 +112,35 @@ pub(super) fn binary_operator(
 ) -> error::Result<&'static str> {
     use parser::OperatorAction;
     let name = object_name(&syntax.name)?;
-    let left = signature_type(resolver, syntax.left)?;
+    let if_exists = matches!(syntax.action, OperatorAction::Drop { if_exists: true });
+    if if_exists {
+        if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+            super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
+            return Ok("DROP OPERATOR");
+        }
+        for node in [syntax.left, syntax.right] {
+            if node.kind() != parser::NodeKind::Missing && !super::type_drop::signature_exists(resolver, node, notices)? {
+                return Ok("DROP OPERATOR");
+            }
+        }
+    }
+    let left = (syntax.left.kind() != parser::NodeKind::Missing)
+        .then(|| signature_type(resolver, syntax.left)).transpose()?;
+    let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
     let right = signature_type(resolver, syntax.right)?;
     let lookup = || -> error::Result<Oid> {
         resolver
             .operator_oid(
                 (!name.schema.is_empty()).then_some(name.schema),
                 name.table,
-                left.oid(),
+                lhs,
                 right.oid(),
             )?
             .ok_or_else(|| catalog::Error::MissingMember("operator", name.table.into()).into())
     };
     match syntax.action {
         OperatorAction::Create(function) => {
+            let left = left.ok_or_else(sql_error::syntax)?;
             let f = object_name(&function)?;
             let proc = resolver
                 .typed_function_oid(
@@ -149,8 +164,24 @@ pub(super) fn binary_operator(
             )?;
             Ok("ALTER OPERATOR")
         }
-        OperatorAction::Drop => {
-            let oid = lookup()?;
+        OperatorAction::Drop { .. } => {
+            let oid = match lookup() {
+                Ok(oid) => oid,
+                Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::MissingMember(..))) => {
+                    if if_exists {
+                        notices.push((SqlState::SUCCESSFUL_COMPLETION,
+                            format!("operator {} does not exist, skipping", name.table)));
+                        return Ok("DROP OPERATOR");
+                    }
+                    let prefix = if lhs == Oid::INVALID { String::new() } else {
+                        format!("{} ", resolver.format_type(lhs, None)?)
+                    };
+                    return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION, format!(
+                        "operator does not exist: {prefix}{} {}", name.table, resolver.format_type(right.oid(), None)?
+                    )).into());
+                }
+                Err(error) => return Err(error),
+            };
             let label = resolver.operator_label(oid)?;
             let objects = resolver.operator_dependents(oid)?;
             super::report_drop(ddl.drop_operator(oid, behavior), behavior, label, objects, notices)?;
@@ -166,6 +197,10 @@ pub(super) fn execute(
     behavior: DropBehavior,
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
+    let method_name = std::str::from_utf8(syntax.method)?;
+    if resolver.access_method_oid(method_name)?.is_none() {
+        return Err(catalog::Error::MissingMember("access method", method_name.into()).into());
+    }
     let method = match syntax.method {
         b"btree" => catalog::IndexMethod::Btree,
         b"hash" => catalog::IndexMethod::Hash,
@@ -275,6 +310,10 @@ pub(super) fn execute(
             Ok("CREATE OPERATOR CLASS")
         }
         OperatorClassAction::Drop { family, if_exists } => {
+            if if_exists && !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+                super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
+                return Ok(if family { "DROP OPERATOR FAMILY" } else { "DROP OPERATOR CLASS" });
+            }
             let (tag, kind, oid) = if family {
                 (
                     "DROP OPERATOR FAMILY",

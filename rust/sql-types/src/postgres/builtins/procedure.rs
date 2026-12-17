@@ -879,6 +879,7 @@ macro_rules! builtin_procedures {
             INT42GE = 169: int42ge(INT4, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 543 Ge;
 
             // Arithmetic operators
+            INT8XOR = 1906: int8xor(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(int8xor), operator 1888 "#";
             INT8MOD = 945: int8mod(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(modulo), operator 439 "%";
             INT4MUL = 141: int4mul(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(multiply), operator 514 "*";
             INT2MUL = 152: int2mul(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(multiply), operator 526 "*";

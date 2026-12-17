@@ -210,7 +210,7 @@ impl Conflict {
                 // Other programs and statement triggers need separate setup.
                 let event = catalog::TriggerEvent::Update;
                 if table.row_triggers(event).any(|trigger|
-                    !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
+                    !matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates))
                     || [true, false].into_iter().any(|before|
                         table.statement_triggers(event, before).next().is_some())
                 {

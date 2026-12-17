@@ -19,6 +19,12 @@ use values::{
     Decimal, DecimalError, ScalarValue, ScalarValueView,
 };
 
+pub(crate) fn int8xor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let left = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    Ok(ScalarValue::bigint(left ^ right))
+}
+
 fn checked_signed(operation: Arithmetic, left: i64, right: i64) -> Option<i64> {
     match operation {
         Arithmetic::Add => left.checked_add(right),

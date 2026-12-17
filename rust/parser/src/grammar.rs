@@ -965,14 +965,14 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -3211,8 +3211,8 @@ peg::parser! {
               kw("insert") kw("into") target:relation_name() rule_new_row() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?]).text(name.text).value(1))
             }
-            / enabled(mode.postgres) kw("drop") kw("rule") name:ident() kw("on") view:relation_name() {?
-                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text))
+            / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() {?
+                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text).value(u64::from(optional.is_some()) << 1))
             }
             / enabled(mode.postgres) kw("do") (kw("language") kw("plpgsql"))? body:sql_body() {
                 body.with_kind(Kind::PgDo)
@@ -3349,9 +3349,9 @@ peg::parser! {
                 "(" _ left:data_type() "," _ right:data_type() ")" _ kw("set") kw("schema") dest:ident() {
                 Node::new(Kind::TransferOperator, vec![name,left,right,Node::name(dest)])
             }
-            / enabled(mode.postgres) kw("drop") kw("operator") name:operator_name()
-                "(" _ left:data_type() "," _ right:data_type() ")" _ behavior:drop_behavior() {
-                Node::new(Kind::DropOperator, vec![name,left,right]).value(behavior)
+            / enabled(mode.postgres) kw("drop") kw("operator") optional:if_exists()? name:operator_name()
+                "(" _ left:(kw("none") { Node::missing() } / data_type()) "," _ right:data_type() ")" _ behavior:drop_behavior() {
+                Node::new(Kind::DropOperator, vec![name,left,right]).value(behavior | (u64::from(optional.is_some()) << 2))
             }
             / enabled(mode.postgres) kw("drop") kw("operator")
                 kind:(kw("class") {Kind::DropOperatorClass} / kw("family") {Kind::DropOperatorFamily})

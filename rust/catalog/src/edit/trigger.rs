@@ -128,7 +128,9 @@ impl CatalogEdit<'_> {
             }
         }
         let w = self.writer();
-        self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        if function >= Oid(crate::FIRST) {
+            self.lock_procedure(function, ObjectLockMode::AccessShare)?;
+        }
         let proc = w.read.require::<Proc>(function)?;
         if proc.prorettype != Oid::TRIGGER {
             return Err(Error::InvalidTriggerFunction(proc.proname));
@@ -141,6 +143,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         match program {
+            crate::TriggerProgram::SuppressRedundantUpdates if event == (16 | 2 | 1) => {}
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Block(_) if event & 1 != 0 && event & !(3 | 4 | 8 | 16) == 0 => {}

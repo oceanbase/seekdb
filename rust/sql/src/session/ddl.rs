@@ -112,6 +112,20 @@ fn missing_object(
     Ok(())
 }
 
+fn member_owner<'a>(
+    resolver: catalog::Resolver<'_, 'a>, name: catalog::TableName<'a>, if_exists: bool, notices: &mut Notices,
+) -> error::Result<Option<catalog::TableName<'a>>> {
+    if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+        missing_object("schema", name.schema, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
+        return Ok(None);
+    }
+    let Some(owner) = resolver.relation(name)? else {
+        missing_object("relation", name.table, sql_error::SqlState::UNDEFINED_TABLE, if_exists, notices)?;
+        return Ok(None);
+    };
+    Ok(Some(owner.name()))
+}
+
 fn missing_relation(notices: &mut Notices, name: &[u8]) {
     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
         format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
@@ -709,10 +723,19 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
             }
-            Rule { update, view, name, target } => {
-                let owner = self.lookup_name(tx, view)?;
-                let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
-                ddl.change_insert_rule(owner, name, target, update)?;
+            Rule { update, view, name, target, if_exists } => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
+                    let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                    if let Err(error) = ddl.change_insert_rule(owner, name, target, update) {
+                        if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
+                            notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
                 if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
             }
             Maintenance { table, vacuum, analyze, full, columns } => {

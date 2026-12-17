@@ -253,12 +253,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn operator_function(self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid)
-        -> Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        -> Result<Option<query::Candidate>> {
         let Some(oid) = self.operator_oid(schema, symbol, left, right)?.filter(|id| *id >= Oid(crate::FIRST)) else {
             return Ok(None);
         };
         let op = self.reader.require::<Operator>(oid)?;
-        self.load_function(self.reader.require::<Proc>(op.oprcode)?).map(Some)
+        self.candidate(self.reader.require::<Proc>(op.oprcode)?).map(Some)
     }
 
     pub(super) fn class_oid(self, method: Oid, name: TableName<'_>) -> Result<Option<Oid>> {

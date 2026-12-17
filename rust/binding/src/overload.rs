@@ -867,7 +867,13 @@ pub(crate) fn qualified_operator(
     let schema = schema.filter(|name| !name.is_empty());
     if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
         if let Some(def) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
-            return sql_call(catalog, def, vec![left, right]);
+            return match def {
+                Candidate::Sql(def) => sql_call(catalog, def, vec![left, right]),
+                Candidate::Builtin(proc) => {
+                    catalog.require_execute(proc.oid)?;
+                    call(proc.into(), vec![left, right], proc.result.sql_type())
+                }
+            };
         }
     }
     if !catalog.builtin_namespace(schema)? {

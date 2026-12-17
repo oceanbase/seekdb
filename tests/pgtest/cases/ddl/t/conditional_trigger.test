@@ -1,0 +1,13 @@
+--disable_query_log
+create table updates(id int, data text);
+insert into updates values (1,null);
+create trigger changed before update on updates for each row execute function suppress_redundant_updates_trigger();
+--kill
+--start
+update updates set data=null returning id,data;
+update updates set data='one' returning id,data;
+update updates set data='one' returning id,data;
+select * from updates;
+drop trigger changed on updates;
+drop trigger if exists changed on updates;
+drop rule if exists absent on updates;

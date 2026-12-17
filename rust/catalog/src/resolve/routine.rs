@@ -39,6 +39,9 @@ impl Proc {
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
+        if self.oid == Oid(1291) {
+            return Ok(crate::TriggerProgram::SuppressRedundantUpdates);
+        }
         if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
@@ -172,11 +175,11 @@ impl Resolver<'_, '_> {
     }
 
     pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
-        Ok(self.reader.named::<Language>(Oid(2681), name)?.first().map(|row| row.oid))
+        Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?.map(|row| row.oid))
     }
 
     pub fn access_method_oid(self, name: &str) -> Result<Option<Oid>> {
-        Ok(self.reader.named::<AccessMethod>(Oid(2651), name)?.first().map(|row| row.oid))
+        Ok(self.reader.lookup::<AccessMethod>(Oid(2651), name.as_bytes())?.map(|row| row.oid))
     }
 
     pub fn support_oid(self, kind: crate::SupportKind, name: TableName<'_>) -> Result<Oid> {
@@ -227,7 +230,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    fn candidate(self, p: Proc) -> Result<Candidate> {
+    pub(super) fn candidate(self, p: Proc) -> Result<Candidate> {
         if p.user_defined() {
             if p.prorettype == Oid::TRIGGER || p.prokind == ProcedureKind::Procedure {
                 return Err(Error::WrongObjectType);

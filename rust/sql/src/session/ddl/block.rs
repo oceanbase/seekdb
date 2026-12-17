@@ -674,6 +674,10 @@ impl Session {
             if before && old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
             }
+            if matches!(trigger.program, TriggerProgram::SuppressRedundantUpdates) {
+                if old == Some(candidate.as_ref()) { return Ok(None); }
+                continue;
+            }
             let TriggerProgram::Block(source) = &trigger.program else {
                 if before && new.is_none() { return Ok(None); }
                 continue;

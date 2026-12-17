@@ -132,7 +132,7 @@ impl crate::catalog::Builtins for Binder<'_> {
 
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
-    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+    ) -> error::Result<Option<query::Candidate>> {
         Ok(self.resolver.operator_function(schema, symbol, left, right)?)
     }
 

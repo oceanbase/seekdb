@@ -642,6 +642,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
         (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
+        (1291, "suppress_redundant_updates_trigger", "", 2279, 12),
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
         (3719, "prsd_end", "2281", 2278, 12),

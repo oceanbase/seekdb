@@ -62,6 +62,7 @@ pub(crate) enum DdlStatement<'sql> {
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
     Rule {
+        if_exists: bool,
         update: bool,
         view: TableReference<'sql>,
         name: &'sql str,
@@ -379,9 +380,9 @@ pub(crate) fn prepare_ddl<'a>(
             fn table(t: TableNameSyntax<'_>) -> TableReference<'_> {
                 TableReference { schema: t.schema.map(Node::as_text), name: t.table.as_text() }
             }
-            let (view, target, update) = node.pg_rule().ok_or_else(sql_error::syntax)?;
+            let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
             DdlStatement::Rule {
-                update, view: table(view), name: std::str::from_utf8(node.as_text())?, target: target.map(table),
+                update, if_exists, view: table(view), name: std::str::from_utf8(node.as_text())?, target: target.map(table),
             }
         }
         NodeKind::PgMaintenance => {

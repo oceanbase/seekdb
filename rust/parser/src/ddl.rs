@@ -2312,11 +2312,11 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
-    pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool)> {
+    pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
         (self.kind == Kind::PgRule).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.children.get(1).map(TableNameSyntax::from_relation),
-            self.value != 0,
+            self.value & 1 != 0, self.value & 2 != 0,
         ))
     }
 
@@ -2485,7 +2485,7 @@ pub struct OperatorSyntax<'a> {
 pub enum OperatorAction<'a> {
     Create(TableNameSyntax<'a>),
     Transfer(&'a [u8]),
-    Drop,
+    Drop { if_exists: bool },
 }
 
 pub struct OperatorClassSyntax<'a> {
@@ -2757,7 +2757,7 @@ impl Node {
         let action = match self.kind {
             Kind::CreateOperator => OperatorAction::Create(TableNameSyntax::from_relation(&self.children[3])),
             Kind::TransferOperator => OperatorAction::Transfer(self.children[3].as_text()),
-            Kind::DropOperator => OperatorAction::Drop,
+            Kind::DropOperator => OperatorAction::Drop { if_exists: self.value & 4 != 0 },
             _ => return None,
         };
         Some(OperatorSyntax { name: TableNameSyntax::from_relation(&self.children[0]),

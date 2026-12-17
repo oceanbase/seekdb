@@ -83,7 +83,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn drop_rule(&self, view: TableName<'_>, name: &str) -> Result<(), Error> {
-        let owner = self.lock_class(view, "v", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let owner = self.lock_definition(view, &["v", "r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let rule = w
             .read

@@ -109,14 +109,12 @@ pub(super) fn execute(
             if_exists,
         } => {
             let name = text(name)?;
-            let target = resolver
-                .relation(object(table)?)?
-                .ok_or(catalog::Error::TableNotFound)?;
-            if !ddl.drop_trigger(target.name(), name)? {
-                let message = format!(
-                    r#"trigger "{name}" for table "{}" does not exist"#,
-                    target.name().table
-                );
+            let Some(target) = super::member_owner(resolver, object(table)?, if_exists, notices)? else {
+                return Ok("DROP TRIGGER");
+            };
+            if !ddl.drop_trigger(target, name)? {
+                let kind = if if_exists { "relation" } else { "table" };
+                let message = format!(r#"trigger "{name}" for {kind} "{}" does not exist"#, target.table);
                 if !if_exists {
                     return Err(Diagnostic::error(SqlState::UNDEFINED_OBJECT, message).into());
                 }
@@ -142,7 +140,7 @@ impl Session {
         use crate::rows::{InsertInput, RowInsert};
         let mut inserts_to_run = Vec::new();
         for trigger in source.row_triggers(event) {
-            if matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
+            if matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates) {
                 if matches!(event, catalog::TriggerEvent::Truncate) {
                     return Err(sql_error::unsupported());
                 }
