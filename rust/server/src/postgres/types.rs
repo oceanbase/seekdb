@@ -361,6 +361,27 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     Some(scalar::postgres_input(input.to_owned(), Oid(pg_type.oid()), -1)
                         .map_err(|e| super::errors::query_error(e.into()))?)
                 }
+                Type::INTERVAL => {
+                    let raw = portal.parameters[i].as_deref().unwrap();
+                    if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        // The driver's decoder reads all three components without checking length.
+                        if raw.len() < 16 {
+                            return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
+                        }
+                        let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary interval");
+                        if raw.len() != 16 {
+                            return Err(invalid());
+                        }
+                        let interval: pg_interval::Interval = postgres_types::FromSql::from_sql(&pg_type, raw)
+                            .map_err(|_| invalid())?;
+                        Some(ScalarValue::binary(interval.to_postgres().into_bytes().into()))
+                    } else {
+                        let input = std::str::from_utf8(raw)
+                            .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in interval"))?;
+                        Some(scalar::postgres_input(input.to_owned(), Oid::INTERVAL, -1)
+                            .map_err(|_| error(SqlState::INVALID_DATETIME_FORMAT, "invalid interval parameter"))?)
+                    }
+                }
                 Type::UUID => {
                     let bytes = portal.parameters[i].as_deref().unwrap();
                     let id = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
@@ -657,9 +678,9 @@ mod tests {
         assert!(check_parameter_oids(&[Type::TIME.oid()]).is_err());
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
-        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::sql_type);
+        let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR, Oid::INTERVAL, Oid::INTERVAL].map(Oid::sql_type);
         let prepared = std::sync::Arc::new(sql::PreparedStatement {
-            sql: "SELECT $1, $2, $3, $4".into(),
+            sql: "SELECT $1, $2, $3, $4, $5, $6".into(),
             metadata: sql::PreparedMetadata {
                 parameters: types.iter().cloned().map(Some).collect(),
                 columns: Vec::new(),
@@ -669,12 +690,15 @@ mod tests {
         let bind = Bind::new(
             None,
             None,
-            vec![1, 1, 0, 0],
+            vec![1, 1, 0, 0, 0, 1],
             vec![
                 Some(u32::MAX.to_be_bytes().to_vec().into()),
                 Some(vec![1].into()),
                 Some("1.235".into()),
                 None,
+                Some("1 month 2 days 03:04:05".into()),
+                Some([11_045_000_000i64.to_be_bytes().as_slice(),
+                      &2i32.to_be_bytes(), &1i32.to_be_bytes()].concat().into()),
             ],
             vec![],
         );
@@ -686,6 +710,8 @@ mod tests {
         assert_eq!(values[1].as_i64().unwrap(), Some(1));
         assert_eq!(values[2].as_decimal().unwrap().unwrap().to_sql_text(), "1.235");
         assert!(values[3].is_null());
+        assert_eq!(values[4].as_bytes().unwrap().unwrap(), b"1 mon 2 days 03:04:05");
+        assert_eq!(values[5].as_bytes().unwrap(), values[4].as_bytes().unwrap());
     }
 }
 
