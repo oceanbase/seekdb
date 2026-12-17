@@ -312,13 +312,14 @@ impl DatabaseCatalog<'_> {
 
     /// Bind a logical referenced index once per statement. Attached leaves
     /// can use different column IDs and different physical primary keys.
-    pub fn reference_lookup<R: storage_row::RowRead>(
+    /// Resolve referenced keys, including attached partition indexes, on the
+    /// caller's catalog snapshot. The caller owns the row read view.
+    pub fn reference_probes(
         &self,
         snapshot: &dyn catalog_storage::View,
         key: &ForeignKey,
         parent: &Relation,
-        read: impl Fn(TabletId) -> error::Result<R>,
-    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
+    ) -> error::Result<Vec<row_store::UniqueProbe>> {
         let reader = self.local(snapshot);
         let mut probes = Vec::new();
         for leaf in parent.leaves() {
@@ -342,17 +343,9 @@ impl DatabaseCatalog<'_> {
             } else {
                 key.probe(leaf)?
             };
-            let target = read(probe.tablet)?;
-            probes.push((probe, target));
+            probes.push(probe);
         }
-        Ok(move |values: &[ScalarValue]| {
-            for (probe, target) in &probes {
-                if probe.contains(target, values)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        Ok(probes)
     }
 }
 

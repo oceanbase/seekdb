@@ -34,7 +34,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let parent = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.parent)?;
         let child = self.catalog.validation_relation(&self.storage, snapshot.as_ref(), fk.child)?;
         let slots = fk.slots(&child, false)?;
-        let contains = self.catalog.reference_lookup(snapshot.as_ref(), &fk, &parent,
+        let probes = self.catalog.reference_probes(snapshot.as_ref(), &fk, &parent)?;
+        let lookup = row_store::ReferenceLookup::open(probes,
             |tablet| self.storage.read(tablet))?;
         for leaf in child.leaves() {
             let base = self.storage.read(leaf.leaf()?.base.tablet)?;
@@ -42,7 +43,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let physical = leaf.leaf_slots(&slots)?;
             while let Some(row) = rows.advance()? {
                 let values = physical.iter().map(|&i| row.values()[i].clone()).collect::<Vec<_>>();
-                if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
+                if fk.needs_probe(&values, &child.schema_name, &child.name)? && !lookup.contains(&values)? {
                     return Err(fk.missing_reference(&child, &parent, &slots, values, true).into());
                 }
             }

@@ -118,7 +118,8 @@ impl DeferredChecks {
             let child = catalog.key_relation(&snapshot, fk.child)?;
             let parent = catalog.key_relation(&snapshot, fk.parent)?;
             let slots = fk.slots(&child, false)?;
-            let contains = catalog.reference_lookup(&snapshot, &fk, &parent,
+            let probes = catalog.reference_probes(&snapshot, &fk, &parent)?;
+            let lookup = row_store::ReferenceLookup::open(probes,
                 |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;
             for leaf in child.leaves() {
                 let base = engine.read(leaf.leaf()?.base.tablet, &snapshot, None)?;
@@ -129,7 +130,7 @@ impl DeferredChecks {
                     let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
                         continue;
                     };
-                    if fk.needs_probe(&values, &child.schema_name, &child.name)? && !contains(&values)? {
+                    if fk.needs_probe(&values, &child.schema_name, &child.name)? && !lookup.contains(&values)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
                                 resolver, &fk, &parent, &child, &values,

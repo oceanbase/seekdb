@@ -214,10 +214,11 @@ impl References {
             }
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;
-            let contains = catalog.reference_lookup(&snapshot, &check.key, &parent,
+            let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?;
+            let lookup = row_store::ReferenceLookup::open(probes,
                 |tablet| Ok(writer.engine.read(tablet, &snapshot, None)?))?;
             for values in check.values {
-                if !contains(&values)? {
+                if !lookup.contains(&values)? {
                     let child = catalog.key_relation(&snapshot, check.key.child)?;
                     let slots = check.key.slots(&child, false)?;
                     return Err(missing_reference(writer.resolver, &check.key, &child, &parent, &slots, values)?);

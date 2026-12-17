@@ -491,21 +491,6 @@ impl Relation {
         Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
     }
 
-    pub fn index_build_error(&self, error: row_store::Error, row: &[values::ScalarValue]) -> error::Error {
-        let row_store::Error::DuplicateKey { tablet } = error else { return error.into() };
-        let Some((name, slots)) = self.unique_key(tablet) else { return error.into() };
-        let key = slots.map(|slots| slots.into_iter().map(|i| {
-            let col = &self.codec().columns()[i];
-            (String::from_utf8_lossy(&col.name).into_owned(),
-                col.column_type.sql_type.builtin(), row[i].clone())
-        }).collect());
-        if self.index_for_tablet(tablet).is_some_and(|index| index.exclusion) {
-            Error::ExclusionBuildConflict { name, key }.into()
-        } else {
-            Error::IndexBuildConflict { name, key }.into()
-        }
-    }
-
     pub fn index_for_tablet(&self, tablet: TabletId) -> Option<&IndexDescriptor> {
         let slot = self
             .leaf()
