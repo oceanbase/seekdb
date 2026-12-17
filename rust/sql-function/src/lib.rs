@@ -34,7 +34,7 @@ pub use manager::{FunctionManager, PrepareError};
 pub use registry::FunctionRegistry;
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod testing;
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;

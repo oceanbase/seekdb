@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::testing::with_context;
+use crate::test_support::with_context;
 use sql_types::{
     postgres::{
         builtins::{procedure, CASTS, PROCEDURES},
@@ -137,7 +137,7 @@ fn shared_cast_procedures_accept_only_approved_source_result_pairs() {
 
 #[test]
 fn prepare_once_and_apply_catalog_null_policy_after_argument_evaluation() {
-    testing::reset_counts();
+    test_support::reset_counts();
     let lower = prepare(procedure::LOWER);
     with_context(|context| {
         for _ in 0..100 {
@@ -149,8 +149,8 @@ fn prepare_once_and_apply_catalog_null_policy_after_argument_evaluation() {
         }
     });
     assert_eq!(
-        testing::counts(),
-        testing::Counts {
+        test_support::counts(),
+        test_support::Counts {
             prepare: 1,
             lookup: 1,
             invoke: 100
@@ -173,7 +173,7 @@ fn prepare_once_and_apply_catalog_null_policy_after_argument_evaluation() {
         call.null_behavior = NullBehavior::Strict;
         let strict = FunctionManager::prepare(call).unwrap();
         assert_eq!(strict.invoke(&arguments, &context), Ok(ScalarValue::NULL));
-        assert_eq!(testing::counts().invoke, 101);
+        assert_eq!(test_support::counts().invoke, 101);
     });
 }
 
@@ -386,7 +386,7 @@ fn character_count_checks_cancellation_between_chunks() {
 #[test]
 fn new_functions_use_the_same_interface_regardless_of_session_access() {
     let prepare_fixture = |oid| {
-        let signature = testing::fixture(oid).unwrap().signature;
+        let signature = test_support::fixture(oid).unwrap().signature;
         assert!(procedure::signature(oid).is_none());
         FunctionManager::prepare(CallDescription {
             function_oid: signature.oid,
@@ -411,9 +411,9 @@ fn new_functions_use_the_same_interface_regardless_of_session_access() {
                 sql_session::SettingScope::Session,
             )
             .unwrap();
-        let increment = prepare_fixture(testing::PURE_INCREMENT);
-        let read = prepare_fixture(testing::READ_SETTING);
-        let conditional = prepare_fixture(testing::MAYBE_SETTING);
+        let increment = prepare_fixture(test_support::PURE_INCREMENT);
+        let read = prepare_fixture(test_support::READ_SETTING);
+        let conditional = prepare_fixture(test_support::MAYBE_SETTING);
         assert_eq!(
             increment.invoke(&[ScalarValue::integer(1)], &context),
             Ok(ScalarValue::integer(2))
@@ -425,12 +425,12 @@ fn new_functions_use_the_same_interface_regardless_of_session_access() {
                 Ok(text(expected))
             );
         }
-        testing::reset_counts();
-        let first = prepare_fixture(testing::VOLATILE_TICK);
-        let second = prepare_fixture(testing::VOLATILE_TICK);
+        test_support::reset_counts();
+        let first = prepare_fixture(test_support::VOLATILE_TICK);
+        let second = prepare_fixture(test_support::VOLATILE_TICK);
         assert_eq!(first.invoke(&[], &context), Ok(ScalarValue::integer(1)));
         assert_eq!(second.invoke(&[], &context), Ok(ScalarValue::integer(2)));
-        assert_eq!(testing::ticks(), 2);
+        assert_eq!(test_support::ticks(), 2);
     });
 }
 

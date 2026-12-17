@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::select::{analyze_select, SelectPurpose};
-use sql_function::testing;
+use sql_function::test_support;
 use sql_types::postgres::routines::Volatility;
 
 /// Replace a bound zero-argument int4 call with one whose only effect is to
@@ -27,7 +27,7 @@ fn counting_query(source: &[u8]) -> crate::CompiledQuery<(), ()> {
         } = expression
         {
             if procedure.oid == procedure::PG_BACKEND_PID {
-                procedure.oid = testing::VOLATILE_TICK;
+                procedure.oid = test_support::VOLATILE_TICK;
                 procedure.volatility = Volatility::Volatile;
             }
         }
@@ -135,9 +135,9 @@ fn output_dependencies_determine_how_often_volatile_calls_run() {
             format!("SELECT {columns} FROM sample WHERE id BETWEEN 1 AND 2 {order} LIMIT {limit}");
         let plan = counting_query(source.as_bytes());
         for _ in 0..2 {
-            testing::reset_counts();
+            test_support::reset_counts();
             let rows = execute(&plan);
-            assert_eq!(testing::ticks(), calls, "{source}");
+            assert_eq!(test_support::ticks(), calls, "{source}");
             assert_eq!(rows.len(), limit, "{source}");
             let output: Vec<_> = rows
                 .iter()

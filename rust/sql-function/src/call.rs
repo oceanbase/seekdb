@@ -41,7 +41,7 @@ impl FunctionInfo {
             return Ok(ScalarValue::NULL);
         }
         #[cfg(any(test, feature = "test-support"))]
-        crate::testing::record(|counts| counts.invoke += 1);
+        crate::test_support::record(|counts| counts.invoke += 1);
         (self.entry)(&FunctionCall {
             info: self,
             arguments,

@@ -36,7 +36,7 @@ pub struct FunctionManager;
 impl FunctionManager {
     pub fn prepare(description: CallDescription) -> Result<FunctionInfo, PrepareError> {
         #[cfg(any(test, feature = "test-support"))]
-        crate::testing::record(|counts| counts.prepare += 1);
+        crate::test_support::record(|counts| counts.prepare += 1);
         let entry = FunctionRegistry::scalar(description.function_oid)?;
         entry.validate_layout(&description)?;
         Ok(FunctionInfo {

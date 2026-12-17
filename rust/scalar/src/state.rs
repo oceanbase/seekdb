@@ -59,7 +59,7 @@ impl ExpressionState {
 mod tests {
     use super::*;
     use crate::{test_call, with_test_context, InputSlot, PhysicalExprKind};
-    use sql_function::testing::{counts, reset_counts, Counts};
+    use sql_function::test_support::{counts, reset_counts, Counts};
     use sql_types::{postgres::builtins::procedure, Oid};
 
     fn call<const N: usize>(

@@ -72,7 +72,7 @@ pub enum Warning<'a> {
 
 #[cfg(any(test,feature = "test-support"))]
 pub fn with_test_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
-    sql_function::testing::with_context(|functions| {
+    sql_function::test_support::with_context(|functions| {
         run(EvalContext::new(functions, &ExpressionState::default(), ExecControl::default()))
     })
 }

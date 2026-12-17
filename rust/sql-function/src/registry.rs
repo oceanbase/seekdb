@@ -64,11 +64,11 @@ macro_rules! emit_registry {
         #[deny(unreachable_patterns)]
         fn lookup(oid: Oid) -> Option<Entry> {
             #[cfg(any(test, feature = "test-support"))]
-            crate::testing::record(|counts| counts.lookup += 1);
+            crate::test_support::record(|counts| counts.lookup += 1);
             match oid {
                 $(procedure::$id => emit_registry!(@entry $id $entry $(($handler))?),)+
                 #[cfg(any(test, feature = "test-support"))]
-                _ => crate::testing::fixture(oid).map(Entry::Scalar),
+                _ => crate::test_support::fixture(oid).map(Entry::Scalar),
                 #[cfg(not(any(test, feature = "test-support")))]
                 _ => None,
             }
