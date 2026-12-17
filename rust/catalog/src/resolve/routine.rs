@@ -164,6 +164,19 @@ impl Resolver<'_, '_> {
         })
     }
 
+    pub fn text_config_parser(self, name: TableName<'_>) -> Result<Oid> {
+        let id = self.support_oid(crate::SupportKind::Configuration, name)?;
+        Ok(self.reader.require::<TextConfig>(id)?.cfgparser)
+    }
+
+    pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.named::<Language>(Oid(2681), name)?.first().map(|row| row.oid))
+    }
+
+    pub fn access_method_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.named::<AccessMethod>(Oid(2651), name)?.first().map(|row| row.oid))
+    }
+
     pub fn support_oid(self, kind: crate::SupportKind, name: TableName<'_>) -> Result<Oid> {
         let schema = (!name.schema.is_empty()).then_some(name.schema);
         self.find_in_path(schema, |ns| kind.lookup(self.reader, &qualified(name.table, ns)))?

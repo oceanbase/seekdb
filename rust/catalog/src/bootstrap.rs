@@ -412,6 +412,23 @@ trait Seed: Copy {
                 laninline: Oid::INVALID, lanvalidator: Oid::INVALID, lanacl: None,
             })?;
         }
+        self.accept(&TextParser {
+            oid: Oid(3722), prsname: "default".into(), prsnamespace: PG_CATALOG,
+            prsstart: Oid(3717), prstoken: Oid(3718), prsend: Oid(3719),
+            prsheadline: Oid(3720), prslextype: Oid(3721),
+        })?;
+        for (oid, name, init, lexize) in [(3727, "simple", 3725, 3726), (3733, "ispell", 3731, 3732)] {
+            self.accept(&TextTemplate {
+                oid: Oid(oid), tmplname: name.into(), tmplnamespace: PG_CATALOG,
+                tmplinit: Oid(init), tmpllexize: Oid(lexize),
+            })?;
+        }
+        for (oid, name) in [(3748, "simple"), (13408, "english")] {
+            self.accept(&TextConfig {
+                oid: Oid(oid), cfgname: name.into(), cfgnamespace: PG_CATALOG,
+                cfgowner: Oid(10), cfgparser: Oid(3722),
+            })?;
+        }
         for &(oid, name, kind, handler) in METHODS {
             self.accept(&AccessMethod { oid: Oid(oid), amname: name.into(), amtype: kind, amhandler: Oid(handler) })?;
         }
@@ -628,6 +645,9 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
         (3719, "prsd_end", "2281", 2278, 12),
+        (3720, "prsd_headline", "2281 2281 3615", 2281, 12),
+        (3731, "dispell_init", "2281", 2281, 12),
+        (3732, "dispell_lexize", "2281 2281 2281 2281", 2281, 12),
         (3721, "prsd_lextype", "2281", 2281, 12),
         (3725, "dsimple_init", "2281", 2281, 12),
         (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),

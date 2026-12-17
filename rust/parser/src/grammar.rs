@@ -3194,8 +3194,12 @@ peg::parser! {
               kw("set") kw("schema") ns:ident() {?
                 Ok(Node::new(Kind::PgSupportMove, vec![Node::relation(name)?, Node::name(ns)]).text(kind))
             }
-            / enabled(mode.postgres) kw("drop") kind:support_kind() name:relation_name() behavior:drop_behavior() {?
-                Ok(Node::new(Kind::PgSupportDrop, vec![Node::relation(name)?]).text(kind).value(behavior))
+            / enabled(mode.postgres) kw("drop") kind:(support_kind()
+                / kw("language") { "language".into() } / kw("collation") { "collation".into() }
+                / kw("access") kw("method") { "access method".into() })
+              optional:if_exists()? name:relation_name() behavior:drop_behavior() {?
+                Ok(Node::new(Kind::PgSupportDrop, vec![Node::relation(name)?]).text(kind)
+                    .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")

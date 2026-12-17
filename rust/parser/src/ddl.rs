@@ -2304,7 +2304,7 @@ impl Node {
                 (n.as_text(), TableNameSyntax::from_relation(&n.children[0]))
             }).collect()),
             Kind::PgSupportMove => SupportCommand::Move(self.children[1].as_text()),
-            Kind::PgSupportDrop => SupportCommand::Drop { cascade: self.value == 2 },
+            Kind::PgSupportDrop => SupportCommand::Drop { cascade: self.value & 2 != 0, if_exists: self.value & 4 != 0 },
             _ => return None,
         };
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
@@ -2934,7 +2934,7 @@ pub enum SupportCommand<'a> {
     Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
     TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
     Move(&'a [u8]),
-    Drop { cascade: bool },
+    Drop { cascade: bool, if_exists: bool },
 }
 
 pub enum RangeOption<'a> {
