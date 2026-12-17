@@ -275,7 +275,7 @@ impl Action {
                     return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
                 }
                 if rule == ReferenceAction::Cascade && next.is_none() {
-                    writer.delete(child, old)?;
+                    writer.direct().delete(child, old)?;
                     continue;
                 }
                 let mut after = old.to_vec();
@@ -304,7 +304,7 @@ impl Action {
                         _ => return Err(catalog::Error::InvalidCatalog.into()),
                     };
                 }
-                writer.update(child, old, &after, &fk.columns)?;
+                writer.direct().update(child, old, &after, &fk.columns)?;
             }
         }
         Ok(())

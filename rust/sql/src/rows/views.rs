@@ -21,6 +21,7 @@ use engine::ObjectLockMode::RowExclusive;
 
 pub(super) struct ViewWrite {
     pub base: Relation,
+    pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
     pub actions: Vec<UpdateAction>,
 }
@@ -52,9 +53,7 @@ impl Access<'_> {
         let denied = |why| WriteView::denied(view.name().table, kind, why);
         let mapping = catalog::ViewMapping::analyze(view.view_query()?).map_err(denied)?;
         if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
-            return Err(denied(
-                "Views that have no updatable columns are not automatically updatable.",
-            ));
+            return Err(denied(catalog::ViewMapping::NO_COLUMNS));
         }
         let source = &mapping.source;
         let name = catalog::TableName {
@@ -89,6 +88,9 @@ impl Access<'_> {
                         return Err(sql_error::unsupported());
                     }
                     ViewWrite {
+                        // The caller's own SELECT grants govern error details,
+                        // even when the view owner authorizes the write.
+                        base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
                         base: relation.open_for_write(self.path)?,
                         actions: Vec::new(),
                         views: Vec::new(),

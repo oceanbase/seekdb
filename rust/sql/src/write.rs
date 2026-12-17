@@ -14,20 +14,20 @@
 
 use binding::StatementContext;
 use catalog_types::Table;
-use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
 use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::WriteView;
+pub(crate) use view::{WriteView, ViewCheck};
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
     pub via_view: bool,
+    pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
     pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
@@ -40,10 +40,14 @@ pub(crate) struct WriteTable<T> {
 impl<T> WriteTable<T> {
     pub(crate) fn row_details<I: Iterator<Item = u64>>(&self, modified: impl FnOnce() -> I) -> crate::diagnostic::RowDetails {
         use crate::diagnostic::RowDetails;
-        // A view can rename or hide destination columns. Its SELECT
-        // privilege cannot authorize disclosing an entire underlying row.
-        if self.via_view { return RowDetails::Hidden; }
-        let Some(access) = &self.access else { return RowDetails::All };
+        let access = if self.via_view {
+            // Explicit rules need their own target mapping for diagnostics.
+            if self.views.is_empty() { return RowDetails::Hidden; }
+            &self.base_reads
+        } else {
+            &self.access
+        };
+        let Some(access) = access else { return RowDetails::All };
         RowDetails::restricted(access, &self.catalog.columns, modified())
     }
 }
@@ -53,6 +57,7 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
+    checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
@@ -63,7 +68,7 @@ pub fn prepare_write<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-    let mut table = resolve((&target.source).into(), &target.kind)?;
+    let table = resolve((&target.source).into(), &target.kind)?;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
         query: settings.binding(&input.schema, false),
@@ -82,10 +87,13 @@ pub fn prepare_write<T>(
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
     }
-    while let Some(view) = table.views.pop() {
-        let destination = table.views.last().map_or(&table.catalog, |v| &v.metadata);
-        view.project(resolver, destination, &mut bound)?;
+    let mut checks = view::ViewChecks::default();
+    let mut layers = table.views.iter().rev().peekable();
+    while let Some(view) = layers.next() {
+        let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
+        view.project(resolver, destination, &mut bound, &mut checks)?;
     }
+    let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| {
         let assignments = match &bound {
             query::BoundWrite::Insert(rows) => rows.first().map(Vec::as_slice).unwrap_or_default(),
@@ -122,6 +130,7 @@ pub fn prepare_write<T>(
         }
     }
     Ok(CompiledWrite {
+        checks,
         details,
         table: table.handle,
         kind: target.kind,
@@ -232,10 +241,11 @@ impl<T> CompiledWrite<T> {
         (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
 
-    pub fn execute<W: StatementWriter>(
-        &self, writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
+    pub fn execute(
+        &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
-    ) -> Result<(u64, u64), W::Error> {
-        executor::execute_write(&self.operation, parameters, writer, storage, eval, control)
+    ) -> error::Result<(u64, u64)> {
+        let mut rows = writer.statement(&self.checks, eval);
+        executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
     }
 }

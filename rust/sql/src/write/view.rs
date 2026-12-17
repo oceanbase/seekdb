@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 /// numbers can we replace them with columns of the immediate source.
 pub(crate) struct WriteView {
     name: String,
+    check: Option<catalog::ViewCheckOption>,
     pub metadata: Table,
     mapping: catalog::ViewMapping,
     defaults: Vec<(usize, Expr)>,
@@ -66,6 +67,7 @@ impl WriteView {
         };
         Ok(Self {
             name: view.name().table.into(),
+            check: view.view_check_option(),
             metadata,
             mapping,
             defaults,
@@ -143,31 +145,35 @@ impl WriteView {
     }
 
     pub(super) fn project(
-        mut self,
+        &self,
         resolver: catalog::Resolver<'_, '_>,
         destination: &Table,
         write: &mut BoundWrite,
+        checks: &mut ViewChecks,
     ) -> error::Result<()> {
         let mut calls = BTreeSet::new();
-        if let BoundWrite::Insert(rows) = write {
-            for row in rows {
-                self.assignments(destination, row, true, &mut calls)?;
-            }
-        } else {
-            let mut invalid = false;
-            let mut replace = |var: query::Var, levels: usize| {
-                let field = var
-                    .catalog_id()
-                    .and_then(|id| id.0.checked_sub(1))
-                    .and_then(|slot| self.mapping.columns.get(slot as usize))
-                    .filter(|_| levels == 0 && var.relation.0 == 0);
-                let Some(field) = field else {
-                    invalid = true;
-                    return None;
-                };
-                calls.extend(field.expression.called_functions());
-                Some(field.expression.clone())
+        let mut invalid = false;
+        let mut replace = |var: query::Var, levels: usize| {
+            let field = var
+                .catalog_id()
+                .and_then(|id| id.0.checked_sub(1))
+                .and_then(|slot| self.mapping.columns.get(slot as usize))
+                .filter(|_| levels == 0 && var.relation.0 == 0);
+            let Some(field) = field else {
+                invalid = true;
+                return None;
             };
+            calls.extend(field.expression.called_functions());
+            Some(field.expression.clone())
+        };
+        // An outer check is still expressed in this view's column space.
+        // Its replacement must precede adding this layer's own predicate.
+        for (_, conditions) in &mut checks.pending {
+            for expr in conditions {
+                expr.substitute_columns(&mut replace);
+            }
+        }
+        if !matches!(write, BoundWrite::Insert(_)) {
             let filter = match write {
                 BoundWrite::Update {
                     assignments,
@@ -186,22 +192,40 @@ impl WriteView {
             for predicate in filter.iter_mut() {
                 predicate.substitute_columns(&mut replace);
             }
-            if invalid {
-                return Err(sql_error::unsupported());
+        }
+        if invalid {
+            return Err(sql_error::unsupported());
+        }
+        if !matches!(write, BoundWrite::Delete { .. }) {
+            checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
+            if (checks.cascade || self.check.is_some()) && !self.mapping.filter.is_empty() {
+                let conditions = self
+                    .mapping
+                    .filter
+                    .iter()
+                    .cloned()
+                    .map(|p| Expr::Predicate(Box::new(p)))
+                    .collect();
+                checks.pending.push((self.name.clone(), conditions));
             }
-            // These predicates already use source IDs. They must not be
-            // substituted again at this level or see the newly assigned row.
-            for predicate in &self.mapping.filter {
-                predicate.any_operand(|expr| {
-                    calls.extend(expr.called_functions());
-                    false
-                });
+        }
+        match write {
+            BoundWrite::Insert(rows) => {
+                for row in rows {
+                    self.assignments(destination, row, true, &mut calls)?;
+                }
             }
-            let mut source_filter = std::mem::take(&mut self.mapping.filter);
-            source_filter.append(filter);
-            *filter = source_filter;
-            if let BoundWrite::Update { assignments, .. } = write {
-                self.assignments(destination, assignments, false, &mut calls)?;
+            BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
+                for predicate in &self.mapping.filter {
+                    predicate.any_operand(|expr| {
+                        calls.extend(expr.called_functions());
+                        false
+                    });
+                }
+                filter.splice(..0, self.mapping.filter.iter().cloned());
+                if let BoundWrite::Update { assignments, .. } = write {
+                    self.assignments(destination, assignments, false, &mut calls)?;
+                }
             }
         }
         if let Some(access) = &self.access {
@@ -211,5 +235,67 @@ impl WriteView {
             resolver.require_execute(oid)?;
         }
         Ok(())
+    }
+}
+
+/// Traverse the view chain from the named target to the base. A cascaded
+/// option also covers lower views without an option or a local predicate.
+#[derive(Default)]
+pub(super) struct ViewChecks {
+    cascade: bool,
+    pending: Vec<(String, Vec<Expr>)>,
+}
+
+pub(crate) struct ViewCheck {
+    pub name: String,
+    conditions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+}
+
+impl ViewCheck {
+    pub fn accepts(
+        &self,
+        row: &[values::ScalarValue],
+        eval: scalar::EvalContext<'_>,
+    ) -> error::Result<bool> {
+        for condition in &self.conditions {
+            // Unlike a table CHECK, membership in a view requires TRUE.
+            let result = condition.evaluate_with_context(row, eval)?;
+            if result.truth().map_err(scalar::Error::from)? != values::Truth::True {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl ViewChecks {
+    pub(super) fn compile(
+        self,
+        columns: &[super::WriteColumn],
+        virtuals: &query::VirtualColumns,
+        resolver: catalog::Resolver<'_, '_>,
+    ) -> error::Result<Vec<ViewCheck>> {
+        if self.pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let slots: Vec<_> = columns.iter().map(|c| c.id).collect();
+        // PostgreSQL reports the innermost failing view first.
+        self.pending
+            .into_iter()
+            .rev()
+            .map(|(name, expressions)| {
+                let conditions = expressions
+                    .into_iter()
+                    .map(|mut expr| {
+                        virtuals.expand_row(&mut expr);
+                        for oid in expr.called_functions() {
+                            resolver.require_execute(oid)?;
+                        }
+                        Ok(codegen::row_expression(&expr, &slots)?)
+                    })
+                    .collect::<error::Result<_>>()?;
+                Ok(ViewCheck { name, conditions })
+            })
+            .collect()
     }
 }

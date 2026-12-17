@@ -315,6 +315,7 @@ impl Access<'_> {
         let mode = engine::ObjectLockMode::RowExclusive;
         let insert = matches!(kind, Some(crate::WriteKind::Insert));
         let mut access = None;
+        let mut base_reads = None;
         let mut actions = Vec::new();
         let mut views = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
@@ -337,6 +338,7 @@ impl Access<'_> {
                     }
                 }
                 let route = self.writable_view(relation, kind, 0)?;
+                base_reads = route.base_reads;
                 views = route.views;
                 actions = route.actions;
                 return Ok((route.base, None));
@@ -406,6 +408,7 @@ impl Access<'_> {
         }
         Ok(WriteTable {
             via_view,
+            base_reads,
             views,
             access,
             virtuals: table.virtual_columns().clone(),

@@ -237,7 +237,7 @@ impl Session {
                 session.fire_triggers(writer, table, TriggerEvent::Insert, true)?;
                 let count = functions.evaluate(|eval| {
                     text::read_rows(&copy, source, |values| {
-                        executor::execute_write(plan, values, writer, table, eval, control)
+                        executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
                             .map(drop)
                             .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
                     })
