@@ -98,7 +98,7 @@ impl References {
                 if check.deferred {
                     let nulls = values.iter().filter(|v| v.is_null()).count();
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
-                        self.deferred.record(&check.key, &values, false)?;
+                        self.deferred.record(&check.key, leaf.oid(), &values, false)?;
                     }
                 } else if check.key.needs_probe(&values, &leaf.schema_name, &leaf.name)? {
                     check.values.push((leaf.oid(), values));
@@ -113,7 +113,14 @@ impl References {
                 };
                 let next = new.map(|row| project(row, &action.slots));
                 if let Some(values) = &next {
-                    if row_store::equality_key(values)?.as_ref() == Some(&key) {
+                    // Cascades propagate the stored representation, including
+                    // transitions between IEEE negative and positive zero.
+                    if previous.iter().zip(values).all(|(before, after)| {
+                        match (before.as_float(), after.as_float()) {
+                            (Ok(Some(a)), Ok(Some(b))) => a.to_bits() == b.to_bits(),
+                            _ => before == after,
+                        }
+                    }) {
                         continue;
                     }
                 }
@@ -121,7 +128,7 @@ impl References {
                 // references this key. Its final-state probe runs at commit.
                 let rule = if next.is_some() { action.key.update } else { action.key.delete };
                 if rule == ReferenceAction::NoAction && action.deferred {
-                    self.deferred.record(&action.key, &previous, true)?;
+                    self.deferred.record(&action.key, if moved { action.key.parent } else { leaf.oid() }, &previous, true)?;
                 } else {
                     let parent = if moved { action.key.parent } else { leaf.oid() };
                     action.changes.insert(key, (parent, next));

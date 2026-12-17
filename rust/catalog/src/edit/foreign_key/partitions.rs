@@ -47,7 +47,14 @@ impl CatalogEdit<'_> {
                         actor: self.actor, path: self.path, catalog: self.catalog,
                         tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
                     };
-                    current.copy_foreign_branch(&key, &leaf, side, &key.conname)?;
+                    let read = current.writer().read;
+                    // A check adopted earlier in this attach no longer owns
+                    // an independent action branch on the referenced root.
+                    if let Some(actual) = read.get::<Constraint>(key.oid)? {
+                        if side.follows(read, &actual)? {
+                            current.copy_foreign_branch(&actual, &leaf, side, &actual.conname)?;
+                        }
+                    }
                 }
             }
         }
@@ -186,11 +193,6 @@ impl CatalogEdit<'_> {
     pub(in crate::edit) fn detach_foreign_keys(&self, id: Oid) -> Result<(), Error> {
         let w = self.writer();
         let r = w.read;
-        for key in r.children::<Constraint>(Oid(5003), id)? {
-            if key.conparentid != Oid::INVALID && Side::Action.follows(r, &key)? {
-                w.remove_foreign_actions(&key)?;
-            }
-        }
         for key in r.children::<Constraint>(Oid(2665), id)? {
             if key.contype != "f" || key.conparentid == Oid::INVALID || !Side::Check.follows(r, &key)? {
                 continue;
@@ -210,7 +212,20 @@ impl CatalogEdit<'_> {
                 }
                 w.install_foreign_triggers(&local, &r.require::<Class>(id)?, &parent, None)?;
             }
-            self.expand_foreign_side(&local, &parent, Side::Action, &local.conname)?;
+            // Removing the edge can revise an ancestor's relhassubclass.
+            // Lock against the new tree, while the former action names
+            // are still reserved by the parent's constraints.
+            let snapshot = self.tx.view()?;
+            let current = CatalogEdit {
+                actor: self.actor, path: self.path, catalog: self.catalog,
+                tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
+            };
+            current.expand_foreign_side(&local, &parent, Side::Action, &local.conname)?;
+        }
+        for key in r.children::<Constraint>(Oid(5003), id)? {
+            if key.conparentid != Oid::INVALID && Side::Action.follows(r, &key)? {
+                w.remove_foreign_actions(&key)?;
+            }
         }
         Ok(())
     }

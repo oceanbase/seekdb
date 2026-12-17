@@ -88,7 +88,7 @@ impl Session {
         // the primary key is unchanged. Keep that key as a separate index.
         let stored_generation = columns.columns.iter().any(|c| !c.storage.virtual_only
             && (c.generated || columns.generated.iter().any(|(name, _)| *name == c.name)));
-        if table.partition.is_some() || stored_generation {
+        if table.partition.is_some() || stored_generation || table.target.schema == Some(b"pg_temp") {
             if let Some(key) = columns.columns.iter_mut().find(|c| c.key_position != 0) {
                 key.key_position = 0;
                 columns.indexes.push(crate::ddl::definition::primary(

@@ -613,7 +613,7 @@ fn transaction(failure: Failure) -> Diagnostic {
         ),
         RollbackRequired => (
             SqlState::IN_FAILED_SQL_TRANSACTION,
-            "current transaction is aborted",
+            "current transaction is aborted, commands ignored until end of transaction block",
         ),
     };
     Diagnostic::error(state, message)

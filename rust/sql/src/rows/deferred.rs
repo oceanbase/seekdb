@@ -86,12 +86,13 @@ impl DeferredChecks {
     pub(super) fn record(
         &mut self,
         fk: &ForeignKey,
+        relation: Oid,
         values: &[ScalarValue],
         parent_change: bool,
     ) -> error::Result<()> {
         self.events.push(Event {
             pending: true,
-            relation: if parent_change { fk.parent } else { fk.child },
+            relation,
             constraint: fk.oid,
             check: Check::Reference { key: identity(values)?, parent_change },
         });

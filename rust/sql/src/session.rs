@@ -240,7 +240,7 @@ fn check_transaction_exit(statement: &Statement<'_>) -> error::Result<()> {
         | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))) => Ok(()),
         _ => Err(sql_error::Diagnostic::error(
             sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
-            "current transaction is aborted",
+            "current transaction is aborted, commands ignored until end of transaction block",
         ).into()),
     }
 }
@@ -392,7 +392,7 @@ impl Session {
         if parsed.is_empty() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
-                "current transaction is aborted",
+                "current transaction is aborted, commands ignored until end of transaction block",
             ).into());
         }
         check_transaction_exit(&parsed.classify()?)
