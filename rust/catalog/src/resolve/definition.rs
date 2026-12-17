@@ -110,6 +110,15 @@ impl codec::Catalog for Resolver<'_, '_> {
         self.load_function(self.reader.require::<Proc>(oid)?)
     }
 
+    fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<()> {
+        // COLLATE changes only the collation. Resolve the stored OID in
+        // this snapshot and keep the input type and bounds intact.
+        if self.with_collation(source, target.collation_oid())? != *target {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
         function_row(self.reader.require::<Proc>(procedure.oid)?)?;
         if let Some(op) = procedure.operator {

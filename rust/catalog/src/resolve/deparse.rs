@@ -26,6 +26,12 @@ use sql_types::{
 use std::collections::BTreeMap;
 
 impl<'s> Resolver<'s, '_> {
+    pub(crate) fn collation_name(self, oid: Oid) -> Result<String> {
+        let collation = self.reader.require::<crate::records::Collation>(oid)?;
+        collation.validate()?;
+        Ok(collation.collname)
+    }
+
     pub fn with_date_style(mut self, style: &str) -> Self {
         self.date_style = super::DateStyle::parse(style);
         self
@@ -185,6 +191,13 @@ impl<'s> Resolver<'s, '_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyContext {
+    Group,
+    QueryOrder,
+    LocalOrder,
+}
+
 struct Definition<'a, 's, 'p> {
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
@@ -280,7 +293,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
                 let mut text = self.expr(&target.expression)?;
-                if self.pretty && (matches!(&target.expression, Expr::Arithmetic(_))
+                if self.pretty && (matches!(&target.expression, Expr::Arithmetic(_) | Expr::Collate { .. })
                     || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
                 {
                     if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
@@ -308,14 +321,15 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if group.rollup {
                     return Err(Error::UnsupportedView);
                 }
-                sql.push_str(&format!(" GROUP BY {}", self.keys(&group.keys, false)?));
+                sql.push_str(&format!(" GROUP BY {}", self.sort_keys(&group.keys, KeyContext::Group)?));
             }
             if !q.having.is_empty() {
                 sql.push_str(&format!(" HAVING {}", self.conditions(&q.having)?));
             }
         }
         if !q.order.is_empty() {
-            sql.push_str(&format!(" ORDER BY {}", self.keys(&q.order, true)?));
+            sql.push_str(if self.pretty { "\n  ORDER BY " } else { " ORDER BY " });
+            sql.push_str(&self.sort_keys(&q.order, KeyContext::QueryOrder)?);
         }
         if let Some(limit) = &q.limit {
             sql.push_str(&format!(" LIMIT {}", self.expr(&limit.count.expression)?));
@@ -494,11 +508,47 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(args.iter().map(|a| self.expr(a)).collect::<Result<Vec<_>>>()?.join(separator))
     }
 
-    fn keys(&mut self, keys: &'a [SortKey], order: bool) -> Result<String> {
+    fn order_expression(&mut self, key: &'a Expr) -> Result<String> {
+        let query = self.scope(0)?;
+        // A set operation orders its own outputs, not either branch.
+        if query.set.is_some() {
+            return self.expr(key);
+        }
+        let expr = if let Expr::OutputRef { index, .. } = key {
+            &query.projection.get(index.0).ok_or(Error::InvalidCatalog)?.expression
+        } else {
+            key
+        };
+        // Re-emitting an integer constant as ORDER BY n would turn its
+        // value into an ordinal. Keep the original output reference.
+        if matches!(expr, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } | Expr::Literal(_) | Expr::Null | Expr::Boolean(_)) {
+            return self.expr(key);
+        }
+        let text = self.expr(expr)?;
+        if let Expr::Column(ColumnRef::Column(var)) = expr {
+            // ORDER BY prefers output names. Qualify an input column if a
+            // different expression now bears its name after a view rename.
+            if self.alias(0, var.relation.0)?.is_none() {
+                for output in &query.projection {
+                    if output.expression != *expr && display_name(&output.display_name, true)? == text {
+                        let table = &query.relations[var.relation.0];
+                        return Ok(format!("{}.{text}", display_name(table.visible_name(), true)?));
+                    }
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    fn sort_keys(&mut self, keys: &'a [SortKey], context: KeyContext) -> Result<String> {
         let mut parts = Vec::new();
         for key in keys {
-            let mut text = self.expr(&key.expression)?;
-            if order {
+            let mut text = if context == KeyContext::QueryOrder && self.pretty {
+                self.order_expression(&key.expression)?
+            } else {
+                self.expr(&key.expression)?
+            };
+            if context != KeyContext::Group {
                 if key.descending {
                     text.push_str(" DESC");
                 }
@@ -512,7 +562,46 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn conditions(&mut self, filters: &'a [Predicate]) -> Result<String> {
-        Ok(filters.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>>>()?.join(" AND "))
+        let mut terms = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let text = self.predicate(filter)?;
+            if self.pretty && matches!(filter, Predicate::Compare { .. } | Predicate::NullTest { .. }) {
+                if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                    terms.push(body.to_owned());
+                    continue;
+                }
+            }
+            terms.push(text);
+        }
+        Ok(terms.join(" AND "))
+    }
+
+    // The binder keeps binary-compatible arguments unwrapped for index
+    // matching. Restore their SQL comparison types when displaying a rule.
+    fn comparison_arg(&mut self, value: &'a Expr, other: &'a Expr) -> Result<String> {
+        use sql_types::postgres::Oid;
+        let text = self.expr(value)?;
+        let peer = other.sql_type().and_then(|t| t.builtin());
+        if matches!(value, Expr::Literal(l) if l.form == LiteralForm::Text) {
+            match peer {
+                Some(Oid::BPCHAR) => return Ok(format!("{text}::bpchar")),
+                Some(Oid::VARCHAR | Oid::TEXT) if self.pretty || self.show_operators =>
+                    return Ok(format!("{text}::text")),
+                _ => {}
+            }
+        }
+        if (self.pretty || self.show_operators)
+            && value.sql_type().and_then(|t| t.builtin()) == Some(Oid::VARCHAR)
+            && (matches!(peer, Some(Oid::TEXT | Oid::VARCHAR))
+                || matches!(other, Expr::Literal(l) if l.form == LiteralForm::Text))
+        {
+            return Ok(if self.pretty && matches!(value, Expr::Column(_) | Expr::OuterColumn { .. }) {
+                format!("{text}::text")
+            } else {
+                format!("({text})::text")
+            });
+        }
+        Ok(text)
     }
 
     fn predicate(&mut self, p: &'a Predicate) -> Result<String> {
@@ -522,13 +611,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Truth(e) => self.expr(e)?,
             Not(e) => format!("NOT ({})", self.expr(e)?),
             Compare { left, right, operator, .. } => {
-                let mut rhs = self.expr(right)?;
-                if matches!(right, Expr::Literal(l) if matches!(l.form, LiteralForm::Text))
-                    && left.sql_type().and_then(|ty| ty.builtin()) == Some(sql_types::postgres::Oid::BPCHAR)
-                {
-                    rhs.push_str("::bpchar");
-                }
-                format!("({} {} {rhs})", self.expr(left)?, operator.symbol())
+                let lhs = self.comparison_arg(left, right)?;
+                let rhs = self.comparison_arg(right, left)?;
+                format!("({lhs} {} {rhs})", operator.symbol())
             }
             NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
@@ -607,6 +692,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::OuterColumn { value, levels } => self.column(value, *levels)?,
             Expr::OutputRef { index, .. } => (index.0 + 1).to_string(),
             Expr::Predicate(p) => self.predicate(p)?,
+            Expr::Collate { value, target: query::CollationTarget::Known(target) } => {
+                let collation = self.resolver.collation_name(target.collation_oid())?;
+                let mut input = self.expr(value)?;
+                if matches!(value.as_ref(), Expr::Literal(l) if l.form == LiteralForm::Text) {
+                    input.push_str("::text");
+                }
+                format!("({input} COLLATE {})", super::identifier::quote(collation))
+            }
             Expr::Negate(arg) => format!("(-{})", self.expr(arg)?),
             Expr::Row(values) => format!("({})", self.args(values)?),
             Expr::Subquery { index, kind, .. } => {
@@ -767,7 +860,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let n = a.function.name();
                 let mut args = if a.arguments.is_empty() { "*".into() } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {
-                    args.push_str(&format!(" ORDER BY {}", self.keys(&a.order, true)?));
+                    args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
                 }
                 format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" })
             }
@@ -792,7 +885,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     parts.push(format!("PARTITION BY {}", self.args(&w.specification.partition)?));
                 }
                 if !w.specification.order.is_empty() {
-                    parts.push(format!("ORDER BY {}", self.keys(&w.specification.order, true)?));
+                    parts.push(format!("ORDER BY {}", self.sort_keys(&w.specification.order, KeyContext::LocalOrder)?));
                 }
                 if w.frame_written {
                     use sql_types::query::{FrameBound, FrameUnit};

@@ -52,6 +52,7 @@ pub trait Catalog {
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
+    fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<(), Self::Error>;
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<(), Self::Error>;
 }
 

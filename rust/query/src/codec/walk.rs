@@ -539,9 +539,15 @@ impl<C: Catalog> Context<'_, C> {
                 self.expr(&mut a.left)?;
                 self.expr(&mut a.right)
             }
-            Expr::Negate(v)
-            | Expr::Collate { value: v, .. }
-            | Expr::Quantified { query: v, .. } => self.expr(v),
+            Expr::Collate { value, target } => {
+                self.expr(value)?;
+                let crate::CollationTarget::Known(target) = target else {
+                    return Err(Error::InvalidDefinition);
+                };
+                let source = value.sql_type().ok_or(Error::InvalidDefinition)?;
+                self.catalog.check_collation(&source, target).map_err(Error::Catalog)
+            }
+            Expr::Negate(v) | Expr::Quantified { query: v, .. } => self.expr(v),
             Expr::Predicate(p) => self.predicate(p),
             Expr::Case(c) => {
                 if let Some(v) = &mut c.operand {

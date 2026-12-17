@@ -61,7 +61,9 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     let mut input = node;
     let mut cast_name = None;
     loop {
-        if let Some((operand, _, name, _)) = input.named_cast() {
+        if let Some((operand, _)) = input.explicit_collation() {
+            input = operand;
+        } else if let Some((operand, _, name, _)) = input.named_cast() {
             cast_name.get_or_insert(name);
             input = operand;
         } else if let Some(otherwise) = input.case_expression().and_then(|case| case.otherwise()) {
