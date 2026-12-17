@@ -489,12 +489,22 @@ fn generate_block<'sql, C: PlanCatalog>(
             ))
         }
         LogicalPlan::ScalarApply { outer, probes } => {
-            let (outer, mut filters) = match *outer {
+            let (mut outer, mut filters) = match *outer {
                 LogicalPlan::Filter { input, predicates } => (*input, predicates),
                 node => (node, Vec::new()),
             };
             let mut parameters = Default::default();
+            let lock = match &mut outer {
+                LogicalPlan::Scan { lock, .. } => lock.take(),
+                _ => None,
+            };
             let (mut root, outer_slots, origins) = join_inputs(outer, &[], &mut filters, catalog, &mut parameters)?;
+            if let Some(policy) = lock {
+                let ([origin], [slots]) = (origins.as_slice(), outer_slots.as_slice()) else {
+                    return Err(Unsupported.into());
+                };
+                spec.lock = Some(row_lock(policy, origin, slots)?);
+            }
             let mut lower = Lowering::join(outer_slots.iter().map(Vec::as_slice).collect()).with_scalars(probes.len());
             let plans = lower_probes(probes, &outer_slots, 0, catalog, &mut parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };

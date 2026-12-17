@@ -74,6 +74,10 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     if let Some(policy) = query.lock.take() {
         let scan = match &mut root {
             LogicalPlan::SubqueryFilter { outer, .. } => outer.as_mut(),
+            LogicalPlan::ScalarApply { outer, .. } => match outer.as_mut() {
+                LogicalPlan::Filter { input, .. } => input.as_mut(),
+                node => node,
+            },
             other => other,
         };
         let LogicalPlan::Scan { lock, .. } = scan else { return Err(Unsupported) };

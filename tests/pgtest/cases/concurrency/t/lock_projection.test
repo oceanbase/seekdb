@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE lock_outer(id int PRIMARY KEY, amount int);
+CREATE TABLE lock_detail(id int PRIMARY KEY, owner_id int, score int);
+INSERT INTO lock_outer VALUES(1,10),(2,20);
+INSERT INTO lock_detail VALUES(3,1,14),(4,1,12),(5,2,18);
+--connect peer
+--switch default
+BEGIN;
+SELECT o.amount,(SELECT min(d.score) FROM lock_detail d WHERE d.owner_id=o.id) AS low FROM lock_outer o WHERE o.id=1 FOR UPDATE;
+--switch peer
+--error 55P03
+SELECT id FROM lock_outer WHERE id=1 FOR UPDATE NOWAIT;
+SELECT id FROM lock_detail WHERE id=4 FOR UPDATE NOWAIT;
+SELECT o.amount,(SELECT min(d.score) FROM lock_detail d WHERE d.owner_id=o.id) AS low FROM lock_outer o ORDER BY o.id FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+--switch peer
+SELECT o.amount,(SELECT min(d.score) FROM lock_detail d WHERE d.owner_id=o.id) AS low FROM lock_outer o WHERE o.id=1 FOR UPDATE NOWAIT;
+--disconnect peer
+--switch default
+DROP TABLE lock_detail;
+DROP TABLE lock_outer;
