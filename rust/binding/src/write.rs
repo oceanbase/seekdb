@@ -84,9 +84,16 @@ impl WriteTarget<'_> {
         context: StatementContext<'sql>,
         catalog: &C,
     ) -> error::Result<Option<BoundWrite>> {
-        crate::bind_statement(node, sql, context, catalog)
+        let Some(bound) = crate::bind_statement(node, sql, context, catalog)
             .and_then(|bound| self.finish(bound, catalog))
-            .map_err(crate::namespace::finish_lookup)
+            .map_err(crate::namespace::finish_lookup)?
+        else {
+            return Ok(None);
+        };
+        if let Some(builtins) = catalog.builtins() {
+            builtins.parameter_inference().check()?;
+        }
+        Ok(Some(bound))
     }
 
     fn finish(&self, bound: Option<BoundStatement<'_>>, catalog: &impl CatalogSnapshot) -> error::Result<Option<BoundWrite>> {

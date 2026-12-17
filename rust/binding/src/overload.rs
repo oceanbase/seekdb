@@ -342,7 +342,7 @@ pub(crate) fn coerce(
             // The slot has a base type. Each occurrence can still have its
             // own cast, e.g. $1::numeric(9,2) and $1::numeric(10,3).
             let inferred = to.sql_type();
-            catalog.infer_parameter(*index, &inferred)?;
+            catalog.parameter_inference().infer(*index, &inferred)?;
             *sql_type = Some(inferred);
         }
     }
@@ -557,6 +557,9 @@ fn arguments(
     values.into_iter().enumerate().map(|(index, value)| {
         let target = routine.argument_type(index);
         if target == Oid::ANY {
+            if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+                catalog.parameter_inference().record_untyped(*index);
+            }
             Ok(value)
         } else {
             coerce(catalog, value, &target.sql_type(), Coercion::Implicit)
@@ -583,15 +586,9 @@ fn scalar(
     if let Some(implementation @ (
         Implementation::TypeOf | Implementation::Charset | Implementation::CollationName
     )) = proc.implementation {
+        let values = arguments(catalog, proc, values)?;
         let [argument] = values.as_slice() else { return Err(sql_error::unsupported()) };
         let source = input(argument)?.unwrap_or(Oid::UNKNOWN);
-        if source == Oid::UNKNOWN && matches!(argument, Expr::Parameter(_)) {
-            return Err(Diagnostic::error(
-                SqlState::INDETERMINATE_DATATYPE,
-                "could not determine data type of parameter",
-            )
-            .into());
-        }
         if implementation == Implementation::TypeOf {
             return Ok(call(Function::TypeOf(proc.into(), source), values, proc.result.sql_type()));
         }

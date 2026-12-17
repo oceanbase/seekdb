@@ -85,7 +85,7 @@ pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
 pub use parameters::{
-    BoundParameter, ParameterFacts, ParameterLookup, ProjectionTemplate,
+    BoundParameter, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate,
 };
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
@@ -336,12 +336,15 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
                 // cast to another type must report the conflicting inference.
                 let text = ::sql_types::Oid::TEXT.sql_type();
                 if let Some(builtins) = catalog.builtins() {
-                    builtins.infer_parameter(*index, &text)?;
+                    builtins.parameter_inference().infer(*index, &text)?;
                 }
                 *sql_type = Some(text);
             }
             column.sql_type = sql_type.clone();
         }
+    }
+    if let Some(builtins) = catalog.builtins() {
+        builtins.parameter_inference().check()?;
     }
     Ok(Some(bound))
 }

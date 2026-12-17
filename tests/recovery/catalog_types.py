@@ -137,6 +137,7 @@ def check_function_calls(native, reference):
     for expression in (
             "+NULL, 1 + NULL, NULL * 1, 1.0 / NULL",
             "'text[]'::regtype, 'time with time zone'::regtype, 'timestamp without time zone'::regtype",
+            "current_schema()", "row_number(*) OVER ()",
             "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
             "INT4(2::bigint), INT8(2), INT2(2), FLOAT4(1), Float8(1)",
             "pg_catalog.substr('abc', 0, 2)", "SUBSTR('abc', 2, 1)", "substr('abc', 2)",
@@ -145,7 +146,7 @@ def check_function_calls(native, reference):
             "substring('界abc', 2)", "pg_catalog.upper('abc')", "abs(ALL -2)"):
         compare_expression(native, reference, expression)
     for expression in (
-            'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
+            'current_schema(*)', 'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
             'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
             "substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)", "substr('abc', 2) OVER ()",
             "substring('abc', 2) OVER ()", "substring(ALL 'abc', 2)", "substring(*)",
@@ -247,6 +248,10 @@ def check_parameters(native, reference):
         "length($1)", "$1::text", "$1::int4 + $1", "$1 + $2", "$1, $1::int4",
         "$1 - $2", "$1 * $2", "$1 / $2", "-$1", "+$1",
         "$1::int4, $1::int8", "$1::int4, $1", "$1, $1::int2", "$1::text = $1", "$1 = $1",
+        "concat($1)", "concat($1,$1::int4)", "concat($1::int4,$1)", "concat($1::text)",
+        "upper(concat($1)), $1::text", "pg_typeof($1), $1::int4",
+        "count($1) FROM pg_catalog.pg_type WHERE oid=23",
+        "$1 BETWEEN 1 AND 3.5", "$1 NOT BETWEEN 1 AND 3.5",
     ):
         for hints in ([], [21], [23], [20], [25], [701], [1043], [16]):
             expected = prepared(reference, expression, hints)

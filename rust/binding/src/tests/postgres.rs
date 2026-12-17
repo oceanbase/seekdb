@@ -20,18 +20,16 @@ use ::sql_types::postgres::{
     Oid,
 };
 use ::sql_types::SqlType;
-use std::cell::OnceCell;
 
 #[derive(Default)]
 struct Catalog {
-    parameter: OnceCell<SqlType>,
+    inference: ParameterInference,
     executable_operators_only: bool,
 }
 
 impl ParameterFacts for Catalog {
     fn parameter(&self, index: usize) -> ParameterLookup {
-        assert_eq!(index, 0);
-        ParameterLookup::Prepare(self.parameter.get().cloned())
+        ParameterLookup::Prepare(self.inference.get(index))
     }
 
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
@@ -50,14 +48,8 @@ impl CatalogSnapshot for Catalog {
 }
 
 impl Builtins for Catalog {
-    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
-        assert_eq!(slot, 0);
-        if self.parameter.get_or_init(|| ty.clone()) != ty {
-            return Err(
-                Diagnostic::error(SqlState::AMBIGUOUS_PARAMETER, "conflicting types").into(),
-            );
-        }
-        Ok(())
+    fn parameter_inference(&self) -> &ParameterInference {
+        &self.inference
     }
 
     fn current_schema(&self) -> error::Result<Option<&str>> {
@@ -144,10 +136,9 @@ impl Builtins for Catalog {
     }
 }
 
-fn inspect_query<T>(sql: &str, inspect: impl FnOnce(Query<'_>) -> T) -> error::Result<T> {
-    let input = sql.as_bytes();
-    let parsed = parse(
-        input,
+fn parse_postgres(sql: &str) -> Parsed {
+    parse(
+        sql.as_bytes(),
         SqlMode {
             postgres: true,
             ansi_quotes: true,
@@ -159,10 +150,14 @@ fn inspect_query<T>(sql: &str, inspect: impl FnOnce(Query<'_>) -> T) -> error::R
             high: usize::MAX,
         },
     )
-    .unwrap_or_else(|_| panic!("failed to parse {sql}"));
+    .unwrap_or_else(|_| panic!("failed to parse {sql}"))
+}
+
+fn inspect_query<T>(sql: &str, inspect: impl FnOnce(Query<'_>) -> T) -> error::Result<T> {
+    let parsed = parse_postgres(sql);
     let bound = bind_native_read(
         parsed.root(),
-        input,
+        sql.as_bytes(),
         BindingContext::default(),
         &Catalog::default(),
     )?
@@ -205,6 +200,42 @@ fn a_bare_output_conflicts_with_later_inference_but_can_reuse_an_earlier_type() 
         let result = declarations(&sql).unwrap();
         assert_eq!(result[0].without_typmod(), result[1]);
     }
+}
+
+#[test]
+fn unconstrained_parameter_uses_must_match_the_final_parameter_type() {
+    for expression in ["concat($1)", "count($1)", "pg_typeof($1)"] {
+        let sql = format!("SELECT {expression}");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::INDETERMINATE_DATATYPE, "{sql}");
+    }
+    for expression in [
+        "concat($1, $1::int4)",
+        "concat($1, $2, $2::int4)",
+        "upper(concat($1)), $1::text",
+        "pg_typeof($1), $1::int4",
+    ] {
+        let sql = format!("SELECT {expression}");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_PARAMETER, "{sql}");
+    }
+    assert_eq!(
+        declarations("SELECT concat($1::int4, $1), pg_typeof($1)").unwrap(),
+        [Oid::TEXT.sql_type(), Oid::REGTYPE.sql_type()]
+    );
+}
+
+#[test]
+fn write_filters_check_unconstrained_parameters_after_binding() {
+    let sql = "DELETE FROM db.tab WHERE concat($1) = 'x'";
+    let parsed = parse_postgres(sql);
+    let target = write_target(parsed.root()).unwrap();
+    let context = StatementContext { query: BindingContext::default(), safe_updates: false };
+    let error = target
+        .bind(parsed.root(), sql.as_bytes(), context, &Catalog::default())
+        .err()
+        .expect("unresolved parameter");
+    assert_eq!(diagnostic(&error).state, SqlState::INDETERMINATE_DATATYPE);
 }
 
 #[test]
@@ -539,7 +570,15 @@ fn aggregate_and_window_names_need_a_visible_signature() {
 
 #[test]
 fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
+    for (sql, result) in [
+        ("SELECT current_schema()", Oid::NAME),
+        ("SELECT count(*)", Oid::INT8),
+        ("SELECT row_number(*) OVER ()", Oid::INT8),
+    ] {
+        assert_eq!(declarations(sql).unwrap(), [result.sql_type()], "{sql}");
+    }
     for (sql, state) in [
+        ("SELECT current_schema(*)", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT count()", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT sum(1) OVER ()", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT row_number()", SqlState::WRONG_OBJECT_TYPE),

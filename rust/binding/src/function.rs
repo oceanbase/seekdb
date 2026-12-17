@@ -138,7 +138,7 @@ impl<'sql> CallInput<'sql> {
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
         match overload::resolve_call(builtins, self, arguments)? {
             ResolvedCall::Scalar(value) => {
-                if self.distinct || self.window.is_some() {
+                if self.star || self.distinct || self.window.is_some() {
                     return Err(wrong_kind(format!(
                         "{} is not an aggregate or window function",
                         self.name

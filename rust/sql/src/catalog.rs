@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
+use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use sql_types::postgres::routines::{CallName, Cast, Routine};
@@ -31,9 +31,7 @@ pub(crate) enum Parameters<'a> {
 pub(crate) struct Snapshot<'a, F> {
     resolver: Option<::catalog::Resolver<'a, 'a>>,
     lookup: RefCell<F>,
-    // Set once per unknown parameter during Parse. Later occurrences
-    // bind against the first use, even across projections and predicates.
-    inferred: RefCell<std::collections::BTreeMap<usize, SqlType>>,
+    inference: ParameterInference,
     parameters: Parameters<'a>,
 }
 
@@ -47,21 +45,14 @@ impl<'a, F> Snapshot<'a, F> {
             resolver,
             lookup: RefCell::new(lookup),
             parameters,
-            inferred: RefCell::default(),
+            inference: ParameterInference::default(),
         }
     }
 }
 
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
-    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
-        if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::AMBIGUOUS_PARAMETER,
-                format!("inconsistent types deduced for parameter ${}", slot + 1),
-            )
-            .into());
-        }
-        Ok(())
+    fn parameter_inference(&self) -> &ParameterInference {
+        &self.inference
     }
 
     fn current_schema(&self) -> error::Result<Option<&str>> {
@@ -143,7 +134,7 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
                     .get(index)
                     .cloned()
                     .flatten()
-                    .or_else(|| self.inferred.borrow().get(&index).cloned()),
+                    .or_else(|| self.inference.get(index)),
             ),
         }
     }
