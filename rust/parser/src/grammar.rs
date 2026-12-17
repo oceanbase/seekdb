@@ -1953,7 +1953,8 @@ peg::parser! {
             / kw("rollback") kw("work")? kw("to") kw("savepoint")? name:ident() {
                 Node::new(Kind::RollbackSavepoint,vec![]).text(name.text).at(name.start,name.end)
             }
-            / options:(enabled(mode.postgres) kw("begin") (kw("work") / kw("transaction"))? access:read_access()? { access.into_iter().collect() }
+            / options:(enabled(mode.postgres) (kw("begin") (kw("work") / kw("transaction"))? / kw("start") kw("transaction"))
+                    settings:transaction_characteristics()? { settings.into_iter().collect() }
                 / kw("begin") kw("work")? { vec![] } / kw("start") kw("transaction") options:transaction_options()? { options.unwrap_or_default() }) {
                 Node::new(Kind::Begin,options)
             }

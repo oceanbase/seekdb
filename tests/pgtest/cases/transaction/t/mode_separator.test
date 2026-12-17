@@ -16,6 +16,18 @@ BEGIN;
 SET TRANSACTION READ WRITE ISOLATION LEVEL READ COMMITTED;
 UPDATE prices SET price=40;
 COMMIT;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT price FROM prices;
+--switch default
+UPDATE prices SET price=50;
+--switch reader
+SELECT price FROM prices;
+--error 25006
+UPDATE prices SET price=60;
+ROLLBACK;
+START TRANSACTION READ WRITE, ISOLATION LEVEL READ COMMITTED;
+UPDATE prices SET price=70;
+COMMIT;
 --switch default
 --disconnect reader
 SELECT price FROM prices;

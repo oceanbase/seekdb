@@ -29,7 +29,7 @@ pub(crate) struct SyntaxError {
 
 #[derive(Clone, Copy)]
 pub(crate) enum TransactionCommand {
-    Begin { read_only: Option<bool> },
+    Begin(Option<parser::TransactionSetting>),
     Commit,
     Rollback,
 }
@@ -139,7 +139,7 @@ fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
 
 fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
     match command {
-        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin { read_only: None }),
+        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin(None)),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
         parser::TransactionCommand::None => None,
@@ -188,8 +188,8 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
-        if let Some(read_only) = node.begin_read_only() {
-            return Ok(Statement::Transaction(TransactionCommand::Begin { read_only: Some(read_only) }));
+        if let Some(settings) = node.begin_settings() {
+            return Ok(Statement::Transaction(TransactionCommand::Begin(Some(settings))));
         }
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));

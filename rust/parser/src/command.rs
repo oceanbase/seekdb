@@ -93,13 +93,17 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
-    pub fn begin_read_only(&self) -> Option<bool> {
+    pub fn begin_settings(&self) -> Option<TransactionSetting> {
         if self.kind != Kind::Begin { return None; }
-        match self.children.as_slice() {
-            [access] if access.kind == Kind::ReadOnly => Some(true),
-            [access] if access.kind == Kind::ReadWrite => Some(false),
-            _ => None,
-        }
+        let [option] = self.children.as_slice() else { return None };
+        let scope = VariableScope::Default;
+        let access = match option.kind {
+            Kind::TransactionCharacteristics => return Some(transaction_modes(scope, option)),
+            Kind::ReadOnly => TransactionAccess::ReadOnly,
+            Kind::ReadWrite => TransactionAccess::ReadWrite,
+            _ => return None,
+        };
+        Some(TransactionSetting { scope, access, isolation: TransactionIsolation::Default })
     }
 
     pub fn transaction_settings(&self) -> Option<TransactionSetting> {
@@ -123,13 +127,18 @@ impl Node {
 }
 
 pub(crate) fn transaction_setting(statement: &Node) -> TransactionSetting {
-    let characteristics = &statement.children[1].children;
+    let scope = match statement.children[0].value {
+        1 => VariableScope::Global,
+        2 => VariableScope::Session,
+        _ => VariableScope::Default,
+    };
+    transaction_modes(scope, &statement.children[1])
+}
+
+fn transaction_modes(scope: VariableScope, options: &Node) -> TransactionSetting {
+    let characteristics = &options.children;
     TransactionSetting {
-        scope: match statement.children[0].value {
-            1 => VariableScope::Global,
-            2 => VariableScope::Session,
-            _ => VariableScope::Default,
-        },
+        scope,
         access: if characteristics[0].kind == Kind::Missing {
             TransactionAccess::Default
         } else if characteristics[0].value == 2 {

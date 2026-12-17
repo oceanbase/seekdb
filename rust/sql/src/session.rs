@@ -578,7 +578,7 @@ impl Session {
         match statement {
             Statement::Transaction(command) => {
                 let (command, tag) = match command {
-                    TransactionCommand::Begin { .. } => (command, "BEGIN"),
+                    TransactionCommand::Begin(_) => (command, "BEGIN"),
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
@@ -1242,11 +1242,13 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
-        if let TransactionCommand::Begin { read_only } = command {
+        if let TransactionCommand::Begin(settings) = command {
             if self.active.is_some() {
                 return Ok(());
             }
-            self.next.read_only = read_only.or(self.next.read_only);
+            if let Some(settings) = settings {
+                self.set_transaction(settings)?;
+            }
             return self.begin();
         }
         let engine = &self.instance.engine;

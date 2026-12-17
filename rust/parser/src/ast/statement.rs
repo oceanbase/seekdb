@@ -359,6 +359,7 @@ pub enum TransactionIsolation {
     Serializable,
 }
 
+#[derive(Clone, Copy)]
 pub struct TransactionSetting {
     pub scope: VariableScope,
     pub access: TransactionAccess,
