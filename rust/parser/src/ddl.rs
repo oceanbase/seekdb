@@ -1712,6 +1712,7 @@ impl<'a> TableNameSyntax<'a> {
 }
 
 pub struct CreateIndexSyntax<'a> {
+    pub only: bool,
     pub concurrently: bool,
     pub include: &'a [Node],
     pub predicate: Option<&'a Node>,
@@ -1844,6 +1845,7 @@ impl Node {
         }
         let definition = index_definition(self);
         Some(CreateIndexSyntax {
+            only: self.value & 32 != 0,
             concurrently: self.value & 16 != 0,
             include: list(self, Kind::IndexInclude),
             predicate: list(self, Kind::IndexPredicate).first(),

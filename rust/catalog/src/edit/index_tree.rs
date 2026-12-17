@@ -264,6 +264,7 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         expected: RelationVersion,
         index_name: &[u8],
+        only: bool,
         unique: bool,
         nulls_not_distinct: bool,
         parts: Vec<IndexPart>,
@@ -283,7 +284,7 @@ impl CatalogEdit<'_> {
             parts,
             predicate,
         };
-        self.build_indexes(root, vec![definition], Some(requested), false)
+        self.build_indexes(root, vec![definition], Some(requested), only)
     }
 
     pub fn create_key_tree(

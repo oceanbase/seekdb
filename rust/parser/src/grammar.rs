@@ -3533,7 +3533,7 @@ peg::parser! {
             }
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
-                method:index_method()? kw("on") table:relation_name()
+                method:index_method()? kw("on") only:(enabled(mode.postgres) kw("only"))? table:relation_name()
                 pg_method:(enabled(mode.postgres && method.is_none()) value:(index_method()
                     / kw("using") name:(kw("brin") { "brin" } / kw("gin") { "gin" } / kw("gist") { "gist" }
                         / kw("spgist") { "spgist" } / kw("rtree") { "rtree" }) {
@@ -3542,7 +3542,7 @@ peg::parser! {
                 "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
                 predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
-                    kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
+                    kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4) | (u64::from(only.is_some()) << 5), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
                     columns, include:include.unwrap_or_default(), options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
                 }.into_node())
             }

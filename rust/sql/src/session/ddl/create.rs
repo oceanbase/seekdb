@@ -358,7 +358,7 @@ impl Session {
                 Ok(Box::new(expression))
             }).transpose()?;
             if table.is_partitioned() {
-                ddl.create_index_tree(name, table.version(), index_name, index.unique, index.nulls_not_distinct, parts, predicate)
+                ddl.create_index_tree(name, table.version(), index_name, index.only, index.unique, index.nulls_not_distinct, parts, predicate)
             } else {
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(

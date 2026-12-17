@@ -160,11 +160,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_index_tree(
-        &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], unique: bool, nulls_not_distinct: bool,
+        &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], only: bool, unique: bool, nulls_not_distinct: bool,
         parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
-            let builds = catalog.create_index_tree(name, expected, index, unique, nulls_not_distinct, parts, predicate)?;
+            let builds = catalog.create_index_tree(name, expected, index, only, unique, nulls_not_distinct, parts, predicate)?;
             self.populate_indexes(builds)
         })
     }

@@ -41,6 +41,7 @@ pub enum ColumnError {
 }
 
 pub struct CreateIndex<'a> {
+    pub only: bool,
     pub concurrently: bool,
     pub method: IndexMethod,
     pub include: &'a [Node],
@@ -68,6 +69,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         return None;
     }
     Some(CreateIndex {
+        only: index.only,
         concurrently: index.concurrently,
         method: index.method,
         include: index.include,

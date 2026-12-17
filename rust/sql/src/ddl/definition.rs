@@ -62,6 +62,7 @@ pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<
         return Err(sql_error::unsupported());
     }
     Ok(Some(super::CreateIndex {
+        only: false,
         concurrently: false,
         method: IndexMethod::Default,
         include, keys, name, predicate, schema: None, table, column: Vec::new(),
