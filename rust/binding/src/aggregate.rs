@@ -190,6 +190,10 @@ impl<'sql> AggregateInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let Some(expression) = bind_operand(&key.value)? else { return Ok(None) };
+            if self.distinct && self.function == AggregateFunction::ArrayAgg && !arguments.contains(&expression) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                    "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list").into());
+            }
             order.push(key.bound(expression));
         }
         if !matches!(

@@ -109,7 +109,7 @@ pub enum AggregateExpr {
     Call(AggregateCall),
     Extremum { slot: InputSlot, maximum: bool },
     JsonbAgg(InputSlot),
-    ArrayAgg { slot: InputSlot, element: sql_types::Oid, filter: Option<InputSlot> },
+    ArrayAgg { slot: InputSlot, element: sql_types::Oid, filter: Option<InputSlot>, distinct: bool },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
     Count(InputSlot),
     /// Input is ordered by the group keys followed by this slot.

@@ -202,7 +202,7 @@ pub(super) fn project_query<'sql, T, I>(
     let mut aggregate_order: &[SortKey] = &[];
     let mut order_condition = None;
     let mut filter_count = 0;
-    let mut count_distinct = None;
+    let mut distinct_order = None;
     for (idx,target) in targets.into_iter().enumerate() {
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let mut condition = None;
@@ -226,7 +226,7 @@ pub(super) fn project_query<'sql, T, I>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                if aggregate.distinct && (!matches!(aggregate.function, AggregateFunction::Count
+                if aggregate.distinct && (!matches!(aggregate.function, AggregateFunction::Count | AggregateFunction::ArrayAgg
                     | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
                     || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
@@ -244,7 +244,17 @@ pub(super) fn project_query<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
-                if !aggregate.order.is_empty() {
+                if aggregate.distinct && matches!(aggregate.function, AggregateFunction::ArrayAgg | AggregateFunction::Count) {
+                    let order = aggregate.order.first();
+                    let key = PhysicalSortKey {
+                        slot: scalar::InputSlot(slots.len()),
+                        descending: order.is_some_and(|key| key.descending),
+                        nulls_first: order.is_some_and(|key| key.nulls_first),
+                    };
+                    if distinct_order.replace(key).is_some() {
+                        return Err(LoweringError::Unsupported);
+                    }
+                } else if !aggregate.order.is_empty() {
                     // One input sort can serve aggregates requiring the same
                     // order. Conflicting orders need per-aggregate sorting.
                     if !aggregate_order.is_empty() && (aggregate_order != aggregate.order.as_slice()
@@ -262,9 +272,6 @@ pub(super) fn project_query<'sql, T, I>(
                     }
                     (AggregateFunction::Count, [argument]) => {
                         if aggregate.distinct {
-                            if count_distinct.replace(slot).is_some() {
-                                return Err(LoweringError::Unsupported);
-                            }
                             aggregates.push(AggregateExpr::CountDistinct(slot));
                         } else {
                             aggregates.push(AggregateExpr::Count(slot));
@@ -287,7 +294,7 @@ pub(super) fn project_query<'sql, T, I>(
                     (AggregateFunction::ArrayAgg, [argument]) => {
                         let element = argument.sql_type().and_then(|t| t.builtin())
                             .ok_or(LoweringError::Unsupported)?;
-                        aggregates.push(AggregateExpr::ArrayAgg { slot, element, filter: filter_slot });
+                        aggregates.push(AggregateExpr::ArrayAgg { slot, element, filter: filter_slot, distinct: aggregate.distinct });
                         argument
                     }
                     (STRING_AGG_TRANSFN, [value, delimiter]) if definition.final_function == STRING_AGG_FINALFN
@@ -409,13 +416,13 @@ pub(super) fn project_query<'sql, T, I>(
         None
     };
     let mut group_order = group_keys.clone();
-    // Sort within each group so COUNT(DISTINCT) retains only one value,
+    // Sort within each group so DISTINCT needs just the previous value,
     // leaving the full stream intact for ordinary aggregates.
-    if let Some(slot) = count_distinct {
+    if let Some(key) = distinct_order {
         if !aggregate_order.is_empty() {
             return Err(LoweringError::Unsupported);
         }
-        group_order.push(PhysicalSortKey { slot, descending: false, nulls_first: false });
+        group_order.push(key);
     }
     for key in aggregate_order {
         let slot = if let Some(test) = &order_condition {

@@ -125,7 +125,7 @@ enum State {
     Number(i128),
     DistinctCount { last: ScalarValue, count: i64 },
     Extremum(ScalarValue),
-    Array(Vec<Option<String>>),
+    Array { items: Vec<Option<String>>, last: Option<ScalarValue> },
     Jsonb(String),
     Text(Vec<u8>),
 }
@@ -188,15 +188,33 @@ impl Group {
                     }
                     continue;
                 }
-                AggregateExpr::ArrayAgg { slot, element, filter } => {
+                AggregateExpr::ArrayAgg { slot, element, filter, distinct } => {
                     if let Some(test) = filter {
                         let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
                         if accepted != scalar::Truth::True { continue; }
                     }
-                    let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    let item=(!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
-                    memory.grow(size_of::<Option<String>>()+item.as_ref().map_or(0,String::capacity))?;
-                    match state {State::Empty=>*state=State::Array(vec![item]),State::Array(items)=>items.push(item),_=>return Err(Error::InvalidProgram.into())}
+                    let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    if matches!(state, State::Empty) {
+                        *state = State::Array { items: Vec::new(), last: None };
+                    }
+                    let State::Array { items, last } = state else { return Err(Error::InvalidProgram.into()) };
+                    if *distinct {
+                        // Compare before rendering, using the same ordering as
+                        // the group sort. NULL is one array element, not skipped.
+                        if let Some(previous) = last {
+                            let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                            let order = value.view(ty).and_then(|v|
+                                v.compare_for_ordering(previous.view(ty)?, NullOrder::Last)
+                            ).map_err(Error::from)?;
+                            if order == Ordering::Equal { continue; }
+                            memory.release(previous.retained_payload_bytes());
+                        }
+                        memory.grow(value.retained_payload_bytes())?;
+                        *last = Some(value.clone());
+                    }
+                    let item = (!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
+                    memory.grow(size_of::<Option<String>>() + item.as_ref().map_or(0,String::capacity))?;
+                    items.push(item);
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
@@ -274,7 +292,7 @@ impl Group {
                     row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
                     continue;
                 }
-                State::Array(items)=>{row.push(scalar::text_array(items));continue;},
+                State::Array { items, .. } => { row.push(scalar::text_array(items)); continue; },
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
