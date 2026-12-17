@@ -380,7 +380,7 @@ peg::parser! {
             let forbidden = if mode.postgres {
                 sql_types::postgres::identifier::reserved_column_name(text)
             } else {
-                reserved(text)
+                reserved(text, mode.postgres)
             };
             if forbidden { Ok(()) } else { Err("reserved keyword") }
         }
@@ -420,6 +420,8 @@ peg::parser! {
             / name()
         rule expression_name() -> Vec<Name>
             = column_name()
+            / enabled(mode.postgres) name:name_keyword() &"("
+                enabled(sql_types::postgres::identifier::type_function_keyword(&name.text)) { vec![name] }
             / quiet!{ name:name_keyword() enabled(keyword_function(&name.text)) { vec![name] } }
             / enabled(mode.postgres) &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog"))
                 name:name_keyword() { vec![name] }
@@ -430,7 +432,7 @@ peg::parser! {
                 / kw("replace") { "replace" } / kw("insert") { "insert" }
                 / kw("left") { "left" } / kw("right") { "right" } / kw("mod") { "mod" } / kw("if") { "if" } / kw("repeat") { "repeat" }) &"("
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
-        rule implicit_alias_keyword() = enabled(mode.postgres) kw("returning") / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window")
+        rule implicit_alias_keyword() = enabled(mode.postgres) kw("returning") / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
         rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule number() -> Node
@@ -616,30 +618,6 @@ peg::parser! {
                 let end=window.end;
                 Node::new(Kind::WindowFunction,vec![function,window]).expression(start,end)
             }
-            / enabled(mode.postgres) depth(level) start:position!() kw("jsonb_object_agg") "(" _
-                key:expr(level+1) "," _ value:expr(level+1)
-                order:(kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) {keys})?
-                ")" _ filter:(kw("filter") "(" _ kw("where") test:expr(level+1) ")" { test })? end:position!() _ {?
-                    let mut result = Node::callable(Kind::JsonbObjectAgg, vec![key, value]);
-                    if let Some(keys) = order { result.children.push(Node::new(Kind::Order, keys)); }
-                    result.with_aggregate_filter(filter)?.expression(start,end)
-                }
-            / enabled(mode.postgres) depth(level) start:position!() kw("jsonb_agg") "(" _ distinct:(distinct_keyword() { true })?
-                value:expr(level+1) order:(kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) {keys})?
-                ")" _ filter:(kw("filter") "(" _ kw("where") test:expr(level+1) ")" { test })? end:position!() _ {?
-                    let mut result = Node::callable(Kind::JsonbAgg, vec![value]);
-                    if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
-                    if let Some(keys) = order { result.children.push(Node::new(Kind::Order, keys)); }
-                    result.with_aggregate_filter(filter)?.expression(start,end)
-                }
-            / enabled(mode.postgres) depth(level) start:position!() kw("string_agg") "(" _
-                value:expr(level+1) "," _ delimiter:expr(level+1)
-                kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) ")" _
-                filter:(kw("filter") "(" _ kw("where") test:expr(level+1) ")" { test })? end:position!() _ {?
-                    let mut result = Node::callable(Kind::StringAgg, vec![value, delimiter]);
-                    result.children.push(Node::new(Kind::Order, keys));
-                    result.with_aggregate_filter(filter)?.expression(start, end)
-                }
             / depth(level) start:position!() listagg:(kw("group_concat") { false } / kw("listagg") { true }) "(" _
                 modifier:(distinct_keyword() { Node::new(Kind::Distinct,vec![]) })?
                 arguments:expr_list(level+1) order:(kw("order") kw("by") values:(order_item(level+1) ++ ("," _)) { values })?
@@ -677,11 +655,12 @@ peg::parser! {
                             parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("count")
                                 && modifier!=Some(Kind::Distinct)
                         }) value:star() { vec![value] }
-                        / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() }) ")" close:position!() _
+                        / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() })
+                    order:(enabled(mode.postgres) kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
                     filter:(kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ { (value, end) })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
                     { let end=window.as_ref().map_or_else(|| filter.as_ref().map_or(close, |(_, end)| *end), |value| value.end);
-                      (Some((modifier, args, filter, window, followed_by_over)), end) })? failure:position!()
+                      (Some((modifier, args, order, filter, window, followed_by_over)), end) })? failure:position!()
                 {? let name_end=parts.last().unwrap().end; match tail {
                     None => {
                         let end=parts.last().unwrap().end;
@@ -690,9 +669,14 @@ peg::parser! {
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
-                    Some((Some((modifier, arguments, filter, window, followed_by_over)), end)) =>
-                        Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
-                            .and_then(|call| call.with_aggregate_filter(filter.map(|(value, _)| value)))
+                    Some((Some((modifier, arguments, order, filter, window, followed_by_over)), end)) =>
+                        (if mode.postgres && !(parts.len() == 1 && !parts[0].quoted &&
+                            matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp")) {
+                            if window.is_none() && followed_by_over { Err("OVER clause") }
+                            else { Node::named_function(parts, modifier, arguments, window, start, end) }
+                        } else {
+                            Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
+                        }).and_then(|call| call.with_aggregate_clauses(order, filter.map(|(expr, _)| expr)))
                             .map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
                 } }
             / enabled(pl) depth(level) start:position!() text:syntax_text(<$(keyword("force") / keyword("cascade"))>) end:position!() _ {?
@@ -727,12 +711,12 @@ peg::parser! {
                 / kind:(kw("array") { Kind::ArrayLiteral } / kw("map") { Kind::MapLiteral })
                     "(" _ args:expr_list(level) ")" { Node::callable(kind,args) }
                 / kw("array_agg") "(" _ distinct:(distinct_keyword() { true })? value:expr(level)
-                    order:(kw("order") kw("by") keys:(order_item(level) ++ ("," _)) { keys })? ")" _
-                    filter:(kw("filter") "(" _ kw("where") test:expr(level) ")" { test })? {?
-                    let mut result=Node::callable(Kind::ArrayAgg,vec![value]);
+                    order:(kw("order") kw("by") keys:(order_item(level) ++ ("," _)) { keys })? ")"
+                    enabled(!mode.postgres) {?
+                    let mut result = Node::callable(Kind::ArrayAgg, vec![value]);
                     if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
                     if let Some(keys)=order { result.children.push(Node::new(Kind::Order,keys)); }
-                    result.with_aggregate_filter(filter)
+                    Ok(result)
                 }
                 / kind:(kw("array_map") { Kind::ArrayMap } / kw("array_filter") { Kind::ArrayFilter }
                     / kw("array_first") { Kind::ArrayFirst } / kw("array_sortby") { Kind::ArraySortBy })
@@ -979,14 +963,14 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -1335,14 +1319,14 @@ peg::parser! {
             / value:expr(level+1) { value }
         rule select_limit(level: usize) -> Node
             = enabled(mode.postgres) kw("limit") count:pg_row_count(level)
-                offset:(kw("offset") value:expr(level+1) { value })? {
+                offset:(kw("offset") value:expr(level+1) (kw("row") / kw("rows"))? { value })? {
                     let mut fields = vec![count];
                     fields.extend(offset);
                     Node::new(Kind::Limit, fields)
                 }
-            / enabled(mode.postgres) start:position!() kw("offset") offset:expr(level+1)
+            / enabled(mode.postgres) kw("offset") offset:expr(level+1) (kw("row") / kw("rows"))?
                 count:(kw("limit") value:pg_row_count(level) { value })? {
-                    let count = count.unwrap_or_else(|| Node::new(Kind::Null, vec![]).at(start, start));
+                    let count = Node::optional(count);
                     Node::new(Kind::Limit, vec![count, offset])
                 }
             / enabled(!mode.postgres) value:limit() { value }
@@ -1353,12 +1337,6 @@ peg::parser! {
                 None => Node::new(Kind::Limit, vec![first]),
             }
         }
-        rule query_limit() -> Node
-            = enabled(mode.postgres) kw("offset") offset:limit_expr() (kw("row") / kw("rows"))?
-              count:(kw("limit") value:limit_expr() { value })? {
-                Node::new(Kind::Limit, vec![Node::optional(count), offset])
-            }
-            / value:limit() { value }
         rule lock_wait() -> Node
             = kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) }
             / start:position!() (kw("nowait") / kw("no_wait")) { Node::new(Kind::LockWait,vec![]).at(start,start) }
@@ -1830,6 +1808,23 @@ peg::parser! {
             values.extend(rest);
             Node::new(Kind::ValueVector,values)
         }
+        rule identity_override() -> u64 = kw("overriding")
+            kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
+        rule merge_insert() -> Node = enabled(mode.postgres) kw("merge") kw("into") name:relation_name()
+            alias:(!kw("using") value:table_alias() { value })? kw("using") source:table(0)
+            kw("on") predicate:expr(0)
+            (kw("when") kw("matched") kw("then") kw("do") kw("nothing"))?
+            kw("when") kw("not") kw("matched") (kw("by") kw("target"))?
+            filter:(kw("and") condition:expr(0) { condition })? kw("then") kw("insert")
+            columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
+            overriding:identity_override()?
+            values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
+                / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {?
+                let target = Node::relation(name)?;
+                let join = crate::query::joined_table(Kind::AntiJoin, source, Node::table(target.copy_subtree(), alias)?,
+                    Node::new(Kind::JoinOn, vec![predicate]))?;
+                Node::merge_insert(target, join, filter, columns.unwrap_or_default(), values, overriding.unwrap_or_default())
+            }
         rule write_statement() -> Node
             = write:(insert() / update() / delete())
               output:(enabled(mode.postgres) kw("returning") items:(item(0) ++ ("," _)) { items })? {
@@ -1840,9 +1835,8 @@ peg::parser! {
         rule insert() -> Node = with:(enabled(mode.postgres) cte:with_clause(0) { cte })? replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
             (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
             target_alias:(enabled(mode.postgres && !replace) kw("as") alias:ident() { alias })?
-            columns:("(" _ columns:(insert_column() ** ("," _)) ")" _ { columns })?
-            overriding:(enabled(mode.postgres && !replace) kw("overriding")
-                override_kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { override_kind })?
+            columns:("(" _ columns:((array_target() / insert_column()) ** ("," _)) ")" _ { columns })?
+            overriding:(enabled(mode.postgres && !replace) kind:identity_override() { kind })?
             values:((kw("values") / kw("value")) rows:(row() ++ ("," _)) { Node::new(Kind::ValueList, rows) }
                 / enabled(!replace && columns.is_none()) kw("default") kw("values") {
                     Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, vec![])])
@@ -2913,17 +2907,11 @@ peg::parser! {
                 Ok(Node::new(Kind::SupportMember, vec![left, right, Node::relation(name)?]).value(number))
             }
 
-        rule input_argument() -> Node
-            = argument:(ty:data_type() &("," / ")" / kw("default") / "=") {
-                    Node::new(Kind::FunctionArgument, vec![ty, Node::missing()])
-                } / name:ident() ty:data_type() {
-                    Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)])
-                })
-              default:((kw("default") / "=" _) value:expr(0) { value })? {
-                let mut argument = argument;
-                argument.children.extend(default);
-                argument
-            }
+        rule pg_function_reference(kind: Kind) -> Node
+            = name:expression_name()
+              args:("(" _ args:(sql_argument() ** ("," _)) ")" _ { Node::new(Kind::ExprList,args) })? {?
+                Ok(Node::new(kind, vec![Node::relation(name)?, Node::optional(args)]))
+}
 
         rule sql_argument() -> Node
             = name:ident() ty:data_type() &("," / ")" / "=" / kw("default")) { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
@@ -3336,8 +3324,8 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((kw("out") name:ident() ty:data_type() {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / input_argument()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
-                options:sql_function_option()+ {?
+                } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
@@ -4629,7 +4617,7 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_publication() / pg_role() / pg_relation_privileges() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_insert() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

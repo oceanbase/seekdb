@@ -240,13 +240,13 @@ pub(crate) struct PathProbe<'a> {
 }
 
 pub(crate) fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
-    use sql_types::postgres::routines::Implementation;
-    let Predicate::Truth(Expr::Call { function, operands, .. }) = predicate else {
+    use sql_types::postgres::builtins::procedure;
+    let Predicate::Truth(Expr::Call { function: query::Function::Procedure(function), operands, .. }) = predicate else {
         return None;
     };
-    let (field, query, reversed) = match (function.implementation()?, &operands[..]) {
-        (Implementation::JsonbContains, [field, query]) => (field, query, false),
-        (Implementation::JsonbContained, [query, field]) => (field, query, true),
+    let (field, query, reversed) = match (function.oid, &operands[..]) {
+        (procedure::JSONB_CONTAINS, [field, query]) => (field, query, false),
+        (procedure::JSONB_CONTAINED, [query, field]) => (field, query, true),
         _ => return None,
     };
     let Expr::Column(ColumnRef::Column(var)) = field else { return None };

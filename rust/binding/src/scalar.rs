@@ -302,122 +302,6 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
-        if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
-            let value = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::WeightString(Box::new(value), options));
-        }
-        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
-            let values = values.iter()
-                .map(|value| Self::read_operand(value, context, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::CharsetFunction { function, values, charset });
-        }
-        if let Some(((target, charset), document, path, arguments)) = json_query_input(node) {
-            let mut operands = vec![
-                Self::read_nested(document, context, false, depth + 1)?,
-                Self::read_nested(path, context, false, depth + 1)?,
-            ];
-            operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
-            return Some(Self::JsonDocument(
-                JsonDocumentFunction::Query,
-                "json_query",
-                operands.into_boxed_slice(),
-                Some((target, charset)),
-            ));
-        }
-        if let Some(input) = json_value_input(node) {
-            let JsonValueInput::Call {
-                target,
-                charset,
-                arguments,
-            } = input
-            else {
-                // Nested calls use the host's expression-wide diagnostic order.
-                return (depth == 0).then_some(Self::JsonValueDefaultNull);
-            };
-            let operands = arguments
-                .into_iter()
-                .map(|argument| match argument {
-                    JsonValueArgument::Sql(node) => {
-                        Self::read_nested(node, context, false, depth + 1)
-                    }
-                    JsonValueArgument::Constant(value) => Some(Self::Constant(
-                        value.map_or(Expr::Null, json_option_integer),
-                    )),
-                })
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::JsonDocument(
-                JsonDocumentFunction::Value,
-                "json_value",
-                operands,
-                Some((target, charset)),
-            ));
-        }
-        if let Some((function, name, arguments)) = node.scalar_function().filter(|(function, _, _)| {
-            !context.catalog_types || !matches!(function,
-                ScalarFunction::Power | ScalarFunction::StringEdit(
-                    StringEditFunction::Left | StringEditFunction::Right
-                    | StringEditFunction::Repeat | StringEditFunction::LeftPad | StringEditFunction::RightPad))
-        }) {
-            let operands = arguments
-                .iter()
-                .map(|arg| match function {
-                    ScalarFunction::Round => Self::read_operand(arg, context, depth + 1),
-                    ScalarFunction::StringEdit(
-                        StringEditFunction::Repeat
-                        | StringEditFunction::Space
-                        | StringEditFunction::Left
-                        | StringEditFunction::Right
-                        | StringEditFunction::Substring
-                        | StringEditFunction::SubstringIndex
-                        | StringEditFunction::Elt
-                        | StringEditFunction::MakeSet
-                        | StringEditFunction::ExportSet
-                        | StringEditFunction::Hex
-                        | StringEditFunction::Unhex
-                        | StringEditFunction::ConvertBase
-                        | StringEditFunction::ToBase64
-                        | StringEditFunction::FromBase64,
-                    )
-                    | ScalarFunction::StringInteger(
-                        StringIntegerFunction::Locate
-                        | StringIntegerFunction::Ascii
-                        | StringIntegerFunction::Ord,
-                    ) if arg.as_unary().is_some_and(|unary| {
-                        let operand = unary.operand();
-                        operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
-                    }) =>
-                    {
-                        Self::read_operand(arg, context, depth + 1)
-                    }
-                    _ => Self::read_nested(arg, context, false, depth + 1),
-                })
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(match function {
-                ScalarFunction::Numeric(function) => Self::Numeric(function, name, operands),
-                ScalarFunction::Round => Self::Round(name, operands),
-                ScalarFunction::Truncate => Self::Truncate(operands),
-                ScalarFunction::Power => Self::Power(name, operands),
-                ScalarFunction::Logarithm => Self::Logarithm(name, operands),
-                ScalarFunction::StringEdit(function) => Self::StringEdit(function, name, operands),
-                ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
-                ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
-                ScalarFunction::StringInteger(function) => {
-                    Self::StringInteger(function, name, operands)
-                }
-                ScalarFunction::JsonDocument(function) => {
-                    Self::JsonDocument(function, name, operands, None)
-                }
-                ScalarFunction::Lower | ScalarFunction::Upper => {
-                    Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
-                }
-                ScalarFunction::Concat => Self::Concat(crate::ConcatSyntax::Function(name), operands),
-                ScalarFunction::ConcatWs => Self::Concat(crate::ConcatSyntax::WithSeparator(name), operands),
-                ScalarFunction::IfNull => Self::IfNull(name, operands),
-                ScalarFunction::Coalesce => Self::Coalesce(operands),
-                ScalarFunction::NullIf => Self::NullIf(name, operands),
-            });
-        }
         if let Some((value, name)) = node.explicit_collation() {
             let value = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::Collate { value: Box::new(value), name, offset: node.collation_offset()? });
@@ -462,30 +346,11 @@ impl<'sql> OperandInput<'sql> {
                 BinaryOperator::Concat => "||",
                 _ => return None,
             };
-            let operands = args.iter().map(|a| {
-                let value = a.named_argument().map_or(a, |(_, value)| value);
-                Self::read_nested(value, context, false, depth+1)
-            }).collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Call(schema, name, operands, args));
-        }
-        if let Some(predicate) = PredicateInput::read(node, context, depth) {
-            return Some(Self::Predicate(Box::new(predicate)));
-        }
-        let (operator, left, right) = node.binary_expression()?;
-        if operator == BinaryOperator::Concat {
-            let left = Self::read_nested(left, context, false, depth + 1)?;
-            let right = Self::read_nested(right, context, false, depth + 1)?;
-            return Some(Self::Concat(crate::ConcatSyntax::Operator, Box::new([left, right])));
-        }
-        let operator = ArithmeticOperator::from_syntax(operator)?;
-        let precision = operator.adjusts_literal_precision();
-        let left = Self::read_nested(left, context, precision, depth + 1)?;
-        let right = Self::read_nested(right, context, precision, depth + 1)?;
-        Some(Self::Arithmetic(operator, Box::new([left, right])))
-    }
-
-    pub(crate) fn read_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
-        Self::read_nested(node, context, false, depth)
+            (None, symbol, left, right)
+        };
+        let left = Self::read_operand(left, context, depth + 1)?;
+        let right = Self::read_operand(right, context, depth + 1)?;
+        Some(Self::BinaryOperator { schema, symbol, operands: Box::new([left, right]) })
     }
 
     pub(crate) fn is_constant(&self) -> bool {
@@ -790,107 +655,6 @@ impl<'sql> OperandInput<'sql> {
                     };
                     values.push(value);
                 }
-                if let Some(catalog) = parameters.builtins() {
-                    match self {
-                        Self::Coalesce(_) => {
-                            let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
-                            return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.sql_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
-                        }
-                        Self::NullIf(_, _) => {
-                            return crate::overload::null_if(catalog, values).map(Some);
-                        }
-                        Self::Concat(crate::ConcatSyntax::WithSeparator(name), _) => {
-                            return crate::overload::function(catalog, name, values).map(Some);
-                        }
-                        Self::Concat(crate::ConcatSyntax::Operator, _) => {
-                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
-                            return crate::overload::operator(catalog, "||", left, right).map(Some);
-                        }
-                        Self::QualifiedOperator(schema, symbol, _) => {
-                            if let [left, right] = values.as_slice() {
-                                if let (Some(l),Some(r)) = (left.sql_type(),right.sql_type()) {
-                                    if let Some(def) = catalog.operator_function((!schema.is_empty()).then_some(*schema),symbol,l.oid(),r.oid())? {
-                                        let result = def.result.clone();
-                                        return Ok(Some(query::Expr::Call {
-                                            function: query::Function::Sql(def.oid),return_type:result,
-                                            operands: values.into_boxed_slice(),
-                                            nullable:true, sql: Some(def),
-                                        }));
-                                    }
-                                }
-                            }
-                            if !catalog.builtin_namespace((!schema.is_empty()).then_some(*schema))? {
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                                    format!("operator {schema}.{symbol} does not exist")).into());
-                            }
-                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
-                            return crate::overload::operator(catalog, symbol, left, right).map(Some);
-                        }
-                        Self::Array(query::Function::ArrayConstructor, _) => {
-                            if values.is_empty() {
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INDETERMINATE_DATATYPE,
-                                    "cannot determine type of empty array").into());
-                            }
-                            let ty = crate::overload::common(catalog, &mut values, "ARRAY")?;
-                            let array = ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?;
-                            return Ok(Some(Expr::Call {
-                                function: query::Function::ArrayConstructor,
-                                operands: values.into(),
-                                return_type: array.sql_type(),
-                                nullable: false,
-                                sql: None,
-                            }));
-                        }
-                        Self::ArrayComparison(op, all, _) => {
-                            return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
-                        }
-                        Self::Array(function, _) => {
-                            if matches!(function, query::Function::ArrayMember) {
-                                let (array, left) = values.split_at_mut(1);
-                                crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
-                            }
-                            let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
-                                .ok_or_else(sql_error::unsupported)?;
-                            let result = if matches!(function, query::Function::ArrayMember) {
-                                sql_types::Oid::BOOL
-                            } else {
-                                element
-                            };
-                            return crate::overload::call(*function, values, result.sql_type()).map(Some);
-                        }
-                        Self::Call(schema, name, _, args) => {
-                            let mut value = crate::overload::bind_at(catalog, *schema,
-                                sql_types::postgres::routines::CallName::Function(name), values, args)?;
-                            crate::overload::bind_json_rows(scope.tables, catalog, &mut value)?;
-                            return Ok(Some(value));
-                        }
-                        Self::Trim(TrimFunction::Trim, _, _) => {
-                            // SQL TRIM stores direction first and the input last.
-                            let name = if values.len() == 1 {
-                                "btrim"
-                            } else {
-                                let direction = values.remove(0);
-                                values.reverse();
-                                match direction {
-                                    Expr::SignedInteger { value: 0, .. } => "btrim",
-                                    Expr::SignedInteger { value: 1, .. } => "ltrim",
-                                    Expr::SignedInteger { value: 2, .. } => "rtrim",
-                                    _ => return Err(sql_error::unsupported()),
-                                }
-                            };
-                            return crate::overload::function(catalog, name, values).map(Some);
-                        }
-                        Self::Trim(_, name, _) | Self::Round(name, _)
-                        | Self::Numeric(NumericFunction::Abs | NumericFunction::Sign
-                            | NumericFunction::Floor | NumericFunction::Ceil | NumericFunction::Ceiling, name, _)
-                        | Self::StringEdit(StringEditFunction::Substring | StringEditFunction::Replace, name, _)
-                        | Self::CaseConversion(_, name, _) | Self::StringLength(_, name, _) => {
-                            return crate::overload::function(catalog, name, values).map(Some);
-                        }
-                        _ => {}
-                    }
-                }
-                if matches!(self, Self::Call(..) | Self::QualifiedOperator(..)) { return Ok(None) }
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
                     Self::Array(query::Function::ArrayConstructor, _) => {
@@ -900,6 +664,10 @@ impl<'sql> OperandInput<'sql> {
                         return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
                     }
                     Self::Array(function, _) => {
+                        if matches!(function, query::Function::ArrayMember) {
+                            let (array, left) = values.split_at_mut(1);
+                            crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
+                        }
                         let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
                             .ok_or_else(sql_error::unsupported)?;
                         let result = if matches!(function, query::Function::ArrayMember) {
@@ -921,7 +689,13 @@ impl<'sql> OperandInput<'sql> {
                     nullable: ty.nullable,
                 }
             }
-            Self::Call(call) => return call.bind(scope, context, location, parameters),
+            Self::Call(call) => {
+                let Some(mut value) = call.bind(scope, context, location, parameters)? else { return Ok(None) };
+                if let Some(catalog) = parameters.builtins() {
+                    crate::overload::bind_json_rows(scope.tables, catalog, &mut value)?;
+                }
+                return Ok(Some(value));
+            }
             Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Collate { value, name, offset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -1012,23 +786,10 @@ pub(crate) trait ExpressionScope: Sized {
 impl ExpressionScope for Expr {
     fn uses_query_scope(&self, scope: &Namespace<'_, '_>, allow_subqueries: bool) -> bool {
         match scope.target(self) {
-            Self::OuterColumn { .. } | Self::OuterOutput { .. } | Self::Quantified { .. } => true,
+            Self::OuterColumn { .. } | Self::OuterOutput { .. }
+            | Self::Quantified { .. } => true,
             Self::Subquery { .. } => !allow_subqueries,
-            Self::DefaultColumn(column) => column.uses_query_scope(scope, allow_subqueries),
-            Self::Arithmetic(operation) => operation.left.uses_query_scope(scope, allow_subqueries) || operation.right.uses_query_scope(scope, allow_subqueries),
-            Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope, allow_subqueries)),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::Call { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
-                operands.iter().any(|value| value.uses_query_scope(scope, allow_subqueries)),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_query_scope(scope, allow_subqueries),
-            Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope, allow_subqueries)),
-            Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope, allow_subqueries)),
-            Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope, allow_subqueries)),
-            _ => false,
+            expr => expr.any_child(|child| child.uses_query_scope(scope, allow_subqueries)),
         }
     }
 

@@ -445,8 +445,12 @@ trait Seed: Copy {
                 castsource: cast.source,
                 casttarget: cast.target,
                 castfunc: cast.function,
-                castcontext: cast.context.code().into(),
-                castmethod: cast.method().into(),
+                castcontext: cast.context,
+                castmethod: if cast.function == Oid::INVALID {
+                    CastMethod::Binary
+                } else {
+                    CastMethod::Function
+                },
             })?;
         }
         for function in builtin_procedures() {
@@ -579,16 +583,15 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
     })
 }
 
-fn procedure(p: Routine) -> Proc {
-    use sql_types::postgres::routines::{Implementation, SessionFunction};
-
+use sql_types::postgres::routines::SessionFunction;
+fn procedure(p: &ProcedureSignature) -> Proc {
     Proc {
         oid: p.oid,
         proname: p.name.into(),
         proowner: Oid(10),
-        proparallel: match p.implementation {
-            Implementation::Sleep
-            | Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
+        proparallel: match sql_types::postgres::builtins::procedure::implementation(p.oid) {
+            _ if p.oid == sql_types::postgres::builtins::procedure::PG_SLEEP => "s",
+            Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
                 | SessionFunction::Rpad | SessionFunction::ArrayPosition(_)) => "s",
             _ => "u",
         }.into(),
@@ -601,12 +604,11 @@ fn procedure(p: Routine) -> Proc {
         prorettype: p.result,
         pronargs: p.args.len() as i64,
         proargtypes: argument_vector(p.args),
-        proisstrict: p.implementation.strict().into(),
-        proretset:
-            matches!(p.implementation, Implementation::Session(f) if f.returns_set())
-                .into(),
-        provolatile: p.implementation.volatility().code().into(),
-        prokind: if p.implementation.is_aggregate() { "a" } else { "f" }.into(),
+        provariadic: p.variadic,
+        proisstrict: p.null_behavior.is_strict().into(),
+        proretset: matches!(procedure::implementation(p.oid), Implementation::Session(f) if f.returns_set()).into(),
+        provolatile: p.volatility,
+        prokind: p.kind,
     }
 }
 

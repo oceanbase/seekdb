@@ -531,14 +531,14 @@ impl Resolver<'_, '_> {
         for part in &parts {
             match part {
                 IndexPart::Column(id, _) if !fields.contains(id) => return Ok(false),
-                IndexPart::Expression(expr, _) if !expressions.contains(expr) => return Ok(false),
+                IndexPart::Expression(expr, _) if !expressions.contains(&expr.value) => return Ok(false),
                 _ => {}
             }
         }
         Ok(fields.iter().all(|field| parts.iter().any(|part|
             matches!(part, IndexPart::Column(id, _) if id == field)))
             && expressions.iter().all(|expr| parts.iter().any(|part|
-                matches!(part, IndexPart::Expression(value, _) if value.as_ref() == expr))))
+                matches!(part, IndexPart::Expression(value, _) if &value.value == expr))))
     }
 
     pub(crate) fn opclass_label(self, op: &OperatorClass) -> Result<String> {
@@ -584,7 +584,7 @@ impl Resolver<'_, '_> {
             let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
             if op.is_trigram() && index.indexprs.is_some() {
                 let parts = self.reader.index_parts(&index)?.parts;
-                if matches!(parts.first(), Some(crate::IndexPart::Expression(expr, _)) if matches!(expr.as_ref(), query::Expr::Call { .. })) {
+                if matches!(parts.first(), Some(crate::IndexPart::Expression(expr, _)) if matches!(&expr.value, query::Expr::Call { .. })) {
                     if let Some(inner) = key.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                         *key = inner.to_owned();
                     }

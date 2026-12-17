@@ -63,7 +63,7 @@ impl Array {
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
                 (Some(a), Some(b)) => match element {
-                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID =>
+                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS =>
                         a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
                     Oid::FLOAT4 | Oid::FLOAT8 => {
                         let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
@@ -175,7 +175,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::INT8 => s.trim().parse::<i64>().ok()?.to_string(),
         Oid::TID => super::TupleId::parse(s)?.to_string(),
         Oid::UUID => super::parse_uuid(s.as_bytes())?.to_string(),
-        Oid::OID => s.trim().parse::<u32>().ok()?.to_string(),
+        Oid::OID | Oid::REGCLASS => s.trim().parse::<u32>().ok()?.to_string(),
         Oid::CHAR if s.len() > 1 => return None,
         _ => s.to_owned(),
     })

@@ -49,9 +49,9 @@ pub(crate) fn decode(value: &ScalarValue, format: &ScalarValue) -> Result<Scalar
     decode_text(input, format)
 }
 
-pub(super) fn input(input: &str) -> Result<ScalarValue, Error> {
+pub(crate) fn input(input: &str) -> Result<ScalarValue, Error> {
     match input.strip_prefix(r"\x") {
-        Some(hex) => decode_text(hex, "hex"),
+        Some(hex) => decode_text(hex, "hex").map_err(|_| Error::InvalidText),
         None => decode_text(input, "escape"),
     }
 }
@@ -84,13 +84,7 @@ fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
                     bytes.push(b'\\');
                     source = rest;
                 }
-                [
-                    b'\\',
-                    a @ b'0'..=b'3',
-                    b @ b'0'..=b'7',
-                    c @ b'0'..=b'7',
-                    rest @ ..,
-                ] => {
+                [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', rest @ ..] => {
                     bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
                     source = rest;
                 }

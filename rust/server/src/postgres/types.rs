@@ -49,8 +49,8 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
 fn text_parameter(ty: Oid, bytes: &[u8]) -> PgWireResult<ScalarValue> {
     let raw = std::str::from_utf8(bytes)
         .map_err(|_| error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, "invalid UTF-8 in parameter"))?;
-    scalar::postgres_input(raw.to_owned(), ty, -1)
-        .map_err(|e| super::errors::query_error(e.into()))
+    sql::postgres_input(raw.to_owned(), ty, -1)
+        .map_err(super::errors::query_error)
 }
 
 fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<ScalarValue> {
@@ -284,7 +284,7 @@ fn encode_value(
                         encoder.encode_field(&super::catalog_value::GeometryField(geometry))
                     }
                     Some(Oid::INTERVAL) => {
-                        let interval = scalar::interval::parse(text).map_err(|_| sql_error::invalid_row())?;
+                        let interval = sql::interval::parse(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::IntervalField(interval))
                     }
                     Some(Oid::PG_SNAPSHOT) => {
@@ -390,8 +390,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     }
                     let input = std::str::from_utf8(raw)
                         .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in JSON"))?;
-                    Some(scalar::postgres_input(input.to_owned(), Oid(pg_type.oid()), -1)
-                        .map_err(|e| super::errors::query_error(e.into()))?)
+                    Some(sql::postgres_input(input.to_owned(), Oid(pg_type.oid()), -1)
+                        .map_err(super::errors::query_error)?)
                 }
                 Type::INTERVAL => {
                     let raw = portal.parameters[i].as_deref().unwrap();
@@ -406,11 +406,11 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         }
                         let interval: pg_interval::Interval = postgres_types::FromSql::from_sql(&pg_type, raw)
                             .map_err(|_| invalid())?;
-                        Some(ScalarValue::binary(scalar::interval::render(interval).into_bytes().into()))
+                        Some(ScalarValue::binary(sql::interval::render(interval).into_bytes().into()))
                     } else {
                         let input = std::str::from_utf8(raw)
                             .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in interval"))?;
-                        Some(scalar::postgres_input(input.to_owned(), Oid::INTERVAL, -1)
+                        Some(sql::postgres_input(input.to_owned(), Oid::INTERVAL, -1)
                             .map_err(|_| error(SqlState::INVALID_DATETIME_FORMAT, "invalid interval parameter"))?)
                     }
                 }
@@ -483,8 +483,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     })?;
                     Some(ScalarValue::bigint(id))
                 }
-                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
-                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                Type::REGCLASS_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
                     let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
@@ -528,17 +527,31 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
                     .map(|b| ScalarValue::bigint(i64::from(b))),
-                Type::INET | Type::CIDR => Some(network_parameter(
-                    Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
-                    portal.parameter_format.format_for(i),
-                )?),
-                Type::BYTEA => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
-                    Some(if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        ScalarValue::binary(bytes.into())
+                Type::INET | Type::CIDR => Some(network_parameter(ty.oid(), bytes, portal.parameter_format.format_for(i))?),
+                Type::BYTEA => Some(if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    ScalarValue::binary(bytes.into())
+                } else {
+                    text_parameter(Oid::BYTEA, bytes)?
+                }),
+                Type::CHAR => {
+                    let byte = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let [byte] = bytes else {
+                            return Err(error(
+                                SqlState::INVALID_BINARY_REPRESENTATION,
+                                "expected one byte for binary \"char\" parameter",
+                            ));
+                        };
+                        *byte
                     } else {
-                        text_parameter(Oid::BYTEA, bytes)?
-                    })
+                        if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+                            return Err(error(
+                                SqlState::INVALID_TEXT_REPRESENTATION,
+                                "invalid text parameter",
+                            ));
+                        }
+                        values::parse_postgres_char(bytes)
+                    };
+                    Some(ScalarValue::binary([byte].into()))
                 }
                 Type::NAME | Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = ty.text_collation().ok_or_else(|| {
@@ -639,13 +652,10 @@ mod tests {
         let declaration = Oid::CHAR.sql_type();
         let (wire, size) = output_type(&declaration).unwrap();
         assert_eq!((&wire, size), (&Type::CHAR, 1));
-        let prepared = std::sync::Arc::new(sql::PreparedStatement {
-            sql: "SELECT $1".into(),
-            metadata: sql::PreparedMetadata {
-                parameters: vec![Some(declaration.clone())],
-                columns: Vec::new(),
-            },
-        });
+        let prepared = std::sync::Arc::new(sql::PreparedStatement::protocol(
+            "SELECT $1".into(),
+            sql::PreparedMetadata::new(vec![Some(declaration.clone())], Vec::new()),
+        ));
         let statement = std::sync::Arc::new(StoredStatement::new(
             String::new(),
             prepared,
@@ -659,7 +669,7 @@ mod tests {
                 vec![Some(bytes.to_vec().into())],
                 vec![],
             );
-            parameters(&Portal::try_new(&bind, statement.clone()).unwrap())
+            parameters(&Portal::try_new(&bind, statement.clone()).unwrap(), None)
         };
         for (byte, text) in [
             (0, b"".as_slice()),

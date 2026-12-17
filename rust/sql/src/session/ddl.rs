@@ -947,6 +947,8 @@ impl Session {
                             "DROP INDEX CONCURRENTLY does not support CASCADE").into());
                     }
                 }
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let mut names = Vec::with_capacity(relations.len());
                 for relation in relations {
                     let name = table_name(relation)?;

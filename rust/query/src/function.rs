@@ -46,9 +46,11 @@ pub enum Function {
     /// relation. A numeric cast with the same result is just a value.
     RegclassLiteral,
     RegprocLiteral,
-    NullIf(Comparison),
-    Extremum { greatest: bool },
-    TypeOf(Oid),
+    /// Retain the pg_cast identity for both written and assignment casts.
+    /// Only the latter may be omitted from a stored SQL definition.
+    CatalogCast { cast: Cast, assignment: bool },
+    NullIf(ComparisonOperator),
+    MinMax { greatest: bool },
     ArrayConstructor,
     ArrayComparison { procedure: ProcedureRef, all: bool },
 }
@@ -57,7 +59,7 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
-    pub defaults: Vec<crate::Expr>,
+    pub atomic: bool,
     pub strict: bool,
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,
@@ -144,7 +146,7 @@ impl Candidate {
     /// Builtin categories are used for scoring after exact composite OID matching.
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
-            Self::Builtin(p) => p.parameter(i),
+            Self::Builtin(p) => p.argument_type(i),
             Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
         }
     }
@@ -184,13 +186,11 @@ impl Function {
     pub fn implementation(self) -> Option<Implementation> {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
-            Self::Extremum { .. } | Self::ArrayConstructor | Self::ArrayComparison { .. }
-            | Self::ArrayElement | Self::ArrayMember | Self::Sql(_) | Self::Record | Self::WholeRow(_) | Self::Field(_) => return None,
-            Self::Procedure(p) => p.implementation,
-            Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
-            Self::Cast | Self::AssignmentCast | Self::RegclassLiteral | Self::RegprocLiteral => Implementation::Convert,
-            Self::NullIf(op) => Implementation::NullIf(op),
-            Self::TypeOf(oid) => Implementation::TypeOfValue(oid),
+            Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
+            Self::DomainCast(oid) => Implementation::Session(SessionFunction::DomainInput(oid)),
+            Self::EnumCast(oid) => Implementation::Session(SessionFunction::EnumInput(oid)),
+            _ => return None,
         })
     }
 

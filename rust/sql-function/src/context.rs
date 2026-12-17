@@ -28,6 +28,7 @@ pub struct FunctionContext<'execution> {
 }
 
 pub trait ExecutionServices {
+    fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(
         &self,
@@ -75,6 +76,15 @@ pub trait ExecutionServices {
 }
 
 pub trait ExecutionControl {
+    fn sleep(&self, duration: std::time::Duration) -> Result<(), FunctionError> {
+        let start = std::time::Instant::now();
+        loop {
+            self.check()?;
+            let remaining = duration.saturating_sub(start.elapsed());
+            if remaining.is_zero() { return Ok(()) }
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+        }
+    }
     fn check(&self) -> Result<(), FunctionError>;
 }
 

@@ -418,7 +418,7 @@ macro_rules! relations {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
-                encoder.push(id, self.$field.field_bytes().as_deref()).ok_or(Error::InvalidCatalog)?;)+
+                encoder.push(id, field_codec!(encode self.$field, $ty $(($domain))?).as_deref()).ok_or(Error::InvalidCatalog)?;)+
                 // Only the version being installed owns a writer ID.
                 if let Some(xid) = writer {
                     encoder.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
@@ -432,7 +432,7 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
+                let $field = field_codec!(decode raw, $ty $(($domain))?).ok_or_else(bad)?;)+
                 let mut trailer = fields.next_value().flatten().ok_or_else(bad)?;
                 if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
                     trailer = fields.next_value().flatten().ok_or_else(bad)?;

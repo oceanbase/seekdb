@@ -32,6 +32,25 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         SessionFunction::ToJson(_) => {
             SessionFunction::ToJson(Some(call.argument_type(0)?.base_type().oid()))
         }
+        SessionFunction::ToJsonb(_) => SessionFunction::ToJsonb(Some(call.argument_type(0)?.base_type().oid())),
+        SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray => {
+            let mut values = Vec::with_capacity(call.arguments().len());
+            for (i, value) in call.arguments().iter().enumerate() {
+                if value.is_null() {
+                    values.push(ScalarValue::NULL);
+                    continue;
+                }
+                let ty = Some(call.argument_type(i)?.base_type().oid());
+                let conversion = if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
+                    SessionFunction::JsonKey(call.argument_type(i)?.base_type().oid())
+                } else {
+                    SessionFunction::ToJsonb(ty)
+                };
+                values.push(call.context().services.call(conversion, std::slice::from_ref(value))?);
+            }
+            return call.context().services.call(function, &values);
+        }
         _ => function,
     };
     let services = call.context().services;

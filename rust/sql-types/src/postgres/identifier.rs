@@ -52,6 +52,17 @@ const COLUMN_KEYWORDS: &[&str] = &[
     "xmlroot", "xmlserialize", "xmltable",
 ];
 
+/// PostgreSQL 17 type/function keywords (pg_get_keywords category T).
+/// They can name a function even where ColId would reject the same word.
+pub fn type_function_keyword(name: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "authorization", "binary", "collation", "concurrently", "cross", "current_schema",
+        "freeze", "full", "ilike", "inner", "is", "isnull", "join", "left", "like", "natural",
+        "notnull", "outer", "overlaps", "right", "similar", "tablesample", "verbose",
+    ];
+    KEYWORDS.binary_search(&name.to_ascii_lowercase().as_str()).is_ok()
+}
+
 pub fn reserved_column_name(name: &str) -> bool {
     if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
         RESERVED_COLUMN_NAMES.binary_search(&name.to_ascii_lowercase().as_str()).is_ok()

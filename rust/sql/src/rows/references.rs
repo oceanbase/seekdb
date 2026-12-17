@@ -235,7 +235,7 @@ impl References {
                 }
                 let child = catalog.key_relation(&snapshot, check.key.child)?;
                 let slots = check.key.slots(&child, false)?;
-                return Err(check.key.missing_reference(&child, &parent, &slots, values).into());
+                return Err(missing_reference(writer.resolver, &check.key, &child, &parent, &slots, values)?);
             }
         }
         Ok(())

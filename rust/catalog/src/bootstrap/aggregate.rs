@@ -124,8 +124,19 @@ fn numeric_aggregate(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 51] {
+pub(super) fn entries() -> [Aggregate; 56] {
     [
+        ordinary(BOOL_AND, BOOLAND_STATEFUNC, BOOLAND_STATEFUNC, Oid::BOOL),
+        ordinary(BOOL_OR, BOOLOR_STATEFUNC, BOOLOR_STATEFUNC, Oid::BOOL),
+        ordinary(EVERY, BOOLAND_STATEFUNC, BOOLAND_STATEFUNC, Oid::BOOL),
+        Aggregate {
+            aggfinalfn: JSONB_AGG_FINALFN,
+            ..ordinary(JSONB_AGG, JSONB_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSONB_OBJECT_AGG_FINALFN,
+            ..ordinary(JSONB_OBJECT_AGG, JSONB_OBJECT_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
         extremum(MIN_ANYENUM, ENUM_SMALLER, Oid::ANYENUM, Oid(3518)),
         extremum(MIN_INT2, INT2SMALLER, Oid::INT2, Oid(95)),
         extremum(MIN_INT4, INT4SMALLER, Oid::INT4, Oid(97)),
@@ -250,6 +261,6 @@ fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() ->
     assert_eq!(sum.agginitval, None);
     assert_eq!(sum.aggminitval.as_deref(), Some("{0,0}"));
     sum.aggminitval = Some(String::new());
-    assert_eq!(Aggregate::decode(sum.aggfnoid.into(), &sum.encode()?)?, sum);
+    assert_eq!(Aggregate::decode(sum.aggfnoid.into(), &sum.encode(None)?)?, sum);
     Ok(())
 }

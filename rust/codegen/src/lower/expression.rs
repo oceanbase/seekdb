@@ -17,13 +17,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use charset::TextCollation;
-use scalar::{
-    BinaryOp, Decimal, DivisionByZero, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue,
-};
-use sql_types::postgres::routines::SessionFunction;
-use sql_types::{IntegerWidth, Oid, SqlType};
-
 use query::{
     BoundParameter, ColumnRef, ComparisonType, Expr, LiteralForm, LogicalOperator, Predicate,
 };
@@ -63,8 +56,6 @@ pub(crate) struct Lowering<'a> {
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
-    // The executor prefixes a correlated row with enclosing rows, oldest
-    // first. Each boundary is the end relation index of one enclosing scope.
     outer_ends: Vec<usize>,
     scalar_ids: Vec<usize>,
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
@@ -76,7 +67,7 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+        Self { inputs, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -237,7 +228,10 @@ impl<'a> Lowering<'a> {
             (Cast | AssignmentCast | RegclassLiteral | RegprocLiteral | CatalogCast { .. }, [value]) => return Ok(PhysicalExprKind::Convert { input: self.expression(value)? }),
             _ => return Err(LoweringError::Unsupported),
         };
-        let function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
+        let mut function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
+        if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
+            Arc::make_mut(&mut function).set_stored_input();
+        }
         Ok(self.call(function, procedure.volatility, arguments))
     }
 
@@ -319,8 +313,8 @@ impl<'a> Lowering<'a> {
             }
         }
         let node = match expression {
-            Expr::StatementTimestamp { utc, with_zone, precision } => {
-                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
+            Expr::StatementTimestamp { utc, precision, .. } => {
+                PhysicalExprKind::StatementTimestamp { utc: *utc, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
@@ -369,7 +363,7 @@ impl<'a> Lowering<'a> {
                 let slot = self.scalar_ids.binary_search(index).map_err(|_| LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
             }
-            Expr::Call { function: query::Function::Sql(_), sql: Some(def), operands, .. } => {
+            Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
                 if let Some(inlined) = def.inline(operands) {
                     return self.expression(&inlined);
                 }
@@ -492,346 +486,7 @@ impl<'a> Lowering<'a> {
                     .map(|v| v.sql_type().unwrap_or(sql_types::postgres::Oid::TEXT.sql_type()))
                     .collect(),
             },
-            Expr::Call { function: query::Function::Extremum { greatest }, operands, .. } =>
-                PhysicalExprKind::Extremum {
-                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
-                    greatest: *greatest,
-                },
-            Expr::Call { function, operands, return_type, .. } => {
-                use sql_types::postgres::routines::Implementation;
-                match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
-                    (Implementation::Sleep, [seconds]) => PhysicalExprKind::Sleep(self.expression(seconds)?),
-                    (Implementation::ClockTimestamp, []) => PhysicalExprKind::ClockTimestamp,
-                    (Implementation::RandomUuid, []) => PhysicalExprKind::RandomUuid,
-                    (Implementation::Random, []) => PhysicalExprKind::Random,
-                    (Implementation::Random, [min, max]) => PhysicalExprKind::Binary(
-                        BinaryOp::RandomInteger,
-                        self.expression(min)?,
-                        self.expression(max)?,
-                    ),
-                    (Implementation::JsonbContains, [document, query])
-                    | (Implementation::JsonbContained, [query, document]) => PhysicalExprKind::Binary(
-                        BinaryOp::JsonbContains, self.expression(document)?, self.expression(query)?),
-                    (Implementation::ConvertTo, [data, encoding]) => PhysicalExprKind::Binary(
-                        BinaryOp::ConvertTo, self.expression(data)?, self.expression(encoding)?),
-                    (Implementation::Decode, [data, format]) => PhysicalExprKind::Binary(
-                        BinaryOp::Decode, self.expression(data)?, self.expression(format)?),
-                    (Implementation::BitOr, [a, b]) => PhysicalExprKind::Binary(
-                        BinaryOp::BitOr, self.expression(a)?, self.expression(b)?),
-                    (Implementation::ShiftLeft(ty), [a, b]) => PhysicalExprKind::Binary(
-                        BinaryOp::ShiftLeft(ty), self.expression(a)?, self.expression(b)?),
-                    (Implementation::GetByte, [data, index]) => PhysicalExprKind::Binary(
-                        BinaryOp::GetByte, self.expression(data)?, self.expression(index)?),
-                    (Implementation::Encode, [data, format]) => PhysicalExprKind::Binary(
-                        BinaryOp::Encode, self.expression(data)?, self.expression(format)?),
-                    (Implementation::Md5, [value]) => PhysicalExprKind::Md5(self.expression(value)?),
-                    (Implementation::HashText, [value]) => PhysicalExprKind::HashText(self.expression(value)?),
-                    (Implementation::HashTextExtended, [value, seed]) => PhysicalExprKind::Binary(
-                        BinaryOp::HashTextExtended, self.expression(value)?, self.expression(seed)?),
-                    (Implementation::JsonbConcat, [left, right]) => PhysicalExprKind::Binary(
-                        BinaryOp::JsonbConcat, self.expression(left)?, self.expression(right)?),
-                    (Implementation::JsonbExists, [document, key]) => PhysicalExprKind::Binary(
-                        BinaryOp::JsonbExists, self.expression(document)?, self.expression(key)?),
-                    (Implementation::JsonField { subscript, text, jsonb }, [document, key]) => PhysicalExprKind::Binary(
-                        BinaryOp::JsonField { subscript, text, jsonb },
-                        self.expression(document)?,
-                        self.expression(key)?,
-                    ),
-                    (Implementation::ArrayPredicate(op), [a, b]) => {
-                        let ty =
-                            a.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
-                        PhysicalExprKind::Binary(
-                            BinaryOp::ArrayPredicate(ty, op),
-                            self.expression(a)?,
-                            self.expression(b)?,
-                        )
-                    }
-                    (Implementation::ArrayPush { prepend }, [a, b]) => PhysicalExprKind::Binary(
-                        BinaryOp::ArrayPush(return_type.builtin().ok_or(LoweringError::Unsupported)?, prepend),
-                        self.expression(a)?,
-                        self.expression(b)?,
-                    ),
-                    (Implementation::ArrayConcat, [a, b]) => PhysicalExprKind::Binary(
-                        BinaryOp::ArrayConcat(return_type.builtin().ok_or(LoweringError::Unsupported)?),
-                        self.expression(a)?,
-                        self.expression(b)?,
-                    ),
-                    (Implementation::Session(function @ (SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray | SessionFunction::ConcatWs)), arguments) => {
-                        // Each variadic argument needs its own type output function.
-                        let arguments = arguments.iter().enumerate().map(|(i, arg)| {
-                            let ty = arg.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
-                            let conversion = if function == SessionFunction::ConcatWs {
-                                SessionFunction::TypeOutput(ty)
-                            } else if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
-                                SessionFunction::JsonKey(ty)
-                            } else {
-                                SessionFunction::ToJson(Some(ty))
-                            };
-                            Self::build(PhysicalExprKind::SessionCall {
-                                function: conversion,
-                                arguments: vec![self.expression(arg)?],
-                            }, Oid::TEXT.sql_type())
-                        }).collect::<Result<_, _>>()?;
-                        PhysicalExprKind::SessionCall { function, arguments }
-                    }
-                    (Implementation::Session(function), arguments) => PhysicalExprKind::SessionCall {
-                        function: match function {
-                            SessionFunction::ToJsonb(_) => {
-                                SessionFunction::ToJsonb(arguments[0].sql_type().map(|t| t.base_type().oid()))
-                            }
-                            sql_types::postgres::routines::SessionFunction::ToJson(_) => {
-                                sql_types::postgres::routines::SessionFunction::ToJson(
-                                    arguments[0].sql_type().map(|t| t.base_type().oid()),
-                                )
-                            }
-                            SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(
-                                arguments[0].sql_type().and_then(|ty| ty.builtin())
-                                    .ok_or(LoweringError::Unsupported)?,
-                            ),
-                            sql_types::postgres::routines::SessionFunction::Unnest(_) => {
-                                sql_types::postgres::routines::SessionFunction::Unnest(
-                                    arguments[0]
-                                        .sql_type()
-                                        .and_then(|ty| ty.builtin())
-                                        .ok_or(LoweringError::Unsupported)?,
-                                )
-                            }
-                            _ => function,
-                        },
-                        arguments: arguments
-                            .iter()
-                            .map(|arg| self.expression(arg))
-                            .collect::<Result<_, _>>()?,
-                    },
-                    (kind @ (Implementation::DateTrunc | Implementation::DateTruncZoned), [unit, time]) =>
-                        PhysicalExprKind::Binary(BinaryOp::DateTrunc { zoned: matches!(kind, Implementation::DateTruncZoned) },
-                            self.expression(unit)?, self.expression(time)?),
-                    (kind @ (Implementation::TimezoneLocal | Implementation::TimezoneUtc), [zone, time]) =>
-                        PhysicalExprKind::Binary(BinaryOp::TimeZone { to_local: matches!(kind, Implementation::TimezoneLocal) },
-                            self.expression(zone)?, self.expression(time)?),
-                    (Implementation::Power, [base, exponent]) =>
-                        PhysicalExprKind::Binary(BinaryOp::Power, self.expression(base)?, self.expression(exponent)?),
-                    (Implementation::IntervalScale { reversed, divide }, [left, right]) => {
-                        let (span, factor) = if reversed { (right, left) } else { (left, right) };
-                        PhysicalExprKind::Binary(BinaryOp::IntervalScale { divide },
-                            self.expression(span)?, self.expression(factor)?)
-                    }
-                    (Implementation::TimestampDifference, [left, right]) =>
-                        PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
-                    (Implementation::Extract | Implementation::ExtractZoned, [unit, value]) => {
-                        let source = value.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
-                        PhysicalExprKind::Binary(BinaryOp::Extract(source), self.expression(unit)?, self.expression(value)?)
-                    }
-                    (Implementation::DateShift { subtract, reversed }, [left, right]) => {
-                        let (date, days) = if reversed { (right, left) } else { (left, right) };
-                        PhysicalExprKind::Binary(BinaryOp::DateShift { subtract }, self.expression(date)?, self.expression(days)?)
-                    }
-                    (Implementation::TimestampShift { zoned, subtract, reversed }, [left, right]) => {
-                        let (ts, interval) = if reversed { (right, left) } else { (left, right) };
-                        let mut input = self.expression(ts)?;
-                        if ts.sql_type().and_then(|ty| ty.builtin()) == Some(Oid::DATE) {
-                            // Date + interval starts at local midnight and returns
-                            // a timestamp, unlike date + integer which returns a date.
-                            input = Self::build(
-                                PhysicalExprKind::Unary {
-                                    input, function: Implementation::Convert,
-                                    source: Oid::DATE, result: return_type.clone(),
-                                },
-                                return_type.clone(),
-                            )?;
-                        }
-                        PhysicalExprKind::Binary(BinaryOp::TimestampShift { zoned, subtract },
-                            input, self.expression(interval)?)
-                    }
-                    (Implementation::Arithmetic(op), [left, right]) => {
-                        let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
-                        let mut lhs = self.expression(left)?;
-                        let mut rhs = self.expression(right)?;
-                        if ty == Oid::FLOAT8 {
-                            for (expr, slot) in [(left, &mut lhs), (right, &mut rhs)] {
-                                if expr.sql_type().and_then(|t| t.builtin()) == Some(Oid::FLOAT4) {
-                                    *slot = Self::build(
-                                        PhysicalExprKind::Unary {
-                                            input: slot.clone(),
-                                            function: Implementation::Convert,
-                                            source: Oid::FLOAT4,
-                                            result: return_type.clone(),
-                                        },
-                                        return_type.clone(),
-                                    )?;
-                                }
-                            }
-                        }
-                        PhysicalExprKind::Binary(arithmetic(op, ty)?, lhs, rhs)
-                    }
-                    (Implementation::SerialSequence, [table, column]) => PhysicalExprKind::SerialSequence {
-                        table: self.expression(table)?,
-                        column: self.expression(column)?,
-                    },
-                    (Implementation::ViewDefinition, [key, options @ ..]) => {
-                        PhysicalExprKind::ViewDefinition {
-                            input: self.expression(key)?,
-                            pretty: options.first().map(|option| self.expression(option)).transpose()?,
-                        }
-                    }
-                    (Implementation::Regex { insensitive, negate }, [left, right]) => {
-                        PhysicalExprKind::Regex {
-                            input: self.expression(left)?,
-                            pattern: self.expression(right)?,
-                            insensitive,
-                            negate,
-                            mode: scalar::PatternMode::Single,
-                            cache: Default::default(),
-                        }
-                    }
-                    (Implementation::FormatInteger, [value, template]) => PhysicalExprKind::Binary(
-                        BinaryOp::FormatInteger,
-                        self.expression(value)?,
-                        self.expression(template)?,
-                    ),
-                    (Implementation::ArrayToString, [array, separator]) => PhysicalExprKind::Binary(
-                        BinaryOp::ArrayToString(
-                            array.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?,
-                        ),
-                        self.expression(array)?,
-                        self.expression(separator)?,
-                    ),
-                    (op @ (Implementation::ArrayUpper | Implementation::ArrayLength), [array, dim]) => {
-                        let ty =
-                            array.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
-                        let op = if matches!(op, Implementation::ArrayLength) {
-                            BinaryOp::ArrayLength(ty)
-                        } else {
-                            BinaryOp::ArrayUpper(ty)
-                        };
-                        PhysicalExprKind::Binary(op, self.expression(array)?, self.expression(dim)?)
-                    }
-                    (Implementation::Substring, [input, position, length @ ..]) if length.len() <= 1 => {
-                        PhysicalExprKind::Substring {
-                            input: self.expression(input)?,
-                            position: self.expression(position)?,
-                            length: length.first().map(|value| self.expression(value)).transpose()?,
-                            text_type: Some(TextCollation::C),
-                            standard: true,
-                        }
-                    }
-                    (Implementation::Concat | Implementation::ConcatWithCast, [left, right]) => {
-                        PhysicalExprKind::Concat {
-                            inputs: vec![self.expression(left)?, self.expression(right)?],
-                            text_type: Some(TextCollation::C),
-                            max_bytes: i32::MAX as usize,
-                        }
-                    }
-                    (Implementation::Trunc, [number, places]) => PhysicalExprKind::Binary(
-                        BinaryOp::TruncateDecimal,
-                        self.expression(number)?,
-                        self.expression(places)?,
-                    ),
-                    (Implementation::Round, [number, places]) => PhysicalExprKind::Binary(
-                        BinaryOp::RoundDecimal,
-                        self.expression(number)?,
-                        self.expression(places)?,
-                    ),
-                    (Implementation::NullIf(op), [left, right]) => PhysicalExprKind::Binary(
-                        BinaryOp::NullIf(op),
-                        self.expression(left)?,
-                        self.expression(right)?,
-                    ),
-                    (Implementation::Compare(op), [l, r]) => PhysicalExprKind::Binary(
-                        BinaryOp::Compare(op),
-                        self.expression(l)?,
-                        self.expression(r)?,
-                    ),
-                    (Implementation::Convert, [input])
-                        if matches!(return_type.builtin(), Some(Oid::REGNAMESPACE | Oid::REGPROC))
-                            && input
-                                .sql_type()
-                                .and_then(|ty| ty.builtin())
-                                .is_none_or(|ty| ty.category() == "S") =>
-                    {
-                        PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::ObjectId(
-                                return_type.builtin().unwrap(),
-                            ),
-                            arguments: vec![self.expression(input)?],
-                        }
-                    }
-                    (Implementation::Convert, [input])
-                        if return_type.builtin() == Some(Oid::TEXT)
-                            && matches!(
-                                input.sql_type().and_then(|ty| ty.builtin()),
-                                Some(Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE)
-                            ) =>
-                    {
-                        PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::ObjectName(
-                                input.sql_type().unwrap().builtin().unwrap(),
-                            ),
-                            arguments: vec![self.expression(input)?],
-                        }
-                    }
-                    (function, [input]) => PhysicalExprKind::Unary {
-                        input: self.expression(input)?,
-                        function: match (function, input) {
-                            (Implementation::ColumnSize, Expr::Column(_) | Expr::OuterColumn { .. }) =>
-                                Implementation::StoredColumnSize,
-                            _ => function,
-                        },
-                        source: input.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()),
-                        result: return_type.clone(),
-                    },
-                    _ => return Err(LoweringError::Unsupported),
-                }
-            }
-            Expr::Arithmetic(operation) if result_type.is_signed_integer() => {
-                let operator = match operation.operator {
-                    ArithmeticOperator::Add => BinaryOp::AddSigned,
-                    ArithmeticOperator::Subtract => BinaryOp::SubSigned,
-                    ArithmeticOperator::Multiply => BinaryOp::MulSigned,
-                    ArithmeticOperator::Divide => BinaryOp::DivSigned(DivisionByZero::Error),
-                    ArithmeticOperator::IntegerDivide => BinaryOp::DivSigned(DivisionByZero::Statement),
-                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
-                };
-                let left = self.expression(&operation.left)?;
-                let right = self.expression(&operation.right)?;
-                PhysicalExprKind::Binary(operator, left, right)
-            }
-            Expr::Negate(operand) => match operand.as_ref() {
-                Expr::UnsignedInteger { value, .. } if *value == i64::MIN.unsigned_abs() => {
-                    PhysicalExprKind::Constant(ScalarValue::bigint(i64::MIN))
-                }
-                Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
-                    ScalarValue::decimal(Decimal::from_integer(-i128::from(*value)))
-                        .map_err(scalar::Error::from)?,
-                ),
-                Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
-                    decimal_literal(literal, true)?
-                }
-                _ => {
-                    let zero = PhysicalExpr::constant(ScalarValue::bigint(0), Oid::INT8.sql_type());
-                    let operand = self.expression(operand)?;
-                    PhysicalExprKind::Binary(BinaryOp::SubSigned, zero, operand)
-                }
-            },
-            Expr::Numeric { function: NumericFunction::Abs, operands, .. } => {
-                let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                PhysicalExprKind::Absolute {
-                    input: self.expression(input)?,
-                    result: numeric_function_result(expression)?,
-                }
-            }
-            Expr::Round { operands, .. } => {
-                let (input, places) = match operands.as_ref() {
-                    [input] => (input, None),
-                    [input, places] => (input, Some(self.integer_operand(places)?)),
-                    _ => return Err(LoweringError::Unsupported),
-                };
-                PhysicalExprKind::Round {
-                    input: self.expression(input)?,
-                    places,
-                    result: numeric_function_result(expression)?,
-                }
-            }
+            Expr::Call { function, operands, return_type, .. } => self.function(*function, operands, return_type)?,
             Expr::Collate { value, .. } => {
                 let input = self.expression(value)?;
                 let target = resolved_type(expression)?;
@@ -1009,21 +664,13 @@ impl<'a> Lowering<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like { operands: [value, pattern, escape], insensitive } => {
-                let pattern = self.expression(pattern)?;
-                let escape = self.expression(escape)?;
-                PhysicalExprKind::Regex {
-                    input: self.expression(value)?,
-                    pattern: Self::build(
-                        PhysicalExprKind::Binary(BinaryOp::LikePattern, pattern, escape),
-                        Oid::TEXT.sql_type(),
-                    )?,
-                    insensitive: *insensitive,
-                    negate: false,
-                    mode: scalar::PatternMode::Single,
-                    cache: Default::default(),
-                }
-            }
+            Predicate::Like { operands: [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
+                insensitive: *insensitive,
+                input: self.expression(value)?,
+                pattern: self.expression(pattern)?,
+                escape: self.expression(escape)?,
+                cache: Default::default(),
+            },
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
             _ => return Err(LoweringError::Unsupported),

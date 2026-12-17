@@ -106,7 +106,7 @@ pub(super) fn convert(
     Ok(ScalarValue::bigint(shifted))
 }
 
-pub(super) fn truncate(
+pub(crate) fn truncate(
     unit: &ScalarValue,
     time: &ScalarValue,
     zone: Option<&dyn TimestampTimeZone>,

@@ -548,40 +548,30 @@ impl Node {
         self.unparenthesized().kind == Kind::MatchScore
     }
 
-    pub(crate) fn with_aggregate_filter(mut self, filter: Option<Node>) -> Result<Self, &'static str> {
-        if let Some(condition) = filter {
-            let nested = self.kind == Kind::WindowFunction;
-            let aggregate = if nested { &mut self.children[0] } else { &mut self };
-            if !matches!(aggregate.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
-                | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg | Kind::JsonbAgg | Kind::JsonbObjectAgg | Kind::StringAgg) {
-                return Err("FILTER requires a supported aggregate");
-            }
-            if condition.depth + usize::from(nested) >= crate::node::MAX_DEPTH {
-                return Err("expression depth below 1024 levels");
-            }
-            aggregate.depth = aggregate.depth.max(condition.depth + 1);
-            aggregate.children.push(Node::new(Kind::Where, vec![condition]));
-            if nested {
-                self.depth = self.depth.max(self.children[0].depth + 1);
-            }
+    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, filter: Option<Node>) -> Result<Self, &'static str> {
+        if order.is_none() && filter.is_none() {
+            return Ok(self);
         }
+        let window = self.kind == Kind::WindowFunction;
+        let call = if window { &mut self.children[0] } else { &mut self };
+        if call.kind != Kind::Function {
+            return Err("aggregate function");
+        }
+        if let Some(keys) = order {
+            call.children.push(Node::new(Kind::Order, keys));
+        }
+        if let Some(test) = filter {
+            call.children.push(Node::new(Kind::Where, vec![test]));
+        }
+        call.depth = call.children.iter().map(|node| node.depth).max().unwrap_or(0) + 1;
+        if window {
+            self.depth = self.children.iter().map(|node| node.depth).max().unwrap_or(0) + 1;
+        }
+        if self.depth > crate::node::MAX_DEPTH { return Err("expression depth below 1024 levels") }
         Ok(self)
     }
 
-    pub fn aggregate_filter(&self) -> Option<&Node> {
-        child(self.unparenthesized(), Kind::Where)?.children.first()
-    }
-
-    pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
-        let node = self.unparenthesized();
-        (node.kind(), call_arguments(node), aggregate_quantifier(node))
-    }
-
-    pub fn aggregate_sort_keys(&self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'_>> {
-        aggregate_order(self.unparenthesized()).iter().map(crate::query::sort_key)
-    }
-
-    pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
+    fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
         let node = self.unparenthesized();
         (node.kind == Kind::WindowFunction)
             .then(|| (window_function(node), WindowSpec(window_definition(node))))
@@ -685,6 +675,7 @@ pub struct FunctionSyntax<'a> {
     pub arguments: &'a [Node],
     pub quantifier: AggregateQuantifier,
     pub window: Option<WindowSpec<'a>>,
+    pub filter: Option<&'a Node>,
     order: &'a [Node],
 }
 
@@ -695,6 +686,27 @@ impl<'a> FunctionSyntax<'a> {
 }
 
 impl Node {
+    pub fn function_syntax(&self) -> Option<FunctionSyntax<'_>> {
+        let (call, window) = match self.window_call() {
+            Some((call, spec)) => (call, Some(spec)),
+            None => (self.unparenthesized(), None),
+        };
+        if call.kind != Kind::Function {
+            return None;
+        }
+        let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
+        Some(FunctionSyntax {
+            qualifiers,
+            name: name.text.as_str(),
+            quoted: name.value != 0,
+            arguments: call_arguments(call),
+            quantifier: aggregate_quantifier(call),
+            filter: child(call, Kind::Where).and_then(|clause| clause.children.first()),
+            window,
+            order: aggregate_order(call),
+        })
+    }
+
     pub fn named_argument(&self) -> Option<(&[u8], &Node)> {
         (self.kind == Kind::NamedArgument).then(|| (self.children[0].as_text(), &self.children[1]))
     }

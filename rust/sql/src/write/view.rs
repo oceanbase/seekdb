@@ -173,7 +173,7 @@ impl WriteView {
                 expr.substitute_columns(&mut replace);
             }
         }
-        if !matches!(write, BoundWrite::Insert(_)) {
+        if !matches!(write, BoundWrite::Insert { .. }) {
             let filter = match write {
                 BoundWrite::Update {
                     assignments,
@@ -187,7 +187,7 @@ impl WriteView {
                     filter
                 }
                 BoundWrite::Delete { filter } => filter,
-                BoundWrite::Insert(_) => unreachable!(),
+                BoundWrite::Insert { .. } => unreachable!(),
             };
             for predicate in filter.iter_mut() {
                 predicate.substitute_columns(&mut replace);
@@ -210,7 +210,7 @@ impl WriteView {
             }
         }
         match write {
-            BoundWrite::Insert(rows) => {
+            BoundWrite::Insert { rows, .. } => {
                 for row in rows {
                     self.assignments(destination, row, true, &mut calls)?;
                 }

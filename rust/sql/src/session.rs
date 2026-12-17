@@ -181,6 +181,7 @@ impl Notice {
 }
 
 pub struct Session {
+    state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
@@ -227,6 +228,7 @@ impl Session {
             instance,
             disconnected: Arc::new(disconnected),
             client_id,
+            state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
             backend_activity: Default::default(),
             config,
@@ -249,6 +251,7 @@ impl Session {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
         self.client_id = pid as u32;
+        self.state.register_backend(pid as u32, "");
         self.backend_activity = Some(Arc::default());
         self.publish_backend();
     }
@@ -256,7 +259,7 @@ impl Session {
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.state.client_id() as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
             );
         }
     }
@@ -680,8 +683,8 @@ impl Session {
                 self.alter_defaults(database, role, action)?;
                 Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
             }
-            Statement::Session(SessionCommand::Prepare { name, query: source }) => {
-                self.prepare_select(name, source, query)?;
+            Statement::Session(SessionCommand::Prepare { name, query: body, offset, types }) => {
+                self.prepare_named(name, query, body, types).map_err(|e| parsed.locate_body(offset, e))?;
                 Ok(Reply::Command("PREPARE", None))
             }
             Statement::Session(SessionCommand::Execute { name, args }) => {
@@ -689,13 +692,25 @@ impl Session {
                 let values = self.execute_arguments(&statement.metadata, args)
                     .map_err(|err| parsed.locate(err))?;
                 let parsed = statement.parse(settings)?;
-                let query = statement.select(&parsed)?;
-                self.execute_read(&mut emit, |access, _| {
-                    let plan = compile_read(access, query, Parameters::Simple)?;
-                    statement.metadata.validate_result(plan.columns())?;
-                    statement.metadata.usage.record(true);
-                    Ok(ReadExecution::Ordinary(plan, Vec::new()))
-                })
+                match parsed.classify()? {
+                    Statement::Select { query, explain: None } => {
+                        let types = Parameters::Prepared(&statement.metadata.parameters);
+                        let generic = statement.metadata.parameters.is_empty() || self.force_generic_plan();
+                        self.execute_read(&mut emit, |access, _| {
+                            let plan = compile_read(access, query, types)?;
+                            statement.metadata.validate_result(plan.columns())?;
+                            statement.metadata.usage.record(generic);
+                            let values = crate::relation_names::bind(access, types, &values)?.into_owned();
+                            Ok(ReadExecution::Ordinary(plan, values))
+                        })
+                    }
+                    Statement::Write(write) => {
+                        self.mode_fixed = true;
+                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
+                            .map_err(|err| parsed.locate(err))
+                    }
+                    _ => Err(sql_error::unsupported()),
+                }
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
             Statement::Session(SessionCommand::DiscardSequences) => {
@@ -897,10 +912,8 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none() && self.autocommit();
-        let control = self.timeout(Key::QueryTimeout)
-            .and_then(|duration| Instant::now().checked_add(duration))
-            .map(|deadline| executor::ExecContext::new(deadline, None)).unwrap_or_default()
-            .with_sort_target(self.sort_target());
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe).with_sort_target(self.sort_target());
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -984,19 +997,32 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
             };
+            let refresh = temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted);
+            let owner = if temporary { None } else { access.owner };
             let mut execution = compile(&access, &mut self.point_reads);
-            if temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
-                let owner = if temporary { None } else { access.owner };
-                let latest = self.instance.engine().snapshot(owner)?;
-                // Waiting for a relation lock may invalidate a routine or a negative lookup.
-                let rebind = latest.version() != access.snapshot.version() && access.needs_rebind(&execution)?;
-                access.snapshot = latest;
-                if rebind {
+            if refresh {
+                // A nested view may have changed while we waited for its lock.
+                // Rebuild the whole reference chain under the retained locks.
+                // Never repeat execution or advance a repeatable-read snapshot.
+                for _ in 0..8 {
+                    let current = self.instance.engine().snapshot(owner)?;
+                    let stale = execution.as_ref().err().and_then(engine::transaction_failure)
+                        == Some(error::transaction::Failure::StaleSchema);
+                    if current.version() <= access.snapshot.version()
+                        || (!stale && !access.needs_rebind(&execution)?)
+                    {
+                        break;
+                    }
                     access.bindings.get_mut().clear();
+                    access.snapshot = current;
                     execution = compile(&access, &mut self.point_reads);
                 }
             }
-            run(self, &access, execution?)
+            let execution = execution?;
+            if refresh {
+                access.snapshot = self.instance.engine().snapshot(owner)?;
+            }
+            run(self, &access, execution)
         })();
         if temporary {
             let command = if result.is_ok() {
@@ -1213,7 +1239,7 @@ impl Session {
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let mut tx = self.instance.engine().begin_client_transaction(
-            isolation, read_only, deadline, self.state.client_id(), explicit,
+            isolation, read_only, deadline, self.client_id, explicit,
         )?;
         tx.set_cancellation(self.disconnected.clone());
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
@@ -1293,7 +1319,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx)
+                pending.validate(&self.instance, &tx, self.search_path())
                     .and_then(|()| self.drop_temporary_tables(&tx, &pending.drop_on_commit))
                     .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };

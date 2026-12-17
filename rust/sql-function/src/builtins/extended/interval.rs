@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL calendar intervals shared by scalar evaluation and the wire codec.
-use super::{Error, ScalarValue, ScalarValueView, postgres::text};
+use super::{text, Error, ScalarValue, ScalarValueView};
 use pg_interval::Interval;
 
 const POSITIVE: Interval = Interval {
@@ -56,7 +56,7 @@ fn infinite_value(negative: bool) -> ScalarValue {
     text(render(if negative { NEGATIVE } else { POSITIVE }))
 }
 
-pub(super) fn value_of(interval: Interval) -> ScalarValue {
+pub(crate) fn value_of(interval: Interval) -> ScalarValue {
     let mut rendered = render(interval);
     if rendered.contains('.') {
         rendered.truncate(rendered.trim_end_matches('0').trim_end_matches('.').len());
@@ -64,7 +64,7 @@ pub(super) fn value_of(interval: Interval) -> ScalarValue {
     text(rendered)
 }
 
-pub(super) fn scale(
+pub(crate) fn scale(
     value: ScalarValueView<'_>,
     factor: f64,
     divide: bool,

@@ -176,6 +176,7 @@ fn render(
         ScalarValueView::Signed { value: n, .. } if source == Oid::PG_LSN => {
             sql_types::postgres::Lsn::unpack(n).to_string()
         }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::XID8 => (n as u64).to_string(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
             sql_types::postgres::TupleId::unpack(n)
                 .ok_or(FunctionError::InvalidText)?
@@ -189,6 +190,9 @@ fn render(
         ScalarValueView::Signed { value: n, .. }
             if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) =>
         {
+            if let Some(text) = Temporal::timestamp_infinity(n) {
+                return Ok(text.into());
+            }
             Temporal::DateTime(Some(n))
                 .iso_text()
                 .ok_or(FunctionError::InvalidTemporal)?
@@ -216,6 +220,11 @@ fn render(
             let mut result = String::new();
             append_text(&mut result, bytes, collation, source)?;
             result
+        }
+        ScalarValueView::Binary { bytes, .. } if source == Oid::UUID => {
+            sql_types::postgres::Uuid::from_slice(bytes)
+                .map_err(|_| FunctionError::TypeMismatch)?
+                .to_string()
         }
         ScalarValueView::Binary { bytes, .. } => {
             use std::fmt::Write;
@@ -275,6 +284,166 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, FunctionError> {
 
 /// Function-backed pg_cast edges use the prepared argument slots. Typmod
 /// procedures may also be invoked directly, with a runtime typmod.
+fn expand_interval_clock(input: &str) -> Result<String, FunctionError> {
+    let field = input
+        .split_ascii_whitespace()
+        .find(|v| v.contains(':'))
+        .ok_or(FunctionError::InvalidTemporal)?;
+    let (first, second) = field
+        .split_once(':')
+        .ok_or(FunctionError::InvalidTemporal)?;
+    let head = first.strip_prefix(['-', '+']).unwrap_or(first);
+    let sign = &first[..first.len() - head.len()];
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if !digits(head) {
+        return Err(FunctionError::InvalidTemporal);
+    }
+    let clock = if let Some((sec, fraction)) = second.split_once('.') {
+        if !digits(sec) || !digits(fraction) {
+            return Err(FunctionError::InvalidTemporal);
+        }
+        let minutes = head.parse::<u32>().map_err(|_| interval_overflow())?;
+        if minutes >= 60 || sec.parse::<u32>().map_err(|_| interval_overflow())? > 60 {
+            return Err(interval_overflow());
+        }
+        format!("{sign}00:{head}:{second}")
+    } else {
+        if !digits(second) {
+            return Err(FunctionError::InvalidTemporal);
+        }
+        if second.parse::<u32>().map_err(|_| interval_overflow())? >= 60 {
+            return Err(interval_overflow());
+        }
+        format!("{field}:00")
+    };
+    Ok(input.replacen(field, &clock, 1))
+}
+
+fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
+    use pg_interval::Interval;
+    if input.starts_with('P') {
+        return Interval::from_iso(input).map_err(|_| FunctionError::InvalidTemporal);
+    }
+    if input.starts_with('@') {
+        return Interval::from_postgres_verbose(input).map_err(|_| FunctionError::InvalidTemporal);
+    }
+
+    let expanded = if input.matches(':').count() == 1 {
+        Some(expand_interval_clock(input)?)
+    } else {
+        None
+    };
+    let input = expanded.as_deref().unwrap_or(input);
+    if !input.contains(['m', 'M', 'u', 'U', 's', 'S', 'h', 'H']) {
+        return super::extended::interval::parse(input);
+    }
+
+    // pg_interval lacks subsecond units. Keep those fields in integer
+    // microseconds and let it parse the remaining calendar and clock fields.
+    let mut fields: Vec<&str> = Vec::new();
+    let (mut millis, mut micros) = (None, None);
+    let mut clock = false;
+    for token in input.split_ascii_whitespace() {
+        let offset = token
+            .find(|ch: char| ch.is_ascii_alphabetic())
+            .unwrap_or(token.len());
+        let (number, unit) = token.split_at(offset);
+        let (slot, scale) =
+            match unit.to_ascii_lowercase().as_str() {
+                "ms" | "msec" | "msecs" | "msecond" | "mseconds" | "millisecond"
+                | "milliseconds" => (&mut millis, 1000),
+                "us" | "usec" | "usecs" | "usecond" | "useconds" | "microsecond"
+                | "microseconds" => (&mut micros, 1),
+                name => {
+                    clock |= token.contains(':');
+                    let canonical = match name {
+                        "s" | "sec" | "secs" | "second" | "seconds" => "seconds",
+                        "m" | "min" | "mins" | "minute" | "minutes" => "minutes",
+                        "h" | "hr" | "hrs" | "hour" | "hours" => "hours",
+                        "month" => "mon",
+                        _ => {
+                            fields.push(token);
+                            continue;
+                        }
+                    };
+                    if !number.is_empty() {
+                        fields.push(number);
+                    }
+                    // A fractional second already specifies both subsecond fields.
+                    if canonical == "seconds" {
+                        let value = fields.last().copied().unwrap_or("");
+                        clock |= value
+                            .split_once('.')
+                            .is_some_and(|(_, f)| f.bytes().any(|b| b != b'0'));
+                    }
+                    fields.push(canonical);
+                    continue;
+                }
+            };
+        if slot.is_some() {
+            return Err(FunctionError::InvalidTemporal);
+        }
+        let value = if number.is_empty() {
+            fields.pop().ok_or(FunctionError::InvalidTemporal)?
+        } else {
+            number
+        };
+        *slot = Some(subsecond_micros(value, scale)?);
+    }
+    if clock && (millis.is_some() || micros.is_some()) {
+        return Err(FunctionError::InvalidTemporal);
+    }
+    let mut interval = if fields.is_empty() {
+        Interval::new(0, 0, 0)
+    } else {
+        Interval::from_postgres(&fields.join(" ")).map_err(|_| FunctionError::InvalidTemporal)?
+    };
+    interval.microseconds = interval
+        .microseconds
+        .checked_add(millis.unwrap_or(0))
+        .and_then(|n| n.checked_add(micros.unwrap_or(0)))
+        .ok_or_else(interval_overflow)?;
+    Ok(interval)
+}
+
+fn interval_overflow() -> FunctionError {
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INTERVAL_FIELD_OVERFLOW,
+        "interval field value out of range",
+    )))
+}
+
+fn subsecond_micros(value: &str, scale: i64) -> Result<i64, FunctionError> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let whole = if whole.is_empty() && value.starts_with('.') {
+        0
+    } else {
+        whole.parse::<i64>().map_err(|e| match e.kind() {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                interval_overflow()
+            }
+            _ => FunctionError::InvalidTemporal,
+        })?
+    };
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(FunctionError::InvalidTemporal);
+    }
+    let mut micros = whole.checked_mul(scale).ok_or_else(interval_overflow)?;
+    if !fraction.is_empty() {
+        // PostgreSQL rounds exact half-microseconds toward zero here.
+        let decimal = &value[value.len() - fraction.len() - 1..];
+        let scaled = decimal
+            .parse::<f64>()
+            .map_err(|_| FunctionError::InvalidTemporal)?
+            * scale as f64;
+        let part = scaled as i64 + i64::from(scaled.fract() > 0.5);
+        micros = micros
+            .checked_add(if value.starts_with('-') { -part } else { part })
+            .ok_or_else(interval_overflow)?;
+    }
+    Ok(micros)
+}
+
 pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let target = call.return_type();
     let declaration;
@@ -372,7 +541,16 @@ fn convert_representation(
 ) -> Result<ScalarValue, FunctionError> {
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
     let view = value.view(source_type)?;
+    let zone = context.and_then(|ctx| ctx.services.time_zone());
     match target {
+        Oid::UUID if source == Oid::UUID => Ok(value),
+        Oid::UUID => {
+            let id = sql_types::postgres::parse_uuid(
+                view.as_bytes()?.ok_or(FunctionError::InvalidText)?,
+            )
+            .ok_or(FunctionError::InvalidText)?;
+            Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
+        }
         Oid::INET | Oid::CIDR => {
             let network = sql_types::postgres::Network::parse(
                 &render(context, view, source)?,
@@ -396,15 +574,13 @@ fn convert_representation(
             if input.is_empty() {
                 return Err(FunctionError::InvalidTemporal);
             }
-            let interval = if input.starts_with('P') {
-                pg_interval::Interval::from_iso(input)
-            } else if input.starts_with('@') {
-                pg_interval::Interval::from_postgres_verbose(input)
-            } else {
-                pg_interval::Interval::from_postgres(input)
-            }
-            .map_err(|_| FunctionError::InvalidTemporal)?;
-            Ok(text(interval.to_postgres()))
+            let interval = parse_interval(input)?;
+            Ok(text(super::extended::interval::render(interval)))
+        }
+        Oid::PG_SNAPSHOT => {
+            let snapshot = sql_types::postgres::PgSnapshot::parse(&render(context, view, source)?)
+                .ok_or(FunctionError::InvalidText)?;
+            Ok(text(snapshot.to_string()))
         }
         Oid::POINT => {
             let point = sql_types::postgres::Point::parse(&render(context, view, source)?)
@@ -445,11 +621,38 @@ fn convert_representation(
             }
             _ => Err(FunctionError::TypeMismatch),
         },
+        Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
+            if matches!(
+                source,
+                Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
+            ) =>
+        {
+            let width = target
+                .array_element()
+                .and_then(|ty| ty.sql_type().integer_width())
+                .ok_or(FunctionError::TypeMismatch)?;
+            let input = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+                .map_err(|_| FunctionError::InvalidText)?;
+            let mut array = Array::parse(input, source).ok_or(FunctionError::InvalidText)?;
+            let ty = Oid::TEXT.sql_type();
+            for item in array.elements.iter_mut().flatten() {
+                let value = ScalarValueView::try_bytes(&ty, item.as_bytes())?;
+                let integer = cast_integer(width, value, OverflowPolicy::Error)?;
+                *item = integer
+                    .as_i64()?
+                    .ok_or(FunctionError::TypeMismatch)?
+                    .to_string();
+            }
+            Ok(text(array.to_string()))
+        }
         Oid::INT2_VECTOR
         | Oid::OID_VECTOR
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY
         | Oid::INT4_ARRAY
+        | Oid::INT8_ARRAY
+        | Oid::UUID_ARRAY
+        | Oid::TID_ARRAY
         | Oid::CHAR_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
@@ -479,10 +682,37 @@ fn convert_representation(
             .parse::<sql_types::postgres::acl::AclItem>()
             .map(|item| text(item.to_string()))
             .map_err(FunctionError::InvalidAclItem),
+        Oid::JSONB if source == Oid::JSONB => Ok(value),
+        Oid::JSONB => {
+            use json::postgres::Error as JsonError;
+            use sql_error::SqlState;
+            let raw = render(context, view, source)?;
+            let normalized = json::postgres::normalize(&raw).map_err(|err| {
+                let (state, reason) = match err {
+                    JsonError::Syntax => (
+                        SqlState::INVALID_TEXT_REPRESENTATION,
+                        "invalid input syntax for type json",
+                    ),
+                    JsonError::NumberRange => (
+                        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                        "value overflows numeric format",
+                    ),
+                    JsonError::NullCharacter => (
+                        SqlState::UNTRANSLATABLE_CHARACTER,
+                        "unsupported Unicode escape sequence",
+                    ),
+                    JsonError::Depth => (
+                        SqlState::PROGRAM_LIMIT_EXCEEDED,
+                        "jsonb nesting limit exceeded",
+                    ),
+                };
+                FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, reason)))
+            })?;
+            Ok(text(normalized))
+        }
         Oid::JSON => {
             let raw = render(context, view, source)?;
-            json::validate(raw.as_bytes(), Default::default())
-                .map_err(|_| FunctionError::InvalidText)?;
+            json::postgres::validate(&raw).map_err(|_| FunctionError::InvalidText)?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))
         }
@@ -490,13 +720,35 @@ fn convert_representation(
             if target == source && result.typmod() == source_type.typmod() {
                 return Ok(value);
             }
-            if matches!(target, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
-                && matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
-                && result.typmod() == -1
+            if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
+                && target != Oid::DATE
+                && value
+                    .as_i64()?
+                    .and_then(Temporal::timestamp_infinity)
+                    .is_some()
             {
                 return Ok(value);
             }
-            let mut literal = render(context, view, source)?;
+            let mut literal = if source == Oid::TIMESTAMPTZ && target != source {
+                let micros = value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?;
+                let offset = zone
+                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
+                    .transpose()?
+                    .unwrap_or(0);
+                let local = micros
+                    .checked_add(i64::from(offset) * 1_000_000)
+                    .ok_or(FunctionError::TemporalFieldOverflow)?;
+                Temporal::DateTime(Some(local))
+                    .iso_text()
+                    .ok_or(FunctionError::InvalidTemporal)?
+            } else {
+                render(context, view, source)?
+            };
+            if target != Oid::DATE {
+                if let Some(n) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
+                    return Ok(ScalarValue::bigint(n));
+                }
+            }
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
             }
@@ -526,11 +778,23 @@ fn convert_representation(
             } else {
                 if literal.len() == 10 {
                     literal.push_str(" 00:00:00");
+                } else if target == Oid::TIMESTAMP && literal.len() == 16 {
+                    literal.push_str(":00");
                 }
                 let precision = sql_types::FractionalSecondsPrecision::new(
                     result.typmod().try_into().unwrap_or(6),
                 )
                 .ok_or(FunctionError::InvalidTemporal)?;
+                if target == Oid::TIMESTAMPTZ {
+                    let zone = if source == Oid::TIMESTAMPTZ {
+                        None
+                    } else {
+                        zone
+                    };
+                    return Temporal::parse_timestamptz(literal.as_bytes(), precision, zone)
+                        .map(ScalarValue::bigint)
+                        .ok_or(FunctionError::InvalidTemporal);
+                }
                 sql_types::TemporalType::DateTime(precision)
             };
             match Temporal::parse_canonical_literal(
@@ -550,6 +814,13 @@ fn convert_representation(
             }
         }
         Oid::BOOL => boolean(view),
+        Oid::XID8 if matches!(view, ScalarValueView::Text { .. }) => {
+            let xid = render(context, view, source)?
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| FunctionError::InvalidText)?;
+            Ok(ScalarValue::bigint(xid as i64))
+        }
         Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::XID8 => {
             let integer = result
                 .integer_width()
@@ -648,7 +919,21 @@ fn convert_representation(
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
         Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
-            let mut s = render(context, view, source)?;
+            let mut s = if source == Oid::TIMESTAMPTZ
+                && value
+                    .as_i64()?
+                    .and_then(Temporal::timestamp_infinity)
+                    .is_none()
+            {
+                let micros = value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?;
+                let offset = zone
+                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
+                    .transpose()?
+                    .unwrap_or(0);
+                Temporal::timestamptz_text(micros, offset).ok_or(FunctionError::InvalidTemporal)?
+            } else {
+                render(context, view, source)?
+            };
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
             }
@@ -679,20 +964,8 @@ fn convert_representation(
             }
             ScalarValueView::Text {
                 bytes, collation, ..
-            } if bytes.starts_with(b"\\x") => {
-                let hex = decode_text(&bytes[2..], collation)?;
-                let mut digits = hex.as_ref();
-                let mut bytes = Vec::with_capacity(digits.len() / 2);
-                while !digits.is_empty() {
-                    let (pair, rest) = digits
-                        .split_at_checked(2)
-                        .ok_or(FunctionError::InvalidText)?;
-                    bytes.push(
-                        u8::from_str_radix(pair, 16).map_err(|_| FunctionError::InvalidText)?,
-                    );
-                    digits = rest;
-                }
-                Ok(ScalarValue::binary(bytes.into()))
+            } if bytes.contains(&b'\\') => {
+                super::extended::bytea::input(&decode_text(bytes, collation)?)
             }
             ScalarValueView::Binary { .. } | ScalarValueView::Text { .. } => {
                 Ok(ScalarValue::binary(value.into_bytes()?))

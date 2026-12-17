@@ -26,3 +26,6 @@ pub(crate) use comparison::*;
 pub(crate) use numeric::*;
 pub(crate) use string::*;
 pub(crate) use system::*;
+
+pub(crate) mod extended;
+pub(crate) use extended::*;

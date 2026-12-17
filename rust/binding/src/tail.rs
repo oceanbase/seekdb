@@ -245,9 +245,13 @@ impl<'sql> TailInput<'sql> {
             };
             order.push(key.bound(expression));
         }
-        let limit = if let Some((count, offset)) = &self.limit {
-            let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else {
-                return Ok(None);
+        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
+            let count = match count {
+                Some(count) => {
+                    let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else { return Ok(None) };
+                    Some(count)
+                }
+                None => None,
             };
             let offset = match offset {
                 Some(offset) => {

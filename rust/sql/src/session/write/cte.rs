@@ -278,7 +278,7 @@ fn retain_iteration(
 // Check the bound expressions once, before any recursive iteration runs.
 fn validate_step(access: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>) -> error::Result<()> {
     use crate::select::{SelectPurpose, analyze_select};
-    let term = analyze_select(Some(access.resolver()?), b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
+    let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
     if term.projection.iter().any(|column| column.expression.contains_aggregate()) {
         return Err(Diagnostic::error(SqlState::INVALID_RECURSION,
             "aggregate functions are not allowed in a recursive query's recursive term").into());

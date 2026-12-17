@@ -68,6 +68,7 @@ pub trait PlanCatalog {
     fn take_table(
         &mut self,
         source: &RelationRef<'_>,
+        filter: &[query::Predicate],
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
@@ -108,6 +109,9 @@ fn project_arguments<T, I>(
 ) -> Result<PhysicalNode<T, I>, LoweringError> {
     use scalar::{PhysicalExpr, PhysicalExprKind};
     let (arguments, call) = match function.kind() {
+        PhysicalExprKind::Call { function, arguments, .. }
+            if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
+                (arguments.to_vec(), function.row_function()),
         PhysicalExprKind::SessionCall { function, arguments }
             if function.returns_set() || !function.output_fields().is_empty() =>
                 (arguments.clone(), Some(*function)),
@@ -142,7 +146,7 @@ fn input<C: PlanCatalog>(
 ) -> Result<Input<C::Table, C::Index>, C::Error> {
     match node {
         LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
-            let table = catalog.take_table(&table)?;
+            let table = catalog.take_table(&table, &[])?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
             Ok(Input { source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
@@ -242,6 +246,7 @@ fn join_inputs<C: PlanCatalog>(
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
     for (right, kind, conditions, exists) in inputs.into_iter().rev() {
+        let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
@@ -313,7 +318,7 @@ fn join_inputs<C: PlanCatalog>(
             negated.into_iter().zip(plans).collect()
         };
         let condition = executor::plan::JoinCondition {
-            exists, predicates, null_width, left_nulls, lookup, lateral,
+            exists, predicates, output, left_nulls, lookup, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -376,7 +381,7 @@ fn lower_probes<C: PlanCatalog>(
         };
         let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
         let mut child = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
-        if lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.count == 1
+        if lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count == Some(1) && probe.limit.offset == 0
             && children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some(kind) = child.first_integer(&probe.predicates, &probe.target.expression, width) {
@@ -386,7 +391,7 @@ fn lower_probes<C: PlanCatalog>(
             }
         }
         if cache_membership && probe.kind == query::SubqueryKind::Set && children.is_empty()
-            && probe.count != 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
+            && probe.limit.count != Some(0) && probe.limit.offset == 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
                 plans.push(executor::plan::ScalarProbe {
@@ -406,12 +411,13 @@ fn lower_probes<C: PlanCatalog>(
             let nested = lower_probes(children, &scopes, true, catalog, parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: nested };
         }
-        let projection = ProjectionSpec {
+        let mut projection = ProjectionSpec {
             projection: vec![probe.target], filter: probe.predicates, order: probe.order, lock,
             distinct: probe.distinct,
             ..Default::default()
         };
-        let plan = lower::project_query(|call| catalog.aggregate(call), projection, child, root, probe.limit)?;
+        projection.resolve_aggregates(catalog)?;
+        let plan = lower::project_query(projection, child, root, probe.limit)?;
         parameters.extend(plan.parameter_types);
         let kind = probe_kind(probe.kind, &plan.plan.output)?;
         plans.push(executor::plan::ScalarProbe { input: plan.plan.root, kind, independent: probe.independent });
@@ -525,7 +531,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             }
             Ok(RowBound::Parameter(slot))
         };
-        let count = lower_bound(limit.count)?;
+        let count = limit.count.map(&mut lower_bound).transpose()?.unwrap_or(RowBound::Constant(u64::MAX));
         let offset = limit.offset.map(lower_bound).transpose()?;
         plan.plan.root = PhysicalNode::Page { input: Box::new(plan.plan.root), count, offset };
         return Ok((plan, origins));
@@ -571,6 +577,7 @@ fn generate_block<'sql, C: PlanCatalog>(
         }
         _ => return Err(Unsupported.into()),
     }
+    spec.resolve_aggregates(catalog)?;
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
         node = *input;
@@ -582,7 +589,7 @@ fn generate_block<'sql, C: PlanCatalog>(
         let (source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
         let lowering = Lowering::correlated(parents, &slots);
         let root = PhysicalNode::BindOuter { input: Box::new(source) };
-        let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
+        let mut plan = lower::project_query(spec, lowering, root, limit)?;
         plan.parameter_types.extend(parameters);
         return Ok((plan, ColumnOrigins::Relations(origins)));
     }
@@ -591,7 +598,7 @@ fn generate_block<'sql, C: PlanCatalog>(
     }
     match node {
         LogicalPlan::Scan { relation, table, lock } => {
-            let mut input = catalog.take_table(&table)?;
+            let mut input = catalog.take_table(&table, &spec.filter)?;
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
@@ -616,7 +623,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 access: lower::scan_access(access),
             };
             Ok((
-                lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?,
+                lower::project_query(spec, lowering, root, limit)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -657,7 +664,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
             let mut plan = lower::project_with_probes(
-                spec, lower, root, count, post_ids.into_iter().zip(post).collect(),
+                spec, lower, root, limit, post_ids.into_iter().zip(post).collect(),
             )?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
@@ -680,7 +687,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 outer: Box::new(outer_node(outer.source)),
                 inner: inner.source, predicates, test,
             };
-            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
+            let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::SingleTable(outer.origin)))
         }
@@ -691,7 +698,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
+            let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
@@ -720,7 +727,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 PhysicalNode::Append { children }
             };
             Ok((
-                lower::finish_set(spec, input, output, count, parameters)?,
+                lower::finish_set(spec, input, output, limit, parameters)?,
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }
@@ -737,7 +744,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(|call| catalog.aggregate(call), spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
+            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
@@ -747,14 +754,14 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Inline { .. } => {
             let mut parameters = Default::default();
             let child = input(node, &[], &[], catalog, &mut parameters)?;
-            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
+            let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(vec![child.origin])))
         }
         LogicalPlan::ScalarSubquery { input } => {
             let (child, _) = generate(*input, catalog, false)?;
             Ok((
-                lower::generate_scalar_subquery(|call| catalog.aggregate(call), spec, limit, child)?,
+                lower::generate_scalar_subquery(spec, limit, child)?,
                 ColumnOrigins::Relations(vec![]),
             ))
         }

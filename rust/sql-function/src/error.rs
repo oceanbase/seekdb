@@ -33,6 +33,8 @@ impl std::error::Error for ExecutionInterruption {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionError {
+    Function(Box<sql_error::Diagnostic>),
+    RandomSourceUnavailable,
     // The execution service retains the original diagnostic.
     Service,
     InvalidProgram,

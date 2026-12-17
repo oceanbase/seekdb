@@ -47,7 +47,7 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
 
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
-    if !proc.args.is_empty() || proc.implementation.is_aggregate() {
+    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
         return Err(Error::InvalidCatalog);
     }
     let result = proc.result.sql_type();
@@ -63,6 +63,8 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
         FunctionDefinition {
             defaults: vec![],
             replace: false,
+            standard: false,
+            atomic: false,
             args: vec![],
             names: vec![],
             result,
@@ -70,7 +72,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             strict: false,
             notices: vec![],
             returns_set: false,
-            volatility: proc.implementation.volatility(),
+            volatility: proc.volatility,
             source: format!("SELECT pg_catalog.{}()", proc.name),
             body: query::FunctionBody::Expression(Box::new(body)),
         },
@@ -115,7 +117,7 @@ impl CatalogEdit<'_> {
         };
         for &function in functions {
             let (table, def) = exported_function(function)?;
-            let member = self.insert_function(TableName { schema, table }, def)?;
+            let (member, _) = self.insert_function(TableName { schema, table }, def)?;
             w.record_dependency(
                 ObjectAddress::procedure(member),
                 owner,

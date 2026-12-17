@@ -57,6 +57,7 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
+    pub(crate) checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
@@ -95,7 +96,7 @@ pub fn prepare_write<T>(
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| {
         let assignments = match &bound {
-            query::BoundWrite::Insert(rows) => rows.first().map(Vec::as_slice).unwrap_or_default(),
+            query::BoundWrite::Insert { rows, .. } => rows.first().map(Vec::as_slice).unwrap_or_default(),
             query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
             query::BoundWrite::Delete { .. } => &[],
         };
@@ -155,7 +156,7 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
     use sql_types::postgres::acl::Privileges;
     let mut reads = std::collections::BTreeSet::new();
     let filter = match write {
-        query::BoundWrite::Insert(rows) => {
+        query::BoundWrite::Insert { rows, .. } => {
             for assignment in rows.iter().flatten() {
                 access.require(assignment.column.0, Privileges::INSERT)?;
             }

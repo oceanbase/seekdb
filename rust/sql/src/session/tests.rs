@@ -816,7 +816,7 @@ fn regproc_text_and_wire_labels_follow_the_execution_snapshot() {
     let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
     let sql = format!("SELECT oid::regproc, oid::regproc::text, concat(oid::regproc) FROM pg_proc WHERE oid={}", procedure::INT4EQ);
     let sql = sql.as_bytes();
-    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     let check = |session: &mut Session, name: &str| {
         let mut count = 0;
         session.query(sql, Some((&prepared, &[])), false, |columns, rows, _| {
@@ -863,7 +863,7 @@ fn session_calls_use_catalog_expressions_and_publish_only_after_success() {
     let current = "SELECT current_setting('application_name')";
     let expected = [vec![crate::system_view::text("ok")]];
     let sql = b"SELECT set_config('application_name',lower($1) || $2,$3)";
-    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     assert_eq!(prepared.parameters, [Oid::TEXT, Oid::TEXT, Oid::BOOL].map(|oid| Some(oid.sql_type())));
     assert_eq!(query(&mut session, current).unwrap(), [vec![crate::system_view::text("")]]);
     let values = [crate::system_view::text("O"), crate::system_view::text("k"), ScalarValue::boolean(false)];
@@ -903,7 +903,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     second.register_backend(34);
     second.startup_parameter("application_name", "second").unwrap();
     let sql = b"SELECT pg_backend_pid(), current_setting('application_name')";
-    let prepared = first.describe_prepared(sql, &[]).unwrap();
+    let prepared = first.describe_prepared(sql, &[]).unwrap().unwrap();
     for (session, client, name) in [(&mut first, 21, "first"), (&mut second, 34, "second")] {
         let mut rows = Vec::new();
         session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
@@ -925,7 +925,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     assert_eq!(query(&mut first, system_view).unwrap(), [vec![text("system"), text("system")]]);
     query(&mut first, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
     let insert = b"INSERT INTO apps VALUES (1, set_config('application_name', $1 || concat(65::regproc), false))";
-    let description = first.describe_prepared(insert, &[]).unwrap();
+    let description = first.describe_prepared(insert, &[]).unwrap().unwrap();
     assert_eq!(query(&mut first, current).unwrap(), [vec![text("system")]]);
     let insert = |session: &mut Session, value: &str| {
         session.query(insert, Some((&description, &[text(value)])), false, |_, _, _| Ok(()))
@@ -937,7 +937,7 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     assert_eq!(query(&mut second, current).unwrap(), [vec![text("second")]]);
 
     let write = b"INSERT INTO apps SELECT $1::int4, lower($2::text)";
-    let prepared = first.describe_prepared(write, &[]).unwrap();
+    let prepared = first.describe_prepared(write, &[]).unwrap().unwrap();
     let values = [ScalarValue::integer(2), text("NEXT")];
     first.query(write, Some((&prepared, &values)), false, |_, _, _| Ok(())).unwrap();
     assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=2").unwrap(), [vec![text("next")]]);
@@ -977,7 +977,7 @@ fn write_conflict_retries_without_observing_unpublished_settings() {
         let insert = b"INSERT INTO apps VALUES
             (1, set_config('application_name', current_setting('application_name') || $1, false)),
             (2, current_setting('application_name'))";
-        let metadata = waiter.describe_prepared(insert, &[]).unwrap();
+        let metadata = waiter.describe_prepared(insert, &[]).unwrap().unwrap();
         waiter.query(insert, Some((&metadata, &[text("x")])), false, |_, _, _| Ok(())).unwrap();
         query(&mut waiter, "SELECT current_setting('application_name')").unwrap()
     });
@@ -1027,7 +1027,7 @@ fn wait_for_conflict<T>(instance: &Instance, task: &std::thread::JoinHandle<T>) 
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(10);
     while !task.is_finished() && Instant::now() < deadline {
-        if instance.main.engine().client_is_blocked_by(2, &[1]) {
+        if instance.main.engine().blocking_clients(2).contains(&1) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));

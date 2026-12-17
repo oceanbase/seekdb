@@ -129,6 +129,14 @@ impl Snapshot {
         self.view.cache_generation(slot)
     }
 
+    pub fn catalog_generation(&self) -> Option<u64> {
+        self.view.catalog_generation()
+    }
+
+    pub fn has_transaction_writes(&self) -> bool {
+        self.view.has_transaction_writes()
+    }
+
     pub fn try_statement_locks(
         &self,
         relations: Vec<NonZeroU64>,

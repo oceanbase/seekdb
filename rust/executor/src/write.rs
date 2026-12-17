@@ -131,12 +131,7 @@ pub fn execute_write_checked<W: StatementWriter>(
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    let value = match &assignment.value {
-                        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
-                        // All right-hand sides in a PostgreSQL SET list read the
-                        // same old row, including ON CONFLICT DO UPDATE.
-                        WriteValue::Expression(value) => value.evaluate_row_with_parameters(&before, parameters, EvalContext { assignment_site, ..eval })?,
-                    };
+                    let value = evaluate_assignment(writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval })?;
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
@@ -168,10 +163,7 @@ pub fn execute_insert<W: StatementWriter>(
         let mut row = Row::nulls(layout);
         for assignment in assignments {
             let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-            let value = match &assignment.value {
-                WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
-                WriteValue::Expression(value) => value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?,
-            };
+            let value = evaluate_assignment(writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval })?;
             row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
         }
         count += u64::from(consume(writer, row.values())?);

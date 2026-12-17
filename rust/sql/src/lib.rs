@@ -81,6 +81,27 @@ impl RowStore {
         &self.engine
     }
 }
+/// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
+pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
+    Ok(scalar::postgres_input(raw, ty, modifier)?)
+}
+
+pub mod interval {
+    use pg_interval::Interval;
+
+    pub fn parse(text: &str) -> error::Result<Interval> {
+        Ok(scalar::interval::parse(text)?)
+    }
+
+    pub fn render(span: Interval) -> String {
+        scalar::interval::render(span)
+    }
+
+    pub fn infinity(span: &Interval) -> Option<&'static str> {
+        scalar::interval::infinity(span)
+    }
+}
+
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
 pub use session::{CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};

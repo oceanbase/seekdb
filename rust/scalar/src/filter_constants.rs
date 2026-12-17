@@ -17,7 +17,7 @@
 use super::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue, Truth};
 use sql_types::postgres::{
     Oid,
-    routines::{Implementation, Volatility},
+    routines::Volatility,
 };
 use std::{borrow::Cow, sync::Arc};
 
@@ -26,40 +26,18 @@ fn constant(expr: &PhysicalExpr, generic: bool) -> bool {
         Kind::Constant(_) => true,
         Kind::Parameter { .. } => !generic,
         Kind::Collate { input, .. } => constant(input, generic),
-        Kind::Unary {
-            input,
-            function: Implementation::Convert,
-            source,
-            result,
-        } if matches!(
-            *source,
-            Oid::UNKNOWN | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR
-        ) && result.builtin() == Some(Oid::TEXT) =>
-        {
-            constant(input, generic)
-        }
-        Kind::SessionCall {
-            function,
-            arguments,
-        } => {
-            !function.returns_set()
-                && function.volatility() == Volatility::Immutable
-                && arguments.iter().all(|arg| constant(arg, generic))
-        }
+        Kind::Convert { input } if expr.result_type().oid() == Oid::TEXT
+            && matches!(input.result_type().oid(), Oid::UNKNOWN | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) =>
+            constant(input, generic),
+        Kind::Call { function, arguments, volatility: Volatility::Immutable, .. } =>
+            function.row_function().is_none() && arguments.iter().all(|arg| constant(arg, generic)),
         _ => false,
     }
 }
 
 fn input_cast(expr: &PhysicalExpr, generic: bool) -> bool {
-    let Kind::Unary {
-        input,
-        function: Implementation::Convert,
-        result,
-        ..
-    } = expr.kind()
-    else {
-        return false;
-    };
+    let Kind::Convert { input } = expr.kind() else { return false };
+    let result = expr.result_type();
     // Timezone, catalog and session dependent casts stay in the execution path.
     let Some(target) = result.builtin() else {
         return false;

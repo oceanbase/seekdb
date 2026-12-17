@@ -16,8 +16,8 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
-use query::Expr;
 use values::ScalarValueView;
+use query::Expr;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -39,7 +39,8 @@ struct Entry {
 impl Entry {
     fn matches(&self, point: PointRead<'_>, settings: CompileSettings) -> bool {
         matches!(&self.shape, Shape::Literal { prefix, suffix, .. }
-            if (prefix.as_slice(), suffix.as_slice()) == point.shape() && self.settings == settings)
+            if (prefix.as_slice(), suffix.as_slice()) == point.shape() && self.settings == settings
+                && self.plan.parameter_type(0) == Some(Expr::signed_integer_type(point.value())))
     }
 
     fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
@@ -63,16 +64,27 @@ impl Entry {
 
 #[derive(Default)]
 pub(super) struct PointReads {
-    generation: u64,
     entries: VecDeque<Entry>,
+    generation: u64,
 }
 
 impl PointReads {
-    fn insert(&mut self, entry: Entry) {
-        if self.0.len() == MAX_PLANS {
-            self.0.pop_front();
+    // pg_operator and pg_proc can change without a table revision.
+    // Private and older snapshots must neither import nor publish templates.
+    fn current(&mut self, access: &Access<'_>) -> bool {
+        let Some(generation) = access.snapshot.catalog_generation() else { return false };
+        if self.generation != generation {
+            self.entries.clear();
+            self.generation = generation;
         }
-        self.0.push_back(entry);
+        true
+    }
+
+    fn insert(&mut self, entry: Entry) {
+        if self.entries.len() == MAX_PLANS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
     }
 
     // Only a direct column lookup has all its dependencies covered by
@@ -83,16 +95,21 @@ impl PointReads {
         metadata: &super::PreparedMetadata, value: &values::ScalarValue,
     ) -> error::Result<ReadExecution> {
         let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
-        if let Some(index) = self.0.iter().position(|entry| {
+        if !self.current(access) {
+            let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&metadata.parameters))?;
+            metadata.validate_result(plan.columns())?;
+            return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
+        }
+        if let Some(index) = self.entries.iter().position(|entry| {
             matches!(&entry.shape, Shape::Prepared(sql) if sql == query.source)
                 && entry.settings == query.settings && entry.plan.parameter_type(0) == Some(ty)
         }) {
-            let entry = &self.0[index];
+            let entry = &self.entries[index];
             if entry.rebind(access)? {
                 metadata.validate_result(entry.plan.columns())?;
                 return Ok(ReadExecution::Point(Arc::clone(&entry.plan), value.clone()));
             }
-            self.0.remove(index);
+            self.entries.remove(index);
         }
         let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&metadata.parameters))?;
         metadata.validate_result(plan.columns())?;
@@ -127,21 +144,15 @@ impl PointReads {
         query: Option<QuerySource<'_>>,
         settings: CompileSettings,
     ) -> error::Result<ReadExecution> {
-        // A relation revision alone cannot guard pg_operator and pg_proc.
-        // Neither import nor publish templates for private or older catalogs.
-        let Some(generation) = access.snapshot.catalog_generation() else {
+        if !self.current(access) {
             return compile_literal(access, point, query, settings);
-        };
-        if generation != self.generation {
-            self.entries.clear();
-            self.generation = generation;
         }
         if let Some(index) = self
             .entries
             .iter()
             .position(|entry| entry.matches(point, settings))
         {
-            let entry = &self.0[index];
+            let entry = &self.entries[index];
             let Shape::Literal { max_key, .. } = entry.shape else { unreachable!() };
             if point.value() as u64 > max_key {
                 return compile_literal(access, point, query, settings);
@@ -149,7 +160,7 @@ impl PointReads {
             if entry.rebind(access)? {
                 return entry.bind(point);
             }
-            self.0.remove(index);
+            self.entries.remove(index);
         }
 
         if let Some(entry) = compile_template(access, point, settings) {
@@ -256,15 +267,15 @@ mod tests {
         };
         query(&mut session, "SET plan_cache_mode = force_custom_plan").unwrap();
         assert_eq!(read(&mut session, ScalarValue::integer(2)), [20]);
-        assert!(session.point_reads.0.is_empty());
+        assert!(session.point_reads.entries.is_empty());
         query(&mut session, "BEGIN").unwrap();
         query(&mut session, "SET LOCAL plan_cache_mode = force_generic_plan").unwrap();
         assert_eq!(read(&mut session, ScalarValue::integer(1)), [10]);
-        let cached = Arc::clone(&session.point_reads.0.front().unwrap().plan);
+        let cached = Arc::clone(&session.point_reads.entries.front().unwrap().plan);
         assert_eq!(read(&mut session, ScalarValue::integer(2)), [20]);
         assert!(read(&mut session, ScalarValue::NULL).is_empty());
-        assert_eq!(session.point_reads.0.len(), 1);
-        assert!(Arc::ptr_eq(&cached, &session.point_reads.0[0].plan));
+        assert_eq!(session.point_reads.entries.len(), 1);
+        assert!(Arc::ptr_eq(&cached, &session.point_reads.entries[0].plan));
         query(&mut session, "COMMIT").unwrap();
         query(&mut session, "DROP TABLE items").unwrap();
         query(&mut session, create).unwrap();
@@ -272,7 +283,7 @@ mod tests {
         assert_eq!(read(&mut session, ScalarValue::integer(1)), [30]);
         query(&mut session, "SET plan_cache_mode = force_generic_plan").unwrap();
         assert_eq!(read(&mut session, ScalarValue::integer(1)), [30]);
-        assert!(!Arc::ptr_eq(&cached, &session.point_reads.0[0].plan));
+        assert!(!Arc::ptr_eq(&cached, &session.point_reads.entries[0].plan));
     }
 
     #[test]
@@ -388,8 +399,7 @@ mod tests {
         else {
             panic!("expected a new plan for the replacement table")
         };
-        assert_eq!(parameter, ScalarValue::integer(2));
-        assert_eq!(third.parameter_type(0), Some(&sql_types::Oid::INT4.sql_type()));
+        assert_eq!(parameter, ScalarValue::bigint(2));
         assert!(!Arc::ptr_eq(&first, &third));
         let (replacement, new_tablet) = current();
         assert_eq!(third.primary_point_table().unwrap().version, replacement);

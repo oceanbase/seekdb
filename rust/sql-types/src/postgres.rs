@@ -173,7 +173,6 @@ types! {
     TID = 27, "tid", 6;
     XID = 28, "xid", 4;
     PG_SNAPSHOT = 5038, "pg_snapshot", -1;
-    XID8 = 5069, "xid8", 8;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
     JSONB = 3802, "jsonb", -1;
@@ -196,24 +195,18 @@ types! {
     INET = 869, "inet", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
-    ACLITEM = 1033, "aclitem", 16;
-    ACLITEM_ARRAY = 1034, "_aclitem", -1;
-    RECORD = 2249, "record", -1;
-    VOID = 2278, "void", 4;
-    TRIGGER = 2279, "trigger", 4;
-    ANYELEMENT = 2283, "anyelement", 4;
-    ANYNONARRAY = 2776, "anynonarray", 4;
-    ANYCOMPATIBLE = 5077, "anycompatible", 4;
-    ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
-    CSTRING = 2275, "cstring", -2;
-    ANYARRAY = 2277, "anyarray", -1;
+    INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
+    TEXT_ARRAY = 1009, "_text", -1;
+    TID_ARRAY = 1010, "_tid", -1;
     INT8_ARRAY = 1016, "_int8", -1;
     UUID_ARRAY = 2951, "_uuid", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
-    TEXT_ARRAY = 1009, "_text", -1;
-    TID_ARRAY = 1010, "_tid", -1;
+    OID_ARRAY = 1028, "_oid", -1;
+    ACLITEM = 1033, "aclitem", 16;
+    ACLITEM_ARRAY = 1034, "_aclitem", -1;
+    INET_ARRAY = 1041, "_inet", -1;
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
     DATE = 1082, "date", 4;
@@ -240,7 +233,6 @@ types! {
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
-    JSONB = 3802, "jsonb", -1, catalog_only;
     ANY_RANGE = 3831, "anyrange", -1, catalog_only;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
@@ -386,6 +378,7 @@ impl Oid {
                 | Self::TRIGGER
                 | Self::ANYELEMENT
                 | Self::ANYNONARRAY
+                | Self::ANYENUM
                 | Self::ANYCOMPATIBLE
                 | Self::ANYCOMPATIBLEARRAY
                 | Self::TABLE_AM_HANDLER
@@ -413,6 +406,8 @@ impl Oid {
             Self::INT8_ARRAY => "bigint[]",
             Self::TID_ARRAY => "tid[]",
             Self::UUID_ARRAY => "uuid[]",
+            Self::TIME => "time without time zone",
+            Self::TIME_WITH_TIME_ZONE => "time with time zone",
             Self::INET_ARRAY => "inet[]",
             Self::CIDR_ARRAY => "cidr[]",
             Self::FLOAT4_ARRAY => "real[]",
@@ -432,22 +427,23 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLE | Self::ANYCOMPATIBLEARRAY => "P",
-            Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::UNKNOWN => "X",
+            _ if self.pseudo() => "P",
+            Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
-            Self::PG_SNAPSHOT | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
+            Self::PG_SNAPSHOT | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
             | Self::INT2_ARRAY
-            | Self::OID_ARRAY
+            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
             | Self::CHAR_ARRAY
-            | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
+            | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
@@ -505,68 +501,6 @@ comparisons! {
     Le, "<=", is_le;
     Gt, ">", is_gt;
     Ge, ">=", is_ge;
-}
-
-pub struct Operator {
-    pub operands: [Oid; 2],
-    pub operation: Comparison,
-    pub oid: Oid,
-    pub proc_oid: Oid,
-    pub function: &'static str,
-}
-
-// OIDs from the reference server. Bind the comparison kind explicitly to
-// avoid relying on the order of numeric OIDs (notably gt versus le).
-macro_rules! operators {
-    ($($left:ident, $right:ident: $($kind:ident($op:literal, $proc:literal, $name:ident)),+;)+) => {
-        pub const OPERATORS: &[Operator] = &[$($(Operator {
-            operands: [Oid::$left, Oid::$right], operation: Comparison::$kind, oid: Oid($op),
-            proc_oid: Oid($proc), function: stringify!($name),
-        },)+)+];
-
-        /// Only the implementing procedure selects the comparison instruction.
-        /// The operator OID identifies the syntax entry, not the executable.
-        pub fn comparison_function(procedure: Oid) -> Option<([Oid; 2], Comparison)> {
-            match procedure {
-                $($(Oid($proc) => Some(([Oid::$left, Oid::$right], Comparison::$kind)),)+)+
-                _ => None,
-            }
-        }
-    };
-}
-operators! {
-    DATE, DATE: Eq(1093,1086,date_eq), Ne(1094,1091,date_ne), Lt(1095,1087,date_lt), Le(1096,1088,date_le), Gt(1097,1089,date_gt), Ge(1098,1090,date_ge);
-    TIMESTAMPTZ, TIMESTAMPTZ: Eq(1320,1152,timestamptz_eq), Ne(1321,1153,timestamptz_ne), Lt(1322,1154,timestamptz_lt), Le(1323,1155,timestamptz_le), Gt(1324,1157,timestamptz_gt), Ge(1325,1156,timestamptz_ge);
-    TIMESTAMP, TIMESTAMP: Eq(2060,2052,timestamp_eq), Ne(2061,2053,timestamp_ne), Lt(2062,2054,timestamp_lt), Le(2063,2055,timestamp_le), Gt(2064,2057,timestamp_gt), Ge(2065,2056,timestamp_ge);
-    ANYARRAY, ANYARRAY: Eq(1070,744,array_eq), Ne(1071,390,array_ne), Lt(1072,391,array_lt), Le(1074,393,array_le), Gt(1073,392,array_gt), Ge(1075,396,array_ge);
-    FLOAT4, FLOAT4: Eq(620,287,float4eq), Ne(621,288,float4ne), Lt(622,289,float4lt), Gt(623,291,float4gt), Le(624,290,float4le), Ge(625,292,float4ge);
-    FLOAT8, FLOAT8: Eq(670,293,float8eq), Ne(671,294,float8ne), Lt(672,295,float8lt), Le(673,296,float8le), Gt(674,297,float8gt), Ge(675,298,float8ge);
-    FLOAT4, FLOAT8: Eq(1120,299,float48eq), Ne(1121,300,float48ne), Lt(1122,301,float48lt), Gt(1123,303,float48gt), Le(1124,302,float48le), Ge(1125,304,float48ge);
-    FLOAT8, FLOAT4: Eq(1130,305,float84eq), Ne(1131,306,float84ne), Lt(1132,307,float84lt), Gt(1133,309,float84gt), Le(1134,308,float84le), Ge(1135,310,float84ge);
-    NUMERIC, NUMERIC: Eq(1752,1718,numeric_eq), Ne(1753,1719,numeric_ne), Lt(1754,1722,numeric_lt), Le(1755,1723,numeric_le), Gt(1756,1720,numeric_gt), Ge(1757,1721,numeric_ge);
-    BOOL, BOOL: Eq(91,60,booleq), Ne(85,84,boolne), Lt(58,56,boollt), Le(1694,1691,boolle), Gt(59,57,boolgt), Ge(1695,1692,boolge);
-    JSONB, JSONB: Eq(3240,4043,jsonb_eq), Ne(3241,4038,jsonb_ne);
-    TID, TID: Eq(387,1292,tideq), Ne(402,1265,tidne);
-    UUID, UUID: Eq(2972,2956,uuid_eq), Ne(2973,2959,uuid_ne), Lt(2974,2954,uuid_lt), Le(2976,2955,uuid_le), Gt(2975,2958,uuid_gt), Ge(2977,2957,uuid_ge);
-    BYTEA, BYTEA: Eq(1955,1948,byteaeq), Ne(1956,1953,byteane), Lt(1957,1949,bytealt), Le(1958,1950,byteale), Gt(1959,1951,byteagt), Ge(1960,1952,byteage);
-    CHAR, CHAR: Eq(92,61,chareq), Ne(630,70,charne), Lt(631,1246,charlt), Le(632,72,charle), Gt(633,73,chargt), Ge(634,74,charge);
-    NAME, NAME: Eq(93,62,nameeq), Ne(643,659,namene), Lt(660,655,namelt), Le(661,656,namele), Gt(662,657,namegt), Ge(663,658,namege);
-    MONEY, MONEY: Eq(900,888,cash_eq), Ne(901,889,cash_ne), Lt(902,890,cash_lt), Le(904,891,cash_le), Gt(903,892,cash_gt), Ge(905,893,cash_ge);
-    INT8, INT8: Eq(410,467,int8eq), Ne(411,468,int8ne), Lt(412,469,int8lt), Le(414,471,int8le), Gt(413,470,int8gt), Ge(415,472,int8ge);
-    INT2, INT2: Eq(94,63,int2eq), Ne(519,145,int2ne), Lt(95,64,int2lt), Le(522,148,int2le), Gt(520,146,int2gt), Ge(524,151,int2ge);
-    INT4, INT4: Eq(96,65,int4eq), Ne(518,144,int4ne), Lt(97,66,int4lt), Le(523,149,int4le), Gt(521,147,int4gt), Ge(525,150,int4ge);
-    TEXT, TEXT: Eq(98,67,texteq), Ne(531,157,textne), Lt(664,740,text_lt), Le(665,741,text_le), Gt(666,742,text_gt), Ge(667,743,text_ge);
-    XID, XID: Eq(352,68,xideq), Ne(3315,3308,xidneq);
-    XID8, XID8: Eq(5068,5084,xid8eq), Ne(5072,5085,xid8ne), Lt(5073,5034,xid8lt), Le(5075,5036,xid8le), Gt(5074,5035,xid8gt), Ge(5076,5037,xid8ge);
-    XID, INT4: Eq(353,1319,xideqint4), Ne(3316,3309,xidneqint4);
-    OID, OID: Eq(607,184,oideq), Ne(608,185,oidne), Lt(609,716,oidlt), Le(611,717,oidle), Gt(610,1638,oidgt), Ge(612,1639,oidge);
-    BPCHAR, BPCHAR: Eq(1054,1048,bpchareq), Ne(1057,1053,bpcharne), Lt(1058,1049,bpcharlt), Le(1059,1050,bpcharle), Gt(1060,1051,bpchargt), Ge(1061,1052,bpcharge);
-    INT8, INT2: Eq(1868,1856,int82eq), Ne(1869,1857,int82ne), Lt(1870,1858,int82lt), Le(1872,1860,int82le), Gt(1871,1859,int82gt), Ge(1873,1861,int82ge);
-    INT8, INT4: Eq(416,474,int84eq), Ne(417,475,int84ne), Lt(418,476,int84lt), Le(420,478,int84le), Gt(419,477,int84gt), Ge(430,479,int84ge);
-    INT2, INT8: Eq(1862,1850,int28eq), Ne(1863,1851,int28ne), Lt(1864,1852,int28lt), Le(1866,1854,int28le), Gt(1865,1853,int28gt), Ge(1867,1855,int28ge);
-    INT2, INT4: Eq(532,158,int24eq), Ne(538,164,int24ne), Lt(534,160,int24lt), Le(540,166,int24le), Gt(536,162,int24gt), Ge(542,168,int24ge);
-    INT4, INT8: Eq(15,852,int48eq), Ne(36,853,int48ne), Lt(37,854,int48lt), Le(80,856,int48le), Gt(76,855,int48gt), Ge(82,857,int48ge);
-    INT4, INT2: Eq(533,159,int42eq), Ne(539,165,int42ne), Lt(535,161,int42lt), Le(541,167,int42le), Gt(537,163,int42gt), Ge(543,169,int42ge);
 }
 
 mod array;

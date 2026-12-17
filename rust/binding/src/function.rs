@@ -29,6 +29,8 @@ pub(crate) struct CallInput<'sql> {
     pub(super) source: &'sql [parser::Node],
     pub(super) name: &'sql str,
     arguments: Vec<OperandInput<'sql>>,
+    filter: Option<Box<OperandInput<'sql>>>,
+    grouping: bool,
     order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
     distinct: bool,
@@ -42,6 +44,8 @@ impl<'sql> CallInput<'sql> {
             source: &[],
             name,
             arguments: vec![],
+            filter: None,
+            grouping: false,
             order: vec![],
             star: false,
             distinct: false,
@@ -77,11 +81,12 @@ impl<'sql> CallInput<'sql> {
             syntax
                 .arguments
                 .iter()
-                .map(|value| OperandInput::read_operand(value, context, depth + 1))
+                .map(|value| OperandInput::read_operand(value.named_argument().map_or(value, |(_, arg)| arg), context, depth + 1))
                 .collect::<Option<Vec<_>>>()?
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
         let plain = schema.is_none()
+            && syntax.filter.is_none()
             && !syntax.quoted
             && !star
             && window.is_none()
@@ -100,6 +105,11 @@ impl<'sql> CallInput<'sql> {
         Some(OperandInput::Call(Box::new(Self {
             schema,
             source: syntax.arguments,
+            grouping: plain && syntax.name == "grouping",
+            filter: match syntax.filter {
+                Some(test) => Some(Box::new(OperandInput::read_operand(test, context, depth + 1)?)),
+                None => None,
+            },
             order,
             name: syntax.name,
             arguments,
@@ -110,11 +120,11 @@ impl<'sql> CallInput<'sql> {
     }
 
     pub(super) fn scalar_arguments(&self) -> Option<&[OperandInput<'sql>]> {
-        (!self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
+        (!self.grouping && self.filter.is_none() && !self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
     }
 
     pub(super) fn references_column(&self) -> bool {
-        self.arguments.iter().chain(self.order.iter().map(|key| &key.value)).any(OperandInput::references_column)
+        self.arguments.iter().chain(self.filter.as_deref()).chain(self.order.iter().map(|key| &key.value)).any(OperandInput::references_column)
             || self
                 .window
                 .as_ref()
@@ -144,6 +154,17 @@ impl<'sql> CallInput<'sql> {
             arguments.push(value);
         }
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
+        if self.grouping {
+            if !scope.query_aggregates || arguments.is_empty() || arguments.len() > 31
+                || arguments.iter().any(|arg| arg.has_aggregate(scope) || arg.has_window(scope)) {
+                return Err(crate::diagnostic::grouping());
+            }
+            return Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+                function: None, filter: None, arguments, order: Vec::new(), distinct: false,
+                nullable: false, return_type: Some(sql_types::Oid::INT4.sql_type()),
+                display_width: ColumnWidth::Default,
+            }))));
+        }
         match overload::bind_function(builtins, self, arguments)? {
             BoundCall::Scalar(value) => {
                 if self.scalar_arguments().is_none() {
@@ -155,7 +176,7 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(value))
             }
-            BoundCall::Aggregate(function, arguments, result_type) => {
+            BoundCall::Aggregate(function, mut arguments, result_type) => {
                 if arguments.is_empty() && !self.star {
                     return Err(wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function",
@@ -169,6 +190,30 @@ impl<'sql> CallInput<'sql> {
                     }
                     if arguments.iter().any(|value| value.has_window(scope)) {
                         return Err(crate::diagnostic::window("window function calls cannot be nested"));
+                    }
+                    if let Some(test) = self.filter.as_deref() {
+                        let Some(test) = test.bind(scope, context, argument_scope, catalog)? else { return Ok(None) };
+                        if test.has_window(scope) {
+                            return Err(crate::diagnostic::window("window functions are not allowed in FILTER"));
+                        }
+                        if test.has_aggregate(scope) {
+                            return Err(crate::diagnostic::grouping());
+                        }
+                        let condition = filter_condition(test, catalog)?;
+                        // COUNT and SUM skip NULL inputs. Guard the argument so
+                        // excluded rows never evaluate its expression.
+                        use sql_types::postgres::builtins::procedure::*;
+                        let value = match (function.oid, arguments.len()) {
+                            (COUNT_STAR, 0) => Expr::Boolean(true),
+                            (COUNT_ANY | SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_FLOAT4 | SUM_FLOAT8, 1) => arguments.pop().unwrap(),
+                            _ => return Err(sql_error::unsupported()),
+                        };
+                        let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
+                        arguments.push(Expr::Case(Box::new(query::CaseExpr {
+                            operand: None, comparisons: vec![], arms: vec![[condition, value]],
+                            otherwise: Expr::Null, nullable: true, return_type,
+                            display_width: catalog_types::ColumnWidth::Default,
+                        })));
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
@@ -196,12 +241,32 @@ impl<'sql> CallInput<'sql> {
                 if arguments
                     .iter()
                     .chain(order.iter().map(|key| &key.expression))
-                    .any(|value| value.uses_query_scope(scope) || matches!(value, Expr::Row(_)))
+                    .any(|value| value.uses_query_scope(scope, true) || matches!(value, Expr::Row(_)))
                 {
                     return Ok(None);
                 }
+                if self.distinct {
+                    if order.iter().any(|key| !arguments.contains(&key.expression)) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                            "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list").into());
+                    }
+                    if arguments.iter().any(|value| value.sql_type().is_some_and(|ty| ty.oid() == sql_types::Oid::JSON)) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
+                            "could not identify an equality operator for type json").into());
+                    }
+                }
+                let filter = if let Some(test) = &self.filter {
+                    let Some(test) = test.bind(scope, context, argument_scope, catalog)? else { return Ok(None) };
+                    if test.has_window(scope) {
+                            return Err(crate::diagnostic::window("window functions are not allowed in FILTER"));
+                        }
+                        if test.has_aggregate(scope) {
+                        return Err(crate::diagnostic::grouping());
+                    }
+                    Some(filter_condition(test, catalog)?)
+                } else { None };
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
-                    function: function.into(),
+                    function: Some(function.into()), filter,
                     nullable: overload::nullable(function, &arguments),
                     arguments,
                     distinct: self.distinct,
@@ -218,7 +283,7 @@ impl<'sql> CallInput<'sql> {
                     ))
                     .into());
                 };
-                if self.distinct || !self.order.is_empty() {
+                if self.filter.is_some() || self.distinct || !self.order.is_empty() {
                     return Err(sql_error::unsupported());
                 }
                 if arguments.iter().any(|value| value.has_window(scope)) {
@@ -230,4 +295,25 @@ impl<'sql> CallInput<'sql> {
             }
         }
     }
+}
+
+use sql_types::Oid;
+pub(crate) fn filter_condition(
+    condition: Expr,
+    parameters: &impl crate::BindingCatalog,
+) -> error::Result<Expr> {
+    let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
+        || matches!(condition, Expr::Parameter(_) | Expr::Null)
+    {
+        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+        crate::overload::coerce(catalog, condition, Oid::BOOL.sql_type(),
+            sql_types::postgres::routines::Coercion::Implicit)?
+    } else {
+        if condition.try_return_type().is_some_and(|ty| ty.base_type().builtin() != Some(Oid::BOOL)) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                "argument of FILTER must be type boolean").into());
+        }
+        condition
+    };
+    Ok(condition)
 }

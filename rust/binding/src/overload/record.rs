@@ -75,6 +75,42 @@ pub(crate) fn whole_row(
     Ok(None)
 }
 
+pub(super) fn array(
+    catalog: &dyn Builtins,
+    value: Expr,
+    target: SqlType,
+    element: Oid,
+) -> error::Result<Expr> {
+    if value.sql_type().as_ref() == Some(&target) {
+        return Ok(value);
+    }
+    if matches!(value, Expr::Null) {
+        return super::call(Function::Cast, vec![value], target);
+    }
+    let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
+    if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }
+    let input = std::str::from_utf8(&literal.bytes)?;
+    let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
+        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
+    if array.lower != 1 { return Err(sql_error::unsupported()); }
+    let mut fields = Vec::with_capacity(array.elements.len());
+    for text in array.elements {
+        let expr = match text {
+            None => Expr::Null,
+            Some(value) => Expr::Literal(Box::new(query::Literal {
+                bytes: value.into_bytes().into_boxed_slice(),
+                return_type: literal.return_type.clone(),
+                form: LiteralForm::Text,
+            })),
+        };
+        fields.push(cast(catalog, expr, element, Coercion::Explicit)?);
+    }
+    Ok(Expr::Call {
+        sql: None, function: Function::ArrayConstructor, operands: fields.into(),
+        return_type: target, nullable: false,
+    })
+}
+
 // Anonymous records have no catalog descriptor to look up at execution.
 // Expand JSONB value arguments while their output labels are still in scope.
 pub(crate) fn bind_json_rows(
@@ -82,7 +118,7 @@ pub(crate) fn bind_json_rows(
     catalog: &dyn Builtins,
     expr: &mut Expr,
 ) -> error::Result<()> {
-    use query::AggregateFunction;
+    use sql_types::postgres::builtins::procedure;
     use sql_types::postgres::routines::SessionFunction;
     let (values, keys): (&mut [Expr], bool) = match expr {
         Expr::Call { function, operands, .. } => match function.implementation() {
@@ -90,9 +126,9 @@ pub(crate) fn bind_json_rows(
             Some(Implementation::Session(SessionFunction::JsonBuildObject)) => (operands, true),
             _ => return Ok(()),
         },
-        Expr::Aggregate(agg) => match agg.function {
-            AggregateFunction::JsonbAgg => (&mut agg.arguments, false),
-            AggregateFunction::JsonbObjectAgg => (&mut agg.arguments, true),
+        Expr::Aggregate(agg) => match agg.function.map(|f| f.oid) {
+            Some(procedure::JSONB_AGG) => (&mut agg.arguments, false),
+            Some(procedure::JSONB_OBJECT_AGG) => (&mut agg.arguments, true),
             _ => return Ok(()),
         },
         _ => return Ok(()),
@@ -111,16 +147,16 @@ pub(crate) fn bind_json_rows(
         let columns = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
         let mut args = Vec::with_capacity(2 * operands.len());
         for (column, field) in columns.zip(operands.iter_mut()) {
-            args.push(crate::scalar::text_literal(std::borrow::Cow::Borrowed(&column.name), None,
+            args.push(crate::scalar::text_literal(std::borrow::Cow::Borrowed(&column.name), Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
                 LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
             args.push(std::mem::replace(field, Expr::Null));
         }
-        *value = super::bind(catalog, Some("pg_catalog"), CallName::Function("jsonb_build_object"), args)?;
+        *value = super::function(catalog, "jsonb_build_object", args)?;
     }
     Ok(())
 }
 
-pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid) -> error::Result<Expr> {
+pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
     let fields = catalog.composite_fields(oid)?;
     if value.sql_type() == Some(named(oid)) {
         return Ok(value);

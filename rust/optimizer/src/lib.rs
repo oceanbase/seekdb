@@ -17,7 +17,7 @@
 mod cte;
 mod logical_plan;
 
-pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
+pub use logical_plan::{LogicalPlan, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported};
 
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
@@ -37,7 +37,6 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.output_target.is_some()
-        || !query.named_window_columns.is_empty()
         || query
             .grouping
             .as_ref()
@@ -105,22 +104,16 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         } else {
             subquery_filter(&mut query)?
         }
+    } else if query.subqueries.is_empty() {
+        source(&mut query)?
     } else if let Some(child) = query.subqueries.pop() {
-        if !query.subqueries.is_empty()
-            || targets.as_slice() != [Some(SubqueryKind::Scalar)]
-            || query.sources.single_root().is_some()
-            || !query.filter.is_empty()
-            || !query.order.is_empty()
-            || query.grouping.is_some()
-            || distinct
-        {
+        if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.filter.is_empty()
+            || !query.order.is_empty() || query.grouping.is_some() || distinct {
             return Err(Unsupported);
         }
-        LogicalPlan::ScalarSubquery {
-            input: Box::new(optimize_block(child, false)?),
-        }
+        LogicalPlan::ScalarSubquery { input: Box::new(optimize_block(child, false)?) }
     } else {
-        source(&mut query)?
+        return Err(Unsupported);
     };
     if let Some(policy) = query.lock.take() {
         let scan = match &mut root {
@@ -166,13 +159,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
             columns,
         }
+    } else if columns
+        .iter()
+        .any(|c| matches!(c.expression, Expr::Window(_)))
+    {
+        LogicalPlan::Window { input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
     } else {
-        let final_outputs = final_outputs(&columns, &query.order, distinct);
-        if columns.iter().any(|column| matches!(column.expression, Expr::Window(_))) {
-            LogicalPlan::Window { input, columns, final_outputs }
-        } else {
-            LogicalPlan::Project { input, columns, final_outputs }
-        }
+        LogicalPlan::Project { input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
     };
     if distinct {
         root = LogicalPlan::Distinct {
@@ -187,26 +180,76 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         };
     }
     if let Some(limit) = query.limit {
-        let Some(count) = constant_count(&limit) else {
-            return Ok(LogicalPlan::Page { input: Box::new(root), limit });
-        };
-        root = LogicalPlan::Limit {
-            input: Box::new(root),
-            limit: row_limit(limit)?,
+        root = match row_limit(&limit) {
+            Ok(limit) => LogicalPlan::Limit { input: Box::new(root), limit },
+            Err(_) => LogicalPlan::Page { input: Box::new(root), limit },
         };
     }
     Ok(root)
 }
 
-fn constant_count(limit: &query::Limit) -> Option<u64> {
-    if limit.offset.is_some() {
-        return None;
-    }
-    match limit.count.expression {
-        Expr::SignedInteger { value, .. } => u64::try_from(value).ok(),
-        Expr::UnsignedInteger { value, .. } => Some(value),
+/// An alias or ordinal names a specific output, even for a volatile call.
+/// Independently written expressions must not share session reads or writes.
+pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
+    match expression {
+        Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
+        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
         _ => None,
     }
+}
+
+/// Mark whole expression trees for the final projection. Unordered LIMIT is
+/// already demand driven. Group and DISTINCT inputs stay before their consumer.
+fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
+    if distinct {
+        return Vec::new();
+    }
+    let mut required = vec![false; columns.len()];
+    let mut blocking = !order.is_empty();
+    let mut require = |key: &Expr| {
+        if let Some(index) = key_output(columns, key) {
+            required[index] = true;
+        }
+    };
+    for key in order {
+        require(&key.expression);
+    }
+    for column in columns {
+        if let Expr::Window(window) = &column.expression {
+            blocking = true;
+            for key in &window.specification.partition {
+                require(key);
+            }
+            for key in &window.specification.order {
+                require(&key.expression);
+            }
+        }
+    }
+    if !blocking {
+        return Vec::new();
+    }
+    // A scalar probe belongs to this input row. Materializing it in a
+    // sort key slot bypasses the short circuit in CASE and COALESCE.
+    fn contains_probe(value: &Expr) -> bool {
+        matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
+    }
+    columns.iter().enumerate().filter_map(|(index, column)| {
+        (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
+            && !contains_probe(&column.expression))
+            .then_some(index)
+    }).collect()
+}
+
+fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
+    let integer = |value: &query::LimitValue| match value.expression {
+        Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
+        Expr::UnsignedInteger { value, .. } => Ok(value),
+        _ => Err(Unsupported),
+    };
+    Ok(RowLimit {
+        count: limit.count.as_ref().map(integer).transpose()?,
+        offset: limit.offset.as_ref().map(integer).transpose()?.unwrap_or_default(),
+    })
 }
 
 // A semi-join may discard a row that another OR branch would accept.
@@ -222,7 +265,7 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
         Predicate::Not(e) | Predicate::Truth(e) | Predicate::NullTest { operand: e, .. } => visit(e),
         Predicate::Logical { operands, .. } => operands.iter_mut().for_each(visit),
         Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
-            if nested && matches!((*operator, *any), (Comparison::Eq, true) | (Comparison::Ne, false)) =>
+            if nested && matches!((operator.operation(), *any), (Some(Comparison::Eq), true) | (Some(Comparison::Ne), false)) =>
         {
             let Expr::Subquery { width: 1, kind, return_type: Some(ty), .. } = query.as_mut() else { return };
             let element = ty.oid();
@@ -279,6 +322,8 @@ fn attach_source_probes<'sql>(
     Ok(pending.into_iter().enumerate().filter_map(|(id, p)| Some((id, p?))).collect())
 }
 
+// Only quantified comparisons require the separate set-filter path.
+// Scalar, ARRAY and EXISTS results are lazy slots in the current row.
 fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     let mut kinds = vec![None; query.subqueries.len()];
     if kinds.is_empty() { return kinds; }
@@ -300,7 +345,16 @@ fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
 }
 
 fn collect_predicate(predicate: &Predicate, kinds: &mut [Option<SubqueryKind>]) {
-    predicate.for_each_child(|expr| collect_expr(expr, kinds));
+    use Predicate::*;
+    match predicate {
+        Truth(e) | Not(e) | NullTest { operand: e, .. } | Exists { query: e, .. } => collect_expr(e, kinds),
+        Logical { operands, .. } => operands.iter().for_each(|e| collect_expr(e, kinds)),
+        Compare { left, right, .. } => {
+            collect_expr(left, kinds);
+            collect_expr(right, kinds);
+        }
+        _ => {}
+    }
 }
 
 fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
@@ -312,29 +366,11 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
         if let Some(slot) = kinds.get_mut(*index) {
             *slot = Some(*kind);
         }
-        Expr::Predicate(p) => collect_predicate(p, kinds),
-        Expr::Call { operands, .. } | Expr::Coalesce { operands, .. } | Expr::Concat { operands, .. } =>
-            operands.iter().for_each(|e| collect_expr(e, kinds)),
-        Expr::Aggregate(aggregate) => {
-            if let Some(test) = &aggregate.filter { collect_expr(test, kinds); }
-            for argument in &aggregate.arguments { collect_expr(argument, kinds); }
-            for key in &aggregate.order { collect_expr(&key.expression, kinds); }
-        }
-        Expr::Case(case) => {
-            if let Some(selector) = &case.operand { collect_expr(selector, kinds); }
-            for [test, value] in &case.arms {
-                collect_expr(test, kinds);
-                collect_expr(value, kinds);
-            }
-            collect_expr(&case.otherwise, kinds);
-        }
-        _ => {}
+    } else {
+        expr.for_each_child(|child| collect_expr(child, kinds));
     }
 }
 
-// A nested EXISTS may refer to the locking query's candidate row without
-// correlating that query to the surrounding UPDATE. Such a scalar query
-// chooses one row for the whole statement, even with SKIP LOCKED.
 fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
     let outside = |expr: &Expr| expr.references_beyond(depth);
     query.set.as_ref().is_none_or(|set| match &set.input {
@@ -343,10 +379,10 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         SetInput::Recursive(_) => false,
     }) && !query.projection.iter().any(|item| outside(&item.expression))
         && !query.order.iter().any(|key| outside(&key.expression))
-        && !query.filter.iter().any(|p| p.any_operand(outside))
+        && !query.filter.iter().any(|p| p.any_child(outside))
         && query.sources.nodes.iter().all(|(_, source)| match source {
             Source::Table(_) => true,
-            Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_operand(outside)),
+            Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(outside)),
         })
         && query.relations.iter().all(|relation| match relation {
             RangeTableEntry::Table(_) => true,
@@ -364,11 +400,11 @@ fn plan_probes<'sql>(
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
-        let count = child.limit.as_ref().map_or(Some(u64::MAX), constant_count);
+        let limit = child.limit.as_ref().map(row_limit).transpose();
         // The set owns its branch projections and duplicate elimination.
         // A row probe needs a target. A zero-column EXISTS still produces
         // rows, so keep its complete input just as for runtime paging.
-        if child.set.is_some() || count.is_none() || child.projection.is_empty() {
+        if child.set.is_some() || limit.is_err() || child.projection.is_empty() {
             if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
             let independent = independent_probe(&child, 0);
             let input = optimize_block(child, !independent)?;
@@ -387,7 +423,7 @@ fn plan_probes<'sql>(
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
-        let count = count.ok_or(Unsupported)?;
+        let limit = limit?.unwrap_or_default();
         if !simple_subquery(&child) || child.options.distinct_on != 0
             || (kind != SubqueryKind::Set && child.projection.len() != 1) {
             return Err(Unsupported);
@@ -412,7 +448,7 @@ fn plan_probes<'sql>(
             *lock = policy;
         }
         Ok(ScalarProbe::Rows(Box::new(logical_plan::RowProbe {
-            kind, distinct, children, order, count, independent, input, predicates: child.filter, target,
+            kind, distinct, children, order, limit, independent, input, predicates: child.filter, target,
         })))
     }).collect()
 }
@@ -455,16 +491,16 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
                 SubqueryTest::Exists { negated }
             }
             Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } => {
-                // Substitute the projected value, preserving any implicit cast
-                // selected for the right operand of ANY or ALL.
+                // Apply the comparison's implicit cast to each projected value,
+                // preserving the type chosen by operator resolution.
                 let mut right = *query;
-                let mut input = &mut right;
-                while let Expr::Call {
-                    function: query::Function::CatalogCast { .. } | query::Function::Cast | query::Function::AssignmentCast, operands, ..
-                } = input {
-                    let [operand] = operands.as_mut() else { return Err(Unsupported) };
-                    input = operand;
-                }
+                let input = match &mut right {
+                    Expr::Call { function: query::Function::CatalogCast { .. } | query::Function::Cast | query::Function::AssignmentCast, operands, .. } => {
+                        let [input] = operands.as_mut() else { return Err(Unsupported) };
+                        input
+                    }
+                    input => input,
+                };
                 if !matches!(input, Expr::Subquery { index: 0, width: 1, .. }) {
                     return Err(Unsupported);
                 }

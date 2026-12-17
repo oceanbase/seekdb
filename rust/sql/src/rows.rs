@@ -26,7 +26,7 @@ mod scan;
 pub(crate) use scan::append_system_columns;
 mod tuple;
 pub(crate) use tuple::{path_probe, trigram_probe};
-mod write;
+pub(crate) mod write;
 mod views;
 mod references;
 mod deferred;
@@ -130,6 +130,27 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl Access<'_> {
+    /// Resolving a relation may wait on a DDL lock. An invalidation during
+    /// that wait can also invalidate a negative routine lookup.
+    pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
+        if binding.as_ref().is_err_and(|error| !error.is::<sql_error::Diagnostic>())
+            || self.snapshot.catalog_generation().is_some()
+        {
+            return Ok(false);
+        }
+        // Private writes disable cache use even if there was no concurrent
+        // DDL. Check the committed generation to avoid retrying on data writes.
+        let latest = self.instance.engine().snapshot(None)?;
+        Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
+    }
+
+    fn actor(&self) -> error::Result<Oid> {
+        match self.settings {
+            Some((_, settings)) => Ok(Oid(settings.current_role())),
+            None => Ok(self.resolver()?.current_role()?),
+        }
+    }
+
     /// Each statement in a WITH list binds its own scans against the same read
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
@@ -483,7 +504,7 @@ impl ReadCatalog for &Access<'_> {
         base_table(self.table(source)?)
     }
 
-    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<Option<ReadSource<Source>>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
         if source.schema.is_none() {
             if let Some((slot, entry)) = self.common.iter().enumerate().find(|(_, c)| c.name == source.name) {
                 return Ok(Some(ReadSource::Base(common_table(slot, entry)?)));

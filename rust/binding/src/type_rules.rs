@@ -113,6 +113,7 @@ pub fn assignment_expression(
     value: Expr,
     target: SqlType,
 ) -> error::Result<Expr> {
+    let target = target.base_type().clone();
     crate::overload::coerce(
         catalog,
         value,

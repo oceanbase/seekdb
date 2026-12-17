@@ -94,7 +94,7 @@ impl Session {
         args: &[SqlType], result: &SqlType,
         call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
     ) -> error::Result<Option<values::ScalarValue>> {
-        use crate::catalog::{Parameters, Snapshot};
+        use crate::catalog::{Snapshot, Parameters};
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         let slots = if count == 0 {
@@ -126,22 +126,18 @@ impl Session {
             (access, query)
         };
         let resolver = access.resolver()?;
-        let mut analyzed = crate::select::analyze_select(Some(resolver), b"", query,
+        let mut analyzed = crate::select::analyze_select(resolver, b"", query,
             crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
         let [column] = analyzed.query.projection.as_mut_slice() else {
             return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                 "return type mismatch in function declared to return a scalar").into());
         };
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err::<(), _>(sql_error::unsupported()),
-            Parameters::Simple,
-            Some(resolver),
-        );
+        let lookup = Snapshot::new((), Parameters::Simple, resolver);
         column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
         // Same-OID assignments can forward a stored column unchanged. The
         // inner projection must retain its layout, including LOB metadata.
         column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
-        let plan = crate::select::plan_select(analyzed)?;
+        let plan = analyzed.plan(resolver)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
         let functions = crate::session::functions::Calls::new(self, access);
         let mut value = values::ScalarValue::NULL;
@@ -282,17 +278,6 @@ impl Session {
             has_triggers: false,
             columns,
         };
-        let mut defaults = Vec::new();
-        for (ty, default) in args.iter().zip(&body.defaults) {
-            if let Some(expr) = default {
-                let empty = catalog_types::Table { columns: Vec::new(), ..scope.clone() };
-                defaults.push(self.bind_row_expression(name, resolver, empty, expr,
-                    ddl::ExpressionUse::Assignment(ty.clone()))?);
-            } else if !defaults.is_empty() {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_FUNCTION_DEFINITION,
-                    "input parameters after one with a default value must also have defaults").into());
-            }
-        }
         let mut notices = Vec::new();
         let stack = || parser::StackBounds {
             low: 0,
@@ -458,6 +443,8 @@ impl Session {
             FunctionDefinition {
                 replace: body.replace,
                 defaults,
+                standard: body.standard,
+                atomic: body.atomic,
                 plpgsql: body.plpgsql,
                 strict: body.strict,
                 notices,

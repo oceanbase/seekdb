@@ -25,7 +25,7 @@ use ::sql_types::SqlType;
 #[derive(Default)]
 pub(super) struct Catalog {
     inference: ParameterInference,
-    executable_operators_only: bool,
+    numeric_operators_only: bool,
     cast_lookups: std::cell::RefCell<Vec<(Oid, Oid)>>,
 }
 
@@ -176,7 +176,7 @@ impl FunctionCatalog for Catalog {
                         operator: Some(entry.oid),
                         ..routine(entry.procedure.oid).unwrap()
                     })
-                    .filter(|proc| !self.executable_operators_only || proc.executable)
+                    .filter(|proc| !self.numeric_operators_only || proc.executable && proc.args.iter().all(|oid| oid.category() == "N"))
                     .collect();
                 // Match the catalog's exact lookup for a single unknown operand.
                 if let [Some(known), None] | [None, Some(known)] = args {
@@ -573,14 +573,14 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
         );
     }
     for (sql, expected) in [
-        ("SELECT NULL - 'key'::text", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT interval_um(NULL)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT jsonb_delete(NULL, 'key'::text)", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
     ] {
         assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");
     }
+    assert_eq!(declarations("SELECT NULL - 'key'::text, jsonb_delete(NULL, 'key'::text)").unwrap(),
+        [Oid::JSONB.sql_type(), Oid::JSONB.sql_type()]);
     assert_eq!(declarations("SELECT +NULL, 1 + NULL, NULL * 1").unwrap(),
         [Oid::FLOAT8, Oid::INT4, Oid::INT4].map(Oid::sql_type));
 }
@@ -589,7 +589,7 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
 fn unknown_arithmetic_follows_the_visible_operator_set() {
     // With only numeric overloads the preferred type wins. Restoring the
     // other categories makes the very same calls ambiguous.
-    let numeric = Catalog { executable_operators_only: true, ..Catalog::default() };
+    let numeric = Catalog { numeric_operators_only: true, ..Catalog::default() };
     let full = Catalog::default();
     for symbol in ["+", "-", "*", "/"] {
         let bind = |catalog: &Catalog| crate::overload::operator(catalog, symbol, Expr::Null, Expr::Null);
@@ -785,7 +785,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, routine(procedure::COUNT_STAR).unwrap().into());
+        assert_eq!(aggregate.function, Some(routine(procedure::COUNT_STAR).unwrap().into()));
         assert!(aggregate.arguments.is_empty());
     })
     .unwrap();
@@ -799,7 +799,7 @@ fn having_uses_the_resolved_aggregate_and_comparison() {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, routine(procedure::SUM_INT8).unwrap().into());
+        assert_eq!(aggregate.function, Some(routine(procedure::SUM_INT8).unwrap().into()));
         let Predicate::Compare { operator, left, .. } = &query.having[0] else {
             panic!("expected a comparison");
         };
@@ -831,7 +831,8 @@ fn named_window_collects_columns_nested_in_calls_and_casts() {
 fn numeric_calls_use_catalog_signatures_and_report_missing_functions() {
     let result = declarations("SELECT round(1::numeric/(1+2),8), round(1e0::float8)").unwrap();
     assert_eq!(result, [Oid::NUMERIC.sql_type(), Oid::FLOAT8.sql_type()]);
-    for expression in ["power(2,3)", "round(1::float8,2)", "json_extract('{}', '$')"] {
+    assert_eq!(declarations("SELECT power(2,3)").unwrap(), [Oid::FLOAT8.sql_type()]);
+    for expression in ["round(1::float8,2)", "json_extract('{}', '$')"] {
         let error = declarations(&format!("SELECT {expression}")).unwrap_err();
         assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{expression}");
     }
@@ -851,7 +852,7 @@ fn ordered_array_aggregate_uses_the_element_type_and_preserves_sort_direction() 
         let Expr::Aggregate(aggregate) = &query.projection[0].expression else {
             panic!("expected a bound aggregate")
         };
-        assert_eq!(aggregate.function.oid, procedure::ARRAY_AGG);
+        assert_eq!(aggregate.function.unwrap().oid, procedure::ARRAY_AGG);
         assert_eq!(aggregate.return_type, Some(Oid::INT4_ARRAY.sql_type()));
         let [key] = aggregate.order.as_slice() else {
             panic!("expected a single ordering key")

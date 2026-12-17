@@ -70,6 +70,21 @@ fn allowed_by(
             return allowed(catalog, source, target, context);
         }
     }
+    // Ordinary arrays store canonical element text with bounds and NULLs.
+    // Vectors have a different external representation.
+    if to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+        if let Some(element) = from.array_element() {
+            return allowed(catalog, element, Oid::TEXT, context);
+        }
+    }
+    // Array conversions obey the cast context of their elements.
+    if matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+        && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+    {
+        if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
+            return allowed(catalog, source, target, context);
+        }
+    }
     // PostgreSQL also permits assignment to strings and explicit conversion
     // from strings through the destination input function.
     Ok((context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
@@ -104,118 +119,14 @@ fn resolution_error(
     error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
-    candidates: Vec<Candidate>,
-) -> error::Result<Candidate> {
-    // The numeric subset alone cannot disambiguate two unknown operands.
-    if matches!(name, CallName::Operator("+" | "-" | "*" | "/")) && inputs == [None, None] {
-        return Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION, "operator is not unique").into());
-    }
-    let mut best = (0, 0);
-    let mut matches = Vec::new();
-    'candidate: for proc in candidates {
-        let mut array_type = None;
-        let mut score = (0, 0);
-        for (i, &source) in inputs.iter().enumerate() {
-            let target = proc.category_type(i);
-            let Some(source) = source else {
-                // For array || unknown PostgreSQL assumes two arrays.
-                if target == Oid::ANYCOMPATIBLE && matches!(name, CallName::Operator(_)) {
-                    continue 'candidate;
-                }
-                continue;
-            };
-            if target == Oid::ANYCOMPATIBLE {
-                if source.category() == "A" { continue 'candidate; }
-                if let Some(array) = inputs.iter().flatten().find_map(|ty| ty.array_element()) {
-                    if source != array && !allowed(catalog, source, array, Coercion::Implicit)? {
-                        continue 'candidate;
-                    }
-                } else if matches!(name, CallName::Operator(_)) {
-                    continue 'candidate;
-                }
-                continue;
-            }
-            if target == Oid::ANYARRAY {
-                if source.category() != "A" || array_type.is_some_and(|ty| ty != source) {
-                    continue 'candidate;
-                }
-                if let Candidate::Builtin(routine) = &proc {
-                    use sql_types::postgres::Comparison::{Ge, Gt, Le, Lt};
-                    if matches!(routine.implementation, Implementation::Compare(Ge | Gt | Le | Lt))
-                        && !sql_types::postgres::Array::supports_order(source)
-                    {
-                        continue 'candidate;
-                    }
-                }
-                array_type = Some(source);
-                continue;
-            }
-            if matches!(target, Oid::ANY | Oid::ANYELEMENT)
-                || (target == Oid::ANYNONARRAY && source.category() != "A")
-                || (target == Oid::ANYCOMPATIBLEARRAY && source.category() == "A")
-            {
-                continue;
-            }
-            if source == target {
-                score.0 += 1;
-            } else if !allowed(catalog, source, target, Coercion::Implicit)? {
-                continue 'candidate;
-            } else if catalog.preference(target)? == (catalog.preference(source)?.0, true) {
-                score.1 += 1;
-            }
-        }
-        if score > best {
-            matches.clear();
-            best = score;
-        }
-        if score == best {
-            matches.push(proc);
-        }
-    }
-    // For unknown arguments prefer the string category, otherwise require
-    // agreement. Within that category prefer its preferred type.
-    for (i, input) in inputs.iter().enumerate() {
-        if matches.len() <= 1 || input.is_some() {
-            continue;
-        }
-        let types = matches
-            .iter()
-            .map(|p| catalog.preference(p.category_type(i)))
-            .collect::<error::Result<Vec<_>>>()?;
-        let category = if types.iter().any(|t| t.0 == b'S') {
-            b'S'
-        } else if types.iter().all(|t| t.0 == types[0].0) {
-            types[0].0
-        } else {
-            continue;
-        };
-        let preferred = types.contains(&(category, true));
-        let mut it = types.into_iter();
-        matches.retain(|_| it.next() == Some((category, preferred)));
-    }
-    if matches.len() > 1 && inputs.contains(&None) {
-        if let Some(known) = inputs.iter().flatten().copied().next() {
-            if inputs.iter().flatten().all(|t| *t == known) {
-                let mut viable = Vec::new();
-                'outer: for p in &matches {
-                    for i in 0..inputs.len() {
-                        let arg = p.category_type(i);
-                        if !allowed(catalog, known, arg, Coercion::Implicit)? {
-                            continue 'outer;
-                        }
-                    }
-                    viable.push(p.clone());
-                }
-                if let [only] = viable.as_slice() {
-                    return Ok(only.clone());
-                }
-            }
-        }
-    }
-    if let [only] = matches.as_slice() {
-        return Ok(only.clone());
-    }
-    if let (CallName::Operator(symbol), [left, right], true) = (name, inputs, matches.is_empty()) {
+) -> error::Error {
+    let (state, reason) = match error {
+        ResolutionError::Catalog(error) => return error,
+        ResolutionError::Unsupported => return sql_error::unsupported(),
+        ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
+        ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
+    };
+    if let (CallName::Operator(symbol), [left, right], true) = (name, inputs, state == SqlState::UNDEFINED_FUNCTION) {
         let label = |ty: &Option<Oid>| ty.map_or("unknown", Oid::display_name);
         let mut report = Diagnostic::error(
             SqlState::UNDEFINED_FUNCTION,
@@ -251,8 +162,7 @@ fn resolve_operator(
 pub(crate) fn call(function: Function, operands: Vec<Expr>, result: SqlType) -> error::Result<Expr> {
     let nullable = matches!(function, Function::NullIf(_)) || matches!(
         function.implementation(),
-        Some(Implementation::Session(_) | Implementation::ViewDefinition | Implementation::SerialSequence
-            | Implementation::JsonField { .. })
+        Some(Implementation::Session(_) | Implementation::ViewDefinition | Implementation::SerialSequence)
     ) || operands.iter().any(|v| v.nullable());
 
     Ok(Expr::Call { sql: None, function, operands: operands.into(), return_type: result, nullable })
@@ -411,7 +321,7 @@ fn sql_call(
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } => None,
+        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {
@@ -618,17 +528,12 @@ pub(crate) fn explicit(
             std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok()).ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let typmod = match (builtin, sizes.as_slice()) {
-        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => *n,
-        (Oid::BPCHAR, []) if name == "char" => 5,
-        (_, []) => -1,
-        (Oid::VARCHAR | Oid::BPCHAR, [n]) if (1..=10_485_760).contains(n) => n + 4,
-        (Oid::NUMERIC, [p] | [p, _]) if (1..=65).contains(p) => {
-            let scale = sizes.get(1).copied().unwrap_or(0);
-            if scale > 30 || scale > *p {
-                return Err(invalid().into());
-            }
-            (p << 16) + scale + 4
+    let target = match (builtin, sizes.as_slice()) {
+        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
+        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
+        (_, []) => Some(builtin.sql_type()),
+        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
+            builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
         }
         (Oid::NUMERIC, [p] | [p, _]) => {
             let precision = u16::try_from(*p).map_err(|_| invalid())?;
@@ -793,6 +698,10 @@ pub(super) fn subject_comparison(
 }
 
 pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::Result<Expr> {
+    if values.is_empty() {
+        return Err(Diagnostic::error(SqlState::INDETERMINATE_DATATYPE,
+            "cannot determine type of empty array").into());
+    }
     let record = values.iter().filter_map(Expr::try_return_type)
         .find(|ty| ty.is_composite()).map(SqlType::oid);
     let return_type = if let Some(element) = record {
@@ -1021,14 +930,6 @@ pub(crate) fn function(catalog: &dyn Builtins, name: &str, values: Vec<Expr>) ->
     Ok(value)
 }
 
-pub(super) fn bind_function(
-    catalog: &dyn Builtins,
-    syntax: &crate::function::CallInput<'_>,
-    values: Vec<Expr>,
-) -> error::Result<Expr> {
-    bind_at(catalog, schema, name, values, &[])
-}
-
 fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Expr>> {
     const NAMES: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins", "secs"];
     let mut slots = vec![None; NAMES.len()];
@@ -1058,125 +959,36 @@ fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Resu
     })).collect())
 }
 
-pub(crate) fn bind_at(
+pub(super) fn bind_function(
     catalog: &dyn Builtins,
-    schema: Option<&str>,
-    name: CallName<'_>,
+    syntax: &crate::function::CallInput<'_>,
     values: Vec<Expr>,
-    source: &[parser::Node],
-) -> error::Result<Expr> {
-    let values = if matches!(schema, None | Some("pg_catalog")) && matches!(name, CallName::Function("make_interval")) {
-        interval_arguments(values, source)?
+) -> error::Result<BoundCall> {
+    let name = syntax.name;
+    let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
+        interval_arguments(values, syntax.source)?
     } else {
-        if source.iter().any(|node| node.named_argument().is_some()) {
+        if syntax.source.iter().any(|node| node.named_argument().is_some()) {
             return Err(sql_error::unsupported());
         }
         let mut values = values;
-        if matches!(schema, None | Some("pg_catalog"))
-            && matches!(name, CallName::Function("jsonb_set")) && values.len() == 3
-        {
+        if matches!(syntax.schema, None | Some("pg_catalog")) && name == "jsonb_set" && values.len() == 3 {
             values.push(Expr::Boolean(true));
         }
         values
     };
-    if let (None, CallName::Function(label @ ("greatest" | "least"))) = (schema, name) {
-        if values.is_empty() { return Err(sql_error::syntax()); }
-        let mut values = values;
-        let greatest = label == "greatest";
-        let ty = common(catalog, &mut values, if greatest { "GREATEST" } else { "LEAST" })?;
-        let nullable = values.iter().all(|value| value.nullable());
-        return Ok(Expr::Call {
-            sql: None, function: Function::Extremum { greatest }, operands: values.into(),
-            return_type: ty.sql_type, nullable,
-        });
-    }
-    let inputs: Vec<_> = values.iter().map(input).collect();
-    let candidates = match name {
-        CallName::Function(name) => {
-            let mut candidates = catalog.function_candidates(schema, name, &inputs)?;
-            for candidate in &candidates {
-                let valid = match candidate {
-                    Candidate::Sql(f) => (f.args.len() - f.defaults.len()..=f.args.len()).contains(&values.len()),
-                    Candidate::Builtin(p) => {
-                        (p.args.len() == values.len() || p.variadic_any())
-                            && p.result.is_builtin()
-                            && p.args.iter().all(|arg| arg.is_builtin())
-                    }
-                };
-                if !valid {
-                    return Err(sql_error::unsupported());
-                }
-            }
-            candidates.retain(|candidate| {
-                values.iter().enumerate().all(|(i, v)| {
-                    let actual = v.sql_type().filter(|t| t.base_type().builtin().is_none());
-                    match candidate {
-                        Candidate::Sql(f) if f.args[i].builtin().is_none() => {
-                            actual.is_some_and(|t| t.oid() == f.args[i].oid()) || matches!(v, Expr::Null)
-                        }
-                        Candidate::Sql(_) => actual.is_none(),
-                        Candidate::Builtin(p) => {
-                            actual.is_none()
-                                || matches!(
-                                    p.parameter(i),
-                                    Oid::ANY | Oid::ANYELEMENT | Oid::ANYNONARRAY | Oid::RECORD
-                                )
-                        }
-                    }
-                })
-            });
-            candidates
-        }
-        CallName::Operator(_) => {
-            catalog.candidates(name, &inputs)?.into_iter().map(Candidate::Builtin).collect()
-        }
-    };
-    // Exact pg_proc signatures precede the type-name form of a cast.
-    if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
-        let exact = candidates.iter().any(|p| Some(p.category_type(0)) == *input);
-        if !exact && catalog.builtin_namespace(schema)? {
-            if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
-                let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
-                return coerce(
-                    catalog,
-                    values.into_iter().next().unwrap(),
-                    ty.sql_type(),
-                    Coercion::Explicit,
-                );
-            }
-        }
-    }
-    let proc = match select(catalog, name, &inputs, candidates)? {
-        Candidate::Builtin(p) => p,
-        Candidate::Sql(def) => {
-            // Expand only after overload resolution. Defaults are bound
-            // expressions evaluated at each call, not cached scalar results.
-            let missing = def.args.len() - values.len();
-            let operands = values.into_iter()
-                .chain(def.defaults[def.defaults.len() - missing..].iter().cloned())
-                .zip(&def.args)
-                .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
-                .collect::<error::Result<_>>()?;
-            let result = def.result.clone();
-            return Ok(Expr::Call {
-                function: Function::Sql(def.oid),
-                return_type: result,
-                operands,
-                nullable: true,
-                sql: Some(def),
-            });
-        }
-    };
-    if proc.implementation == Implementation::ReferentialTrigger {
-        return Err(Diagnostic::error(
-            SqlState::TRIGGER_PROTOCOL_VIOLATED,
-            format!(r#"function "{}" was not called by trigger manager"#, proc.name),
-        )
-        .into());
-    }
-    if proc.implementation == Implementation::TypeOf {
-        let source = inputs[0].unwrap_or(Oid::UNKNOWN);
-        if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
+    let inputs = values.iter().map(|value| {
+        input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
+    }).collect::<Vec<_>>();
+    let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
+        .into_iter().filter(|candidate| {
+            let Candidate::Builtin(routine) = candidate else { return true };
+            routine.args.iter().zip(&values).all(|(&target, value)| {
+                target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
+            })
+        }).map(Signature).collect();
+    if let [Signature(Candidate::Builtin(proc))] = candidates.as_slice() {
+        if proc.implementation == Implementation::ReferentialTrigger {
             return Err(Diagnostic::error(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
                 format!(r#"function "{}" was not called by trigger manager"#, proc.name),
@@ -1220,19 +1032,26 @@ fn apply_signature(
             .iter()
             .zip(inputs)
             .find_map(|(arg, input)| if *arg == Oid::ANYARRAY { *input } else { None });
-    // A compatible array argument need not also be the result type.
-    // Only the polymorphic arguments participate (not e.g. a start index).
-    let compatible_array = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
-        let mut arrays = proc.args.iter().zip(&inputs)
-            .filter_map(|(arg, ty)| (*arg == Oid::ANYCOMPATIBLEARRAY).then_some(*ty).flatten());
-        let ty = arrays.next().or_else(|| proc.args.iter().zip(&inputs).find_map(|(arg, ty)| {
-            if *arg == Oid::ANYCOMPATIBLE { ty.and_then(Oid::array_type) } else { None }
-        })).unwrap_or(Oid::TEXT_ARRAY);
-        if arrays.any(|other| other != ty) { return Err(sql_error::unsupported()); }
-        Some(ty)
-    } else {
-        None
-    };
+    let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
+            // Resolve the common element once. Untyped array inputs take
+            // their element type from a typed scalar, or text if all unknown.
+            let mut array = None;
+            let mut scalar = None;
+            for (declared, actual) in proc.args.iter().zip(inputs) {
+                let Some(ty) = *actual else { continue };
+                if *declared == Oid::ANYCOMPATIBLEARRAY {
+                    if array.replace(ty).is_some_and(|old| old != ty) {
+                        return Err(sql_error::unsupported());
+                    }
+                } else if *declared == Oid::ANYCOMPATIBLE {
+                    scalar = Some(ty);
+                }
+            }
+            match array {
+                Some(array) => array,
+                None => scalar.unwrap_or(Oid::TEXT).array_type().ok_or_else(sql_error::unsupported)?,
+            }
+    } else { Oid::INVALID };
     let result = match proc.result {
         Oid::ANYARRAY => inputs[0]
             .ok_or_else(|| {
@@ -1244,30 +1063,26 @@ fn apply_signature(
             .array_type()
             .ok_or_else(sql_error::unsupported)?,
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
-        Oid::ANYCOMPATIBLEARRAY => compatible_array.ok_or_else(sql_error::unsupported)?,
+        Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,
     };
-    let result_type = result_collation(result.sql_type(), values.iter())?;
-    let operands = values
-        .into_iter()
-        .enumerate()
+    let result_type = if result == Oid::ANYENUM {
+        values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
+            .ok_or_else(sql_error::unsupported)?
+    } else {
+        match proc.collation {
+            ResultCollation::FromArguments => result_collation(result.sql_type(), values.iter())?,
+            ResultCollation::Default => result.sql_type(),
+        }
+    };
+    let arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
-            let target = &proc.parameter(i);
-            if *target == Oid::ANY {
-                match value {
-                    Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Err(Diagnostic::error(
-                        SqlState::INDETERMINATE_DATATYPE,
-                        format!("could not determine data type of parameter ${}", index + 1),
-                    ).into()),
-                    Expr::Null => coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Implicit),
-                    _ => Ok(value),
-                }
-            } else if *target == Oid::ANYCOMPATIBLE {
-                let element = compatible_array.and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?;
+            let target = &proc.argument_type(i);
+            if *target == Oid::ANYCOMPATIBLE {
+                let element = compatible.array_element().ok_or_else(sql_error::unsupported)?;
                 coerce(catalog, value, element.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
-                let array = compatible_array.ok_or_else(sql_error::unsupported)?;
-                coerce(catalog, value, array.sql_type(), Coercion::Implicit)
+                coerce(catalog, value, compatible.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
                 if value.sql_type().is_none()
                     || matches!(&value, Expr::Literal(l) if l.form == LiteralForm::Text)
@@ -1311,25 +1126,24 @@ fn apply_signature(
             }
         })
         .collect::<error::Result<_>>()?;
-    if proc.implementation.is_aggregate() {
-        return Ok(Expr::Aggregate(Box::new(query::Aggregate {
-            filter: None,
-            function: match proc.implementation {
-                Implementation::StringAgg => query::AggregateFunction::StringAgg,
-                Implementation::JsonbObjectAgg => query::AggregateFunction::JsonbObjectAgg,
-                Implementation::JsonbAgg => query::AggregateFunction::JsonbAgg,
-                Implementation::BoolAnd => query::AggregateFunction::BoolAnd,
-                Implementation::BoolOr => query::AggregateFunction::BoolOr,
-                Implementation::Every => query::AggregateFunction::Every,
-                Implementation::ArrayAgg => query::AggregateFunction::ArrayAgg,
-                _ => unreachable!("classified aggregate"),
-            },
-            distinct: false,
-            arguments: operands,
-            order: Vec::new(),
-            return_type: Some(result_type),
-            nullable: true,
-            display_width: catalog_types::ColumnWidth::Default,
-        })));
+    Ok(match proc.kind {
+        ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
+        ProcedureKind::Window => BoundCall::Window(proc, arguments),
+        ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
+            function: proc.into(),
+            sql: None,
+            nullable: nullable(proc, &arguments),
+            operands: arguments.into(),
+            return_type: result_type,
+        }),
+        ProcedureKind::Procedure => unreachable!(),
+    })
+}
+
+pub(super) fn nullable(routine: Routine, arguments: &[Expr]) -> bool {
+    match routine.nullability {
+        ResultNullability::Never => false,
+        ResultNullability::Propagate => arguments.iter().any(Expr::nullable),
+        ResultNullability::Always => true,
     }
 }

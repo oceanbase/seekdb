@@ -17,6 +17,8 @@
 use super::{Error, IndexTarget, RowCodec};
 use values::ScalarValue;
 
+mod record;
+pub use record::RecordKey;
 /// Ordering of one B-tree key, independent of the row locator and payload.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyOrder {
@@ -42,6 +44,7 @@ pub enum KeyPart {
     Column(usize, KeyOrder),
     Included(u64),
     Expression(super::RowExpression, KeyOrder),
+    Record(super::RowExpression, RecordKey, KeyOrder),
 }
 
 impl RowCodec {
@@ -71,6 +74,7 @@ impl IndexTarget {
                 .map(|part| match part {
                     KeyPart::Column(..) | KeyPart::Included(_) => 0,
                     KeyPart::Expression(expr, _) => expr.heap_bytes(),
+                    KeyPart::Record(expr, layout, _) => expr.heap_bytes() + layout.heap_bytes(),
                 })
                 .sum::<usize>()
     }
@@ -139,6 +143,19 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Column(slot, order) => (row.get(*slot).ok_or(Error::InvalidRow)?, order),
+                KeyPart::Record(eval, layout, order) => {
+                    let start = key.len();
+                    let record = eval.evaluate(row).map_err(Error::Engine)?;
+                    if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
+                        key.push(0);
+                        layout.append(&mut key, text)?;
+                    } else {
+                        key.push(1);
+                        has_null = true;
+                    }
+                    order.apply(&mut key[start..]);
+                    continue;
+                }
                 KeyPart::Expression(eval, order) => {
                     value = eval.evaluate(row).map_err(Error::Engine)?;
                     (&value, order)
@@ -387,7 +404,7 @@ impl IndexTarget {
                     keys.push(*slot);
                 }
                 KeyPart::Included(id) => included.push(u32::try_from(*id).ok()?),
-                KeyPart::Expression(..) => return None,
+                KeyPart::Record(..) | KeyPart::Expression(..) => return None,
             }
         }
         included.sort_unstable();

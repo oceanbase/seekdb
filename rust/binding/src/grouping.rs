@@ -170,14 +170,14 @@ pub(crate) fn check_grouping_arguments(
         let mut invalid = false;
         expr.visit_group_inputs(&[], &mut |node| {
             if let Expr::Aggregate(agg) = node {
-                invalid |= agg.function == query::AggregateFunction::Grouping
+                invalid |= agg.function.is_none()
                     && !agg.arguments.iter().all(matches_key);
             }
         });
         invalid
     };
     if projection.iter().any(|entry| invalid(&entry.expression))
-        || having.iter().any(|test| test.any_operand(invalid))
+        || having.iter().any(|test| test.any_child(invalid))
         || order.iter().any(|key| invalid(&key.expression))
     {
         return Err(sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,

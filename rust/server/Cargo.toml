@@ -33,7 +33,6 @@ socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "time"] }
 tikv-jemallocator = { version = "0.7", optional = true }
 sql = { workspace = true }
-scalar = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }

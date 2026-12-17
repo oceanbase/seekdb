@@ -157,7 +157,7 @@ fn describe(
 ) -> error::Result<(Value, QueryRows)> {
     let ast = source.node.as_query().ok_or_else(sql_error::unsupported)?;
     let analyzed = select::analyze_select(
-        Some(access.resolver()?),
+        access.resolver()?,
         b"",
         source,
         select::SelectPurpose::Execute(types),
@@ -181,7 +181,7 @@ fn describe(
     } else {
         None
     };
-    let plan = select::plan_select(analyzed)?;
+    let plan = analyzed.plan(access.resolver()?)?;
     let metrics = PlanMetrics::default();
     let rows = match analysis {
         Some(run) => run.run(access, &plan, &metrics, materialize)?,

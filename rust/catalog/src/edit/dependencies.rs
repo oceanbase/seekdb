@@ -162,10 +162,10 @@ impl CatalogEdit<'_> {
                 }
                 if !blockers.is_empty() {
                     let name = format!("extension {}", quote(extension.extname));
-                    return Ok(Some((name, blockers.into_values().collect())));
+                    return Ok(Some(Error::ObjectInUse(name, blockers.into_values().collect())));
                 }
             }
-            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
+            let dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
                     format!("type {}", resolver.format_type(root.object_id, None)?)
@@ -615,7 +615,9 @@ impl DependencyClosure<'_> {
                 "r" | "p" if row.relispartition == 0 => "table",
                 "i" if dropping_extension
                     && !self.selected.contains(&ObjectAddress::relation(read.require::<IndexEntry>(row.oid)?.indrelid)) => "index",
-                "v" if dropping_schema => "view",
+                // Include indirect views as well as the first layer. The
+                // closure contains each relation once, even for joins.
+                "v" => "view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {
@@ -971,6 +973,10 @@ impl Writer<'_> {
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
             id if id == AccessOperator::DEF.oid => self.remove(&self.read.require::<AccessOperator>(oid)?)?,
+            id if id == Statistics::DEF.oid => {
+                self.remove_statistics_data(oid)?;
+                self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
+            }
             id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
             id if id == Publication::DEF.oid => self.remove(&self.read.require::<Publication>(oid)?)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,

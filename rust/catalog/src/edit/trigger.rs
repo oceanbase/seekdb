@@ -115,7 +115,10 @@ impl CatalogEdit<'_> {
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
         }
-        let (class, existing) = self.lock_trigger(table, name, ObjectLockMode::ShareRowExclusive)?;
+        let class = self.lock_with_privilege(
+            table, &["r", "p"], ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
+        )?;
+        let existing = self.find_trigger(&class, name)?;
         if let Some(old) = &existing {
             if !replace {
                 return Err(Error::TriggerExists(name.into(), class.relname));

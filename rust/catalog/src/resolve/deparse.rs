@@ -289,7 +289,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             sql.push_str(if q.options.distinct { "SELECT DISTINCT " } else { "SELECT " });
             if q.options.distinct_on > 0 {
                 let prefix = q.order.get(..q.options.distinct_on).ok_or(Error::UnsupportedView)?;
-                sql.push_str(&format!("ON ({}) ", self.keys(prefix, false)?));
+                sql.push_str(&format!("ON ({}) ", self.sort_keys(prefix, KeyContext::Group)?));
             }
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
@@ -833,7 +833,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         _ => format!("({text})::{ty}"),
                     }
                 }
-                Function::Extremum { greatest } => format!("{}({})", if *greatest { "GREATEST" } else { "LEAST" }, self.args(operands)?),
+                Function::MinMax { greatest } => {
+                    let name = if *greatest { "GREATEST" } else { "LEAST" };
+                    format!("{name}({})", self.args(operands)?)
+                }
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
                 Function::Procedure(p) => {
                     if let Some(oid) = p.operator {
@@ -862,7 +865,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             },
             Expr::Aggregate(a) => {
-                let n = self.resolver.function_label(a.function.oid)?;
+                let n = match a.function { Some(f) => self.resolver.function_label(f.oid)?, None => "GROUPING".into() };
                 let mut args = if a.arguments.is_empty() { "*".into() } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {
                     args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
@@ -919,10 +922,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 };
                 format!("{n}({args}) OVER ({})", parts.join(" "))
             }
-            Expr::Coalesce { operands, return_type: Some(ty), .. } if ty.builtin() == Some(Oid::TEXT) => {
+            Expr::Coalesce { operands, return_type: ty, .. } if ty.builtin() == Some(Oid::TEXT) => {
                 let args = operands.iter().map(|arg| {
                     match arg {
-                        Expr::Call { function: Function::Cast, operands, return_type, .. }
+                        Expr::Call { function: Function::CatalogCast { .. } | Function::Cast, operands, return_type, .. }
                             if operands.len() == 1 && matches!(&operands[0], Expr::Column(_))
                                 && return_type.builtin() == Some(Oid::TEXT)
                                 && operands[0].sql_type().and_then(|ty| ty.builtin()) == Some(Oid::TEXT) => self.expr(&operands[0]),
@@ -932,7 +935,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }).collect::<Result<Vec<_>>>()?;
                 format!("COALESCE({})", args.join(", "))
             }
-            Expr::Coalesce { operands, .. } | Expr::IfNull { operands, .. } => {
+            Expr::Coalesce { operands, .. } => {
                 format!("COALESCE({})", self.args(operands)?)
             }
             _ => return Err(Error::UnsupportedView),

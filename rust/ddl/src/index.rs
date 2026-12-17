@@ -70,7 +70,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             self.backfill_index(
-                target, table.tablet, table.revision, index.unique, index.unique.then_some(table),
+                target, IndexSource { tablet: table.tablet, revision: table.revision, concurrent_lock: None }, index.unique, index.unique.then_some(table),
                 &mut |key, row| Ok(index.backfill(source.codec(), key, row)?),
             )?;
         }
@@ -88,33 +88,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let new = catalog.new_tablets(1)?[0];
             let old = edit.replace_primary_root(new)?;
             let table = edit.table();
-            if let Some(id) = secondary {
-                let index = source.index_target(id)?;
-                let target = self.storage.stage_index(new)?;
-                self.backfill_index(target, IndexSource {
-                    tablet: table.tablet, revision: table.revision, concurrent_lock: None,
-                }, index.unique, None,
-                    &mut |key, row| Ok(index.backfill(source.codec(), key, row)?))?;
-            } else {
-                // A clustered primary key owns the row storage. Secondary
-                // keys refer to unchanged primary values, not row addresses.
-                self.storage.stage_roots(&[new])?;
-                self.stage_layout(new, table.schema())?;
-                let mut base = table.clone();
-                base.indexes.clear();
-                let dest = base.into_descriptor()?;
-                self.apply_rows(super::rewrite::RowWork {
-                    source,
-                    target: dest,
-                    schema: table.schema().clone(),
-                    checks: Vec::new(),
-                    transforms: Default::default(),
-                    generated: Vec::new(),
-                    identities: Vec::new(),
-                    action: super::columns::StorageAction::Rewrite,
-                    retired: Vec::new(),
-                })?;
-            }
+            // A clustered primary key owns the row storage. Secondary
+            // keys refer to unchanged primary values, not row addresses.
+            self.storage.stage_roots(&[new])?;
+            self.stage_layout(new, table.schema())?;
+            let mut base = table.clone();
+            base.indexes.clear();
+            let dest = base.into_descriptor()?;
+            self.apply_rows(super::rewrite::RowWork {
+                source,
+                target: dest,
+                schema: table.schema().clone(),
+                checks: Vec::new(),
+                transforms: Default::default(),
+                generated: Vec::new(),
+                identities: Vec::new(),
+                action: super::columns::StorageAction::Rewrite,
+                retired: Vec::new(),
+            })?;
             catalog.stage_table(edit, TableChange::Storage)?;
             self.retire(&[old])
         })

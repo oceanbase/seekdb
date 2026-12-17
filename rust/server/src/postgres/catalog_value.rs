@@ -23,6 +23,27 @@ use std::error::Error;
 use sql_types::postgres::Array;
 
 #[derive(Debug)]
+pub(super) struct InternalChar(pub u8);
+
+impl ToSql for InternalChar {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_u8(self.0);
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::CHAR
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for InternalChar {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        values::write_postgres_char(out, self.0)?;
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct IntervalField(pub pg_interval::Interval);
 
 impl ToSql for IntervalField {
@@ -39,7 +60,7 @@ impl ToSql for IntervalField {
 
 impl ToSqlText for IntervalField {
     fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
-        if let Some(value) = scalar::interval::infinity(&self.0) {
+        if let Some(value) = sql::interval::infinity(&self.0) {
             out.extend_from_slice(value.as_bytes());
             return Ok(IsNull::No);
         }
@@ -329,7 +350,7 @@ impl ToSql for ArrayField {
                     out.put_i32(16);
                     out.put_slice(id.as_bytes());
                 }
-                Oid::OID => { out.put_i32(4); out.put_u32(value.parse()?); }
+                Oid::OID | Oid::REGCLASS => { out.put_i32(4); out.put_u32(value.parse()?); }
                 Oid::CHAR => { out.put_i32(1); out.put_u8(value.as_bytes().first().copied().unwrap_or(0)); }
                 Oid::TEXT | Oid::NAME => {
                     out.put_i32(value.len().try_into()?);

@@ -20,7 +20,6 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 pub struct FunctionDefinition {
     pub defaults: Vec<query::Expr>,
     pub replace: bool,
-    pub defaults: Vec<query::Expr>,
     pub standard: bool,
     pub atomic: bool,
     pub args: Vec<SqlType>,
@@ -36,11 +35,11 @@ pub struct FunctionDefinition {
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(), Error> {
-        self.insert_function(name, def).map(|_| ())
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
+        self.insert_function(name, def).map(|(_, indexes)| indexes)
     }
 
-    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<Oid, Error> {
+    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RecordIndexes), Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
@@ -77,7 +76,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices, defaults: def.defaults },
+            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()
@@ -180,7 +179,7 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok(oid)
+        Ok((oid, indexes))
     }
 
     pub(super) fn lock_procedure(&self, oid: Oid, mode: ObjectLockMode) -> Result<(), Error> {

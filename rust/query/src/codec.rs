@@ -392,8 +392,7 @@ const BODY: &[u8] = b"F2\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {
-    #[serde(default)]
-    pub defaults: Vec<Expr>,
+    pub atomic: bool,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
 }
@@ -464,17 +463,7 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
-    fn routine_body(mut self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
-        if value.defaults.len() > args.len() {
-            return Err(Error::InvalidDefinition);
-        }
-        self.row_expression = true;
-        for default in &mut value.defaults {
-            self.expr(default)?;
-            if default.contains_set_returning_call() || !self.references.procedures.is_empty() {
-                return Err(Error::Unsupported);
-            }
-        }
+    fn routine_body(self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
         match &mut value.result {
             FunctionBody::Expression(expr) => self.body(expr, args),
             _ => Ok(self.references),

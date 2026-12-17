@@ -43,6 +43,7 @@ macro_rules! child_visitors {
                     }
                     Self::Aggregate(aggregate) => {
                         aggregate.arguments.$iter().try_for_each(&mut visit)?;
+                        aggregate.filter.$iter().try_for_each(&mut visit)?;
                         for key in aggregate.order.$iter() {
                             visit(& $($mutable)? key.expression)?;
                         }
@@ -101,7 +102,7 @@ macro_rules! child_visitors {
                         visit(left)?;
                         visit(right)
                     }
-                    Self::Like(operands) => operands.$iter().try_for_each(visit),
+                    Self::Like { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Logical { operands, .. } => operands.$iter().try_for_each(visit),
                     Self::Between { subject, lower, upper, .. } => {
                         visit(subject)?;
@@ -162,7 +163,7 @@ impl Expr {
                         && operands.first().and_then(Self::sql_type).is_some_and(|input| input.oid() == Oid::REGPROC))
             }
             Self::Case(case) => case.comparisons.iter().all(|operator| operator.is_immutable()),
-            Self::Aggregate(aggregate) => aggregate.function.volatility == Volatility::Immutable,
+            Self::Aggregate(aggregate) => aggregate.function.is_none_or(|f| f.volatility == Volatility::Immutable),
             Self::Window(window) => window.function.volatility == Volatility::Immutable,
             Self::Predicate(predicate) => return predicate.is_immutable(),
             Self::UserVariable(_) | Self::Subquery { .. } | Self::StatementTimestamp { .. } => false,
@@ -215,7 +216,7 @@ mod tests {
         };
         let mut tree = Expr::Row(vec![
             Expr::Aggregate(Box::new(Aggregate {
-                function: routine(procedure::SUM_INT4).unwrap().into(),
+                function: Some(routine(procedure::SUM_INT4).unwrap().into()), filter: None,
                 distinct: false,
                 arguments: vec![parameter(0)],
                 order: vec![key(1)],

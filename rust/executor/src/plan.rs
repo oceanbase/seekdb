@@ -106,15 +106,19 @@ pub struct GroupingSet {
     pub key_count: usize,
 }
 
+mod aggregate;
+pub use aggregate::AggregateCall;
+
 #[derive(Debug)]
 pub enum AggregateExpr {
+    Call(AggregateCall),
     Grouping(Vec<InputSlot>),
     GroupKey(InputSlot),
-    Call(AggregateCall),
+    CountAll,
     Extremum { slot: InputSlot, maximum: bool },
     /// With a key slot, aggregate object fields instead of array elements.
     JsonbAgg { slot: InputSlot, key: Option<InputSlot>, filter: Option<InputSlot>, distinct: bool },
-    ArrayAgg { slot: InputSlot, element: sql_types::Oid, filter: Option<InputSlot>, distinct: bool },
+    ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey>, filter: Option<InputSlot>, distinct: bool },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
     Count(InputSlot),
     /// Input is ordered by the group keys followed by this slot.
@@ -128,6 +132,14 @@ pub enum AggregateExpr {
 pub struct IndexProbe<T, I> {
     pub table: T,
     pub index: I,
+}
+
+/// Output policy while probing the inner side for one outer row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JoinOutput {
+    Matches,
+    PreserveLeft { null_width: usize },
+    Anti,
 }
 
 pub struct JoinCondition<T, I> {
@@ -407,7 +419,6 @@ pub enum PhysicalNode<T, I> {
         outputs: Vec<InputSlot>,
     },
     RowNumber {
-        function: sql_function::WindowInfo,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
@@ -415,7 +426,7 @@ pub enum PhysicalNode<T, I> {
     },
     LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
     Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
-    Limit { input: Box<Self>, count: u64 },
+    Limit { input: Box<Self>, count: u64, offset: u64 },
     SubqueryFilter {
         outer: Box<Self>,
         inner: Inner<T, I>,

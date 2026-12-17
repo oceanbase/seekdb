@@ -16,16 +16,49 @@
 //! from indexprs in order. Physical slots are assigned only when opening.
 use super::*;
 use query::{codec, Expr};
+use crate::expression::{load_expressions, store_expressions};
 use row_store::{KeyOrder, KeyPart, RowCodec};
 
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
     Column(u64, KeyOrder),
     Included(u64),
-    Expression(Box<Expr>, KeyOrder),
+    Expression(Box<IndexExpression>, KeyOrder),
+}
+
+/// Runtime properties are resolved when the expression is bound or loaded.
+/// Only the query tree is serialized into pg_index.
+#[derive(Clone, PartialEq)]
+pub struct IndexExpression {
+    pub(crate) value: Expr,
+    record: Option<row_store::RecordKey>,
+    name: std::borrow::Cow<'static, str>,
 }
 
 impl IndexPart {
+    pub(crate) fn expression(reader: Reader<'_>, value: Expr, order: KeyOrder) -> Result<Self> {
+        let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
+        let key = if let Some(element) = ty.record_element() {
+            Some(reader.resolver().record_key(element)?.into_array())
+        } else if ty.is_composite() {
+            Some(reader.resolver().record_key(ty.oid())?)
+        } else {
+            None
+        };
+        let name = if key.is_some() {
+            match &value {
+                Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
+                    reader.require::<Proc>(*oid)?.proname.into(),
+                Expr::Call { function: query::Function::Record, .. } => "row".into(),
+                Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
+                _ => "expr".into(),
+            }
+        } else {
+            "expr".into()
+        };
+        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name }), order))
+    }
+
     fn option(&self) -> Option<String> {
         let order = match self {
             Self::Column(_, order) | Self::Expression(_, order) => order,
@@ -36,11 +69,11 @@ impl IndexPart {
 }
 
 impl crate::IndexAccess {
-    pub(crate) fn class_vector(self, keys: &[Attribute]) -> Result<String> {
+    pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute]) -> Result<String> {
         let class = match self {
             Self::GinPath => crate::opclass::JSONB_PATH_OPS,
             Self::GinTrigram(id) => id,
-            _ => return Ok(IndexEntry::classes(self.oid(), keys.iter().map(|a| a.atttypid))),
+            _ => return reader.index_classes(self.oid(), keys),
         };
         if keys.len() != 1 || keys[0].atttypid != Oid::INT4 {
             return Err(Error::InvalidCatalog);
@@ -98,10 +131,13 @@ pub fn compile_parts(
                     .ok_or(Error::InvalidCatalog)?,
                 *order,
             )),
-            IndexPart::Expression(expr, order) => Ok(KeyPart::Expression(compiler
-                .ok_or(Error::UnsupportedConstraint)?(
-                expr, &ids
-            )?, *order)),
+            IndexPart::Expression(expr, order) => {
+                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
+                Ok(match &expr.record {
+                    Some(key) => KeyPart::Record(eval, key.clone(), *order),
+                    None => KeyPart::Expression(eval, *order),
+                })
+            }
         })
         .collect()
 }
@@ -219,9 +255,7 @@ impl Reader<'_> {
         for (slot, key) in entry.indkey.split(' ').enumerate() {
             let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
             if num == 0 {
-                parts.push(IndexPart::Expression(Box::new(
-                    exprs.next().ok_or(Error::InvalidCatalog)?,
-                ), *orders.get(slot).ok_or(Error::InvalidCatalog)?));
+                parts.push(IndexPart::expression(self, exprs.next().ok_or(Error::InvalidCatalog)?, *orders.get(slot).ok_or(Error::InvalidCatalog)?)?);
             } else {
                 let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
                 if attr.attisdropped != 0 || num < 1 {
@@ -307,12 +341,16 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                     .find(|a| a._id as u64 == *column && a.attisdropped == 0)
                     .ok_or(Error::InvalidCatalog)?
                     .clone(),
-                IndexPart::Expression(e, _) => Attribute::computed(
-                    id,
-                    slot,
-                    "expr",
-                    e.sql_type().ok_or(Error::UnsupportedConstraint)?,
-                )?,
+                IndexPart::Expression(e, _) => {
+                    let ty = e.value.sql_type().ok_or(Error::UnsupportedConstraint)?;
+                    if e.record.is_some() {
+                        let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
+                        attr.attstorage = Oid::RECORD.storage().into();
+                        attr
+                    } else {
+                        Attribute::computed(id, slot, &e.name, ty)?
+                    }
+                }
             };
             if method == crate::opclass::GIN {
                 let key = crate::opclass::index_key_type(method, attr.atttypid)
@@ -424,7 +462,7 @@ impl Writer<'_> {
     pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
         let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let indclass = self.read.index_access(method, entry)?.class_vector(keys)?;
+        let indclass = self.read.index_access(method, entry)?.class_vector(self.read, keys)?;
         if indclass != entry.indclass {
             self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
         }
@@ -499,7 +537,7 @@ impl Writer<'_> {
                     keys.push(i16::try_from(a.attnum)?);
                 }
                 IndexPart::Expression(e, _) => {
-                    exprs.push(e.as_ref().clone());
+                    exprs.push(e.value.clone());
                     keys.push(0);
                 }
             }
@@ -554,7 +592,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: index.access.class_vector(&attrs[..key_count])?,
+            indclass: index.access.class_vector(self.read, &attrs[..key_count])?,
             indoption: index.parts.iter().filter_map(IndexPart::option).collect::<Vec<_>>().join(" "),
             indkey: keys
                 .iter()

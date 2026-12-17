@@ -27,7 +27,7 @@ pub(super) fn join_where<S, E>(
     mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
-    null_width: Option<usize>,
+    output: JoinOutput,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E>
 where

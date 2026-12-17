@@ -26,6 +26,7 @@ pub(crate) struct AfterRow {
 }
 
 pub(crate) struct Writer<'a> {
+    pub details: crate::diagnostic::RowDetails,
     pub(crate) session: &'a crate::Session,
     pub(crate) trigger_checks: super::DeferredChecks,
     pub date_style: sql_types::postgres::DateStyle,
@@ -37,6 +38,8 @@ pub(crate) struct Writer<'a> {
     pub statement: &'a engine::Statement,
     pub(crate) references: super::references::References,
     pub snapshot: &'a engine::Snapshot,
+    pub(crate) resolver: catalog::Resolver<'a, 'a>,
+    pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
@@ -117,46 +120,6 @@ impl Writer<'_> {
 
     /// None is a plain insert. An empty slice accepts any unique violation
     /// for untargeted DO NOTHING, otherwise only inferred indexes arbitrate.
-    pub(crate) fn insert_with_arbiters(
-        &mut self, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
-    ) -> error::Result<bool> {
-        let target = storage;
-        let storage = storage.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
-        let values = storage.leaf_values(row)?;
-        let normalized = self.normalize(&values, storage, None)?;
-        let row = normalized.as_ref();
-        storage.check_row(row, self.notice)
-            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, storage, row))?;
-        let leaf = storage.leaf()?;
-        let insert = || self.rows.insert(leaf, row);
-        let diagnostic = |error| crate::diagnostic::write_failure(self.date_style, error, storage, row);
-        if let Some(targets) = arbiters {
-            // The base row and earlier index entries may already be staged
-            // when a later unique index reports a conflict.
-            let result = self.engine.with_savepoint(self.tx, || insert().map_err(error::Error::from));
-            if let Err(error) = result {
-                return match error.downcast::<row_store::Error>() {
-                    Ok(row_store::Error::DuplicateKey { tablet })
-                        if targets.is_empty() || targets.contains(&tablet) => Ok(false),
-                    Ok(other) => Err(diagnostic(other)),
-                    Err(other) => Err(other),
-                };
-            }
-        } else {
-            insert().map_err(diagnostic)?;
-        }
-        let image = storage.parent_values(row)?;
-        self.references.record(None, Some(&image))?;
-        self.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
-        if let Some(rows) = &mut self.returned {
-            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert, None));
-        }
-        Ok(true)
-    }
-
-    /// Nested writes share the storage statement, never the outer relation's
-    /// actions, pending FK changes or transition rows.
     pub(crate) fn nested(&self) -> Self {
         Self {
             session: self.session,
@@ -235,7 +198,7 @@ impl Writer<'_> {
                     for &(src, dest) in slots {
                         row[dest] = new[src].clone();
                     }
-                    action.writer.insert(&action.target, &row, false)?;
+                    action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
                 }
                 InsertInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
@@ -249,9 +212,7 @@ impl Writer<'_> {
                 }
             }
             let value = scalar::record::construct(fields, &types)?;
-            scalar::with_standalone_context(|context| {
-                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default())
-            })?;
+            scalar::with_standalone_context(|eval| plan.execute(&mut action.writer, &action.target, &[value], eval, Default::default()))?;
         }
         Ok(())
     }
@@ -293,7 +254,7 @@ impl Writer<'_> {
 /// One execution of a write plan. Nested rules, COPY and referential
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
-    writer: &'w mut Writer<'a>,
+    pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
 
@@ -312,6 +273,47 @@ impl<'a> Writer<'a> {
 }
 
 impl StatementRows<'_, '_> {
+    pub(crate) fn insert_with_arbiters(
+        &mut self, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
+    ) -> error::Result<bool> {
+        let target = storage;
+        let storage = storage.route(row)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
+        let values = storage.leaf_values(row)?;
+        let normalized = self.writer.normalize(&values, storage, None)?;
+        let row = normalized.as_ref();
+        storage.check_row(row, self.writer.notice)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
+        let leaf = storage.leaf()?;
+        let insert = || self.writer.rows.insert(leaf, row);
+        let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
+        if let Some(targets) = arbiters {
+            // The base row and earlier index entries may already be staged
+            // when a later unique index reports a conflict.
+            let result = self.writer.engine.with_savepoint(self.writer.tx, || insert().map_err(error::Error::from));
+            if let Err(error) = result {
+                return match error.downcast::<row_store::Error>() {
+                    Ok(row_store::Error::DuplicateKey { tablet })
+                        if targets.is_empty() || targets.contains(&tablet) => Ok(false),
+                    Ok(other) => Err(diagnostic(other)),
+                    Err(other) => Err(other),
+                };
+            }
+        } else {
+            insert().map_err(diagnostic)?;
+        }
+        self.check_view(storage, row)?;
+        let image = storage.parent_values(row)?;
+        self.writer.references.record(None, Some(&image))?;
+        self.writer.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
+        if let Some(rows) = &mut self.writer.returned {
+            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert, None));
+        }
+        Ok(true)
+    }
+
+    /// Nested writes share the storage statement, never the outer relation's
+    /// actions, pending FK changes or transition rows.
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         let Some((checks, context)) = self.view else { return Ok(()) };
         let parent = leaf.parent_values(row)?;
@@ -369,34 +371,34 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
-        let Some(row) = self.before_insert(storage, row)? else { return Ok(false) };
+        let Some(row) = self.writer.before_insert(storage, row)? else { return Ok(false) };
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[]))
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.session.row_blocks(self.tx, storage, None, Some(row), None, &[], &mut self.trigger_checks)?.is_none() {
+        if self.writer.session.row_blocks(self.writer.tx, storage, None, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
         }
-        self.capture_old(row)?;
+        self.writer.capture_old(row)?;
         let target = storage;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
-        self.reserve_old_key(storage, &values)?;
-        let old_xmin = if self.return_old_xmin {
+        self.writer.reserve_old_key(storage, &values)?;
+        let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
             let key = values[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
-            let read = self.engine.read(leaf.base.tablet, self.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
+            let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
             let mut cursor = row_store::scan(&leaf.codec, &read, Some(key), Some(key))?;
             cursor.advance_with_writer()?.and_then(|(_, writer)| writer)
         } else {
             None
         };
-        self.references.record(Some(row), None)?;
-        self.rows.delete(storage.leaf()?, &values)
-            .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
-        self.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
-        if let Some(rows) = &mut self.returned {
+        self.writer.references.record(Some(row), None)?;
+        self.writer.rows.delete(storage.leaf()?, &values)
+            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
+        self.writer.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
+        if let Some(rows) = &mut self.writer.returned {
             rows.push((Row::from_values(row.to_vec()), catalog::TriggerEvent::Delete, old_xmin));
         }
         Ok(true)
@@ -409,7 +411,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.session.row_blocks(self.tx, storage, None, Some(before), Some(after), assigned, &mut self.trigger_checks)? else {
+        let Some(candidate) = self.writer.session.row_blocks(self.writer.tx, storage, None, Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and
@@ -424,7 +426,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let after = candidate.as_ref();
-        self.fire_update(storage, true, assigned, before, after)?;
+        self.writer.fire_update(storage, true, assigned, before, after)?;
         let target_columns = assigned;
         let old = before;
         let source = storage.route(before)?;
@@ -443,8 +445,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         let assigned = ids.as_ref();
         let normalized = self.writer.normalize(&values, dest, Some(assigned))?;
         let after = normalized.as_ref();
-        dest.check_row(after, self.notice)
-            .map_err(|e| crate::diagnostic::check_failure(self.date_style, e, dest, after))?;
+        dest.check_row(after, self.writer.notice)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
         let primary = source.codec().primary_slot();
@@ -453,9 +455,9 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
                 .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot]))
         {
-            self.reserve_old_key(source, before)?;
+            self.writer.reserve_old_key(source, before)?;
         }
-        self.references.record(Some(old), Some(&dest.parent_values(after)?))?;
+        self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         // Temporary heaps have no concurrent readers in other sessions.
@@ -473,17 +475,18 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
-        self.capture_old(old)?;
+        self.check_view(dest, after)?;
+        self.writer.capture_old(old)?;
         if storage.row_triggers(catalog::TriggerEvent::Update).any(|trigger| !trigger.before()) {
-            self.queue_after_row(storage, catalog::TriggerEvent::Update, Some(old),
+            self.writer.queue_after_row(storage, catalog::TriggerEvent::Update, Some(old),
                 Some(&dest.parent_values(after)?), target_columns)?;
         }
-        if let Some(rows) = &mut self.returned {
+        if let Some(rows) = &mut self.writer.returned {
             rows.push((Row::from_values(dest.parent_values(after)?.into_owned()), catalog::TriggerEvent::Update, None));
         }
-        if self.row_actions.iter().any(|action| !action.before) {
+        if self.writer.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;
-            self.fire_update(storage, false, target_columns, old, &new)?;
+            self.writer.fire_update(storage, false, target_columns, old, &new)?;
         }
         Ok(true)
     }

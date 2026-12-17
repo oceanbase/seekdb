@@ -447,7 +447,7 @@ fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
     let Expr::Aggregate(call) = &restored.projection[1].expression else {
         panic!("expected count(*)")
     };
-    assert_eq!(call.function.oid, procedure::COUNT_STAR);
+    assert_eq!(call.function.unwrap().oid, procedure::COUNT_STAR);
     assert_eq!(query(&mut session, grouped).unwrap(), expected(8, 9));
     assert_eq!(query(&mut session, "SELECT count(*) FROM items WHERE id=0").unwrap(),
                [vec![ScalarValue::bigint(10)]]);
@@ -483,8 +483,8 @@ fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     assert_eq!(tree.projection.len(), expected.len());
     for (item, expected) in tree.projection.iter().zip(expected) {
         let Expr::Aggregate(call) = &item.expression else { panic!("expected aggregate") };
-        assert_eq!(call.function.oid, expected);
-        assert_eq!(call.function.operator, None);
+        assert_eq!(call.function.unwrap().oid, expected);
+        assert_eq!(call.function.unwrap().operator, None);
     }
     let window = store(&instance, b"SELECT row_number() OVER ()").unwrap();
     let tree = load(&instance, &window).unwrap();

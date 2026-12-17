@@ -383,7 +383,11 @@ fn describe_node<'a, T, I>(
             Some(offset) => write!(description, "Limit {count} Offset {offset}"),
             None => write!(description, "Limit {count}"),
         },
-        PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
+        PhysicalNode::Limit { count, offset, .. } => match (*count, *offset) {
+            (_, 0) => write!(description, "Limit {count}"),
+            (u64::MAX, _) => write!(description, "Offset {offset}"),
+            _ => write!(description, "Limit {count} Offset {offset}"),
+        },
         PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
@@ -594,7 +598,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { catalog: &mut catalog, tables, index_scan };
+    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables, index_scan };
     for source in unused_sources {
         storage.take_handle(&source)?;
     }
@@ -608,6 +612,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
+    resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
@@ -626,13 +631,27 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
+    fn aggregate(
+        &self,
+        call: &query::Aggregate,
+    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+        let function = call.function.ok_or_else(sql_error::unsupported)?;
+        if function.operator.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(self.resolver.aggregate(function.oid)?)
+    }
+
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
     }
 
-    fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
+    fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
         let table = self.take_handle(source)?;
         self.catalog.scan_scope(&table.handle, source.only)?;
+        if !source.only && !filters.is_empty() {
+            self.catalog.restrict_scan(&table.handle, filters)?;
+        }
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns,

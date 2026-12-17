@@ -105,14 +105,14 @@ fn a_missing_signature_is_distinct_from_a_catalog_failure_or_missing_kernel() {
         Err(ResolutionError::Catalog("snapshot failed"))
     );
     let catalog = Catalog(&[
-        procedure::JSONB_DELETE_TEXT,
+        procedure::JSONB_DELETE_INT4,
         procedure::JSONB_DELETE_TEXT_ARRAY,
     ]);
     assert_eq!(
         function(
             &catalog,
             "jsonb_delete",
-            &[Some(Oid::JSONB), Some(Oid::TEXT)],
+            &[Some(Oid::JSONB), Some(Oid::INT4)],
             true
         ),
         Err(ResolutionError::Unsupported)

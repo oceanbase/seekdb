@@ -44,3 +44,5 @@ pub mod test_support;
 
 #[cfg(test)]
 mod tests;
+
+pub use builtins::extended::{interval, time_zone::NamedTimeZone, make_interval, regexp_replace};

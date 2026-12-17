@@ -250,9 +250,9 @@ impl<C: Catalog> Context<'_, C> {
             } => {
                 self.comparison(*operator, subject, values)?;
             }
-            Predicate::Logical { operands, .. } => self.expressions(operands),
-            Predicate::Like { operands, .. } => self.expressions(operands),
-            Predicate::AutoIncrementNullTest { .. } => Err(Error::Unsupported),
+            Predicate::Truth(_) | Predicate::Not(_) | Predicate::NullTest { .. }
+            | Predicate::Exists { .. } | Predicate::Logical { .. } | Predicate::Like { .. } => {}
+            Predicate::AutoIncrementNullTest { .. } => return Err(Error::Unsupported),
         }
         p.try_for_each_child_mut(|child| self.expr(child))
     }
@@ -347,10 +347,34 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
                 let mut array_type = None;
-                if routine.args.len() != operands.len()
-                    || routine.result != result.oid()
-                    || operands.iter().zip(routine.args).any(|(v, ty)| {
-                        if matches!(*ty, sql_types::postgres::Oid::ANY | sql_types::postgres::Oid::ANYELEMENT) {
+                use sql_types::postgres::Oid;
+                let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
+                    result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                    result.oid()
+                } else {
+                    routine.result
+                };
+                if !routine.accepts_arity(operands.len())
+                    || expected != result.oid()
+                    || operands.iter().enumerate().any(|(index, v)| {
+                        let ty = &routine.argument_type(index);
+                        let actual = || v.sql_type().and_then(|t| t.base_type().builtin());
+                        if *ty == Oid::ANY {
+                            return false;
+                        }
+                        if *ty == Oid::ANYCOMPATIBLEARRAY {
+                            return actual() != Some(expected);
+                        }
+                        if *ty == Oid::ANYCOMPATIBLE {
+                            return actual() != expected.array_element();
+                        }
+                        if *ty == sql_types::postgres::Oid::ANYNONARRAY {
+                            // The binder inserts a text assignment cast on the
+                            // polymorphic side of textanycat and anytextcat.
+                            return routine.implementation != sql_types::postgres::routines::Implementation::ConcatWithCast
+                                || v.sql_type().and_then(|t| t.builtin()) != Some(sql_types::postgres::Oid::TEXT);
+                        }
+                        if *ty == sql_types::postgres::Oid::ANYELEMENT {
                             return v.try_return_type().is_none();
                         }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
@@ -627,12 +651,12 @@ impl<C: Catalog> Context<'_, C> {
             }
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
-                self.expressions(&mut a.arguments)?;
-                if let Some(test) = &mut a.filter { self.expr(test)?; }
-                for key in &mut a.order {
-                    self.expr(&mut key.expression)?;
+                if let Some(proc) = a.function {
+                    self.call(proc, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                } else if a.distinct || a.filter.is_some() || !a.order.is_empty() || a.arguments.is_empty()
+                    || a.arguments.len() > 31 || a.return_type != Some(Oid::INT4.sql_type()) {
+                    return Err(Error::InvalidDefinition);
                 }
-                Ok(())
             }
             Expr::Window(w) => {
                 self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;

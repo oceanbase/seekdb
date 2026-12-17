@@ -42,22 +42,12 @@ impl Access<'_> {
                 )?)
             }
         };
-        let relation_reference = |value: &ScalarValue| names.convert(value);
-        let definition = |key: &ScalarValue, pretty| crate::system_view::definition(self, key, pretty);
-        let membership = scalar::ArrayMembership::default();
-        let context = scalar::EvalContext {
-            array_membership: Some(&membership),
-            next_value: Some(&next_value),
-            serial_sequence: Some(&serial_sequence),
-            relation_reference: Some(&relation_reference),
-            view_definition: Some(&definition),
-            statement_timestamp: Some(timestamp),
-            ..Default::default()
-        };
-        let result = run(&names, context);
-        match failure.take() {
-            Some(error) => Err(error),
-            None => result,
+        if tx.is_read_only() && !counter.is_temporary() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
+                "cannot execute nextval() in a read-only transaction",
+            )
+            .into());
         }
         Ok(sequences
             .borrow_mut()

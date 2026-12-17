@@ -153,7 +153,7 @@ pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
     statement: sql_session::StatementSession<'a>,
-    clock: crate::temporal::StatementClock,
+    clock: scalar::NamedTimeZone,
     names: crate::RelationNames<'a>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
@@ -180,7 +180,7 @@ impl<'a> Calls<'a> {
             session,
             access,
             statement: session.state.begin_statement(),
-            clock: crate::temporal::StatementClock::new(session.time_zone()),
+            clock: scalar::NamedTimeZone::new(session.time_zone()),
             names: crate::RelationNames::new(access),
             counters: RefCell::default(),
             control: ExecControl::default(),
@@ -210,18 +210,63 @@ impl<'a> Calls<'a> {
         &self,
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let zone = self.session.statement_clock();
-        self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
-            let generic_plan = self.session.force_generic_plan();
-            run(scalar::EvalContext {
-                functions: Some(self),
-                generic_plan,
-                notice: Some(&|message| self.session.function_notice(message)),
-                sleeping: self.session.backend_activity.as_ref().map(|activity| &activity.sleeping),
-                time_zone: Some(&zone),
-                ..eval
-            })
-        })
+        let notice = |message| self.session.function_notice(message);
+        run(EvalContext { notice: Some(&notice), ..self.context() })
+            .map_err(|error| self.execution_error(error))
+    }
+
+    fn context(&self) -> EvalContext<'_> {
+        let functions = FunctionContext {
+            session: &self.statement,
+            services: self,
+            control: &self.control,
+        };
+        EvalContext {
+            generic_plan: self.session.force_generic_plan(),
+            statement_timestamp: Some(self.session.transaction_timestamp),
+            ..EvalContext::new(functions, &self.expressions, self.control)
+        }
+    }
+
+    // sql-function cannot depend on catalog or error. Recover the original
+    // diagnostic at the boundary of the execution attempt.
+    fn service_failure(&self, error: error::Error) -> FunctionError {
+        self.service_error.borrow_mut().get_or_insert(error);
+        FunctionError::Service
+    }
+
+    pub(super) fn execution_error(&self, error: error::Error) -> error::Error {
+        self.service_error.take().unwrap_or(error)
+    }
+
+    fn procedure_labels(&self) -> error::Result<&Arc<ProcedureLabels>> {
+        if let Some(labels) = self.labels.get() {
+            return Ok(labels);
+        }
+        #[cfg(test)]
+        self.label_loads.set(self.label_loads.get() + 1);
+        let labels = ProcedureLabels::load(self.access.resolver()?)?;
+        Ok(self.labels.get_or_init(|| Arc::new(labels)))
+    }
+
+    /// Only a non-null regproc value sent in this batch needs display names.
+    /// The prepared metadata and reusable plan columns never retain the map.
+    pub(crate) fn output_columns<'columns>(
+        &self,
+        columns: &'columns [SelectColumn],
+        batch: &[Vec<ScalarValue>],
+    ) -> error::Result<Cow<'columns, [SelectColumn]>> {
+        let mut output = Cow::Borrowed(columns);
+        for (index, column) in columns.iter().enumerate() {
+            if column.descriptor.sql_type.oid() == Oid::REGPROC
+                && batch
+                    .iter()
+                    .any(|row| row.get(index).is_some_and(|value| !value.is_null()))
+            {
+                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.clone());
+            }
+        }
+        Ok(output)
     }
 
     fn pending(&self) -> &RefCell<Option<Box<SessionSettings>>> {
@@ -482,7 +527,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
-            (QuoteLiteral, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (QuoteLiteral | QuoteLiteralAny, [value]) => Ok(text(quote_value(text_arg(value)?))),
             (TypeOutput(ty), [value]) => scalar::type_output(value, ty).map(text).map_err(Into::into),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {
@@ -533,14 +578,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             (EncodingId, [name]) => Ok(ScalarValue::bigint(
                 Encoding::parse(text_arg(name)?).map_or(-1, |encoding| encoding as i64),
             )),
-            (RemoveTextElement, [array, _]) if array.is_null() => Ok(ScalarValue::NULL),
-            (RemoveTextElement, [array, item]) => {
-                let item = (!item.is_null()).then(|| text_arg(item)).transpose()?;
-                let mut values = sql_types::postgres::Array::parse(text_arg(array)?, Oid::TEXT_ARRAY)
-                    .ok_or_else(sql_error::invalid_row)?;
-                values.elements.retain(|v| v.as_deref() != item);
-                Ok(text(values.to_string()))
-            }
             (EncodingName, [code]) => {
                 let id = code.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 Ok(text(Encoding::name_of(id)))
@@ -638,7 +675,9 @@ Ok(self.access.resolver()?.constraint_definition(
                 if let Some(schema) = self.schema.borrow().as_ref() {
                     return Ok(schema.clone());
                 }
-                let pending = self.pending().borrow();
+                #[cfg(test)]
+                self.namespace_loads.set(self.namespace_loads.get() + 1);
+                let pending = self.pending.borrow();
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
                 let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
                 let schema = self
@@ -988,6 +1027,12 @@ Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn mark_sleeping(&self, sleeping: bool) {
+        if let Some(activity) = self.session.backend_activity.as_ref() {
+            activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {
         Some(self.call(function, arguments))
     }
@@ -1044,7 +1089,7 @@ impl ExecutionServices for Calls<'_> {
             .access
             .instance
             .engine()
-            .client_is_blocked_by(client_id, owners))
+            .blocking_clients(client_id).iter().any(|id| owners.contains(id)))
     }
 
     fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError> {

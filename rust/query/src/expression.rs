@@ -167,67 +167,11 @@ impl TargetEntry<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum AggregateFunction {
-    Grouping,
-    ArrayAgg,
-    JsonbAgg,
-    JsonbObjectAgg,
-    Count,
-    Sum,
-    Avg,
-    Min,
-    Max,
-    Stddev,
-    StddevPop,
-    StddevSamp,
-    Variance,
-    VarPop,
-    VarSamp,
-    BitAnd,
-    BitOr,
-    BitXor,
-    StringAgg,
-    BoolAnd,
-    BoolOr,
-    Every,
-}
-
-impl AggregateFunction {
-    pub fn name(self) -> &'static str {
-        use AggregateFunction::*;
-        match self {
-            Grouping => "grouping",
-            BoolAnd => "bool_and",
-            BoolOr => "bool_or",
-            Every => "every",
-            Count => "count",
-            ArrayAgg => "array_agg",
-            JsonbAgg => "jsonb_agg",
-            JsonbObjectAgg => "jsonb_object_agg",
-            Sum => "sum",
-            Avg => "avg",
-            Min => "min",
-            Max => "max",
-            Stddev => "stddev",
-            StddevPop => "stddev_pop",
-            StddevSamp => "stddev_samp",
-            Variance => "variance",
-            VarPop => "var_pop",
-            VarSamp => "var_samp",
-            BitAnd => "bit_and",
-            BitOr => "bit_or",
-            BitXor => "bit_xor",
-            StringAgg => "string_agg",
-        }
-    }
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
-    /// Row predicate for aggregates which retain null inputs.
     pub filter: Option<Expr>,
-    pub function: AggregateFunction,
+    /// GROUPING is SQL syntax and has no pg_proc entry.
+    pub function: Option<super::ProcedureRef>,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
@@ -666,110 +610,6 @@ impl Predicate {
     }
 }
 
-// Keep inspection and substitution on the same operand tree. Both walks
-// must include nested predicates, CASE arms, sort keys and window frames.
-macro_rules! operands {
-    ($any:ident, $expressions:ident, $iter:ident, $deref:ident $(, $m:tt)?) => {
-        impl Window {
-            pub fn $expressions(&$($m)? self) -> impl Iterator<Item = &$($m)? Expr> {
-                self.arguments
-                    .$iter()
-                    .chain(&$($m)? self.specification.partition)
-                    .chain(self.specification.order.$iter().map(|key| &$($m)? key.expression))
-                    .chain(
-                        self.frame_offsets
-                            .$iter()
-                            .flatten()
-                            .map(|offset| &$($m)? offset.value),
-                    )
-            }
-        }
-        impl CaseExpr {
-            pub fn $expressions(&$($m)? self) -> impl Iterator<Item = &$($m)? Expr> {
-                self.operand
-                    .$iter()
-                    .chain(self.arms.$iter().flatten())
-                    .chain(std::iter::once(&$($m)? self.otherwise))
-            }
-        }
-        impl Expr {
-            pub(crate) fn $any(&$($m)? self, mut test: impl FnMut(&$($m)? Self) -> bool) -> bool {
-                match self {
-                    Self::MatchAgainst { search, .. } => test(search),
-                    Self::ElasticMatch {
-                        columns,
-                        search,
-                        options,
-                    } => {
-                        test(search)
-                            || test(options)
-                            || columns.$iter().any(|(_, boost)| test(boost))
-                    }
-                    Self::Quantified { query, .. } => test(query),
-                    Self::Arithmetic(expression) => {
-                        test(&$($m)? expression.left) || test(&$($m)? expression.right)
-                    }
-                    Self::Case(case) => case.$expressions().any(test),
-                    Self::Bitwise { operands, .. }
-                    | Self::Numeric { operands, .. }
-                    | Self::Round { operands, .. }
-                    | Self::Truncate { operands, .. }
-                    | Self::Power { operands, .. }
-                    | Self::Logarithm { operands, .. }
-                    | Self::IfNull { operands, .. }
-                    | Self::Concat { operands, .. }
-                    | Self::Call { operands, .. }
-                    | Self::CaseConversion { operands, .. }
-                    | Self::StringLength { operands, .. }
-                    | Self::StringInteger { operands, .. }
-                    | Self::Trim { operands, .. }
-                    | Self::StringEdit { operands, .. }
-                    | Self::JsonDocument { operands, .. }
-                    | Self::Coalesce { operands, .. }
-                    | Self::NullIf { operands, .. }
-                        => operands.$iter().any(test),
-                    Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => test(value),
-                    Self::Aggregate(aggregate) => aggregate
-                        .arguments
-                        .$iter()
-                        .chain(aggregate.filter.$iter())
-                        .chain(aggregate.order.$iter().map(|key| &$($m)? key.expression))
-                        .any(test),
-                    Self::Window(window) => window.$expressions().any(test),
-                    Self::Predicate(predicate) => predicate.$any(test),
-                    Self::Row(items) => items.$iter().any(test),
-                    _ => false,
-                }
-            }
-        }
-        impl Predicate {
-            pub fn $any(&$($m)? self, mut test: impl FnMut(&$($m)? Expr) -> bool) -> bool {
-                match self {
-                    Self::NullTest { operand, .. }
-                    | Self::AutoIncrementNullTest { operand, .. }
-                    | Self::Not(operand)
-                    | Self::Truth(operand)
-                    | Self::Exists { query: operand, .. } => test(operand),
-                    Self::Compare { left, right, .. } => test(left) || test(right),
-                    Self::Like { operands, .. } => operands.$iter().any(test),
-                    Self::Logical { operands, .. } => operands.$iter().any(test),
-                    Self::Between {
-                        subject,
-                        lower,
-                        upper,
-                        ..
-                    } => test(subject) || test(lower) || test(upper),
-                    Self::Membership {
-                        subject, values, ..
-                    } => test(subject) || values.$iter().any(test),
-                }
-            }
-        }
-    };
-}
-operands!(any_operand, expressions, iter, as_deref);
-operands!(any_operand_mut, expressions_mut, iter_mut, as_deref_mut, mut);
-
 impl Expr {
     /// Visit the values consumed by an expression above aggregation. Stop
     /// at an aggregate or grouping key: its operands use the pre-group row.
@@ -777,7 +617,7 @@ impl Expr {
         if matches!(self, Self::Aggregate(_) | Self::Subquery { .. }) || keys.contains(self) {
             visit(self);
         } else {
-            self.any_operand(|child| {
+            self.any_child(|child| {
                 child.visit_group_inputs(keys, visit);
                 false
             });
@@ -785,7 +625,7 @@ impl Expr {
     }
 
     pub fn contains_window(&self) -> bool {
-        matches!(self, Self::Window(_)) || self.any_operand(Self::contains_window)
+        matches!(self, Self::Window(_)) || self.any_child(Self::contains_window)
     }
 
     /// A window reads ordinary row values. Scalar expressions around the
@@ -794,7 +634,7 @@ impl Expr {
         if matches!(self, Self::Window(_)) || !self.contains_window() {
             visit(self);
         } else {
-            self.any_operand(|child| {
+            self.any_child(|child| {
                 child.visit_window_inputs(visit);
                 false
             });
@@ -826,7 +666,7 @@ impl Expr {
 
     pub fn references_beyond(&self, depth: usize) -> bool {
         matches!(self, Self::OuterColumn { levels, .. } | Self::OuterOutput { levels, .. } if *levels > depth)
-            || self.any_operand(|child| child.references_beyond(depth))
+            || self.any_child(|child| child.references_beyond(depth))
     }
 
     pub fn references_column(&self, id: super::CatalogColumnId) -> bool {

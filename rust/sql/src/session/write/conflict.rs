@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{compile_write, Access, ExecContext, Writer};
+use super::{compile_write, Access, ExecContext};
 use crate::rows::BindingId;
 use catalog::Relation;
 use sql_error::{Diagnostic, SqlState};
@@ -83,7 +83,7 @@ impl Conflict {
                 let resolver = access.resolver()?;
                 let lookup = crate::catalog::Snapshot::new(
                     |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                    crate::catalog::Parameters::Simple, Some(resolver),
+                    crate::catalog::Parameters::Simple, resolver,
                 );
                 let bind = |node: &parser::Node| binding::bind_row_expression(
                     node, table.metadata(), table.name.as_bytes(),
@@ -259,7 +259,7 @@ impl Conflict {
 
     pub(super) fn apply(
         &self,
-        writer: &mut Writer<'_>,
+        writer: &mut crate::rows::write::StatementRows<'_, '_>,
         table: &Relation,
         row: &[ScalarValue],
         external: &[ScalarValue],
@@ -267,7 +267,7 @@ impl Conflict {
         control: ExecContext<'_>,
         affected: &mut std::collections::HashSet<Vec<u8>>,
     ) -> error::Result<bool> {
-        let Some(candidate) = writer.before_insert(table, row)? else { return Ok(false) };
+        let Some(candidate) = writer.writer.before_insert(table, row)? else { return Ok(false) };
         let row = candidate.as_ref();
         let inserted = writer.insert_with_arbiters(table, row, Some(&self.arbiters))?;
         let Some(update) = &self.update else {
@@ -311,7 +311,7 @@ impl Conflict {
                 &update.operation, values, writer, table, eval, control, |writer, before| {
                     found = true;
                     if self.guard.is_empty() { return Ok(true); }
-                    writer.reserve_old_key(table, before.values())?;
+                    writer.writer.reserve_old_key(table, before.values())?;
                     Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
                 })?;
             if !found {

@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }

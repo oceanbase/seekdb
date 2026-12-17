@@ -556,7 +556,7 @@ fn instantiate_node<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.null_width,
+                    condition.output,
                     |row| qualify(row, condition, params, eval, reader, control, memory),
                 )
             })
@@ -610,7 +610,7 @@ fn instantiate_node<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.null_width,
+                    condition.output,
                     |row| qualify(row, condition, params, eval, reader, control, memory),
                 )
             })
@@ -805,7 +805,7 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Limit { input, count: 0 } => {
+        PhysicalNode::Limit { input, count: 0, .. } => {
             validate_tables(input, reader)?;
             run(&mut |_| Ok(None))
         }
@@ -1055,7 +1055,7 @@ fn join_rows<R: StatementReader>(
             },
             memory,
             run,
-            join.condition.null_width,
+            join.condition.output,
             |row| qualify(row, &join.condition, inputs.parameters, eval, reader, control, memory),
         )
     })

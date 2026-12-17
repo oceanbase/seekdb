@@ -70,14 +70,14 @@ impl Returning {
         } else {
             crate::select::SelectPurpose::Execute(types)
         };
-        let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
+        let analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
         slots.push(catalog::XMIN_COLUMN);
         let target_width = slots.len();
         let mut needs_xmin = false;
         let mut captured = Vec::new();
         let mut expressions = Vec::new();
         let mut needs_query = false;
-        let mut read = crate::select::plan_observing_rewrite(analyzed, |query| {
+        let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, |query| {
             if query.grouping.is_some() || query.relations.is_empty() {
                 return Err(sql_error::unsupported());
             }
@@ -182,7 +182,7 @@ impl WritePlan {
                         return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
                     }
                     table.catalog.schema = parent.schema_name.as_bytes().to_vec();
-                    table.name = target.source.name.as_text().to_vec();
+                    table.name = parent.name.as_bytes().to_vec();
                     let plan = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
                     children.push(plan);
                 }
@@ -236,7 +236,7 @@ impl WritePlan {
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
-        let mut analyzed = crate::select::analyze_select(Some(resolver), b"", input,
+        let mut analyzed = crate::select::analyze_select(resolver, b"", input,
             crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
@@ -246,8 +246,7 @@ impl WritePlan {
             _ => column.sql_type.clone(),
         }).collect::<Vec<_>>();
         let target = target(&projected)?;
-        let lookup = crate::catalog::Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err::<(), _>(sql_error::unsupported()), types, Some(resolver));
+        let lookup = crate::catalog::Snapshot::new((), types, resolver);
         for ((column, known), assigned) in output.iter_mut().zip(&projected).zip(target.parameter_types(projected.len())) {
             if known.is_none() {
                 let ty = assigned.ok_or_else(sql_error::unsupported)?;
@@ -261,7 +260,7 @@ impl WritePlan {
         } else {
             None
         };
-        let source = crate::select::plan_select(analyzed)?;
+        let source = analyzed.plan(resolver)?;
         Ok(Self {target, conflict: None, returning, key_width, source: Some(source), children: Vec::new()})
     }
 
@@ -299,7 +298,7 @@ impl WritePlan {
                 let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
-                return executor::execute_insert(rows, parameters, writer, table, eval, control,
+                return executor::execute_insert(rows, parameters, &mut writer.statement(&self.target.checks, eval), table, eval, control,
                     |writer, row| conflict.apply(writer, table, row, external, eval, control, &mut affected));
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
@@ -480,6 +479,7 @@ impl Session {
         let statement = engine.begin_statement(txn)?;
         let notice = |message| self.function_notice(message);
         let mut writer = Writer {
+            details: Default::default(),
             session: self, trigger_checks: Default::default(),
             date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
             sequences: &self.sequences,
@@ -519,7 +519,14 @@ impl Session {
         }
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
-        let plan = WritePlan::compile(access, write, types)?;
+        let plan = WritePlan::compile(access, write, types);
+        // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
+        if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
+            && access.needs_rebind(&plan)?
+        {
+            return Err(TxFailure::StaleWrite.into());
+        }
+        let plan = plan?;
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let parameters = crate::relation_names::bind(access, types, parameters)?;
@@ -713,6 +720,7 @@ impl Session {
                 };
                 let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
+                    details: Default::default(),
                     session: self, trigger_checks: Default::default(),
                     date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
                     sequences: &self.sequences,
@@ -729,9 +737,7 @@ impl Session {
                     resolver: access.resolver()?,
                     authorized_functions: Default::default(),
                 };
-                let value = operation(self, &access, &mut writer, control, &mut pending)?;
-                control.check()?;
-                Ok::<_, error::Error>(value)
+                operation(self, &access, &mut writer, control, &mut pending)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
@@ -807,7 +813,7 @@ impl Session {
 
         if implicit && result.is_ok() {
             let pending = std::mem::take(&mut self.deferred);
-            if let Err(error) = pending.validate(&instance, &txn)
+            if let Err(error) = pending.validate(&instance, &txn, self.search_path())
                 .and_then(|()| self.drop_temporary_tables(&txn, &pending.drop_on_commit))
             {
                 let _ = engine.abort(&txn);
@@ -839,9 +845,6 @@ impl Session {
                     self.active = Some(txn);
                 }
                 return Err(error.into());
-            }
-            if !implicit {
-                self.settings.finish(false);
             }
         } else {
             self.active = Some(txn);

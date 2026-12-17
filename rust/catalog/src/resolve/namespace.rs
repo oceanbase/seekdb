@@ -153,6 +153,17 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.resolve_type(oid, -1, row.typcollation).map(Some)
     }
 
+    pub(crate) fn record_key(self, oid: Oid) -> Result<row_store::RecordKey> {
+        let fields = self.composite_fields(oid)?.into_iter()
+            .map(|(_, ty)| ty.base_type().builtin().ok_or(Error::UnsupportedConstraint))
+            .collect::<Result<Vec<_>>>()?;
+        row_store::RecordKey::new(fields).map_err(|_| Error::UnsupportedConstraint)
+    }
+
+    pub fn index_expression(self, value: query::Expr, order: row_store::KeyOrder) -> Result<crate::IndexPart> {
+        crate::IndexPart::expression(self.reader, value, order)
+    }
+
     pub fn relation_type_oid(self, relation: Oid) -> Result<Oid> {
         Ok(self.reader.require::<Class>(relation)?.reltype)
     }

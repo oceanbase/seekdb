@@ -27,13 +27,12 @@ const BYTEA: SqlType = Oid::BYTEA.sql_type();
 
 #[test]
 fn array_membership_observes_rebound_values_in_nested_evaluations() {
-    let parameter = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type()).unwrap();
-    let expression = PhysicalExpr::try_new(
-        PhysicalExprKind::Binary(BinaryOp::ArrayMember(Oid::TEXT_ARRAY), parameter, PhysicalExpr::input(InputSlot(0), TEXT)),
-        BOOLEAN,
-    ).unwrap();
-    let cache = ArrayMembership::default();
-    let context = EvalContext { array_membership: Some(&cache), ..Default::default() };
+    with_test_context(|context| {
+    let array = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type()).unwrap();
+    let PhysicalExprKind::Call { function, .. } = test_call(procedure::TEXTEQ, [(), ()]) else { unreachable!() };
+    let expression = PhysicalExpr::try_new(PhysicalExprKind::ArrayComparison {
+        function, array, input: PhysicalExpr::input(InputSlot(0), TEXT), all: false,
+    }, BOOLEAN).unwrap();
     let text = |s: &str| postgres::text(s.to_owned());
     let eval = |v: ScalarValue, a: ScalarValue| expression.evaluate_with_values(&[v], &[a], context);
     let first = text("{blue,blue,NULL}");
@@ -44,6 +43,7 @@ fn array_membership_observes_rebound_values_in_nested_evaluations() {
     assert_eq!(eval(ScalarValue::NULL, text("{}")), Ok(ScalarValue::boolean(false)));
     assert_eq!(eval(ScalarValue::NULL, text("{red}")), Ok(ScalarValue::NULL));
     assert_eq!(eval(text("blue"), ScalarValue::NULL), Ok(ScalarValue::NULL));
+    });
 }
 
 #[test]
@@ -127,15 +127,9 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
         let expression = PhysicalExpr::try_new(test_call(function, [PhysicalExpr::input(InputSlot(0), NUMERIC)]), NUMERIC).unwrap();
         assert_eq!(expression.evaluate(&[number("-1.2300")]), Ok(number("1.2300")));
     }
-    let product = BinaryOp::Numeric(Arithmetic::Multiply);
-    assert_eq!(
-        product.apply(
-            EvalValue::Owned(number("0.0000000000000001"), &numeric),
-            EvalValue::Owned(number("0.0000000000000001"), &numeric),
-            None,
-        ),
-        Err(Error::Decimal(DecimalError::OutOfRange))
-    );
+    let factor = PhysicalExpr::constant(number("0.0000000000000001"), NUMERIC);
+    let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
+    assert_eq!(product.evaluate(&[]), Err(Error::Decimal(DecimalError::OutOfRange)));
 }
 
 #[test]

@@ -27,15 +27,14 @@ impl From<Eval> for error::Error {
     }
 }
 
-impl ExecutionInterruption {
-    pub fn diagnostic(self) -> Diagnostic {
-        let message = match self {
-            Self::TransactionTimedOut => "transaction timeout",
-            Self::TimedOut => "canceling statement due to statement timeout",
-            Self::Cancelled | Self::Disconnected => "query canceled",
-        };
-        Diagnostic::error(SqlState::QUERY_CANCELED, message)
-    }
+pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
+    use ExecutionInterruption::*;
+    let message = match reason {
+        TransactionTimedOut => "transaction timeout",
+        TimedOut => "statement timeout",
+        Cancelled | Disconnected => "query canceled",
+    };
+    Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
 
 impl AssignmentDiagnostic {
@@ -58,7 +57,6 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TypeMismatch,
             ..
         }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
-        Eval::RandomSourceUnavailable => (SqlState::INTERNAL_ERROR, "could not generate random UUID"),
         Eval::InvalidRandomBounds => (
             SqlState::INVALID_PARAMETER_VALUE,
             "lower bound must be less than or equal to upper bound",

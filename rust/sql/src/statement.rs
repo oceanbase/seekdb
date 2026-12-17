@@ -158,6 +158,21 @@ impl ParsedStatement<'_> {
         }
     }
 
+    /// A separately parsed PREPARE body has already converted its byte
+    /// offsets to characters. Add only the characters before the body.
+    pub(crate) fn locate_body(&self, offset: usize, error: error::Error) -> error::Error {
+        match error.downcast::<sql_error::Diagnostic>() {
+            Ok(mut diagnostic) => {
+                if let Some(position) = diagnostic.position {
+                    diagnostic.position = character_position(self.source, self.leading, offset)
+                        .map(|start| start - 1 + position);
+                }
+                diagnostic.into()
+            }
+            Err(other) => self.locate(other),
+        }
+    }
+
     pub(crate) fn bind_locals(&mut self, names: &[(&str, Option<&str>)]) -> error::Result<Vec<usize>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
         if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }

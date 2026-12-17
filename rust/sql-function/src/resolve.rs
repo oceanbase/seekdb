@@ -130,7 +130,7 @@ pub fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
             }
         }
     }
-    select(catalog, inputs, candidates).map(FunctionMatch::Routine)
+    select(catalog, inputs, candidates, false).map(FunctionMatch::Routine)
 }
 
 /// The snapshot resolves operator symbols, including unary operators, to
@@ -141,7 +141,7 @@ pub fn operator<C: FunctionCatalog + ?Sized>(
     inputs: &[Option<Oid>],
 ) -> Result<ResolvedFunction, ResolutionError<C::Error>> {
     let candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
-    select(catalog, inputs, candidates)
+    select(catalog, inputs, candidates, true)
 }
 
 fn implicit_cast<C: FunctionCatalog + ?Sized>(
@@ -238,6 +238,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     inputs: &[Option<Oid>],
     candidates: Vec<S>,
+    is_operator: bool,
 ) -> Result<ResolvedFunction<S>, ResolutionError<C::Error>> {
     let mut best = (0, 0);
     let mut matches = Vec::new();
@@ -254,6 +255,14 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         for (index, &source) in inputs.iter().enumerate() {
             let target = routine.input_type(index);
             conversions.push(match source {
+                _ if target == Oid::ANYCOMPATIBLE && is_operator => {
+                    let Some(ty) = source else { continue 'candidate };
+                    let Some(element) = inputs.iter().flatten().find_map(|t| t.array_element()) else { continue 'candidate };
+                    if ty.category() == "A" || (ty != element && implicit_cast(catalog, ty, element)?.is_none()) {
+                        continue 'candidate;
+                    }
+                    ArgumentConversion::Any
+                }
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
                     ArgumentConversion::Any
                 }

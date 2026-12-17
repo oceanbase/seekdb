@@ -20,6 +20,11 @@ use values::ScalarValue;
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
     let left = call.view(0)?;
     let right = call.view(1)?;
+    if call.argument_type(0)?.oid() == Oid::JSONB && call.argument_type(1)?.oid() == Oid::JSONB {
+        let order = json::postgres::compare(&call.text(0)?, &call.text(1)?)
+            .map_err(|_| FunctionError::InvalidText)?;
+        return Ok(ScalarValue::boolean(operation.test(order)));
+    }
     let order = match call.input_collation() {
         None => left.compare(right)?,
         Some(Oid::C_COLLATION | Oid::DEFAULT_COLLATION) => {

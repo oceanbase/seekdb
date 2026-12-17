@@ -39,6 +39,7 @@ pub struct FunctionInfo {
     pub(crate) description: CallDescription,
     pub(crate) entry: ScalarFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
+    pub(crate) stored_input: bool,
     pub(crate) pattern: std::sync::OnceLock<regex::Regex>,
 }
 
@@ -57,7 +58,7 @@ impl std::fmt::Debug for FunctionInfo {
 
 impl PartialEq for FunctionInfo {
     fn eq(&self, other: &Self) -> bool {
-        self.description == other.description
+        self.description == other.description && self.stored_input == other.stored_input
     }
 }
 
@@ -70,6 +71,10 @@ impl Hash for FunctionInfo {
 }
 
 impl FunctionInfo {
+    pub fn set_stored_input(&mut self) {
+        self.stored_input = true;
+    }
+
     /// Set-returning and OUT-parameter routines use the executor's row protocol.
     pub fn row_function(&self) -> Option<sql_types::postgres::routines::SessionFunction> {
         use sql_types::postgres::routines::{Implementation, SessionFunction};
