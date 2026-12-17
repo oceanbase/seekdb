@@ -127,14 +127,20 @@ impl<'s> Resolver<'s, '_> {
 
     /// Bind base column names or the projected expressions of a view by
     /// their catalog identifiers. Only EXPLAIN exposes the expanded row.
-    pub fn plan_renderer(
-        self, relation: Oid, range: &str, view: Option<Vec<String>>,
-    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
+    pub fn plan_renderer<'q>(
+        self, query: &'q Query<'q>, relation: Oid, range: &str, view: Option<Vec<String>>,
+    ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s, 'q>> {
         let fields = if let Some(outputs) = view {
             outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
         } else {
             let mut fields = BTreeMap::new();
-            fields.insert(crate::TABLE_OID_COLUMN, format!("{range}.{}", crate::TABLE_OID_NAME));
+            for (id, label) in [
+                (crate::TABLE_OID_COLUMN, crate::TABLE_OID_NAME),
+                (crate::CTID_COLUMN, crate::CTID_NAME),
+                (crate::XMIN_COLUMN, crate::XMIN_NAME),
+            ] {
+                fields.insert(id, format!("{range}.{label}"));
+            }
             for attr in self.reader.attributes(relation)? {
                 if attr.attisdropped == 0 {
                     let name = super::identifier::quote(attr.attname);
@@ -146,9 +152,19 @@ impl<'s> Resolver<'s, '_> {
         let resolver = self.reader.resolver();
         Ok(move |expr: &Expr| {
             let mut sql = Definition::new(resolver, Some(&fields));
+            sql.scopes.push(query);
             sql.expand_rows = true;
             sql.expr(expr)
         })
+    }
+
+    /// A scan filter is bound to the input query, whose columns may be
+    /// view attributes or CTE outputs rather than physical scan columns.
+    pub fn plan_filter(self, query: &Query<'_>, expr: &Expr) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.expr(expr)
     }
 
     pub(super) fn render_function_expression(
@@ -422,6 +438,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
+        if self.show_operators && self.scopes.len() - levels == 1 && q.relations.len() == 1 {
+            return Ok(None);
+        }
         if q.relations.len() > 1
             || self.scopes.len() - levels > 1
             || !q.subqueries.is_empty()
@@ -434,7 +453,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
-        if let Some(fields) = self.fields {
+        // Projected names describe the outer row only. Nested SELECTs
+        // resolve local columns in their own range tables.
+        if let Some(fields) = self.fields.filter(|_| self.scopes.len() <= levels + 1) {
             let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
             let ColumnIdentity::Catalog(id) = var.identity else { return Err(Error::InvalidCatalog) };
             if id.0 == crate::TABLE_OID_COLUMN && !fields.contains_key(&id.0) {
@@ -462,22 +483,23 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         };
         let index = var.relation.0;
         let entry = q.relations.get(index).ok_or(Error::InvalidCatalog)?;
+        let quote_minimally = self.pretty || self.show_operators;
         let column = match (entry, var.identity) {
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::XMIN_COLUMN => {
-                name(crate::XMIN_NAME.as_bytes())?
+                display_name(crate::XMIN_NAME.as_bytes(), quote_minimally)?
             }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::CTID_COLUMN => {
-                name(crate::CTID_NAME.as_bytes())?
+                display_name(crate::CTID_NAME.as_bytes(), quote_minimally)?
             }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::TABLE_OID_COLUMN => {
-                name(crate::TABLE_OID_NAME.as_bytes())?
+                display_name(crate::TABLE_OID_NAME.as_bytes(), quote_minimally)?
             }
             (RangeTableEntry::Table(table), ColumnIdentity::Catalog(id)) => {
                 if let std::collections::btree_map::Entry::Vacant(slot) = self.columns.entry(table.id) {
                     let mut columns = BTreeMap::new();
                     for attr in self.resolver.reader.attributes(table.id)? {
                         if attr.attisdropped == 0 {
-                            columns.insert(attr._id.try_into()?, display_name(attr.attname.as_bytes(), self.pretty)?);
+                            columns.insert(attr._id.try_into()?, display_name(attr.attname.as_bytes(), quote_minimally)?);
                         }
                     }
                     slot.insert(columns);
@@ -489,7 +511,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     .get(i.0)
                     .or_else(|| query.projection.get(i.0).map(|t| &t.display_name))
                     .ok_or(Error::InvalidCatalog)?;
-                name(label)?
+                display_name(label, quote_minimally)?
             }
             (RangeTableEntry::CommonTable { reference, .. }, ColumnIdentity::Output(i)) => {
                 let cte = self
@@ -501,7 +523,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     .nth(reference.levels)
                     .and_then(|q| q.common_tables.get(reference.index))
                     .ok_or(Error::InvalidCatalog)?;
-                name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name)?
+                display_name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name, quote_minimally)?
             }
             (RangeTableEntry::Values { .. }, ColumnIdentity::Output(i)) => format!("column{}", i.0 + 1),
             (RangeTableEntry::Generator { .. } | RangeTableEntry::JsonTable(_), _) =>
@@ -860,7 +882,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 _ => return Err(Error::InvalidCatalog),
                             },
                             n => {
-                                let prefix = if self.fields.is_some() || self.pretty { "" } else { "pg_catalog." };
+                                let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
                                 let name = super::identifier::quote(n.into());
                                 format!("{prefix}{name}({})", self.args(operands)?)
                             }

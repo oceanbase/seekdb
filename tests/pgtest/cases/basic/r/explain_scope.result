@@ -1,0 +1,10 @@
+QUERY PLAN
+Seq Scan on explain_source
+  Filter: (label = 'a')
+QUERY PLAN
+Seq Scan on explain_source
+  Filter: (k = 1)
+QUERY PLAN
+Seq Scan on public.explain_source
+  Output: explain_source.ctid, explain_source.xmin
+  Filter: (ctid = ('(0,1)')::tid)

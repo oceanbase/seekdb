@@ -39,6 +39,13 @@ pub(super) fn describe(
         select::SelectPurpose::Execute(types),
         || Ok(access),
     )?;
+    // Render before planning consumes the query and replaces view and CTE
+    // references with their underlying scans. Only scan plans use these terms.
+    let range = analyzed.query.relations.first()
+        .map(|source| String::from_utf8_lossy(source.visible_name())).unwrap_or_default();
+    let terms = analyzed.query.filter.iter()
+        .map(|p| filter(resolver, &analyzed.query, &range, p))
+        .collect::<error::Result<Vec<_>>>();
     let filters = analyzed.query.filter.clone();
     let alias = match analyzed.query.relations.as_slice() {
         [query::RangeTableEntry::Table(r)] => r
@@ -61,8 +68,7 @@ pub(super) fn describe(
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
         let index = root.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
-        let range = alias.as_deref().unwrap_or(&root.name);
-        let terms = filters.iter().map(|p| filter(resolver, root.oid(), range, p)).collect::<error::Result<Vec<_>>>()?;
+        let terms = terms?;
         let (condition, residual) = match filters.as_slice() {
             [Predicate::Compare {
                 left: Expr::Call { function: Function::Record, operands: fields, .. },
@@ -137,6 +143,7 @@ pub(super) fn describe(
         if append {
             lines.push("Append".to_owned());
         }
+        let terms = terms?;
         for (n, leaf) in leaves.into_iter().enumerate() {
             let name = sql_types::postgres::identifier::quote(leaf.name.clone());
             let name = match &output {
@@ -160,10 +167,6 @@ pub(super) fn describe(
                 lines.push(format!("{indent}Output: {}", output.columns.join(", ")));
             }
             if !filters.is_empty() {
-                let terms = filters
-                    .iter()
-                    .map(|p| filter(resolver, root.oid(), range, p))
-                    .collect::<error::Result<Vec<_>>>()?;
                 let condition = if terms.len() == 1 {
                     terms.join("")
                 } else {
@@ -229,7 +232,7 @@ fn describe_output(
             columns: Vec::new(),
         }, None),
     };
-    let mut render = resolver.plan_renderer(table.id, &quote(string(source.visible_name())), view)?;
+    let mut render = resolver.plan_renderer(query, table.id, &quote(string(source.visible_name())), view)?;
     for target in &query.projection {
         let expr = &target.expression;
         let column = match select::constant_value(expr).and_then(|v|v.as_i64().ok().flatten()) {
@@ -245,7 +248,7 @@ fn describe_output(
 
 fn filter(
     resolver: catalog::Resolver<'_, '_>,
-    oid: catalog::Oid,
+    query: &query::Query<'_>,
     range: &str,
     predicate: &Predicate,
 ) -> error::Result<String> {
@@ -267,10 +270,7 @@ fn filter(
                 }
             }
         }
-        resolver
-            .render_expressions(oid, std::slice::from_ref(value))?
-            .pop()
-            .ok_or_else(sql_error::invalid_row)
+        Ok(resolver.plan_filter(query, value)?)
     };
     match predicate {
         Predicate::Compare {

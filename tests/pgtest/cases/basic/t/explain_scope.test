@@ -1,0 +1,8 @@
+--disable_query_log
+create table explain_source(k int, data text);
+create view explain_projection as select data as label from explain_source;
+explain (costs off) select * from explain_projection where label = 'a';
+explain (verbose, costs off) with x as (select k from explain_source) select * from x where k=1;
+explain (verbose, costs off) select ctid, xmin from explain_source where ctid = '(0,1)';
+drop view explain_projection;
+drop table explain_source;
