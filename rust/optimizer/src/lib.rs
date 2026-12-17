@@ -290,6 +290,9 @@ fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     for target in &query.projection {
         collect_expr(&target.expression, &mut kinds);
     }
+    for key in &query.order {
+        collect_expr(&key.expression, &mut kinds);
+    }
     for predicate in &query.filter {
         collect_predicate(predicate, &mut kinds);
     }
