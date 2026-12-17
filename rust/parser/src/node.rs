@@ -1000,6 +1000,12 @@ impl Node {
         Self::binary_operands(op, vec![left, right]).expression(start, end)
     }
 
+    pub(crate) fn caret(postgres: bool, left: Self, right: Self) -> Result<Self, &'static str> {
+        let (start, end) = (left.start, right.end);
+        let op = if postgres { ast::BinaryOperator::Power } else { ast::BinaryOperator::BitXor };
+        Self::binary_node("^".into(), vec![left, right], op).expression(start, end)
+    }
+
     pub(crate) fn binary_operands(op: String, operands: Vec<Self>) -> Self {
         let operator = match op.as_str() {
             "+" => ast::BinaryOperator::Add,
@@ -1010,7 +1016,6 @@ impl Node {
             "%" | "mod" => ast::BinaryOperator::Modulo,
             "|" => ast::BinaryOperator::BitOr,
             "&" => ast::BinaryOperator::BitAnd,
-            "^" => ast::BinaryOperator::BitXor,
             "<<" => ast::BinaryOperator::ShiftLeft,
             ">>" => ast::BinaryOperator::ShiftRight,
             "concat" => ast::BinaryOperator::Concat,
@@ -1032,6 +1037,10 @@ impl Node {
             "not regexp" => ast::BinaryOperator::NotRegexp,
             _ => unreachable!(),
         };
+        Self::binary_node(op, operands, operator)
+    }
+
+    fn binary_node(op: String, operands: Vec<Self>, operator: ast::BinaryOperator) -> Self {
         let mut node = Self::new(Kind::Binary, operands).text(op);
         node.operator = Some(Operator::Binary(operator));
         node

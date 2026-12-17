@@ -157,8 +157,11 @@ mod tests {
             sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
             ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
         );
+        for (postgres, expected) in [(true, crate::BinaryOperator::Power), (false, BitXor)] {
+            let parsed = expression("2 ^ 3", postgres).unwrap();
+            assert_eq!(parsed.root().binary_expression().unwrap().0, expected);
+        }
         for (sql, expected) in [
-            ("2 ^ 3", BitXor),
             ("5 DIV 2", IntegerDivide),
             ("5 mod 2", Modulo),
             ("true XoR false", LogicalXor),

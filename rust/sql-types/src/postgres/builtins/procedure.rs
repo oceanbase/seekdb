@@ -159,6 +159,7 @@ macro_rules! builtin_procedures {
             RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Right);
             REGEXP_REPLACE_TEXT_TEXT_TEXT = 2284: regexp_replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpReplace);
             REGEXP_REPLACE_TEXT_TEXT_TEXT_TEXT = 2285: regexp_replace(TEXT, TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RegexpReplace);
+            DPOW = 232: dpow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power), operator 965 "^";
             POW = 1346: pow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
             POWER = 1368: power(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
             MAKE_INTERVAL = 3464: make_interval(INT4, INT4, INT4, INT4, INT4, INT4, FLOAT8) -> INTERVAL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeInterval);

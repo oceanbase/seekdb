@@ -9,3 +9,12 @@ n	seconds
 7	3600
 10	3600
 NULL	3600
+chain	unary	product	reciprocal	ty
+64	4	16	0.5	double precision
+g	p
+15	32768
+16	65536
+17	131072
+i
+65536
+131072

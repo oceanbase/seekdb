@@ -1002,7 +1002,7 @@ peg::parser! {
                 / enabled(!mode.postgres) kw("div") { "div" }
                 / enabled(!mode.postgres) kw("mod") { "mod" }) right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) "^" enabled(!mode.postgres) _ right:@ { Node::binary("^".into(),left?,right?) }
+            left:(@) "^" _ right:@ { Node::caret(mode.postgres, left?, right?) }
             --
             left:(@) enabled(mode.postgres) kw("at") kw("time") kw("zone") right:@ {
                 let (value, zone): (Node, Node) = (left?, right?);

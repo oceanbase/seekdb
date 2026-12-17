@@ -62,6 +62,7 @@ pub enum BinaryOperator {
     BitOr,
     BitAnd,
     BitXor,
+    Power,
     ShiftLeft,
     ShiftRight,
     Concat,

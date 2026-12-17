@@ -343,6 +343,7 @@ impl<'sql> OperandInput<'sql> {
                 BinaryOperator::Multiply => "*",
                 BinaryOperator::Divide => "/",
                 BinaryOperator::Modulo => "%",
+                BinaryOperator::Power => "^",
                 BinaryOperator::Concat => "||",
                 _ => return None,
             };

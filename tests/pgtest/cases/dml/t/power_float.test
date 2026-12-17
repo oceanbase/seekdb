@@ -13,3 +13,9 @@ SELECT power(-2,0.5::float8);
 SELECT power(2,1024);
 --error 22003
 SELECT power(2,-1080);
+select 2^3^2 as chain, -2^2 as unary, 2 * 2^3 as product, 2^(-1) as reciprocal, pg_typeof(2^3) as ty;
+select g, 2^g as p from generate_series(15,17) g;
+create table powers (i int primary key);
+insert into powers select 2^g from generate_series(15,17) g;
+select i from powers where i between 2^16 and 2^19 order by i;
+drop table powers;
