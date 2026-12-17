@@ -289,6 +289,15 @@ fn join_inputs<C: PlanCatalog>(
     Ok((root, slots, origins))
 }
 
+fn probe_kind(kind: query::SubqueryKind, output: &sql_types::RowLayout) -> Result<executor::plan::ProbeKind, Unsupported> {
+    use executor::plan::ProbeKind;
+    Ok(match kind {
+        query::SubqueryKind::Scalar => ProbeKind::Scalar,
+        query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.oid()),
+        query::SubqueryKind::Set => ProbeKind::Exists,
+    })
+}
+
 fn lower_probes<C: PlanCatalog>(
     probes: Vec<optimizer::ScalarProbe<'_>>,
     parents: &[&[Vec<u64>]],
@@ -299,7 +308,18 @@ fn lower_probes<C: PlanCatalog>(
     use executor::plan::ProbeKind;
     let width: usize = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
     let mut plans = Vec::with_capacity(probes.len());
-    for mut probe in probes {
+    for probe in probes {
+        let mut probe = match probe {
+            optimizer::ScalarProbe::Rows(row) => *row,
+            optimizer::ScalarProbe::Query { kind, input, independent } => {
+                let scopes = if independent { &[][..] } else { parents };
+                let (plan, _) = generate_block(*input, catalog, false, scopes)?;
+                parameters.extend(plan.parameter_types);
+                let kind = probe_kind(kind, &plan.plan.output)?;
+                plans.push(executor::plan::ScalarProbe { input: plan.plan.root, kind, independent });
+                continue;
+            }
+        };
         let policy = match &mut probe.input {
             LogicalPlan::Scan { lock, .. } => lock.take(),
             _ => None,
@@ -346,13 +366,7 @@ fn lower_probes<C: PlanCatalog>(
         };
         let plan = lower::project_query(|call| catalog.aggregate(call), projection, child, root, probe.limit)?;
         parameters.extend(plan.parameter_types);
-        let kind = match probe.kind {
-            query::SubqueryKind::Scalar => ProbeKind::Scalar,
-            query::SubqueryKind::Array => ProbeKind::Array(
-                plan.plan.output.column(0).ok_or(Unsupported)?.sql_type.oid(),
-            ),
-            query::SubqueryKind::Set => ProbeKind::Exists,
-        };
+        let kind = probe_kind(probe.kind, &plan.plan.output)?;
         plans.push(executor::plan::ScalarProbe { input: plan.plan.root, kind, independent: probe.independent });
     }
     Ok(plans)
@@ -491,7 +505,7 @@ fn generate_block<'sql, C: PlanCatalog>(
         spec.filter = predicates;
         node = *input;
     }
-    if !parents.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. }) {
+    if !parents.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. } | LogicalPlan::Set { .. }) {
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
@@ -602,7 +616,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let output =
                 spec.projection.iter().map(|t| lower::output_column(&t.expression)).collect::<Result<Vec<_>, _>>()?;
             for branch in branches {
-                let (child, _) = generate(branch, catalog, false)?;
+                let (child, _) = generate_block(branch, catalog, false, parents)?;
                 if child.output_columns.len() != spec.projection.len()
                     || child
                         .output_columns

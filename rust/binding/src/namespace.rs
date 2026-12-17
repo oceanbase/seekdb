@@ -283,7 +283,8 @@ pub(crate) fn bind_subquery<'sql>(
     children.push(query);
     Ok(Some(Expr::Subquery {
         index,
-        width,
+        // EXISTS exposes one boolean regardless of the child projection.
+        width: if usage == QueryUse::Exists { 1 } else { width },
         nullable: true,
         display_width,
         return_type,

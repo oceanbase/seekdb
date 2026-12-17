@@ -28,13 +28,12 @@ pub enum SubqueryTest {
     },
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct RowLimit {
-    pub count: Option<u64>,
-    pub offset: u64,
+pub enum ScalarProbe<'sql> {
+    Rows(Box<RowProbe<'sql>>),
+    Query { kind: query::SubqueryKind, input: Box<LogicalPlan<'sql>>, independent: bool },
 }
 
-pub struct ScalarProbe<'sql> {
+pub struct RowProbe<'sql> {
     pub distinct: bool,
     pub independent: bool,
     pub limit: RowLimit,

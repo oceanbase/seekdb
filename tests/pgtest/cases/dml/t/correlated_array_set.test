@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE folders(id int PRIMARY KEY, owner_id int, private boolean);
+CREATE TABLE readers(folder_id int, member_id int);
+INSERT INTO folders VALUES(1,4,true),(2,7,true),(3,NULL,true),(4,3,false);
+INSERT INTO readers VALUES(1,5),(1,4),(1,5),(2,1),(4,1);
+SELECT f.id,CASE WHEN f.private THEN ARRAY(
+ SELECT r.member_id FROM readers r WHERE r.folder_id=f.id
+ UNION SELECT f.owner_id WHERE f.owner_id IS NOT NULL
+ ORDER BY 1
+) ELSE '{}'::int[] END AS readers FROM folders f ORDER BY f.id;
+SELECT f.id,ARRAY(SELECT f.owner_id UNION ALL SELECT f.owner_id) AS repeated FROM folders f ORDER BY f.id;
+SELECT f.id,EXISTS(SELECT r.member_id FROM readers r WHERE r.folder_id=f.id UNION SELECT f.owner_id WHERE f.owner_id IS NOT NULL) AS present FROM folders f ORDER BY f.id;
+SELECT ARRAY(SELECT 1 UNION SELECT 1) AS unique_values;
+SELECT f.id,(SELECT f.owner_id UNION SELECT f.owner_id) AS single_owner FROM folders f ORDER BY f.id;
+SELECT EXISTS(SELECT 1,1/0) AS unevaluated;
+SELECT EXISTS(SELECT 1,2 UNION SELECT 1,2) AS pair;
+--error 21000
+SELECT (SELECT f.id UNION ALL SELECT f.id) FROM folders f;
+DROP TABLE folders,readers;

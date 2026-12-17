@@ -65,7 +65,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             SetInput::Values { rows, .. } => LogicalPlan::Values { cells: rows },
             SetInput::Compound(branches) => LogicalPlan::Set {
                 difference: set.operator == SetOperator::Except,
-                branches: branches.into_iter().map(|b| optimize(b.query)).collect::<Result<_, _>>()?,
+                branches: branches.into_iter().map(|b| optimize_block(b.query, lateral)).collect::<Result<_, _>>()?,
             },
             _ => return Err(Unsupported),
         }
@@ -283,7 +283,11 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
 // chooses one row for the whole statement, even with SKIP LOCKED.
 fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
     let outside = |expr: &Expr| expr.references_beyond(depth);
-    !query.projection.iter().any(|item| outside(&item.expression))
+    query.set.as_ref().is_none_or(|set| match &set.input {
+        SetInput::Compound(branches) => branches.iter().all(|b| independent_probe(&b.query, depth)),
+        SetInput::Values { rows, .. } => !rows.iter().any(outside),
+        SetInput::Recursive(_) => false,
+    }) && !query.projection.iter().any(|item| outside(&item.expression))
         && !query.order.iter().any(|key| outside(&key.expression))
         && !query.filter.iter().any(|p| p.any_operand(outside))
         && query.sources.nodes.iter().all(|(_, source)| match source {
@@ -304,23 +308,16 @@ fn plan_probes<'sql>(
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
-        if kind == SubqueryKind::Set && child.set.is_some() {
-            // Unlike an ordinary EXISTS, the set operation owns its projections.
-            // Run the complete set plan and test only the presence of its rows.
-            let expression = Expr::Boolean(true);
-            let target = query::TargetEntry {
-                sql_type: expression.try_return_type().cloned(), expression,
-                source_name: Default::default(), original_name: None, display_name: Default::default(),
-                from_star: false, explicit_alias: false, parameter_template: None,
-            };
-            let input = LogicalPlan::Inline {
-                lateral: false, input: Box::new(optimize(child)?),
-                schema: Vec::new(), name: Vec::new(), alias: Vec::new(),
-            };
-            return Ok(ScalarProbe {
-                kind, distinct: false, children: Vec::new(), order: Vec::new(), count: 1, independent: true,
-                input, predicates: Vec::new(), target,
-            });
+        // The set owns its branch projections and duplicate elimination.
+        // A paged array likewise needs the complete child plan so that
+        // parameter binding and OFFSET run before array construction.
+        let paged_array = kind == SubqueryKind::Array && child.limit.as_ref().is_some_and(|limit|
+            limit.offset.is_some() || matches!(limit.count.expression, Expr::Parameter(_)));
+        if child.set.is_some() || paged_array {
+            if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
+            let independent = independent_probe(&child, 0);
+            let input = optimize_block(child, !independent)?;
+            return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
         }
         for predicate in &mut child.filter {
             nested_membership(predicate, true);
@@ -335,7 +332,8 @@ fn plan_probes<'sql>(
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
         let count = child.limit.take().map(limit_count).transpose()?.unwrap_or(u64::MAX);
-        if !simple_subquery(&child) || child.options.distinct_on != 0 || child.projection.len() != 1 {
+        if !simple_subquery(&child) || child.options.distinct_on != 0
+            || (kind != SubqueryKind::Set && child.projection.len() != 1) {
             return Err(Unsupported);
         }
         // EXISTS discards the projection. Scalar and array subqueries need
@@ -344,7 +342,8 @@ fn plan_probes<'sql>(
         let mut target = child.projection.pop().ok_or(Unsupported)?;
         if kind == SubqueryKind::Set {
             // EXISTS tests row presence, so never evaluate its SELECT list.
-            if matches!(target.expression, Expr::Aggregate(_) | Expr::Window(_)) {
+            if std::iter::once(&target).chain(&child.projection).any(|col|
+                col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
                 return Err(Unsupported);
             }
             target.expression = Expr::Boolean(true);
@@ -355,7 +354,9 @@ fn plan_probes<'sql>(
             let LogicalPlan::Scan { lock, .. } = &mut input else { return Err(Unsupported) };
             *lock = policy;
         }
-        Ok(ScalarProbe { kind, distinct, children, order, count, independent, input, predicates: child.filter, target })
+        Ok(ScalarProbe::Rows(Box::new(logical_plan::RowProbe {
+            kind, distinct, children, order, count, independent, input, predicates: child.filter, target,
+        })))
     }).collect()
 }
 
