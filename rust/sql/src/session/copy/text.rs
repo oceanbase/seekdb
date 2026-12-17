@@ -56,7 +56,20 @@ pub(super) fn read_rows(
             diagnostic.context = Some(format!("{location}{context}"));
             return Err(diagnostic.into());
         }
-        insert(&values)?;
+        if let Err(error) = insert(&values) {
+            // Preserve non-SQL failures for transaction retry and recovery.
+            let mut diagnostic = error.downcast::<Diagnostic>()?;
+            let number = count + u64::from(copy.header);
+            let text = String::from_utf8_lossy(&line);
+            let end = text.floor_char_boundary(100);
+            let suffix = if end < text.len() { "..." } else { "" };
+            let location = format!(r#"COPY {}, line {number}: "{}{suffix}""#, copy.table.name, &text[..end]);
+            diagnostic.context = Some(match diagnostic.context {
+                Some(inner) => format!("{inner}\n{location}"),
+                None => location,
+            });
+            return Err(diagnostic.into());
+        }
     }
     Ok(count)
 }
