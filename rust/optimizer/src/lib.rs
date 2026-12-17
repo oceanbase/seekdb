@@ -219,7 +219,7 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
         if let Expr::Predicate(p) = expr { nested_membership(p, true); }
     };
     match predicate {
-        Predicate::Not(e) | Predicate::Truth(e) => visit(e),
+        Predicate::Not(e) | Predicate::Truth(e) | Predicate::NullTest { operand: e, .. } => visit(e),
         Predicate::Logical { operands, .. } => operands.iter_mut().for_each(visit),
         Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
             if nested && matches!((*operator, *any), (Comparison::Eq, true) | (Comparison::Ne, false)) =>
@@ -237,6 +237,12 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
                 return_type: Oid::BOOL.sql_type(), nullable: true, sql: None,
             };
             *predicate = if *any { Predicate::Truth(member) } else { Predicate::Not(member) };
+        }
+        // IS [NOT] TRUE/FALSE binds to a null-safe comparison. The inner
+        // membership must produce a value even when its result is unknown.
+        Predicate::Compare { left, right, .. } => {
+            visit(left);
+            visit(right);
         }
         _ => {}
     }
