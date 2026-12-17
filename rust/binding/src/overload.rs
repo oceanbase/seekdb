@@ -55,6 +55,13 @@ fn allowed_by(
     {
         return Ok(true);
     }
+    // Ordinary arrays store canonical element text with bounds and NULLs.
+    // Vectors have a different external representation.
+    if to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+        if let Some(element) = from.array_element() {
+            return allowed(catalog, element, Oid::TEXT, context);
+        }
+    }
     // Array conversions obey the cast context of their elements.
     if matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
         && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
@@ -816,13 +823,29 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -
     })
 }
 
+pub(crate) fn infer_comparison_array(
+    catalog: &dyn Builtins,
+    array: &mut Expr,
+    left: &Expr,
+) -> error::Result<()> {
+    if matches!(array, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. }))
+        || matches!(array, Expr::Literal(lit) if lit.form == LiteralForm::Text)
+    {
+        let element = input(left).unwrap_or(Oid::TEXT);
+        let ty = element.array_type().ok_or_else(sql_error::unsupported)?;
+        *array = coerce(catalog, std::mem::replace(array, Expr::Null), ty.sql_type(), Coercion::Implicit)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn array_comparison(
     catalog: &dyn Builtins,
     symbol: &str,
     all: bool,
     operands: Vec<Expr>,
 ) -> error::Result<Expr> {
-    let [left, array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
+    let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
+    infer_comparison_array(catalog, &mut array, &left)?;
     let element = array.sql_type().and_then(|ty| ty.oid().array_element())
         .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
             "op ANY/ALL (array) requires array on right side"))?;
