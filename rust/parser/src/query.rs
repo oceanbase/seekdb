@@ -261,6 +261,40 @@ impl Node {
     // for repeated reads (including later CTEs) and lateral references
     // across a join boundary. A nested WITH can shadow an outer name.
     fn shared_cte_input<'a>(&'a self, visible: &'a [Self], seen: &mut std::collections::HashSet<&'a [u8]>) -> bool {
+        self.any_cte_input(|name, lateral| {
+            visible.iter().any(|cte| cte_name(cte).as_text() == name)
+                && (lateral || !seen.insert(name))
+        })
+    }
+
+    // A read-only definition is demanded by the main body or by a later
+    // demanded definition. A data-changing definition always runs.
+    pub fn required_ctes(&self) -> Vec<bool> {
+        let Some(clause) = self.materialized_with_clause().0 else { return Vec::new() };
+        if self.materialized_with_clause().is_recursive() {
+            return vec![true; clause.children.len()];
+        }
+        let mut referenced = std::collections::HashSet::new();
+        let mut record = |name, _| {
+            referenced.insert(name);
+            false
+        };
+        self.any_cte_input(&mut record);
+        let mut required = vec![false; clause.children.len()];
+        for (i, cte) in clause.children.iter().enumerate().rev() {
+            let body = cte_query(cte);
+            if body.kind != Kind::Select || referenced.contains(cte_name(cte).as_text()) {
+                required[i] = true;
+                body.any_cte_input(|name, _| {
+                    referenced.insert(name);
+                    false
+                });
+            }
+        }
+        required
+    }
+
+    fn any_cte_input<'a>(&'a self, mut visit: impl FnMut(&'a [u8], bool) -> bool) -> bool {
         let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause)
             .map(|n| (n, false, 0)).collect();
         let mut shadowed = Vec::new();
@@ -269,10 +303,7 @@ impl Node {
             if node.kind == Kind::Relation {
                 let relation = RelationName::from_node(node);
                 let name = relation.name.as_text();
-                if relation.schema.is_none() && !shadowed.contains(&name)
-                    && visible.iter().any(|cte| cte_name(cte).as_text() == name)
-                    && (lateral || !seen.insert(name))
-                {
+                if relation.schema.is_none() && !shadowed.contains(&name) && visit(name, lateral) {
                     return true;
                 }
                 continue;

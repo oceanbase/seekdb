@@ -664,10 +664,12 @@ impl Session {
         let mut deadlines = self.write_deadlines(&txn, started);
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
+        let mut successful_settings = None;
         let result = (|| loop {
             let control = self.write_control(&deadlines)?;
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
+            let changes = std::cell::RefCell::default();
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
@@ -675,6 +677,7 @@ impl Session {
                     prepared: Some(&self.statements),
                     settings: Some((self.config.as_ref(), &self.settings)),
                     path: self.search_path(),
+                    statement_settings: Some(&changes),
                     bindings: Default::default(),
                     common: &[],
                     reads: None,
@@ -723,6 +726,7 @@ impl Session {
             }
             drop(statement);
             if attempt.is_ok() {
+                successful_settings = changes.into_inner();
                 self.deferred.append(pending);
             }
             match attempt {
@@ -781,7 +785,8 @@ impl Session {
                 let _ = engine.abort(&txn);
                 return Err(error);
             }
-            if let Err(error) = self.commit_transaction(&txn) {
+            let settings = successful_settings.as_deref().unwrap_or(&self.settings);
+            if let Err(error) = self.commit_transaction(&txn, settings) {
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
@@ -813,6 +818,7 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
+        self.publish_settings(successful_settings);
         result
     }
 

@@ -332,6 +332,7 @@ mod tests {
             prepared: None,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
+            statement_settings: None,
             bindings: Default::default(),
             common: &[],
             reads: None,

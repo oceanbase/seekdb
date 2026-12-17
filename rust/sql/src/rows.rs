@@ -98,6 +98,9 @@ pub(crate) struct CommonRows {
 }
 
 pub(crate) struct Access<'a> {
+    /// One pending settings image for the whole write attempt, including
+    /// the statements executed to materialize WITH definitions.
+    pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub common: &'a [CommonRows],
     pub settings: Option<(
@@ -128,6 +131,7 @@ impl Access<'_> {
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
             prepared: self.prepared,
+            statement_settings: self.statement_settings,
             statement: self.statement,
             common, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,

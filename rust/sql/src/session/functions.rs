@@ -224,6 +224,12 @@ impl<'a> Calls<'a> {
         })
     }
 
+    fn pending(&self) -> &RefCell<Option<Box<SessionSettings>>> {
+        self.access.statement_settings.unwrap_or(&self.pending)
+    }
+
+    // The statement owner publishes shared settings after checks and commit.
+    // Other callers take the changes owned by this evaluation.
     pub(super) fn changes(self) -> Option<Box<SessionSettings>> {
         self.pending.into_inner()
     }
@@ -632,9 +638,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 if let Some(schema) = self.schema.borrow().as_ref() {
                     return Ok(schema.clone());
                 }
-                #[cfg(test)]
-                self.namespace_loads.set(self.namespace_loads.get() + 1);
-                let pending = self.pending.borrow();
+                let pending = self.pending().borrow();
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
                 let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
                 let schema = self
@@ -777,7 +781,7 @@ Ok(self.access.resolver()?.constraint_definition(
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let Some(key) = Key::named(name) else {
-                    let pending = self.pending.borrow();
+                    let pending = self.pending().borrow();
                     let settings = pending.as_deref().unwrap_or(&self.session.settings);
                     if let Some(value) = std::str::from_utf8(name).ok().and_then(|n| settings.custom(n)) {
                         return Ok(text(value));
@@ -787,7 +791,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     }
                     return Err(crate::diagnostic::unknown_variable());
                 };
-                let pending = self.pending.borrow();
+                let pending = self.pending().borrow();
                 Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))
 
             }
@@ -801,13 +805,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 if let Some(name) = Session::custom_name(name)? {
                     let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
-                    let mut pending = self.pending.borrow_mut();
+                    let mut pending = self.pending().borrow_mut();
                     let settings = pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
                     settings.assign_custom(name, value, local.as_i64() == Ok(Some(1)), true);
                     return Ok(text(value));
                 }
                 let key = Session::session_key(name)?;
-                let mut pending = self.pending.borrow_mut();
+                let mut pending = self.pending().borrow_mut();
                 let settings =
                     pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
                 let change = match value.as_bytes().map_err(scalar::Error::from)? {

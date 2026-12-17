@@ -614,6 +614,7 @@ impl Session {
         let access = Access {
             prepared: Some(&self.statements),
             statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), &self.settings)),
+            statement_settings: None,
             bindings: Default::default(), common: &[], owner: Some(tx), reads: None, instance: &self.instance,
             snapshot: self.instance.engine().catalog_snapshot(tx)?,
         };
@@ -833,6 +834,7 @@ impl Session {
                 path: self.search_path(),
                 prepared: Some(&self.statements),
                 settings: Some((self.config.as_ref(), &self.settings)),
+                statement_settings: None,
                 bindings: Default::default(),
                 common: &[],
                 owner: Some(tx),

@@ -238,6 +238,7 @@ impl Session {
             path: self.search_path(),
             prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)),
+            statement_settings: None,
             bindings: Default::default(),
             common: &[],
             owner: Some(tx),

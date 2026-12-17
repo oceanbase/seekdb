@@ -53,7 +53,7 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<Vec<CommonRows>> {
-        walk_definitions(access, query, params.0, control, |scope, part| {
+        walk_definitions(access, query, params.0, control, &query.node.required_ctes(), |scope, part| {
             if part.node.as_query().is_some() {
                 return self.collect_common_rows(scope, control, pending, part, params);
             }
@@ -113,7 +113,7 @@ impl Session {
         execution: Option<(&[ScalarValue], ExecContext<'_>)>,
     ) -> error::Result<Vec<CommonRows>> {
         let control = execution.map(|(_, control)| control).unwrap_or_default();
-        walk_definitions(access, query, types, control, |scope, part| {
+        walk_definitions(access, query, types, control, &query.node.required_ctes(), |scope, part| {
             if part.node.as_query().is_none() { return Err(sql_error::unsupported()); }
             if let Some((values, control)) = execution {
                 self.collect_common_rows(scope, control, &mut DeferredChecks::default(), part, (types, values))
@@ -158,7 +158,7 @@ fn walk_query(
     types: Parameters<'_>,
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
 ) -> error::Result<QueryRows> {
-    let common = walk_definitions(access, query, types, ExecContext::default(), &mut visit)?;
+    let common = walk_definitions(access, query, types, ExecContext::default(), &[], &mut visit)?;
     let body = query.node.without_with_clause();
     visit(&access.with_common(&common), QuerySource { node: &body, ..query })
 }
@@ -168,6 +168,7 @@ fn walk_definitions(
     query: QuerySource<'_>,
     types: Parameters<'_>,
     control: ExecContext<'_>,
+    required: &[bool],
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
 ) -> error::Result<Vec<CommonRows>> {
     let mut retained = 0;
@@ -191,7 +192,17 @@ fn walk_definitions(
         let distinct = terms.is_some() && definition.query.as_query().and_then(|q| q.set_query())
             .is_some_and(|set| set.operator == parser::SetOperator::Union);
         let mut seen = distinct.then(std::collections::HashSet::new);
-        let (mut columns, mut rows) = visit(&access.with_common(&common), QuerySource { node, ..query })?;
+        let (mut columns, mut rows) = {
+            let scope = access.with_common(&common);
+            let part = QuerySource { node, ..query };
+            if required.get(common.len()) == Some(&false) {
+                // Bind unused reads for names, types and privileges without
+                // evaluating volatile expressions such as set_config.
+                (compile_read(&scope, part, types)?.columns().to_vec(), Vec::new())
+            } else {
+                visit(&scope, part)?
+            }
+        };
         if definition.columns.len() > columns.len() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,

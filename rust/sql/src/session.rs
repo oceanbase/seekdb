@@ -491,6 +491,7 @@ impl Session {
             prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
+            statement_settings: None,
             bindings: Default::default(),
             common: &[],
             instance: &self.instance,
@@ -897,6 +898,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                statement_settings: None,
                 bindings: Default::default(),
                 common: &[],
                 instance: &self.instance,
@@ -941,6 +943,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                statement_settings: None,
                 bindings: Default::default(),
                 common: &[],
                 owner: self.active.as_ref(),
@@ -1233,9 +1236,9 @@ impl Session {
         Ok(())
     }
 
-    fn commit_transaction(&self, tx: &engine::Transaction) -> Result<u64, engine::Error> {
+    fn commit_transaction(&self, tx: &engine::Transaction, settings: &SessionSettings) -> Result<u64, engine::Error> {
         let engine = &self.instance.engine;
-        match self.settings.get(Key::SynchronousCommit) {
+        match settings.get(Key::SynchronousCommit) {
             Some(Setting::Text(value)) if value == "off" => engine.commit_grouped(tx),
             _ => engine.commit(tx),
         }
@@ -1257,7 +1260,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx).and_then(|()| self.commit_transaction(&tx).map(drop).map_err(error::Error::from))
+                pending.validate(&self.instance, &tx).and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
