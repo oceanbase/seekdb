@@ -625,10 +625,11 @@ peg::parser! {
                 }
             / enabled(mode.postgres) depth(level) start:position!() kw("string_agg") "(" _
                 value:expr(level+1) "," _ delimiter:expr(level+1)
-                kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) ")" end:position!() _ {?
+                kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) ")" _
+                filter:(kw("filter") "(" _ kw("where") test:expr(level+1) ")" { test })? end:position!() _ {?
                     let mut result = Node::callable(Kind::StringAgg, vec![value, delimiter]);
                     result.children.push(Node::new(Kind::Order, keys));
-                    result.expression(start, end)
+                    result.with_aggregate_filter(filter)?.expression(start, end)
                 }
             / depth(level) start:position!() listagg:(kw("group_concat") { false } / kw("listagg") { true }) "(" _
                 modifier:(distinct_keyword() { Node::new(Kind::Distinct,vec![]) })?

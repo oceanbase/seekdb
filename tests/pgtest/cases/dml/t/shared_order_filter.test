@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE marks(id int PRIMARY KEY, grp int, n int, v text, keep boolean);
+INSERT INTO marks VALUES (1,1,2,'a',true),(2,1,3,'b',false),(3,1,1,NULL,true),(4,1,0,'x',NULL),(5,2,4,'d',false);
+SELECT grp, array_agg(v ORDER BY n) AS all_vals,
+       array_agg(v ORDER BY n) FILTER (WHERE keep) AS yes,
+       array_agg(v ORDER BY n) FILTER (WHERE NOT keep) AS no
+FROM marks GROUP BY grp ORDER BY grp;
+SELECT array_agg(v ORDER BY 12/n) FILTER (WHERE keep) AS yes,
+       array_agg(v ORDER BY 12/n) FILTER (WHERE NOT keep) AS no FROM marks;
+SELECT array_agg(n ORDER BY n) FILTER (WHERE keep) AS yes,
+       array_agg(v ORDER BY n) AS all_vals FROM marks;
+SELECT string_agg(v,',' ORDER BY n DESC) FILTER (WHERE keep) AS yes,
+       string_agg(v,',' ORDER BY n DESC) FILTER (WHERE NOT keep) AS no FROM marks;
+SELECT string_agg((12/n)::text,(12/n)::text ORDER BY 12/n) FILTER (WHERE n>0) AS guarded FROM marks;
+DROP TABLE marks;

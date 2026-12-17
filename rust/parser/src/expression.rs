@@ -550,7 +550,7 @@ impl Node {
     pub(crate) fn with_aggregate_filter(mut self, filter: Option<Node>) -> Result<Self, &'static str> {
         if let Some(condition) = filter {
             if !matches!(self.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
-                | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg) {
+                | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg | Kind::StringAgg) {
                 return Err("FILTER requires a supported aggregate");
             }
             if condition.depth >= crate::node::MAX_DEPTH {

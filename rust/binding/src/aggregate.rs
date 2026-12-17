@@ -169,7 +169,7 @@ impl<'sql> AggregateInput<'sql> {
                 }
                 condition
             };
-            if self.function == AggregateFunction::ArrayAgg {
+            if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::StringAgg) {
                 filter = Some(condition);
             } else {
                 // These aggregates ignore NULL inputs. A searched CASE keeps

@@ -200,7 +200,9 @@ pub(super) fn project_query<'sql, T, I>(
     };
     let target_count = targets.len();
     let mut aggregate_order: &[SortKey] = &[];
-    let mut order_condition = None;
+    // A shared sort key is needed if any consumer accepts the row. One
+    // unfiltered consumer makes the key unconditional.
+    let mut order_filters = Some(Vec::new());
     let mut filter_count = 0;
     let mut distinct_order = None;
     for (idx,target) in targets.into_iter().enumerate() {
@@ -257,12 +259,15 @@ pub(super) fn project_query<'sql, T, I>(
                 } else if !aggregate.order.is_empty() {
                     // One input sort can serve aggregates requiring the same
                     // order. Conflicting orders need per-aggregate sorting.
-                    if !aggregate_order.is_empty() && (aggregate_order != aggregate.order.as_slice()
-                        || order_condition.is_some() || condition.is_some()) {
+                    if !aggregate_order.is_empty() && aggregate_order != aggregate.order.as_slice() {
                         return Err(LoweringError::Unsupported);
                     }
                     aggregate_order = &aggregate.order;
-                    order_condition = condition.clone();
+                    match (&mut order_filters, &condition) {
+                        (Some(filters), Some(test)) => filters.push(test.clone()),
+                        (_, None) => order_filters = None,
+                        _ => {}
+                    }
                 }
                 let slot = scalar::InputSlot(slots.len());
                 let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
@@ -302,8 +307,14 @@ pub(super) fn project_query<'sql, T, I>(
                         && definition.result_type == Oid::TEXT && descriptor.sql_type.oid() == Oid::TEXT
                         && definition.initial_value.is_none() => {
                         aggregates.push(AggregateExpr::StringAgg { slot, delimiter: scalar::InputSlot(slot.0 + 1) });
-                        columns.push(output_column(value)?);
-                        slots.push(lowering.expression(value)?);
+                        let mut column = output_column(value)?;
+                        let mut input = lowering.expression(value)?;
+                        if let Some(test) = &condition {
+                            input = filtered_value(test, input)?;
+                            column.nullable = true;
+                        }
+                        columns.push(column);
+                        slots.push(input);
                         slot_expressions.push(value);
                         delimiter
                     }
@@ -431,13 +442,22 @@ pub(super) fn project_query<'sql, T, I>(
         }
         group_order.push(key);
     }
+    let order_condition = match order_filters {
+        Some(mut filters) if filters.len() == 1 => filters.pop(),
+        Some(filters) if !filters.is_empty() => Some(scalar::PhysicalExpr::try_new(
+            scalar::PhysicalExprKind::Or(filters), Oid::BOOL.sql_type(),
+        )?),
+        _ => None,
+    };
     for key in aggregate_order {
+        // A filtered argument may have been replaced with NULL in its slot.
+        let reusable = (filter_count == 0).then(|| slot_expressions.iter().position(|e| **e == key.expression)).flatten();
         let slot = if let Some(test) = &order_condition {
             let slot = scalar::InputSlot(slots.len());
             slots.push(filtered_value(test, lowering.expression(&key.expression)?)?);
             columns.push(ColumnDesc { nullable: true, ..output_column(&key.expression)? });
             slot
-        } else if let Some(i) = slot_expressions.iter().position(|e| **e == key.expression) {
+        } else if let Some(i) = reusable {
             scalar::InputSlot(i)
         } else {
             let slot = scalar::InputSlot(slots.len());
