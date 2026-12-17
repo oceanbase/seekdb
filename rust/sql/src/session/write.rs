@@ -42,6 +42,7 @@ pub(super) struct WritePlan {
 
 struct Returning {
     needs_xmin: bool,
+    images: bool,
     source_width: usize,
     columns: Vec<crate::SelectColumn>,
     projection: ReturningProjection,
@@ -70,8 +71,15 @@ impl Returning {
         } else {
             crate::select::SelectPurpose::Execute(types)
         };
+        let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
+            .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
         let analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
         slots.push(catalog::XMIN_COLUMN);
+        let image_width = table.codec().columns().len();
+        let image_start = slots.len();
+        if !images.is_empty() {
+            slots.resize(image_start + image_width * 2, 0);
+        }
         let target_width = slots.len();
         let mut needs_xmin = false;
         let mut captured = Vec::new();
@@ -82,6 +90,7 @@ impl Returning {
                 return Err(sql_error::unsupported());
             }
             needs_query = !query.subqueries.is_empty();
+            if !images.is_empty() && needs_query { return Err(sql_error::unsupported()); }
             if needs_query {
                 needs_xmin = true;
                 return Ok(());
@@ -93,6 +102,17 @@ impl Returning {
                     if var.relation.0 == 0 {
                         needs_xmin |= var.catalog_id().is_some_and(|id| id.0 == catalog::XMIN_COLUMN);
                         return None;
+                    }
+                    if let Some(source) = query.relations.get(var.relation.0) {
+                        let alias = source.visible_name();
+                        if images.contains(&alias) {
+                            let id = var.catalog_id()?.0;
+                            let offset = slots[..image_width].iter().position(|slot| *slot == id)?;
+                            let base = if alias == b"old" { image_start } else { image_start + image_width };
+                            var.relation = query::RelationIndex(0);
+                            var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(base + offset));
+                            return Some(query::Expr::Column(query::ColumnRef::Column(var)));
+                        }
                     }
                     // Keep just the referenced source values from the exact
                     // join row chosen for this mutation. Target variables
@@ -125,7 +145,7 @@ impl Returning {
         } else {
             ReturningProjection::Row(expressions)
         };
-        Ok(Self { columns, projection, needs_xmin, source_width: captured.len() })
+        Ok(Self { columns, projection, needs_xmin, images: !images.is_empty(), source_width: captured.len() })
     }
 }
 
@@ -486,7 +506,7 @@ impl Session {
             references: Default::default(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
-            returned: None, return_old_xmin: false, transitions: Vec::new(),
+            returned: None, return_old_xmin: false, return_images: false, transitions: Vec::new(),
             statement: &statement,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
@@ -527,6 +547,7 @@ impl Session {
         }
         let plan = plan?;
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
+        writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
@@ -577,7 +598,7 @@ impl Session {
             let project = |image: values::Row, action, old_xmin: Option<u32>, system: bool| -> error::Result<values::Row> {
                 control.check()?;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
-                if !system && !insert && !output.needs_xmin && output.source_width == 0 { return Ok(image); }
+                if !system && !insert && !output.images && !output.needs_xmin && output.source_width == 0 { return Ok(image); }
                 let mut values = image.into_values();
                 let xmin = if output.needs_xmin {
                     let xid = match action {
@@ -598,11 +619,11 @@ impl Session {
                         catalog::TriggerEvent::Update => writer.tx.id() as u32,
                         _ => return Err(sql_error::invalid_row()),
                     };
-                    values.push(ScalarValue::bigint(i64::from(xmax)));
+                    values.insert(table.codec().columns().len(), ScalarValue::bigint(i64::from(xmax)));
                 }
                 if !system {
                     // Joined writes append captured source columns after the target.
-                    values.insert(values.len() - output.source_width, xmin);
+                    values.insert(table.codec().columns().len() + usize::from(insert), xmin);
                 }
                 Ok(values::Row::from_values(values))
             };
@@ -728,7 +749,7 @@ impl Session {
                     references: Default::default(),
                     row_actions: Vec::new(),
                     after_rows: Vec::new(),
-                    returned: None, return_old_xmin: false, transitions: Vec::new(),
+                    returned: None, return_old_xmin: false, return_images: false, transitions: Vec::new(),
                     statement: &statement,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,

@@ -496,7 +496,7 @@ impl Node {
             return None;
         }
         Some(NamedTable {
-            only: self.value != 0,
+            only: self.value & 1 != 0,
             schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),

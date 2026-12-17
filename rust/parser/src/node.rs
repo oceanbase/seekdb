@@ -597,6 +597,12 @@ impl Node {
 
     /// Bind RETURNING as a projection over the write target. Its input is
     /// supplied by the writer, so evaluating it never re-reads the table.
+    /// Extra names in a RETURNING projection are qualified-only aliases.
+    pub fn returning_image(&self) -> Option<&[u8]> {
+        (self.kind == Kind::Table && self.value & 2 != 0)
+            .then(|| crate::query::table_alias(self).as_text())
+    }
+
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;
@@ -608,6 +614,28 @@ impl Node {
         };
         if let Some(sources) = self.children.iter().find(|n| n.kind == Kind::WriteSources) {
             read.from.extend(sources.children.iter().map(Self::copy_subtree));
+        }
+        for image in ["old", "new"] {
+            let mut nodes = vec![items];
+            let mut used = false;
+            while let Some(node) = nodes.pop() {
+                if node.kind == Kind::Column && node.children.len() == 2
+                    && node.children[0].as_text() == image.as_bytes() {
+                    used = true;
+                    break;
+                }
+                nodes.extend(&node.children);
+            }
+            if !used || read.from.iter().filter_map(Self::as_named_table)
+                .any(|t| t.alias.unwrap_or(t.name).as_text() == image.as_bytes()) {
+                continue;
+            }
+            let mut alias = read.from.first()?.copy_subtree();
+            alias.children.retain(|part| part.kind != Kind::TableAlias);
+            let name = Self::new(Kind::Ident, vec![]).text(image.into()).value(1);
+            alias.children.push(Self::new(Kind::TableAlias, vec![name]));
+            alias.value |= 2;
+            read.from.push(alias);
         }
         read.projection = items.children.iter().map(Self::copy_subtree).collect();
         let mut write = self.copy_subtree();

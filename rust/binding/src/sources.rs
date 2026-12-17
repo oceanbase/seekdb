@@ -188,7 +188,7 @@ pub(crate) struct BoundFrom<'sql> {
 }
 
 enum SourceInputNode<'sql> {
-    Table,
+    Table { image: bool },
     Derived(DerivedTable<'sql>, Option<LateralPrefix>),
     HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
@@ -376,7 +376,7 @@ impl<'sql> SourceInput<'sql> {
                             });
                             input.leaves += 1;
                             input.names.push(table);
-                            input.nodes.push((id, SourceInputNode::Table));
+                            input.nodes.push((id, SourceInputNode::Table { image: node.returning_image().is_some() }));
                         } else if let Some(rows) = node.as_values_rows() {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -509,7 +509,7 @@ impl<'sql> SourceInput<'sql> {
         });
         for (id, node) in self.nodes {
             let source = match node {
-                SourceInputNode::Table => {
+                SourceInputNode::Table { image } => {
                     let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
                         if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
@@ -556,8 +556,12 @@ impl<'sql> SourceInput<'sql> {
                         }
                         relation
                     };
+                    if image {
+                        scope[relation.0].qualified_only = true;
+                        scope[relation.0].null_extended = true;
+                    }
                     if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                        rows.rows[id.0] = Some(if image { JoinRow::default() } else { JoinRow::from_table(&scope[relation.0]) });
                     }
                     Source::Table(relation)
                 }

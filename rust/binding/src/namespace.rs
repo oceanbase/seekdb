@@ -487,6 +487,7 @@ fn bind_column_matching(
             .filter(|table| scope.hidden_tables.is_none_or(|(start, end)| {
                 !(start..end).contains(&table.id.0)
             }))
+            .filter(|table| !table.qualified_only || !qualifier.is_empty())
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
                 table.columns.iter()

@@ -43,6 +43,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
+    pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
     pub(crate) returned: Option<Vec<(Row, catalog::TriggerEvent, Option<u32>)>>,
 }
@@ -136,7 +137,7 @@ impl Writer<'_> {
             row_actions: Vec::new(),
             after_rows: Vec::new(),
             transitions: Vec::new(),
-            returned: None, return_old_xmin: false,
+            returned: None, return_old_xmin: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -319,7 +320,13 @@ impl StatementRows<'_, '_> {
         self.writer.references.record(None, Some(&image))?;
         self.writer.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
         if let Some(rows) = &mut self.writer.returned {
-            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert, None));
+            let mut values = image.into_owned();
+            if self.writer.return_images {
+                let width = values.len();
+                values.resize(2 * width, ScalarValue::NULL);
+                values.extend_from_within(..width);
+            }
+            rows.push((Row::from_values(values), catalog::TriggerEvent::Insert, None));
         }
         Ok(true)
     }
@@ -411,7 +418,12 @@ impl StatementWriter for StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         self.writer.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
         if let Some(rows) = &mut self.writer.returned {
-            rows.push((Row::from_values(row.to_vec()), catalog::TriggerEvent::Delete, old_xmin));
+            let mut values = row.to_vec();
+            if self.writer.return_images {
+                values.extend_from_slice(row);
+                values.resize(3 * row.len(), ScalarValue::NULL);
+            }
+            rows.push((Row::from_values(values), catalog::TriggerEvent::Delete, old_xmin));
         }
         Ok(true)
     }
@@ -490,7 +502,13 @@ impl StatementWriter for StatementRows<'_, '_> {
                 Some(&dest.parent_values(after)?), target_columns)?;
         }
         if let Some(rows) = &mut self.writer.returned {
-            rows.push((Row::from_values(dest.parent_values(after)?.into_owned()), catalog::TriggerEvent::Update, None));
+            let mut values = dest.parent_values(after)?.into_owned();
+            if self.writer.return_images {
+                let width = values.len();
+                values.extend_from_slice(old);
+                values.extend_from_within(..width);
+            }
+            rows.push((Row::from_values(values), catalog::TriggerEvent::Update, None));
         }
         if self.writer.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;

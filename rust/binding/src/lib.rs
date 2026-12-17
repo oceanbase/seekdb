@@ -655,7 +655,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 }
                 let mut matched = false;
                 for table in namespace.tables {
-                    if !matches_qualifiers(qualifiers, &table.relation, context) {
+                    if (table.qualified_only && qualifiers.is_empty())
+                        || !matches_qualifiers(qualifiers, &table.relation, context) {
                         continue;
                     }
                     if matched && context.catalog_types && !qualifiers.is_empty() {
@@ -842,7 +843,7 @@ impl<'sql> RangeTable<'sql> {
 
     fn register(&mut self, relation: RangeTableEntry<'sql>, columns: Vec<Column>, has_triggers: bool) -> RelationIndex {
         let id = RelationIndex(self.0.len());
-        self.0.push(ScopedTable { id, relation, columns, has_triggers, null_extended: false });
+        self.0.push(ScopedTable { id, relation, columns, has_triggers, qualified_only: false, null_extended: false });
         id
     }
 
@@ -870,6 +871,7 @@ struct ScopedTable<'sql> {
     relation: RangeTableEntry<'sql>,
     columns: Vec<Column>,
     has_triggers: bool,
+    qualified_only: bool,
     null_extended: bool,
 }
 
