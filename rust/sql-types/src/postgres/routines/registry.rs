@@ -66,6 +66,7 @@ pub fn implementation(oid: Oid) -> Option<Implementation> {
         SIGN_NUMERIC | SIGN_FLOAT8 => Implementation::Sign,
         CEIL_NUMERIC | CEILING_NUMERIC | CEIL_FLOAT8 | CEILING_FLOAT8 => Implementation::Ceil,
         FLOOR_NUMERIC | FLOOR_FLOAT8 => Implementation::Floor,
+        SQRT_FLOAT8 | SQRT_NUMERIC => Implementation::SquareRoot,
         ABS_FLOAT4 | ABS_FLOAT8 | ABS_INT8 | ABS_INT4 | ABS_INT2 | ABS_NUMERIC => {
             Implementation::Abs
         }

@@ -26,7 +26,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v14";
+const FORMAT: &[u8] = b"pg-catalog-v15";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 

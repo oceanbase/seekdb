@@ -378,6 +378,22 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
 }
 
 #[test]
+fn square_root_binds_the_selected_procedure_without_an_operator() {
+    let procedures = projection(
+        "SELECT sqrt(9), pg_catalog.sqrt(9::numeric(6,2)), sqrt($1)",
+        |column| {
+            let Expr::Call { function: query::Function::Procedure(reference), .. } = column.expression else {
+                panic!("expected a bound function call");
+            };
+            assert_eq!(reference.operator, None);
+            reference.oid
+        },
+    )
+    .unwrap();
+    assert_eq!(procedures, [procedure::SQRT_FLOAT8, procedure::SQRT_NUMERIC, procedure::SQRT_FLOAT8]);
+}
+
+#[test]
 fn unary_operators_preserve_order_and_both_catalog_identities() {
     let result = projection("SELECT -(+1)", |column| column.expression).unwrap();
     let mut expression = &result[0];

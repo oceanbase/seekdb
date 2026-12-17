@@ -341,6 +341,19 @@ pub(super) fn unary(
             }
             _ => Err(Error::TypeMismatch),
         },
+        Implementation::SquareRoot => match view {
+            ScalarValueView::Float64 { value, .. } if value < 0.0 => Err(Error::NegativeSquareRoot),
+            ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.sqrt())),
+            ScalarValueView::Decimal { value, .. } => {
+                // PostgreSQL estimates the root's digits before the decimal
+                // point from the base-10000 weight, retaining the input scale.
+                let (weight, _) = leading_group(value);
+                let scale = numeric_scale(2 * weight + 1, value.scale());
+                let target = decimal_type(MAX_PRECISION, scale)?;
+                Ok(ScalarValue::decimal(value.square_root(&target).map_err(Error::Decimal)?)?)
+            }
+            _ => Err(Error::TypeMismatch),
+        },
         Implementation::Round
         | Implementation::Trunc
         | Implementation::Sign
@@ -404,6 +417,27 @@ pub(super) fn unary(
     Ok(value)
 }
 
+/// Weight and value of the first nonzero base-10000 digit.
+fn leading_group(value: &Decimal) -> (i32, i32) {
+    if value.is_zero() {
+        return (0, 0);
+    }
+    let digits = value.coefficient().magnitude().to_str_radix(10);
+    let power = digits.len() as i32 - i32::from(value.scale()) - 1;
+    let width = power.rem_euclid(4) as usize + 1;
+    let group = digits
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(width)
+        .fold(0, |group, digit| group * 10 + i32::from(digit - b'0'));
+    (power.div_euclid(4), group)
+}
+
+fn numeric_scale(integer_digits: i32, input_scale: u8) -> u8 {
+    // Aim for PostgreSQL's 16 significant digits within the local decimal limits.
+    (16 - integer_digits).clamp(input_scale.into(), MAX_SCALE.into()) as u8
+}
+
 pub(super) fn numeric(
     op: Arithmetic,
     left: ScalarValueView<'_>,
@@ -425,25 +459,10 @@ pub(super) fn numeric(
         Divide => {
             // PG estimates the quotient using the first nonzero group of
             // four digits. Equal leading groups need one more output group.
-            let leading = |v: &Decimal| {
-                if v.is_zero() {
-                    return (0, 0);
-                }
-                let digits = v.coefficient().magnitude().to_str_radix(10);
-                let power = digits.len() as i32 - i32::from(v.scale()) - 1;
-                let width = power.rem_euclid(4) as usize + 1;
-                let group = digits
-                    .bytes()
-                    .chain(std::iter::repeat(b'0'))
-                    .take(width)
-                    .fold(0, |group, digit| group * 10 + i32::from(digit - b'0'));
-                (power.div_euclid(4), group)
-            };
-            let (lw, ld) = leading(l);
-            let (rw, rd) = leading(r);
+            let (lw, ld) = leading_group(l);
+            let (rw, rd) = leading_group(r);
             let weight = lw - rw - i32::from(ld <= rd);
-            let digits = (16 - 4 * weight).clamp(0, MAX_SCALE.into()) as u8;
-            decimal_type(MAX_PRECISION, digits.max(l.scale()).max(r.scale()))?
+            decimal_type(MAX_PRECISION, numeric_scale(4 * weight, l.scale().max(r.scale())))?
         }
     };
     let ty = &target;

@@ -568,7 +568,6 @@ impl Node {
             ("ceil", 1, 1, Numeric(Ceil)),
             ("ceiling", 1, 1, Numeric(Ceiling)),
             ("floor", 1, 1, Numeric(Floor)),
-            ("sqrt", 1, 1, Numeric(Sqrt)),
             ("exp", 1, 1, Numeric(Exp)),
             ("log2", 1, 1, Numeric(Log2)),
             ("log10", 1, 1, Numeric(Log10)),

@@ -126,6 +126,7 @@ pub enum Error {
         right_bits: u64,
     },
     DivisionByZero,
+    NegativeSquareRoot,
     NegativeSubstringLength,
     StringTooLong,
     ValueTooLong,
@@ -756,7 +757,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         overflow: OverflowPolicy,
     },
     NegateDouble(T),
-    Sqrt(T),
     Substring {
         input: T,
         position: T,
@@ -895,7 +895,6 @@ impl<T> PhysicalExprKind<T> {
                 overflow,
             },
             Self::NegateDouble(value) => PhysicalExprKind::NegateDouble(map(value)?),
-            Self::Sqrt(value) => PhysicalExprKind::Sqrt(map(value)?),
             Self::Substring { input, position, length, mode } => PhysicalExprKind::Substring {
                 input: map(input)?,
                 position: map(position)?,
@@ -981,7 +980,6 @@ impl<T> PhysicalExprKind<T> {
             | Self::CharacterLength(value)
             | Self::ToDouble(value)
             | Self::NegateDouble(value)
-            | Self::Sqrt(value)
             | Self::ToBinary(value)
             | Self::TryInteger(value)
             | Self::NegateInteger(value)
@@ -1533,12 +1531,6 @@ impl PhysicalExpr {
             PhysicalExprKind::NegateDouble(input) => match operand(input)?.view()? {
                 ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
                 ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(-value)),
-                _ => Err(Error::TypeMismatch),
-            },
-            PhysicalExprKind::Sqrt(id) => match operand(id)?.view()? {
-                ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-                ScalarValueView::Float64 { value, .. } if value < 0.0 => Ok(ScalarValue::NULL),
-                ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.sqrt())),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::Substring { input, position, length, mode } => {

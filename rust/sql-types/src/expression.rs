@@ -21,7 +21,6 @@ pub enum NumericFunction {
     Ceil,
     Ceiling,
     Floor,
-    Sqrt,
     Exp,
     Log2,
     Log10,

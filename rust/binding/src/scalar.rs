@@ -920,8 +920,7 @@ impl<'sql> OperandInput<'sql> {
                             NumericFunction::Ceil
                             | NumericFunction::Ceiling
                             | NumericFunction::Floor => ceil_floor_type(&values[0]),
-                            NumericFunction::Sqrt
-                            | NumericFunction::Exp
+                            NumericFunction::Exp
                             | NumericFunction::Log2
                             | NumericFunction::Log10
                             | NumericFunction::Sin

@@ -54,6 +54,10 @@ fn diagnostic(error: Eval) -> Diagnostic {
         Eval::UnknownSetting => (SqlState::UNDEFINED_OBJECT, "unknown configuration parameter"),
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
+        Eval::NegativeSquareRoot | Eval::Decimal(DecimalError::NegativeSquareRoot) => (
+            SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
+            "cannot take square root of a negative number",
+        ),
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }

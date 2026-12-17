@@ -16,6 +16,29 @@ use super::*;
 use sql_types::Oid;
 
 #[test]
+fn square_root_rounds_once_at_the_requested_scale() {
+    let target = &SqlType::decimal(6, 2).unwrap();
+    for (input, expected) in [
+        ("0", "0.00"),
+        ("1.010024999999999999999999999999", "1.00"),
+        ("1.010025", "1.01"),
+        ("2", "1.41"),
+        ("99.9999", "10.00"),
+    ] {
+        let value = Decimal::from_sql_text(input.as_bytes()).unwrap();
+        assert_eq!(value.square_root(target).unwrap().to_sql_text(), expected, "{input}");
+    }
+    assert_eq!(
+        Decimal::from_integer(-1).square_root(target),
+        Err(DecimalError::NegativeSquareRoot)
+    );
+    assert_eq!(
+        Decimal::from_integer(100_000_000).square_root(target),
+        Err(DecimalError::OutOfRange)
+    );
+}
+
+#[test]
 fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
     let cents = &SqlType::decimal(16, 2).unwrap();
     let wide = &SqlType::decimal(32, 5).unwrap();

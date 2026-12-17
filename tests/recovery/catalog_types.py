@@ -138,6 +138,7 @@ def check_function_calls(native, reference):
             "+NULL, 1 + NULL, NULL * 1, 1.0 / NULL",
             "'text[]'::regtype, 'time with time zone'::regtype, 'timestamp without time zone'::regtype",
             "current_schema()", "row_number(*) OVER ()",
+            "sqrt(9), pg_catalog.sqrt('9'), sqrt(0.25::numeric), sqrt(0::numeric)",
             "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
             "INT4(2::bigint), INT8(2), INT2(2), FLOAT4(1), Float8(1)",
             "pg_catalog.substr('abc', 0, 2)", "SUBSTR('abc', 2, 1)", "substr('abc', 2)",
@@ -148,6 +149,7 @@ def check_function_calls(native, reference):
     for expression in (
             'current_schema(*)', 'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
             'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
+            "sqrt(-1::float8)", "sqrt(-1::numeric)", "sqrt('1'::text)",
             "substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)", "substr('abc', 2) OVER ()",
             "substring('abc', 2) OVER ()", "substring(ALL 'abc', 2)", "substring(*)",
             "numeric(2)", "varchar(2)", "true + true", "-NULL", "-'1'",
@@ -245,7 +247,7 @@ def check_parameters(native, reference):
     for expression in (
         "$1::int4", "abs($1)", "$1 + 1", "$1 > 2", "$1::varchar(3)", "pg_typeof($1)",
         "pg_typeof($1::int8)", "coalesce($1,1)", "$1::numeric(4,2)", "$1 + 2.3",
-        "length($1)", "$1::text", "$1::int4 + $1", "$1 + $2", "$1, $1::int4",
+        "length($1)", "sqrt($1)", "$1::text", "$1::int4 + $1", "$1 + $2", "$1, $1::int4",
         "$1 - $2", "$1 * $2", "$1 / $2", "-$1", "+$1",
         "$1::int4, $1::int8", "$1::int4, $1", "$1, $1::int2", "$1::text = $1", "$1 = $1",
         "concat($1)", "concat($1,$1::int4)", "concat($1::int4,$1)", "concat($1::text)",

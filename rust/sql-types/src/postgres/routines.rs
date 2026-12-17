@@ -103,6 +103,7 @@ pub enum Implementation {
     Trunc,
     Ceil,
     Floor,
+    SquareRoot,
     Sign,
     Abs,
     Length,
