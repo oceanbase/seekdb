@@ -551,6 +551,11 @@ fn convert_representation(
             .ok_or(FunctionError::InvalidText)?;
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
+        Oid::INT4_RANGE => {
+            let range = sql_types::postgres::Int4Range::parse(&render(context, view, source)?)
+                .ok_or(FunctionError::InvalidText)?;
+            Ok(text(range.to_string()))
+        }
         Oid::INET | Oid::CIDR => {
             let network = sql_types::postgres::Network::parse(
                 &render(context, view, source)?,

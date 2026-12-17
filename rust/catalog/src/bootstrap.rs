@@ -430,6 +430,16 @@ trait Seed: Copy {
                 collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
             })?;
         }
+        self.accept(&RangeDefinition {
+            rngtypid: Oid::INT4_RANGE,
+            rngsubtype: Oid::INT4,
+            rngmultitypid: Oid::INT4_MULTIRANGE,
+            rngcollation: Oid::INVALID,
+            rngsubopc: Oid(1978),
+            rngconstruct2: Oid::INVALID, rngconstruct3: Oid::INVALID,
+            rngmltconstruct0: Oid::INVALID, rngmltconstruct1: Oid::INVALID, rngmltconstruct2: Oid::INVALID,
+            rngcanonical: Oid::INVALID, rngsubdiff: Oid::INVALID,
+        })?;
         for ty in builtin_types() {
             self.accept(&ty)?;
         }
@@ -562,7 +572,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         oid: ty,
         typname: ty.name().into(),
         typnamespace: PG_CATALOG,
-        typtype: if ty.pseudo() { "p" } else { "b" }.into(),
+        typtype: TypeDefinition::builtin_kind(ty).into(),
         typrelid: Oid::INVALID,
         typlen: ty.len_bytes().into(),
         typcollation: ty.default_collation(),

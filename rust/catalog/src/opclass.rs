@@ -92,6 +92,8 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (4017, SPGIST, "text_ops"),
     (4056, BRIN, "text_minmax_ops"),
     (397, BTREE, "array_ops"),
+    (3901, BTREE, "range_ops"),
+    (3919, GIST, "range_ops"),
     (2099, BTREE, "money_ops"),
     (424, BTREE, "bool_ops"),
     (426, BTREE, "bpchar_ops"),
@@ -159,6 +161,8 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
         false,
     ),
     (10000, BTREE, "array_ops", 397, Oid::ANYARRAY, true),
+    (10078, BTREE, "range_ops", 3901, Oid::ANY_RANGE, true),
+    (10080, GIST, "range_ops", 3919, Oid::ANY_RANGE, true),
     (10001, HASH, "array_ops", 627, Oid::ANYARRAY, true),
     (10003, BTREE, "bool_ops", 424, Oid::BOOL, true),
     (10004, BTREE, "bpchar_ops", 426, Oid::BPCHAR, true),
@@ -342,6 +346,7 @@ impl OperatorClass {
         let input = match ty {
             Oid::VARCHAR => Oid::TEXT,
             Oid::CIDR => Oid::INET,
+            Oid::INT4_RANGE => Oid::ANY_RANGE,
             ty if ty.category() == "A" => Oid::ANYARRAY,
             ty => ty,
         };
@@ -356,6 +361,7 @@ impl OperatorClass {
             Some(Oid::INET) => matches!(ty, Oid::INET | Oid::CIDR),
             Some(Oid::OID) => matches!(ty, Oid::INT4 | Oid::OID),
             Some(Oid::TEXT) => matches!(ty, Oid::TEXT | Oid::VARCHAR),
+            Some(Oid::ANY_RANGE) => ty == Oid::INT4_RANGE,
             Some(Oid::ANYARRAY) => ty.category() == "A",
             input => input == Some(ty),
         }

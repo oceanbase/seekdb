@@ -1,0 +1,86 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PostgreSQL discrete integer ranges use inclusive lower and exclusive upper bounds.
+use std::fmt;
+
+/// Empty precedes every nonempty range. The wider internal limits represent
+/// unbounded endpoints without consuming either finite i32 endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Int4Range(Option<(i64, i64)>);
+
+impl Int4Range {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        Self::parse(std::str::from_utf8(bytes).ok()?)
+    }
+
+    pub fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        if input.eq_ignore_ascii_case("empty") {
+            return Some(Self(None));
+        }
+        let mut chars = input.chars();
+        let left = chars.next()?;
+        let right = chars.next_back()?;
+        if !matches!(left, '(' | '[') || !matches!(right, ')' | ']') {
+            return None;
+        }
+        let (lo, hi) = chars.as_str().split_once(',')?;
+        let bound = |s: &str, infinite| {
+            if s.is_empty() {
+                return Some(infinite);
+            }
+            let s = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(s);
+            Some(i64::from(s.trim().parse::<i32>().ok()?))
+        };
+        let mut lo = bound(lo, i64::MIN)?;
+        let mut hi = bound(hi, i64::MAX)?;
+        if lo > hi {
+            return None;
+        }
+        if lo == hi && (left == '(' || right == ')') {
+            return Some(Self(None));
+        }
+        if left == '(' && lo != i64::MIN {
+            lo = i64::from(i32::try_from(lo).ok()?.checked_add(1)?);
+        }
+        if right == ']' && hi != i64::MAX {
+            hi = i64::from(i32::try_from(hi).ok()?.checked_add(1)?);
+        }
+        Some(Self((lo < hi).then_some((lo, hi))))
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        matches!((self.0, other.0), (Some((a, b)), Some((c, d))) if a < d && c < b)
+    }
+
+    pub fn adjacent(self, other: Self) -> bool {
+        matches!((self.0, other.0), (Some((a, b)), Some((c, d))) if b == c || d == a)
+    }
+}
+
+impl fmt::Display for Int4Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((lo, hi)) = self.0 else { return f.write_str("empty") };
+        if lo == i64::MIN {
+            f.write_str("(,")?;
+        } else {
+            write!(f, "[{lo},")?;
+        }
+        if hi != i64::MAX {
+            write!(f, "{hi}")?;
+        }
+        f.write_str(")")
+    }
+}

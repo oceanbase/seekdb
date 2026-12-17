@@ -36,6 +36,7 @@ enum KeyOrder {
     BlankPadded,
     Unsigned,
     Array(Oid),
+    Int4Range,
     Record(RecordOrder),
     Sql(std::sync::Arc<row_store::RowExpression>),
     Hash(std::sync::Arc<row_store::RowExpression>),
@@ -43,6 +44,9 @@ enum KeyOrder {
 
 impl KeyOrder {
     fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
+        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
+            return Ok(Self::Int4Range);
+        }
         if class.opcintype == Oid::ANYARRAY {
             return Ok(Self::Array(input));
         }
@@ -76,6 +80,10 @@ impl KeyOrder {
         Ok(match (self, left, right) {
             (Self::BlankPadded, Datum::Text(a), Datum::Text(b)) => unpad(a).cmp(unpad(b)),
             (Self::Record(order), Datum::Text(a), Datum::Text(b)) => order.compare(a, b)?,
+            (Self::Int4Range, Datum::Text(a), Datum::Text(b)) => {
+                let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
+                parse(a)?.cmp(&parse(b)?)
+            }
             (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
                 let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
                     .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
@@ -191,6 +199,7 @@ impl Bound {
             },
             Datum::Text(bytes) if t.category() == "A" => std::str::from_utf8(bytes).ok()
                 .and_then(|s| sql_types::postgres::Array::parse(s, t)).is_some(),
+            Datum::Text(bytes) if t == Oid::INT4_RANGE => sql_types::postgres::Int4Range::from_bytes(bytes).is_some(),
             Datum::Text(bytes) if t == Oid::RECORD => values::record::parse(bytes).is_ok(),
             Datum::Text(_) => matches!(t, Oid::VARCHAR | Oid::TEXT | Oid::BPCHAR),
         };

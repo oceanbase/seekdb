@@ -234,6 +234,10 @@ types! {
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
+    INT4_RANGE = 3904, "int4range", -1;
+    INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
+    INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
+    INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1, catalog_only;
     ANY_RANGE = 3831, "anyrange", -1, catalog_only;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
@@ -431,6 +435,8 @@ impl Oid {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
             Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
+            Self::INT4_RANGE_ARRAY | Self::INT4_MULTIRANGE_ARRAY => "A",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
@@ -504,5 +510,7 @@ comparisons! {
     Ge, ">=", is_ge;
 }
 
+mod range;
+pub use range::Int4Range;
 mod array;
 pub use array::{Array, decode_text_array, encode_text_array};

@@ -22,6 +22,8 @@ impl Oid {
         Some(match self {
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
+            Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
+            Self::INT4_MULTIRANGE_ARRAY => Self::INT4_MULTIRANGE,
             Self::INT8_ARRAY => Self::INT8,
             Self::TID_ARRAY => Self::TID,
             Self::UUID_ARRAY => Self::UUID,

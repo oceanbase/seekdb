@@ -148,6 +148,15 @@ impl Resolver<'_, '_> {
 }
 
 impl TypeDefinition {
+    pub(crate) fn builtin_kind(ty: Oid) -> &'static str {
+        match ty {
+            Oid::INT4_RANGE => "r",
+            Oid::INT4_MULTIRANGE => "m",
+            _ if ty.pseudo() => "p",
+            _ => "b",
+        }
+    }
+
     fn validate(&self, reader: Reader<'_>) -> Result<()> {
         check_name(&self.typname)?;
         if self.oid == Oid::INVALID
@@ -162,7 +171,7 @@ impl TypeDefinition {
         if let Some(ty) = self.oid.as_builtin() {
             if self.typnamespace != PG_CATALOG
                 || self.typname != ty.name()
-                || self.typtype != (if ty.pseudo() { "p" } else { "b" })
+                || self.typtype != Self::builtin_kind(ty)
                 || self.typlen != i64::from(ty.len_bytes())
                 || self.typcollation != ty.default_collation()
             {

@@ -1,0 +1,16 @@
+--disable_query_log
+create table spans (a int4range, i int) partition by range(a);
+create table early partition of spans for values from (minvalue) to ('[10,11)');
+create table late partition of spans for values from ('[10,11)') to (maxvalue);
+insert into spans values ('[2,3)',1), ('[11,14]',2), ('(9,10]',3), ('empty',4), ('(,-1]',5), ('[10,)',6);
+--kill
+--start
+select tableoid::regclass as part, a,i from spans order by i;
+create table shapes (a int4range,b int4range) partition by list (a);
+create table shapes1 (a int4range,b int4range);
+alter table shapes attach partition shapes1 for values in ('[0,1)'::int4range);
+insert into shapes values ('[0,0]','(1,10)');
+--kill
+--start
+select tableoid::regclass as part,a,b from shapes;
+drop table shapes,spans;

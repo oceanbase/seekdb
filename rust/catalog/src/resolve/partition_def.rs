@@ -125,7 +125,7 @@ impl Resolver<'_, '_> {
                     class,
                     collation,
                     input: match Oid::as_builtin(key.class.opcintype).ok_or(Error::InvalidCatalog)? {
-                        Oid::ANYARRAY => builtin,
+                        Oid::ANYARRAY | Oid::ANY_RANGE => builtin,
                         input => input,
                     },
                     operators,

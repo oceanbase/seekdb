@@ -666,7 +666,11 @@ impl Reader<'_> {
             if class.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::opclass(class.oid), Normal)))?;
             }
-            ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            if main.oid >= first {
+                ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
+            } else {
+                ensure(main.oid == Oid::INT4_RANGE && multi.oid == Oid::INT4_MULTIRANGE && base.oid == Oid::INT4)?;
+            }
         }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {
             if ty.typelem != Oid::INVALID {
