@@ -585,8 +585,11 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     rewrite::query(&mut bound);
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
-    let logical = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
+    let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
+    let mut storage = StorageCatalog { catalog: &mut catalog, tables };
+    for source in unused_sources {
+        storage.take_handle(&source)?;
+    }
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
@@ -600,6 +603,14 @@ struct StorageCatalog<'a, C: ReadCatalog> {
     resolver: ::catalog::Resolver<'a, 'a>,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
+}
+
+impl<C: ReadCatalog> StorageCatalog<'_, C> {
+    fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Table>> {
+        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
+            .ok_or_else(sql_error::unsupported)?;
+        Ok(self.tables.remove(index))
+    }
 }
 
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
@@ -618,9 +629,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
-        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .ok_or_else(sql_error::unsupported)?;
-        let table = self.tables.remove(index);
+        let table = self.take_handle(source)?;
         self.catalog.scan_scope(&table.handle, source.only)?;
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,

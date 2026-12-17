@@ -14,6 +14,7 @@
 
 //! Construct the initial logical operator tree from a rewritten bound query.
 
+mod cte;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
@@ -21,8 +22,15 @@ pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsuppo
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
 
-pub fn optimize(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    optimize_block(query, false)
+pub struct OptimizedQuery<'sql> {
+    pub plan: LogicalPlan<'sql>,
+    /// Sources already resolved by the binder but not read by the plan.
+    pub unused_sources: Vec<query::RelationRef<'sql>>,
+}
+
+pub fn optimize(mut query: Query<'_>) -> Result<OptimizedQuery<'_>, Unsupported> {
+    let unused_sources = cte::localize(&mut query)?;
+    Ok(OptimizedQuery { plan: optimize_block(query, false)?, unused_sources })
 }
 
 fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
@@ -96,6 +104,22 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         } else {
             subquery_filter(&mut query)?
         }
+    } else if let Some(child) = query.subqueries.pop() {
+        if !query.subqueries.is_empty()
+            || targets.as_slice() != [Some(SubqueryKind::Scalar)]
+            || query.sources.single_root().is_some()
+            || !query.filter.is_empty()
+            || !query.order.is_empty()
+            || query.grouping.is_some()
+            || distinct
+        {
+            return Err(Unsupported);
+        }
+        LogicalPlan::ScalarSubquery {
+            input: Box::new(optimize_block(child, false)?),
+        }
+    } else {
+        source(&mut query)?
     };
     if let Some(policy) = query.lock.take() {
         let scan = match &mut root {
@@ -315,6 +339,8 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         })
         && query.relations.iter().all(|relation| match relation {
             RangeTableEntry::Table(_) => true,
+            RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
+                .is_some_and(|table| independent_probe(&table.query, depth)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
             _ => false,
         })
@@ -382,7 +408,7 @@ fn plan_probes<'sql>(
 fn simple_subquery(child: &Query<'_>) -> bool {
     child.limit.is_none() && child.grouping.is_none() && child.having.is_empty()
         && child.lock.is_none() && child.set.is_none()
-        && child.order.is_empty() && child.subqueries.is_empty() && child.common_tables.is_empty()
+        && child.order.is_empty() && child.subqueries.is_empty()
         && child.output_target.is_none() && !child.options.calc_found_rows
 }
 
@@ -455,7 +481,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         child.set = set;
         LogicalPlan::Inline {
             lateral: false,
-            input: Box::new(optimize(child)?),
+            input: Box::new(optimize_block(child, false)?),
             schema: Vec::new(),
             name: Vec::new(),
             alias: Vec::new(),
@@ -471,35 +497,12 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     })
 }
 
-/// Bind single-use dependencies in declaration order. Keep consumed slots
-/// vacant so the final FROM can still visit the definitions in any order.
-/// A second reference requires materialization and must not duplicate work.
-fn inline_dependencies<'sql>(
-    tables: Vec<query::CommonTableExpr<'sql>>,
-) -> Result<Vec<Option<Query<'sql>>>, Unsupported> {
-    let mut definitions: Vec<Option<query::CommonTableExpr<'sql>>> = Vec::with_capacity(tables.len());
-    for mut table in tables {
-        let body = &mut table.query;
-        let enclosing = usize::from(!body.common_tables.is_empty());
-        for relation in &mut body.relations {
-            let RangeTableEntry::CommonTable { reference, .. } = relation else { continue };
-            if reference.levels == enclosing {
-                let dependency = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
-                reference.index = body.common_tables.len();
-                reference.levels = 0;
-                body.common_tables.push(dependency);
-            }
-        }
-        definitions.push(Some(table));
-    }
-    Ok(definitions.into_iter().map(|table| table.map(|t| t.query)).collect())
-}
-
 fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
     if query.sources.roots.is_empty() && query.relations.is_empty() {
         return Ok(LogicalPlan::OneRow);
     }
-    let mut definitions = inline_dependencies(std::mem::take(&mut query.common_tables))?;
+    let mut definitions = std::mem::take(&mut query.common_tables).into_iter()
+        .map(|table| Some(table.query)).collect::<Vec<_>>();
     if let Some(Source::Table(id)) = query.sources.single_root() {
         let [relation] = std::mem::take(&mut query.relations).try_into().map_err(|_| Unsupported)?;
         scan(*id, relation, &mut definitions)
@@ -572,7 +575,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
             let child = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
             return Ok(LogicalPlan::Inline {
                 lateral: false,
-                input: Box::new(optimize(child)?),
+                input: Box::new(optimize_block(child, false)?),
                 schema: Vec::new(),
                 name: name.to_vec(),
                 alias: alias.unwrap_or(name).into_owned(),
@@ -594,7 +597,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalPlan::Inline {
                 lateral: false,
-                input: Box::new(optimize(*query)?),
+                input: Box::new(optimize_block(*query, false)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
                 name: table.name,
