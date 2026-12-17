@@ -130,6 +130,36 @@ def check_system_ids(native, reference):
     print("tid, xid, cid, regclass, money and point text and binary round trips matched")
 
 
+def check_array_parameters(native, reference):
+    # SQL alone cannot select Bind's input and result formats. Use the PG
+    # encoder for binary inputs so the comparison also covers lower bounds.
+    cases = [
+        (2210, b'[-2:1]={pg_catalog.pg_class,NULL,0,pg_type}'),
+        (2210, b'{}'),
+        (2210, None),
+        (1028, b'{0,4000000000,NULL}'),
+        (1005, b'{-32768,NULL,32767}'),
+        (1007, b'[0:1]={1,2}'),
+        (1021, b'{1.5,NULL,-1.25}'),
+        (1022, b'{2.25,-7}'),
+        (1009, b'{"NULL","a,b",NULL,""}'),
+        (1003, b'{one,two}'),
+        (1002, b'{a,b}'),
+    ]
+    for oid, text in cases:
+        for conn in (reference, native):
+            parsed = conn.prepare(b"", b"SELECT $1", [oid])
+            assert not parsed.error_message, (oid, parsed.error_message)
+        binary = rows(reference.exec_prepared(b"", [text], [0], 1))[0][0]
+        for src, value in enumerate((text, binary)):
+            for dest in (0, 1):
+                pg = reference.exec_prepared(b"", [value], [src], dest)
+                db = native.exec_prepared(b"", [value], [src], dest)
+                assert descriptors(db) == descriptors(pg) == [(oid, -1)], (oid, db.error_message)
+                assert rows(db) == rows(pg), (oid, src, dest, rows(db), rows(pg))
+    print(len(cases) * 4, "array parameter formats matched")
+
+
 def check_parameters(native, reference):
     count = 0
     for expression in (
@@ -153,6 +183,7 @@ if __name__ == "__main__":
         assert pg.info.server_version // 10000 == 19, pg.info.server_version
         with server(Path(binary).resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
             with connect(port, "") as db:
+                check_array_parameters(db.pgconn, pg.pgconn)
                 check_seed(db.pgconn, pg.pgconn)
                 check_parameters(db.pgconn, pg.pgconn)
                 check_system_ids(db.pgconn, pg.pgconn)

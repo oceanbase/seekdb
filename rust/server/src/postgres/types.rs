@@ -325,6 +325,22 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     })?;
                     Some(ScalarValue::bigint(id))
                 }
+                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
+                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                    let bytes = portal.parameters[i].as_deref().unwrap();
+                    let kind = ty.oid();
+                    let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
+                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, format!("invalid input for {pg_type}")))?
+                    } else {
+                        // regclass names are resolved on the execution snapshot.
+                        let input = if kind == Oid::REGCLASS_ARRAY { Oid::TEXT_ARRAY } else { kind };
+                        std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0'))
+                            .and_then(|s| sql_types::postgres::Array::parse(s, input))
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?
+                    };
+                    Some(ScalarValue::binary(array.to_string().into_bytes().into()))
+                }
                 Type::REGCLASS => {
                     let bytes = portal.parameters[i].as_deref().unwrap();
                     if portal.parameter_format.format_for(i) == FieldFormat::Binary {

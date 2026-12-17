@@ -172,6 +172,50 @@ pub(super) struct ArrayField {
 
 type Encoded = Result<IsNull, Box<dyn Error + Sync + Send>>;
 
+impl ArrayField {
+    /// Decode the same one-dimensional values as the binary encoder.
+    /// Grow from the actual payload, never from the caller's element count.
+    pub(super) fn decode_binary(bytes: &[u8], element: Oid) -> Option<Array> {
+        use fallible_iterator::FallibleIterator;
+        let input = postgres_protocol::types::array_from_sql(bytes).ok()?;
+        if input.element_type() != element.0 {
+            return None;
+        }
+        let mut dimensions = input.dimensions();
+        let lower = match dimensions.next().ok()? {
+            Some(dim) => {
+                dim.lower_bound.checked_add(dim.len)?;
+                if dimensions.next().ok()?.is_some() {
+                    return None;
+                }
+                dim.lower_bound
+            }
+            None => 1,
+        };
+        let mut values = input.values();
+        let mut elements = Vec::new();
+        while let Some(item) = values.next().ok()? {
+            let Some(raw) = item else {
+                elements.push(None);
+                continue;
+            };
+            let value = match element {
+                Oid::OID | Oid::REGCLASS => u32::from_be_bytes(raw.try_into().ok()?).to_string(),
+                Oid::INT2 => i16::from_be_bytes(raw.try_into().ok()?).to_string(),
+                Oid::INT4 => i32::from_be_bytes(raw.try_into().ok()?).to_string(),
+                Oid::FLOAT4 => sql_types::postgres::FloatText(f32::from_be_bytes(raw.try_into().ok()?)).to_string(),
+                Oid::FLOAT8 => sql_types::postgres::FloatText(f64::from_be_bytes(raw.try_into().ok()?)).to_string(),
+                Oid::TEXT | Oid::NAME if !raw.contains(&0) => std::str::from_utf8(raw).ok()?.to_owned(),
+                Oid::CHAR if raw == [0] => String::new(),
+                Oid::CHAR if raw.len() == 1 => std::str::from_utf8(raw).ok()?.to_owned(),
+                _ => return None,
+            };
+            elements.push(Some(value));
+        }
+        Some(Array { lower, elements })
+    }
+}
+
 impl ToSql for ArrayField {
     fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
         let element = self.ty.array_element().ok_or("expected array type")?;
