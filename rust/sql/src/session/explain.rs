@@ -15,6 +15,7 @@
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
 mod json_plan;
+mod relational;
 pub(super) use json_plan::{Analysis, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};
@@ -55,8 +56,10 @@ pub(super) fn describe(
         _ => None,
     };
     let mut output = None;
+    let mut relational = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
-        if verbose {
+        relational = relational::Terms::capture(resolver, expanded, verbose);
+        if verbose && relational.is_none() {
             output = describe_output(resolver, expanded)?;
         }
         Ok(())
@@ -212,6 +215,8 @@ pub(super) fn describe(
                 lines.push(format!("{indent}Filter: {condition}"));
             }
         }
+    } else if let Some(rendered) = relational.and_then(|terms| terms.render(access, plan.root())) {
+        lines = rendered;
     } else {
         let bindings = access.bindings.borrow();
         let text = plan.explain_extended(

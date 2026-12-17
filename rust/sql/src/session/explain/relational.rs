@@ -1,0 +1,554 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Keep only the SQL terms needed to label physical joins and grouping sets.
+use super::{Access, Expr, Function, Predicate, select};
+use crate::rows::BindingId;
+use executor::plan::{
+    self, Inner, InnerReuse, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    SubqueryTest,
+};
+use query::{Query, RangeTableEntry, Source};
+use sql_types::postgres::identifier::quote;
+
+type Node = PhysicalNode<BindingId, catalog::Oid>;
+
+pub(super) struct Range {
+    schema: String,
+    alias: String,
+}
+
+impl Range {
+    fn new(entry: &RangeTableEntry<'_>) -> Option<Self> {
+        let RangeTableEntry::Table(table) = entry else {
+            return None;
+        };
+        Some(Self {
+            schema: quote(String::from_utf8(table.schema.clone()).ok()?),
+            alias: std::str::from_utf8(entry.visible_name()).ok()?.to_owned(),
+        })
+    }
+
+    fn scan(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
+        let binding = access.binding(binding).ok()?;
+        let mut leaves = binding.leaves();
+        let (_, leaf) = leaves.next()?;
+        if leaves.next().is_some() {
+            return None;
+        }
+        let mut name = quote(leaf.name.clone());
+        if verbose {
+            name = format!("{}.{name}", self.schema);
+        }
+        if leaf.name != self.alias {
+            name.push(' ');
+            name.push_str(&quote(self.alias.clone()));
+        }
+        Some(format!("Seq Scan on {name}"))
+    }
+}
+
+fn base(mut node: &Node) -> Option<&BindingId> {
+    while let Node::Projection { input, .. } = node {
+        node = input
+    }
+    match node {
+        Node::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } => Some(table),
+        _ => None,
+    }
+}
+
+fn integer(expr: &Expr) -> Option<String> {
+    matches!(
+        expr.sql_type()?.builtin()?,
+        catalog::Oid::INT2 | catalog::Oid::INT4 | catalog::Oid::INT8
+    )
+    .then_some(())?;
+    Some(select::constant_value(expr)?.as_i64().ok()??.to_string())
+}
+
+pub(super) enum Terms {
+    Left {
+        left: Range,
+        right: Range,
+        condition: String,
+        filters: String,
+        partition: String,
+        order: String,
+        output: Vec<String>,
+        outer: Vec<String>,
+        inner: Vec<String>,
+    },
+    Groups {
+        source: Range,
+        keys: Vec<String>,
+        output: Vec<String>,
+        input: Vec<String>,
+        having: String,
+    },
+    Semi {
+        left: Range,
+        right: Range,
+        condition: String,
+        filters: String,
+    },
+    Membership {
+        left: Range,
+        right: Range,
+        value: String,
+    },
+}
+
+impl Terms {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        let term = |e: &Expr, qualified| {
+            integer(e).or_else(|| resolver.plan_term(None, q, e, qualified).ok())
+        };
+        let predicate = |p: &Predicate| term(&Expr::Predicate(Box::new(p.clone())), true);
+        match q.relations.as_slice() {
+            [l, r] => {
+                let Source::Join {
+                    kind: query::JoinKind::Left,
+                    conditions,
+                    ..
+                } = q.sources.single_root()?
+                else {
+                    return None;
+                };
+                let left = Range::new(l)?;
+                let right = Range::new(r)?;
+                let condition = conditions
+                    .iter()
+                    .map(predicate)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" AND ");
+                let filters = q
+                    .filter
+                    .iter()
+                    .map(predicate)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" AND ");
+                let mut partition = String::new();
+                for item in &q.projection {
+                    if let Expr::Window(window) = &item.expression {
+                        if !window.specification.order.is_empty() {
+                            return None;
+                        }
+                        let keys = window
+                            .specification
+                            .partition
+                            .iter()
+                            .map(|e| term(e, true))
+                            .collect::<Option<Vec<_>>>()?
+                            .join(", ");
+                        if !partition.is_empty() && partition != keys {
+                            return None;
+                        }
+                        partition = keys;
+                    }
+                }
+                let order = q
+                    .order
+                    .iter()
+                    .map(|k| {
+                        let e = match &k.expression {
+                            Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
+                            expr => expr,
+                        };
+                        let mut s = term(e, true)?;
+                        if k.descending {
+                            s.push_str(" DESC")
+                        }
+                        if k.nulls_first != k.descending {
+                            s.push_str(if k.nulls_first {
+                                " NULLS FIRST"
+                            } else {
+                                " NULLS LAST"
+                            })
+                        }
+                        Some(s)
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", ");
+                let (mut outer, mut inner, mut output) = (vec![], vec![], vec![]);
+                if verbose {
+                    let alias = quote(left.alias.clone());
+                    outer = resolver
+                        .plan_attributes(l.named_table()?.id)
+                        .ok()?
+                        .into_iter()
+                        .map(|s| format!("{alias}.{s}"))
+                        .collect();
+                    let mut extra = vec![];
+                    for target in &q.projection {
+                        let e = &target.expression;
+                        if let Expr::Call {
+                            function: Function::NullExtend,
+                            operands,
+                            ..
+                        } = e
+                        {
+                            let value = operands.get(1)?;
+                            let text = term(value, true)?;
+                            if !value.depends_on_row() || matches!(value, Expr::Coalesce { .. }) {
+                                extra.push(text.clone());
+                                output.push(format!("({text})"));
+                            } else {
+                                output.push(text);
+                            }
+                        } else {
+                            let Expr::Column(query::ColumnRef::Column(var)) = e else {
+                                return None;
+                            };
+                            if var.relation.0 != 1 {
+                                return None;
+                            }
+                            let text = term(e, true)?;
+                            inner.push(text.clone());
+                            output.push(text);
+                        }
+                    }
+                    inner.extend(extra);
+                }
+                Some(Self::Left {
+                    left,
+                    right,
+                    condition,
+                    filters,
+                    partition,
+                    order,
+                    output,
+                    outer,
+                    inner,
+                })
+            }
+            [l] if q.grouping.is_some() && verbose && q.filter.is_empty() => {
+                let g = q.grouping.as_ref()?;
+                let source = Range::new(l)?;
+                let keys = g
+                    .sets
+                    .iter()
+                    .map(|s| {
+                        let [slot] = s.as_slice() else { return None };
+                        term(&g.keys.get(*slot)?.expression, true)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let input = g
+                    .keys
+                    .iter()
+                    .map(|k| term(&k.expression, false))
+                    .collect::<Option<Vec<_>>>()?;
+                let group = |e: &Expr| {
+                    let i = g.keys.iter().position(|k| k.expression == *e)?;
+                    let text = input.get(i)?;
+                    Some(if matches!(e, Expr::Column(_)) {
+                        text.clone()
+                    } else {
+                        format!("({text})")
+                    })
+                };
+                let output = q
+                    .projection
+                    .iter()
+                    .map(|t| group(&t.expression))
+                    .collect::<Option<Vec<_>>>()?;
+                let having = q
+                    .having
+                    .iter()
+                    .map(|p| {
+                        let Predicate::Compare {
+                            left,
+                            right,
+                            operator,
+                            ..
+                        } = p
+                        else {
+                            return None;
+                        };
+                        let arg = |e: &Expr| group(e).or_else(|| term(e, false));
+                        Some(format!(
+                            "({} {} {})",
+                            arg(left)?,
+                            codegen::key_comparison(*operator)?.symbol(),
+                            arg(right)?
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" AND ");
+                Some(Self::Groups {
+                    source,
+                    keys,
+                    input,
+                    output,
+                    having,
+                })
+            }
+            [l] if !verbose => {
+                let [child] = q.subqueries.as_slice() else {
+                    return None;
+                };
+                let [r] = child.relations.as_slice() else {
+                    return None;
+                };
+                let left = Range::new(l)?;
+                let mut right = Range::new(r)?;
+                if left.alias == right.alias {
+                    right.alias.push_str("_1")
+                }
+                match q.filter.as_slice() {
+                    [Predicate::Exists { negated: false, .. }] => {
+                        let (mut join, mut local) = (vec![], vec![]);
+                        for p in &child.filter {
+                            let correlated = p.any_child(Expr::references_outer);
+                            let text = resolver
+                                .plan_term(
+                                    Some(q),
+                                    child,
+                                    &Expr::Predicate(Box::new(p.clone())),
+                                    correlated,
+                                )
+                                .ok()?;
+                            if correlated {
+                                join.push(text)
+                            } else {
+                                local.push(text)
+                            }
+                        }
+                        if join.is_empty() {
+                            return None;
+                        }
+                        Some(Self::Semi {
+                            left,
+                            right,
+                            condition: join.join(" AND "),
+                            filters: local.join(" AND "),
+                        })
+                    }
+                    [
+                        Predicate::Compare {
+                            left: expr,
+                            right: Expr::Quantified { .. },
+                            ..
+                        },
+                    ] if child.filter.is_empty() => Some(Self::Membership {
+                        left,
+                        right,
+                        value: term(expr, false)?,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+        let mut lines = vec![];
+        while let Node::Projection { input, .. } = node {
+            node = input
+        }
+        match self {
+            Self::Left {
+                left,
+                right,
+                condition,
+                filters,
+                partition,
+                order,
+                output,
+                outer,
+                inner,
+            } => {
+                let mut prefix = String::new();
+                let mut pad = String::from("  ");
+                if !order.is_empty() {
+                    let Node::Sort { input, .. } = node else {
+                        return None;
+                    };
+                    node = input;
+                    lines.push("Sort".into());
+                    lines.push(format!("  Sort Key: {order}"));
+                    prefix = "  ->  ".into();
+                    pad = "        ".into();
+                }
+                if !partition.is_empty() {
+                    let Node::WindowAggregates { input, .. } = node else {
+                        return None;
+                    };
+                    let Node::Sort { input, .. } = input.as_ref() else {
+                        return None;
+                    };
+                    node = input;
+                    lines.push(format!("{prefix}WindowAgg"));
+                    lines.push(format!("{pad}Window: w1 AS (PARTITION BY {partition})"));
+                    lines.push(format!("{pad}->  Sort"));
+                    lines.push(format!("{pad}      Sort Key: {partition}"));
+                    prefix = format!("{pad}      ->  ");
+                    pad.push_str("            ");
+                }
+                while let Node::Projection { input, .. } | Node::Filter { input, .. } = node {
+                    node = input
+                }
+                let Node::NestedLoop {
+                    outer: lhs,
+                    inner: Inner::Table(rhs),
+                    probe: None,
+                    condition: join,
+                } = node
+                else {
+                    return None;
+                };
+                let hash = join.lookup.is_some();
+                let empty = join.reuse == InnerReuse::Empty;
+                let verbose = !output.is_empty();
+                if verbose && !empty || !hash && join.reuse == InnerReuse::Scan {
+                    return None;
+                }
+                let name = if hash { "Hash" } else { "Nested Loop" };
+                lines.push(format!("{prefix}{name} Left Join"));
+                if verbose {
+                    lines.push(format!("{pad}Output: {}", output.join(", ")))
+                }
+                let label = if hash { "Hash Cond" } else { "Join Filter" };
+                lines.push(format!("{pad}{label}: {condition}"));
+                if !filters.is_empty() {
+                    lines.push(format!("{pad}Filter: {filters}"))
+                }
+                lines.push(format!(
+                    "{pad}->  {}",
+                    left.scan(access, base(lhs)?, verbose)?
+                ));
+                if verbose {
+                    lines.push(format!("{pad}      Output: {}", outer.join(", ")))
+                }
+                if empty {
+                    lines.push(format!("{pad}->  Result"));
+                    if verbose {
+                        lines.push(format!("{pad}      Output: {}", inner.join(", ")));
+                        lines.push(format!(
+                            "{pad}      Replaces: Scan on {}",
+                            quote(right.alias)
+                        ));
+                    }
+                    lines.push(format!("{pad}      One-Time Filter: false"));
+                } else {
+                    lines.push(format!(
+                        "{pad}->  {}",
+                        if hash { "Hash" } else { "Materialize" }
+                    ));
+                    lines.push(format!(
+                        "{pad}      ->  {}",
+                        right.scan(access, rhs, verbose)?
+                    ));
+                }
+            }
+            Self::Groups {
+                source,
+                keys,
+                input,
+                output,
+                having,
+            } => {
+                if let Node::Filter { input, .. } = node {
+                    node = input
+                }
+                let Node::Aggregate {
+                    input: child,
+                    sets,
+                    input_layout,
+                    expressions,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                if !plan::hash_group_keys(sets, input_layout, expressions) {
+                    return None;
+                }
+                lines.push("HashAggregate".into());
+                lines.push(format!("  Output: {}", output.join(", ")));
+                lines.extend(keys.into_iter().map(|key| format!("  Hash Key: {key}")));
+                if !having.is_empty() {
+                    lines.push(format!("  Filter: {having}"))
+                }
+                lines.push(format!(
+                    "  ->  {}",
+                    source.scan(access, base(child)?, true)?
+                ));
+                lines.push(format!("        Output: {}", input.join(", ")));
+            }
+            Self::Semi {
+                left,
+                right,
+                condition,
+                filters,
+            } => {
+                let Node::SubqueryFilter {
+                    outer,
+                    inner: Inner::Table(inner),
+                    test:
+                        SubqueryTest::Exists {
+                            membership: None, ..
+                        },
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                lines.push("Nested Loop Semi Join".into());
+                lines.push(format!("  Join Filter: {condition}"));
+                lines.push(format!("  ->  {}", left.scan(access, base(outer)?, false)?));
+                lines.push("  ->  Materialize".into());
+                lines.push(format!("        ->  {}", right.scan(access, inner, false)?));
+                if !filters.is_empty() {
+                    lines.push(format!("              Filter: {filters}"))
+                }
+            }
+            Self::Membership { left, right, value } => {
+                let Node::SubqueryFilter {
+                    outer,
+                    inner,
+                    test:
+                        SubqueryTest::Quantified {
+                            membership: Some(_),
+                            any,
+                            ..
+                        },
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                let rhs = match inner {
+                    Inner::Table(t) => t,
+                    Inner::Query(p) => base(&p.root)?,
+                };
+                lines.push(left.scan(access, base(outer)?, false)?);
+                let test = format!("(ANY ({value} = (hashed SubPlan any_1).col1))");
+                let test = if *any { test } else { format!("(NOT {test})") };
+                lines.push(format!("  Filter: {test}"));
+                lines.push("  SubPlan any_1".into());
+                lines.push(format!("    ->  {}", right.scan(access, rhs, false)?));
+            }
+        }
+        Some(lines)
+    }
+}

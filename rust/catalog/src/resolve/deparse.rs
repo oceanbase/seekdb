@@ -219,6 +219,23 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// EXPLAIN uses the visible range aliases, including outer references
+    /// of a semi join. A scan-local filter can omit the qualifier.
+    pub fn plan_term(self, parent: Option<&Query<'_>>, query: &Query<'_>, expr: &Expr, qualified: bool) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.extend(parent);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(qualified);
+        sql.expr(expr)
+    }
+
+    pub fn plan_attributes(self, id: Oid) -> Result<Vec<String>> {
+        Ok(self.reader.attributes(id)?.into_iter()
+            .filter(|a| a.attisdropped == 0 && a.attnum > 0)
+            .map(|a| super::identifier::quote(a.attname)).collect())
+    }
+
     pub(super) fn render_function_expression(
         self, expr: &Expr, names: &[String], arity: usize,
     ) -> Result<String> {
@@ -272,6 +289,7 @@ struct Definition<'a, 's, 'p> {
     rebind: bool,
     expand_rows: bool,
     show_operators: bool,
+    plan_aliases: Option<bool>,
     columns: BTreeMap<Oid, BTreeMap<u64, String>>,
 }
 
@@ -297,7 +315,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false }
+        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -491,6 +509,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
+        if let Some(qualified) = self.plan_aliases {
+            return qualified.then(|| display_name(q.relations[index].visible_name(), true)).transpose();
+        }
         if self.show_operators && self.scopes.len() - levels == 1 && q.relations.len() == 1 {
             return Ok(None);
         }

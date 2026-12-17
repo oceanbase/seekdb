@@ -58,6 +58,23 @@ fn expand<'a>(
     scopes: &mut Vec<Vec<Option<Definition<'a>>>>,
 ) {
     let nullable = nullable_inputs(q);
+    // Only the preserved side can rely on the base table's NOT NULL proof.
+    // A virtual column can have a different expression in a partition.
+    for predicate in &mut q.filter {
+        use query::{ColumnRef, Expr, LogicalOperator, Predicate};
+        let Predicate::Logical { operator: LogicalOperator::Or, operands } = predicate else { continue };
+        let impossible = |e: &Expr| matches!(e, Expr::Predicate(test) if matches!(test.as_ref(),
+            Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: false }
+            if !v.generated && !v.column_type.nullable && !nullable.contains(&v.relation.0)
+                && matches!(q.relations.get(v.relation.0), Some(RangeTableEntry::Table(_)))));
+        operands.retain(|e| !impossible(e));
+        if operands.len() <= 1 {
+            *predicate = match operands.pop() {
+                Some(Expr::Predicate(p)) => *p,
+                other => Predicate::Truth(other.unwrap_or(Expr::Boolean(false))),
+            };
+        }
+    }
     scopes.push(
         q.relations
             .iter()
