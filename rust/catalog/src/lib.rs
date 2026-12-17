@@ -627,6 +627,15 @@ impl<'a> DatabaseCatalog<'a> {
         Self { db: DatabaseId(database.0), cache: None, compiler: None }
     }
 
+    /// Read-only lookups may share published entries. A transaction with
+    /// private catalog writes opts out via the snapshot's cache generation.
+    fn reader<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
+    where
+        'a: 's,
+    {
+        Reader { cache: self.cache, ..self.local(snapshot) }
+    }
+
     fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
     where
         'a: 's,

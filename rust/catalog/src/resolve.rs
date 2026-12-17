@@ -63,7 +63,7 @@ impl<'a> DatabaseCatalog<'a> {
     where
         'a: 's,
     {
-        Reader { cache: self.cache, ..self.local(snapshot) }.resolver()
+        self.reader(snapshot).resolver()
     }
 }
 

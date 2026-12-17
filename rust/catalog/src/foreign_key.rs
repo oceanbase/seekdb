@@ -262,12 +262,12 @@ impl Reader<'_> {
 
 impl DatabaseCatalog<'_> {
     pub fn foreign_key_by_oid(&self, snapshot: &dyn catalog_storage::View, id: Oid) -> Result<Option<ForeignKey>> {
-        let reader = self.local(snapshot);
+        let reader = self.reader(snapshot);
         reader.get::<Constraint>(id)?.filter(|row| row.conenforced != 0).map(|row| reader.foreign_key(&row)).transpose()
     }
 
     pub fn foreign_keys(&self, snapshot: &dyn catalog_storage::View, oid: Oid) -> Result<Vec<ForeignKey>> {
-        let r = self.local(snapshot);
+        let r = self.reader(snapshot);
         let mut result = Vec::new();
         for c in r.children::<Constraint>(Oid(2665), oid)? {
             if c.contype == "f" && c.conenforced != 0 {
@@ -290,7 +290,7 @@ impl DatabaseCatalog<'_> {
         snapshot: &dyn catalog_storage::View,
         id: Oid,
     ) -> Result<Relation> {
-        for index in self.local(snapshot).children::<IndexEntry>(Oid(2678), id)? {
+        for index in self.reader(snapshot).children::<IndexEntry>(Oid(2678), id)? {
             if index.indisvalid != 0 {
                 self.lock_relation(tx, index.indexrelid, catalog_storage::ObjectLockMode::AccessShare, false)?;
             }
@@ -299,7 +299,7 @@ impl DatabaseCatalog<'_> {
     }
 
     pub fn key_relation(&self, snapshot: &dyn catalog_storage::View, id: Oid) -> Result<Relation> {
-        let r = self.local(snapshot);
+        let r = self.reader(snapshot);
         let class = r.require::<Class>(id)?;
         let ns = r.require::<Namespace>(class.relnamespace)?;
         let relation = if class.relkind == "p" {
@@ -318,7 +318,7 @@ impl DatabaseCatalog<'_> {
         key: &ForeignKey,
         parent: &Relation,
     ) -> error::Result<Vec<(storage_row::WriteTarget, row_store::UniqueProbe)>> {
-        let reader = self.local(snapshot);
+        let reader = self.reader(snapshot);
         let mut probes = Vec::new();
         for leaf in parent.leaves() {
             let probe = if parent.is_partitioned() {
