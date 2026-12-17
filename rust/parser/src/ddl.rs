@@ -1375,6 +1375,7 @@ pub(crate) fn database_name(node: &Node) -> &Node {
     }]
 }
 pub struct DropDatabaseSyntax<'a> {
+    pub force: bool,
     pub name: &'a [u8],
     pub if_exists: bool,
 }
@@ -1664,6 +1665,7 @@ impl Node {
 
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
+            force: self.value != 0,
             name: database_name(self).as_text(),
             if_exists: drop_if_exists(self),
         })
@@ -2835,7 +2837,11 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RoutineTarget { Function, Procedure, Routine, Aggregate }
+
 pub struct FunctionSyntax<'a> {
+    pub target: RoutineTarget,
     pub omitted_signature: bool,
     pub alter_strict: Option<bool>,
     pub set_schema: Option<&'a [u8]>,
@@ -2879,6 +2885,12 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
+            target: match self.as_text() {
+                b"procedure" => RoutineTarget::Procedure,
+                b"routine" => RoutineTarget::Routine,
+                b"aggregate" => RoutineTarget::Aggregate,
+                _ => RoutineTarget::Function,
+            },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),

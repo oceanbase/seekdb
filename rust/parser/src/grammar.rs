@@ -3360,6 +3360,13 @@ peg::parser! {
                 args.extend(exists);
                 Ok(Node::new(kind,args).value(behavior))
             }
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
+              "(" _ args:(input_parameter() ** ("," _)) ")" _
+              body:(kw("as") body:sql_body() kw("language") kw("plpgsql") { body }
+                  / kw("language") kw("plpgsql") kw("as") body:sql_body() { body }) {?
+                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
+                    Node::missing(), body]).value(16 | (u64::from(replace.is_some()) << 6)).text("procedure".into()))
+            }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((kw("out") name:ident() ty:data_type() {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
@@ -3402,10 +3409,15 @@ peg::parser! {
                 name:relation_name() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("drop") kw("function") exists:if_exists()?
-                targets:(pg_function_reference(Kind::DropSqlFunction) ++ ("," _)) behavior:drop_behavior() {
-                let mut targets = targets;
-                for target in &mut targets { target.value = u64::from(exists.is_some()); }
+            / enabled(mode.postgres) kw("drop") kind:(kw("function") { "function" }
+                / kw("procedure") { "procedure" } / kw("routine") { "routine" }
+                / kw("aggregate") { "aggregate" }) exists:if_exists()?
+              targets:((enabled(kind == "aggregate") name:expression_name() "(" _ "*" _ ")" _ {?
+                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,vec![])]))
+                } / pg_function_reference(Kind::DropSqlFunction)) ++ ("," _)) behavior:drop_behavior() {
+                let targets = targets.into_iter().map(|node| {
+                    node.value(u64::from(exists.is_some())).text(kind.into())
+                }).collect();
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
             / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
@@ -3598,8 +3610,9 @@ peg::parser! {
             / kw("drop") kw("schema") exists:if_exists()? names:(ident() ++ ("," _)) behavior:drop_behavior() {
                 Node::new(Kind::DropSchema,names.into_iter().map(Node::name).collect()).value(exists.is_some() as u64 | behavior)
             }
-            / kw("drop") kw("database") exists:if_exists()? name:ident() {
-                Node::new(Kind::DropDatabase, vec![Node::optional(exists), Node::name(name)])
+            / kw("drop") kw("database") exists:if_exists()? name:ident()
+              force:(enabled(mode.postgres) kw("with")? "(" _ kw("force") ")" _)? {
+                Node::new(Kind::DropDatabase, vec![Node::optional(exists), Node::name(name)]).value(force.is_some().into())
             }
             / kw("drop") temporary:temporary()? foreign:(enabled(mode.postgres && temporary.is_none()) kw("foreign"))? (kw("table") / kw("tables")) exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let tables=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
@@ -4231,7 +4244,7 @@ peg::parser! {
             } / account()) { value })? mut_value:(routine_definition(false,level) / enabled(!mode.postgres) source:trigger_source(level) { Node::new(Kind::CreateTrigger,vec![Node::missing(),source]) }) {
                 let mut value=mut_value;value.children[0]=Node::optional(definer);value
             }
-            / kw("drop") kind:(kw("procedure") { Kind::DropProcedure } / enabled(!mode.postgres) kw("function") { Kind::DropFunction } / enabled(!mode.postgres) kw("trigger") { Kind::DropTrigger }) exists:if_exists()? name:routine_name() {
+            / kw("drop") kind:(enabled(!mode.postgres) kw("procedure") { Kind::DropProcedure } / enabled(!mode.postgres) kw("function") { Kind::DropFunction } / enabled(!mode.postgres) kw("trigger") { Kind::DropTrigger }) exists:if_exists()? name:routine_name() {
                 Node::new(kind,vec![name]).value(u64::from(exists.is_some()))
             }
             / kw("alter") kind:(kw("procedure") { Kind::AlterProcedure } / enabled(!mode.postgres) kw("function") { Kind::AlterFunction }) name:routine_name() clauses:routine_characteristic(true)* {

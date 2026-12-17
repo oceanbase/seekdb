@@ -77,16 +77,7 @@ pub(super) fn execute(
             } else {
                 let label = |node: &Node, oid: Oid| {
                     if if_exists {
-                        if let Some((schema, name)) = parser::expression::declared_type_name(node) {
-                            // IF EXISTS reports the parsed type name, including
-                            // pg_catalog qualification introduced by SQL aliases.
-                            return Ok(match (schema, node.as_text()) {
-                                (None, _) | (Some("pg_catalog"), b"text" | b"bool" | b"date") => {
-                                    name.into()
-                                }
-                                (Some(ns), _) => format!("{ns}.{name}"),
-                            });
-                        }
+                        return type_drop::signature_label(resolver, node, oid);
                     }
                     resolver.format_type(oid, None)
                 };

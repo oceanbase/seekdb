@@ -16,7 +16,8 @@ use super::{table_name, Ddl, Notices, Session};
 use catalog::{FunctionDefinition, Resolver};
 use ddl::DropBehavior;
 use sql_error::{Diagnostic, SqlState};
-use sql_types::{postgres::routines::Volatility, SqlType};
+use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
+use parser::RoutineTarget;
 
 pub(super) use crate::ddl::signature_type;
 
@@ -28,30 +29,49 @@ pub(super) fn resolve_function(
     if_exists: bool,
     notices: &mut Notices,
 ) -> error::Result<Option<catalog::Oid>> {
+    resolve_routine(resolver, name, args, omitted_signature, if_exists, notices, RoutineTarget::Function, &[])
+}
+
+fn resolve_routine(
+    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
+    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
+    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
+) -> error::Result<Option<catalog::Oid>> {
+    let kind = match target {
+        RoutineTarget::Function => "function",
+        RoutineTarget::Aggregate => "aggregate",
+        RoutineTarget::Procedure => "procedure",
+        RoutineTarget::Routine => "routine",
+    };
     let schema = (!name.schema.is_empty()).then_some(name.schema);
     let types = args
         .iter()
         .map(|t| resolver.format_type(t.oid(), None))
         .collect::<Result<Vec<_>, _>>()?
-        .join(",");
+        .join(", ");
     let qualified = schema.map_or_else(|| name.table.to_owned(), |ns| format!("{ns}.{}", name.table));
-    let label = format!("function {qualified}({types})");
-    let target = if omitted_signature {
+    let signature = if target == RoutineTarget::Aggregate && args.is_empty() { "*" } else { &types };
+    let label = format!("{kind} {qualified}({signature})");
+    let oid = if omitted_signature {
         match resolver.procedure_oids(schema, name.table)?.as_slice() {
             [] => None,
             [oid] => Some(*oid),
             _ => {
                 let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                    format!(r#"function name "{qualified}" is not unique"#));
-                report.hint = Some("Specify the argument list to select the function unambiguously.".into());
+                    format!(r#"{kind} name "{qualified}" is not unique"#));
+                report.hint = Some(format!("Specify the argument list to select the {kind} unambiguously."));
                 return Err(report.into());
             }
         }
     } else {
         resolver.typed_function_oid(schema, name.table, args)?
     };
-    let Some(oid) = target else {
+    let Some(oid) = oid else {
         if if_exists {
+            let types = nodes.iter().zip(args).map(|((_, node), ty)| {
+                super::type_drop::signature_label(resolver, node, ty.oid())
+            }).collect::<Result<Vec<_>, _>>()?.join(",");
+            let label = format!("{kind} {qualified}({types})");
             notices.push((
                 SqlState::SUCCESSFUL_COMPLETION,
                 format!("{label} does not exist, skipping"),
@@ -61,13 +81,23 @@ pub(super) fn resolve_function(
         return Err(Diagnostic::error(
             SqlState::UNDEFINED_FUNCTION,
             if omitted_signature {
-                format!(r#"could not find a function named "{qualified}""#)
+                format!(r#"could not find a {kind} named "{qualified}""#)
             } else {
                 format!("{label} does not exist")
             },
         )
         .into());
     };
+    let actual = resolver.routine_kind(oid)?;
+    let matches = match target {
+        RoutineTarget::Routine => true,
+        RoutineTarget::Procedure => actual == ProcedureKind::Procedure,
+        RoutineTarget::Aggregate => actual == ProcedureKind::Aggregate,
+        RoutineTarget::Function => matches!(actual, ProcedureKind::Function | ProcedureKind::Window),
+    };
+    if !matches {
+        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{qualified}({types}) is not a {kind}")).into());
+    }
     Ok(Some(oid))
 }
 
@@ -164,15 +194,27 @@ impl Session {
             schema: syntax.name.schema.map(parser::Node::as_text),
             name: syntax.name.table.as_text(),
         })?;
-        let args = syntax
-            .args
-            .iter()
-            .map(|(_, node)| signature_type(resolver, node))
-            .collect::<error::Result<Vec<_>>>()?;
+        let drop_tag = match syntax.target {
+            RoutineTarget::Function => "DROP FUNCTION",
+            RoutineTarget::Procedure => "DROP PROCEDURE",
+            RoutineTarget::Aggregate => "DROP AGGREGATE",
+            RoutineTarget::Routine => "DROP ROUTINE",
+        };
+        if syntax.if_exists && !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
+            super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
+            return Ok(drop_tag);
+        }
+        let mut args = Vec::with_capacity(syntax.args.len());
+        for (_, node) in &syntax.args {
+            if syntax.if_exists && !super::type_drop::signature_exists(resolver, node, notices)? {
+                return Ok(drop_tag);
+            }
+            args.push(signature_type(resolver, node)?);
+        }
         let Some(body) = syntax.body else {
-            let Some(oid) = resolve_function(
-                resolver, name, &args, syntax.omitted_signature, syntax.if_exists, notices,
-            )? else { return Ok("DROP FUNCTION") };
+            let Some(oid) = resolve_routine(
+                resolver, name, &args, syntax.omitted_signature, syntax.if_exists, notices, syntax.target, &syntax.args,
+            )? else { return Ok(drop_tag) };
             if let Some(schema) = syntax.set_schema {
                 ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?;
                 return Ok("ALTER FUNCTION");
@@ -190,11 +232,12 @@ impl Session {
                 objects,
                 notices,
             )?;
-            return Ok("DROP FUNCTION");
+            return Ok(drop_tag);
         };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
-        let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
+        let procedure = syntax.target == RoutineTarget::Procedure;
+        let declared = if procedure { Some(Oid::VOID) } else { crate::ddl::declared_type_oid(resolver, body.result)? };
         let mut outputs = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         for &(name, node) in &body.outputs {
@@ -449,6 +492,7 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
+                kind: if procedure { ProcedureKind::Procedure } else { ProcedureKind::Function },
                 replace: body.replace,
                 defaults,
                 standard: body.standard,
@@ -467,7 +511,7 @@ impl Session {
                 body: value,
             },
         )?;
-        Ok("CREATE FUNCTION")
+        Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
     }
 }
 

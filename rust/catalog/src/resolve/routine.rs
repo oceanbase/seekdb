@@ -107,7 +107,9 @@ impl Resolver<'_, '_> {
     /// Keep signature dependencies separate from analyzed expressions until
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
-        if !p.user_defined() || p.prokind != ProcedureKind::Function || p.prosrc.is_empty() != p.prosqlbody.is_some()
+        if !p.user_defined() || !(p.prokind == ProcedureKind::Function
+            || (p.prokind == ProcedureKind::Procedure && p.prorettype == Oid::VOID && p.proretset == 0))
+            || p.prosrc.is_empty() != p.prosqlbody.is_some()
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
@@ -227,7 +229,7 @@ impl Resolver<'_, '_> {
 
     fn candidate(self, p: Proc) -> Result<Candidate> {
         if p.user_defined() {
-            if p.prorettype == Oid::TRIGGER {
+            if p.prorettype == Oid::TRIGGER || p.prokind == ProcedureKind::Procedure {
                 return Err(Error::WrongObjectType);
             }
             Ok(Candidate::Sql(self.load_function(p)?))
@@ -271,6 +273,10 @@ impl Resolver<'_, '_> {
             .filter(|p| p.prokind != ProcedureKind::Procedure && namespaces.contains(&p.pronamespace))
             .map(|p| p.oid)
             .collect())
+    }
+
+    pub fn routine_kind(self, oid: Oid) -> Result<ProcedureKind> {
+        Ok(self.reader.require::<Proc>(oid)?.prokind)
     }
 
     pub fn procedure_oids(self, schema: Option<&str>, name: &str) -> Result<Vec<Oid>> {

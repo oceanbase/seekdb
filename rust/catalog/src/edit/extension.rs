@@ -61,6 +61,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
     Ok((
         proc.name,
         FunctionDefinition {
+            kind: sql_types::postgres::routines::ProcedureKind::Function,
             defaults: vec![],
             replace: false,
             standard: false,

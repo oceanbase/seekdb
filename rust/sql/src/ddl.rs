@@ -218,6 +218,7 @@ pub(crate) enum DdlStatement<'sql> {
         if_not_exists: bool,
     },
     DropDatabase {
+        force: bool,
         name: &'sql str,
         if_exists: bool,
     },
@@ -774,6 +775,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
             DdlStatement::DropDatabase {
+                force: syntax.force,
                 name: std::str::from_utf8(syntax.name).map_err(|_| sql_error::syntax())?,
                 if_exists: syntax.if_exists,
             }

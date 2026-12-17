@@ -215,8 +215,14 @@ impl Session {
             )));
         }
         let directory = self.instance.directory.clone();
-        let _dropping = if let DdlStatement::DropDatabase { name, .. } = &command {
+        let _dropping = if let DdlStatement::DropDatabase { name, force, .. } = &command {
             Some(directory.start_drop(name).ok_or_else(|| {
+                if *force {
+                    return error::Error::from(sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "terminating active database connections is not supported",
+                    ));
+                }
                 error::Error::from(sql_error::Diagnostic::error(
                     sql_error::SqlState::OBJECT_IN_USE,
                     "database is being accessed by other users",
@@ -557,13 +563,16 @@ impl Session {
                 })?;
                 "CREATE DATABASE"
             }
-            DropDatabase { name, if_exists } => {
+            DropDatabase { name, if_exists, .. } => {
                 if name == catalog::DEFAULT_DATABASE {
                     return Err(sql_error::unsupported());
                 }
-                conditional(ddl.drop_database(name), if_exists, |e| {
-                    matches!(e, catalog::Error::DatabaseNotFound)
-                })?;
+                if let Err(error) = ddl.drop_database(name) {
+                    if !matches!(error.downcast_ref(), Some(catalog::Error::DatabaseNotFound)) {
+                        return Err(error);
+                    }
+                    missing_object("database", name, sql_error::SqlState::INVALID_CATALOG_NAME, if_exists, notices)?;
+                }
                 "DROP DATABASE"
             }
             CreateSequence { target, ty, changes, if_not_exists, unlogged, owner } => {

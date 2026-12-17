@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub kind: sql_types::postgres::routines::ProcedureKind,
     pub defaults: Vec<query::Expr>,
     pub replace: bool,
     pub standard: bool,
@@ -57,6 +58,7 @@ impl CatalogEdit<'_> {
             if old.pronargdefaults > def.defaults.len() as i64 {
                 return Err(Error::RemoveFunctionDefaults);
             }
+            if old.prokind != def.kind { return Err(Error::WrongObjectType); }
             if old.prorettype != def.result.oid() || old.proretset != i64::from(def.returns_set) {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
@@ -123,7 +125,7 @@ impl CatalogEdit<'_> {
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
-            prokind: sql_types::postgres::routines::ProcedureKind::Function,
+            prokind: def.kind,
             prosrc, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
