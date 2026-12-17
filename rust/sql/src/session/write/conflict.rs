@@ -82,10 +82,9 @@ impl Conflict {
             ConflictTarget::Columns(names) => {
                 let resolver = access.resolver()?;
                 let lookup = binding::state::Binder::simple(resolver);
-                let bind = |node: &parser::Node| binding::bind_row_expression(
+                let bind = |node: &parser::Node| binding::bind_table_expression(
                     node, table.metadata(), table.name.as_bytes(),
                     write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
-                    query::RowExpressionKind::Index,
                 );
                 for name in names {
                     let name = if name.kind() == parser::NodeKind::Ident {

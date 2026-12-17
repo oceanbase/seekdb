@@ -7,6 +7,10 @@ INSERT INTO up_items VALUES (5,'a',0) ON CONFLICT(label) DO NOTHING;
 SELECT * FROM up_items ORDER BY id;
 --error 42P10
 INSERT INTO up_items VALUES (5,'c',9) ON CONFLICT(n) DO NOTHING;
+-- Index inference does not create a stored index expression.
+--error 42P10
+INSERT INTO up_items VALUES (5,'c',9) ON CONFLICT ((random())) DO NOTHING;
+INSERT INTO up_items VALUES (1,'c',9) ON CONFLICT (id) WHERE now() IS NOT NULL DO NOTHING;
 --error 23505
 INSERT INTO up_items VALUES (5,'a',9) ON CONFLICT(id) DO UPDATE SET n = excluded.n;
 --error 23514

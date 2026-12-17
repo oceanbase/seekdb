@@ -18,24 +18,15 @@ use super::{
     SourceName, append_relation, assignment_expression, bind_schema_expression,
 };
 
-/// Schema expressions see exactly one table, without subquery scopes or parameters.
-pub fn bind_row_expression(
+/// Resolve one target row without imposing rules for stored expressions.
+/// ON CONFLICT uses the result only to infer an existing arbiter index.
+pub fn bind_table_expression(
     node: &Node,
     table: catalog_types::Table,
     name: &[u8],
     mut context: BindingContext<'_>,
     catalog: &(impl CatalogSnapshot + ParameterFacts),
-    usage: query::RowExpressionKind,
 ) -> error::Result<Expr> {
-    use query::RowExpressionKind::*;
-    use sql_error::{Diagnostic, SqlState};
-    if matches!(usage, PartitionKey) && node.contains_subquery() {
-        return Err(Diagnostic::error(
-            SqlState::FEATURE_NOT_SUPPORTED,
-            "cannot use subquery in partition key expression",
-        )
-        .into());
-    }
     context.set_catalog_mode(true);
     context.view_definition = true;
     let mut tables = RangeTable::default();
@@ -56,7 +47,28 @@ pub fn bind_row_expression(
         context,
     )?
     .ok_or_else(sql_error::unsupported)?;
-    let value = bind_schema_expression(node, &tables, context, catalog).map_err(|error| {
+    bind_schema_expression(node, &tables, context, catalog)
+}
+
+/// Schema expressions see exactly one table, without subquery scopes or parameters.
+pub fn bind_row_expression(
+    node: &Node,
+    table: catalog_types::Table,
+    name: &[u8],
+    context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+    usage: query::RowExpressionKind,
+) -> error::Result<Expr> {
+    use query::RowExpressionKind::*;
+    use sql_error::{Diagnostic, SqlState};
+    if matches!(usage, PartitionKey) && node.contains_subquery() {
+        return Err(Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot use subquery in partition key expression",
+        )
+        .into());
+    }
+    let value = bind_table_expression(node, table, name, context, catalog).map_err(|error| {
         if !matches!(usage, PartitionKey) {
             return error;
         }
