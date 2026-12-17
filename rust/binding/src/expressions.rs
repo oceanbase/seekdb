@@ -227,28 +227,23 @@ pub fn bind_scalar_expression(
         .into());
     }
     let value = crate::bind_schema_expression(source, &[], context, catalog).map_err(|error| {
-        if error
-            .downcast_ref::<Diagnostic>()
-            .is_some_and(|d| d.state == SqlState::GROUPING_ERROR)
-        {
-            return fail(
-                SqlState::GROUPING_ERROR,
-                format!("aggregate functions are not allowed in {plural}"),
-            );
-        }
-        if error.downcast_ref::<Diagnostic>().is_some_and(|d| {
-            matches!(
-                d.state,
-                SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_TABLE
-            )
-        }) {
-            fail(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                format!("cannot use column reference in {reference}"),
-            )
+        let (state, offset) = if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
+            (located.diagnostic.state, located.offset)
+        } else if let Some(report) = error.downcast_ref::<Diagnostic>() {
+            (report.state, source.span().start)
         } else {
-            error
-        }
+            return error;
+        };
+        let report = match state {
+            SqlState::GROUPING_ERROR => Diagnostic::error(
+                state, format!("aggregate functions are not allowed in {plural}"),
+            ),
+            SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_TABLE => Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED, format!("cannot use column reference in {reference}"),
+            ),
+            _ => return error,
+        };
+        report.at_offset(offset).into()
     })?;
     if value.contains_set_returning_call() {
         return Err(fail(

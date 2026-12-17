@@ -133,6 +133,11 @@ pub(crate) fn unsupported_relation(name: &[u8], message: &'static str) -> error:
 /// refer to offsets in the enclosing utility statement.
 pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>) -> error::Error {
     use crate::namespace::LookupError;
+    // With no input relation there is no hint to compute. Keep the
+    // reference offset for the enclosing DEFAULT or partition diagnostic.
+    if tables.is_empty() {
+        return crate::namespace::finish_lookup(error);
+    }
     let Some(name) = LookupError::missing(&error) else {
         return crate::namespace::finish_lookup(error);
     };
