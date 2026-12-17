@@ -16,7 +16,7 @@
 //! Strategy numbers are specific to each access method.
 
 use super::*;
-use ::sql_types::postgres::{Comparison, OPERATORS};
+use ::sql_types::postgres::{builtins::{OperatorName, OPERATORS}, Comparison};
 
 const BTREE: Oid = Oid(403);
 const BTREE_STRATEGIES: [Comparison; 5] = [
@@ -112,11 +112,10 @@ const MEMBERS: &[([Oid; 2], [u32; 5])] = &[
 
 pub(super) fn members() -> impl Iterator<Item = AccessMethodOperator> {
     OPERATORS.iter().filter_map(|operator| {
-        let index = BTREE_STRATEGIES
-            .iter()
-            .position(|&operation| operator.operation == operation)?;
-        let [left, right] = operator.operands;
-        let (_, rows) = MEMBERS.iter().find(|entry| entry.0 == operator.operands)?;
+        let OperatorName::Comparison(operation) = operator.name else { return None };
+        let index = BTREE_STRATEGIES.iter().position(|&strategy| strategy == operation)?;
+        let &[left, right] = operator.procedure.args else { return None };
+        let (_, rows) = MEMBERS.iter().find(|entry| entry.0 == [left, right])?;
         let family = CLASSES.iter().find(|entry| entry.2 == left)?.3;
         Some(AccessMethodOperator {
             oid: Oid(rows[index]),

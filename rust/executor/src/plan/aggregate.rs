@@ -16,7 +16,7 @@
 //! Each group owns an independent copy of the initial transition state.
 
 use scalar::{Decimal, Error, InputSlot};
-use sql_types::postgres::routines::AggregateDefinition;
+use sql_types::postgres::routines::AggregateImplementation;
 use sql_types::Oid;
 use values::ScalarValue;
 
@@ -33,35 +33,29 @@ pub struct AggregateCall {
 }
 
 impl AggregateCall {
-    /// Signature checks belong to the catalog. Here we also check the actual
-    /// state representation: different internal states all have OID 2281.
-    pub fn resolve(
-        definition: &AggregateDefinition,
+    /// Planning has selected a compatible transition and final function.
+    /// Check the input slot and seed before installing them for all groups.
+    pub fn new(
+        implementation: AggregateImplementation,
         input: Option<InputSlot>,
-        result: Oid,
+        initial: Option<i64>,
     ) -> Option<Self> {
-        let state = definition.state_type;
-        let initial = definition.initial_value.map(i128::from);
-        let transition: Transition = match (definition.transition_function, state, input) {
-            // int8inc / int8inc_any and their inverse functions are strict.
-            (Oid(1219), Oid::INT8, None) | (Oid(2804), Oid::INT8, Some(_)) if initial.is_some() => {
-                increment
+        use AggregateImplementation::*;
+        let (transition, finalize): (Transition, Finalize) = match (implementation, input, initial)
+        {
+            (IncrementRows, None, Some(_)) | (IncrementNonNull, Some(_), Some(_)) => {
+                (increment, int8_result)
             }
-            (Oid(3546), Oid::INT8, None) | (Oid(3547), Oid::INT8, Some(_)) if initial.is_some() => {
-                decrement
+            (DecrementRows, None, Some(_)) | (DecrementNonNull, Some(_), Some(_)) => {
+                (decrement, int8_result)
             }
-            (Oid(1840 | 1841), Oid::INT8, Some(_)) => integer_sum,
-            (Oid(2746), Oid::INTERNAL, Some(_)) if initial.is_none() => integer_sum,
-            _ => return None,
-        };
-        let finalize: Finalize = match (state, definition.final_function, result) {
-            (Oid::INT8, Oid::INVALID, Oid::INT8) => int8_result,
-            (Oid::INTERNAL, Oid(3388), Oid::NUMERIC) => numeric_poly_sum,
+            (IntegerSum, Some(_), _) => (integer_sum, int8_result),
+            (BigintSum, Some(_), None) => (integer_sum, numeric_poly_sum),
             _ => return None,
         };
         Some(Self {
             input,
-            initial,
+            initial: initial.map(i128::from),
             transition,
             finalize,
         })
@@ -133,17 +127,30 @@ fn numeric_poly_sum(state: State) -> Result<ScalarValue, Error> {
 }
 
 #[test]
-fn incompatible_internal_states_fail_during_planning() {
-    let mut definition = AggregateDefinition {
-        state_type: Oid::INTERNAL,
-        transition_function: Oid(2746),
-        final_function: Oid(3388),
-        initial_value: None,
-    };
+fn aggregate_call_requires_compatible_input_and_seed() {
+    use AggregateImplementation::*;
     let slot = Some(InputSlot(0));
-    assert!(AggregateCall::resolve(&definition, slot, Oid::NUMERIC).is_some());
-    // numeric_sum and numeric_poly_sum have the same SQL signature, but the
-    // former cannot finalize int8_avg_accum's internal state.
-    definition.final_function = Oid(3178);
-    assert!(AggregateCall::resolve(&definition, slot, Oid::NUMERIC).is_none());
+    for rows in [IncrementRows, DecrementRows] {
+        assert!(AggregateCall::new(rows, slot, Some(0)).is_none());
+        assert!(AggregateCall::new(rows, None, None).is_none());
+    }
+    for values in [IncrementNonNull, DecrementNonNull] {
+        assert!(AggregateCall::new(values, None, Some(0)).is_none());
+        assert!(AggregateCall::new(values, slot, None).is_none());
+    }
+    assert!(AggregateCall::new(IntegerSum, None, None).is_none());
+    assert!(AggregateCall::new(BigintSum, None, None).is_none());
+    assert!(AggregateCall::new(BigintSum, slot, Some(0)).is_none());
+}
+
+#[test]
+fn count_checks_overflow_on_each_row() {
+    use AggregateImplementation::{DecrementRows, IncrementRows};
+    for (implementation, seed) in [(IncrementRows, i64::MAX), (DecrementRows, i64::MIN)] {
+        let call = AggregateCall::new(implementation, None, Some(seed)).unwrap();
+        assert!(matches!(
+            call.advance(call.initial(), &[]),
+            Err(Error::IntegerDomainOutOfRange)
+        ));
+    }
 }

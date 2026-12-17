@@ -240,21 +240,23 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ];
     use crate::plan::AggregateCall;
-    use sql_types::{postgres::routines::AggregateDefinition, Oid};
+    use sql_types::{postgres::routines::AggregateImplementation, Oid};
     let numeric = Oid::NUMERIC.sql_type();
-    let call = |slot, state_type, transition_function, final_function, result| {
-        let definition = AggregateDefinition {
-            state_type,
-            transition_function,
-            final_function,
-            initial_value: None,
-        };
-        AggregateExpr::Call(AggregateCall::resolve(&definition, Some(InputSlot(slot)), result).unwrap())
+    let call = |slot, implementation| {
+        AggregateExpr::Call(AggregateCall::new(implementation, Some(InputSlot(slot)), None).unwrap())
     };
     let expressions = [
-        call(0, Oid::INT8, Oid(1841), Oid::INVALID, Oid::INT8),
-        call(1, Oid::INTERNAL, Oid(2746), Oid(3388), Oid::NUMERIC),
+        call(0, AggregateImplementation::IntegerSum),
+        call(1, AggregateImplementation::BigintSum),
     ];
+    let mut all_null = Group::new(&[], &[], &expressions).unwrap();
+    all_null
+        .accumulate(&[ScalarValue::NULL, ScalarValue::NULL], &expressions)
+        .unwrap();
+    assert_eq!(
+        all_null.emit(&[], &expressions).unwrap(),
+        [ScalarValue::NULL, ScalarValue::NULL]
+    );
     let mut group = Group::new(&input[0], &[], &expressions).unwrap();
     for row in &input {
         group.accumulate(row, &expressions).unwrap();
@@ -266,6 +268,38 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     assert_eq!(
         sum.as_decimal().unwrap().unwrap().to_sql_text(),
         "9223372036854775808"
+    );
+}
+
+#[test]
+fn each_group_applies_its_own_seed_and_skips_null_inputs() {
+    use crate::plan::AggregateCall;
+    use sql_types::postgres::routines::AggregateImplementation::*;
+
+    let slot = Some(InputSlot(0));
+    let call = |implementation, input| {
+        AggregateExpr::Call(AggregateCall::new(implementation, input, Some(10)).unwrap())
+    };
+    let expressions = [
+        call(IncrementRows, None),
+        call(IncrementNonNull, slot),
+        call(DecrementRows, None),
+        call(DecrementNonNull, slot),
+        call(IntegerSum, slot),
+    ];
+    let mut group = Group::new(&[], &[], &expressions).unwrap();
+    group.accumulate(&[ScalarValue::NULL], &expressions).unwrap();
+    group
+        .accumulate(&[ScalarValue::integer(3)], &expressions)
+        .unwrap();
+    assert_eq!(
+        group.emit(&[], &expressions).unwrap(),
+        [12, 11, 8, 9, 13].map(ScalarValue::bigint)
+    );
+    let empty = Group::new(&[], &[], &expressions).unwrap();
+    assert_eq!(
+        empty.emit(&[], &expressions).unwrap(),
+        vec![ScalarValue::bigint(10); 5]
     );
 }
 

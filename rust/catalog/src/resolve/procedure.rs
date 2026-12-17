@@ -16,15 +16,11 @@
 
 use super::*;
 use ::sql_types::postgres::{
-    routines::{aggregate_support, routine},
-    Procedure, SESSION_PROCEDURES,
+    builtins::{procedure, ProcedureSignature},
+    routines::{
+        aggregate_support, is_special_procedure, routine, SessionProcedure, SESSION_PROCEDURES,
+    },
 };
-
-/// Session commands and internal aggregate support entries are visible to
-/// regproc, but cannot be bound as ordinary scalar expressions.
-fn special_procedure(oid: Oid) -> bool {
-    SESSION_PROCEDURES.iter().any(|p| p.oid == oid) || aggregate_support(oid).is_some()
-}
 
 impl Resolver<'_, '_> {
     pub(super) fn function_candidates(
@@ -37,7 +33,7 @@ impl Resolver<'_, '_> {
                 .reader
                 .procedure_by_signature(name, &known, PG_CATALOG)?
             {
-                if special_procedure(row.oid) {
+                if is_special_procedure(row.oid) {
                     return Ok(Vec::new());
                 }
                 return Ok(vec![self.validate_procedure(row)?]);
@@ -49,7 +45,7 @@ impl Resolver<'_, '_> {
             .filter(|row| {
                 (row.pronargs == args.len() as i64
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
-                    && !special_procedure(row.oid)
+                    && !is_special_procedure(row.oid)
             })
             .map(|row| self.validate_procedure(row))
             .collect()
@@ -66,13 +62,20 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
-    pub fn session_procedure(self, name: &str, arity: usize) -> Result<Option<&'static Procedure>> {
+    pub fn session_procedure(
+        self,
+        name: &str,
+        arity: usize,
+    ) -> Result<Option<&'static SessionProcedure>> {
         // Unresolved literals and parameters use the supported argument
         // signatures. Only the catalog maps a SQL name to a procedure OID.
-        for signature in SESSION_PROCEDURES.iter().filter(|p| p.args.len() == arity) {
-            let Some(row) = self
-                .reader
-                .procedure_by_signature(name, signature.args, PG_CATALOG)?
+        for candidate in SESSION_PROCEDURES
+            .iter()
+            .filter(|p| p.signature.args.len() == arity)
+        {
+            let Some(row) =
+                self.reader
+                    .procedure_by_signature(name, candidate.signature.args, PG_CATALOG)?
             else {
                 continue;
             };
@@ -81,31 +84,25 @@ impl Resolver<'_, '_> {
             }
             let implementation = SESSION_PROCEDURES
                 .iter()
-                .find(|p| p.oid == row.oid)
+                .find(|p| p.signature.oid == row.oid)
                 .ok_or(Error::InvalidCatalog)?;
-            if implementation.args != signature.args {
+            if implementation.signature.args != candidate.signature.args {
                 return Err(Error::InvalidCatalog);
             }
-            self.check_signature(
-                &row,
-                implementation.args,
-                implementation.result,
-                ProcedureKind::Function,
-                Oid::INVALID,
-            )?;
+            self.check_signature(&row, implementation.signature)?;
             return Ok(Some(implementation));
         }
         Ok(None)
     }
 
-    fn check_signature(
-        self,
-        row: &Proc,
-        args: &[Oid],
-        result: Oid,
-        kind: ProcedureKind,
-        variadic: Oid,
-    ) -> Result<()> {
+    fn check_signature(self, row: &Proc, signature: &ProcedureSignature) -> Result<()> {
+        let ProcedureSignature {
+            args,
+            result,
+            kind,
+            variadic,
+            ..
+        } = *signature;
         if row.prokind != kind
             || row.provariadic != variadic
             || row.prorettype != result
@@ -129,10 +126,7 @@ impl Resolver<'_, '_> {
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;
         self.check_signature(
             &row,
-            function.args,
-            function.result,
-            function.kind,
-            function.variadic,
+            procedure::signature(row.oid).ok_or(Error::InvalidCatalog)?,
         )?;
         Ok(function)
     }
@@ -144,15 +138,10 @@ impl Resolver<'_, '_> {
 
     pub(super) fn aggregate_support_signature(self, oid: Oid) -> Result<(&'static [Oid], Oid)> {
         // Internal transition functions have signatures but no scalar kernel.
-        if let Some(support) = aggregate_support(oid) {
+        if aggregate_support(oid).is_some() {
+            let support = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
             let row = self.reader.require::<Proc>(oid)?;
-            self.check_signature(
-                &row,
-                support.args,
-                support.result,
-                ProcedureKind::Function,
-                Oid::INVALID,
-            )?;
+            self.check_signature(&row, support)?;
             return Ok((support.args, support.result));
         }
         let function = self.procedure_by_oid(oid)?;

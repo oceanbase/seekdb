@@ -16,6 +16,8 @@
 use super::{database, query, Config, Instance, Session};
 use crate::catalog::{Parameters, Snapshot};
 use ::query::{codec, ColumnRef, Expr, Function, Query};
+use ::sql_types::postgres::builtins::procedure;
+use catalog::Oid;
 use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;
 use values::ScalarValue;
@@ -130,7 +132,6 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
 #[test]
 fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     use ::query::{ComparisonOperator, Predicate, ProcedureRef};
-    use catalog::Oid;
 
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -142,15 +143,17 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     rewrite::query(&mut query_tree);
     let [Predicate::Compare { operator: ComparisonOperator::Catalog(procedure), .. }] =
         query_tree.filter.as_slice() else { panic!("missing comparison") };
-    assert_eq!(*procedure, ProcedureRef { oid: Oid(474), operator: Some(Oid(416)) });
+    assert_eq!(*procedure, ProcedureRef { oid: procedure::INT84EQ, operator: Some(Oid(416)) });
 
     let encoded = std::str::from_utf8(&bytes).unwrap();
+    let original = format!("[{},416]", procedure::INT84EQ);
     for invalid in [
-        "[67,98]",    // texteq does not accept bigint and integer.
-        "[474,null]", // A direct int84eq call has no operator identity.
-        "[1274,688]", // int84pl accepts the operands but is not a comparison.
+        // Wrong input types, a direct call, and a non-comparison operator.
+        format!("[{},98]", procedure::TEXTEQ),
+        format!("[{},null]", procedure::INT84EQ),
+        format!("[{},688]", procedure::INT84PL),
     ] {
-        let definition = encoded.replace("[474,416]", invalid);
+        let definition = encoded.replace(&original, &invalid);
         assert_ne!(encoded, definition);
         assert!(matches!(
             load(&instance, definition.as_bytes()),
@@ -171,7 +174,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     let transaction = engine.catalog_transaction(tx);
     let db = database(engine);
     db.edit(&transaction, &snapshot)
-        .replace_operator_procedure_for_test(Oid(96), Oid(66)).unwrap();
+        .replace_operator_procedure_for_test(Oid(96), procedure::INT4LT).unwrap();
     let changed = engine.catalog_snapshot(tx).unwrap();
     let resolver = db.resolver(&changed);
     assert!(codec::decode(&bytes, &resolver).is_ok());
@@ -185,7 +188,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     }
 }
 
-fn check_procedure_rename(name: &str, oid: u32, sql: &str, expected: &[Vec<ScalarValue>]) {
+fn check_procedure_rename(name: &str, oid: Oid, sql: &str, expected: &[Vec<ScalarValue>]) {
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
     let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
@@ -205,7 +208,7 @@ fn check_procedure_rename(name: &str, oid: u32, sql: &str, expected: &[Vec<Scala
     // Move every overload so that implicit casts cannot select a different
     // sum overload under the old name.
     let procedures = db.resolver(&snapshot).procedure_oids(name).unwrap();
-    assert!(procedures.contains(&catalog::Oid(oid)));
+    assert!(procedures.contains(&oid));
     for procedure in procedures {
         edit.rename_procedure_for_test(procedure, "renamed_call").unwrap();
     }
@@ -230,13 +233,17 @@ fn check_procedure_rename(name: &str, oid: u32, sql: &str, expected: &[Vec<Scala
 
 #[test]
 fn renamed_aggregate_uses_its_catalog_kind() {
-    check_procedure_rename("count", 2803, "SELECT pg_catalog.count(*) FROM items", &[vec![ScalarValue::bigint(2)]]);
-    check_procedure_rename("sum", 2108, "SELECT sum(id) FROM items", &[vec![ScalarValue::bigint(7)]]);
+    check_procedure_rename(
+        "count", procedure::COUNT_STAR, "SELECT pg_catalog.count(*) FROM items",
+        &[vec![ScalarValue::bigint(2)]],
+    );
+    check_procedure_rename(
+        "sum", procedure::SUM_INT4, "SELECT sum(id) FROM items", &[vec![ScalarValue::bigint(7)]],
+    );
 }
 
 #[test]
 fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
-    use catalog::Oid;
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
     let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
@@ -250,8 +257,8 @@ fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &snapshot);
     // Keep collation(any) visible alongside scalar, aggregate and window overloads.
-    for oid in [871, 2108, 3100] {
-        edit.rename_procedure_for_test(Oid(oid), "collation").unwrap();
+    for oid in [procedure::UPPER, procedure::SUM_INT4, procedure::ROW_NUMBER] {
+        edit.rename_procedure_for_test(oid, "collation").unwrap();
     }
     let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
     assert_eq!(query(&mut session, "SELECT collation('abc'::text)").unwrap(), [vec![expected]]);
@@ -267,16 +274,20 @@ fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
 #[test]
 fn renamed_window_uses_its_catalog_kind() {
     check_procedure_rename(
-        "row_number", 3100, "SELECT row_number() OVER (ORDER BY id) FROM items",
+        "row_number", procedure::ROW_NUMBER, "SELECT row_number() OVER (ORDER BY id) FROM items",
         &[vec![ScalarValue::bigint(1)], vec![ScalarValue::bigint(2)]],
     );
 }
 
 #[test]
 fn renamed_scalar_uses_its_catalog_kind() {
-    let expected = ScalarValue::from_bytes(&catalog::Oid::TEXT.sql_type(), b"ABC").unwrap();
-    check_procedure_rename("upper", 871, "SELECT pg_catalog.upper('abc')", &[vec![expected.clone()]]);
-    check_procedure_rename("concat", 3058, "SELECT concat('A', NULL, 'B', 'C')", &[vec![expected]]);
+    let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
+    check_procedure_rename(
+        "upper", procedure::UPPER, "SELECT pg_catalog.upper('abc')", &[vec![expected.clone()]],
+    );
+    check_procedure_rename(
+        "concat", procedure::CONCAT, "SELECT concat('A', NULL, 'B', 'C')", &[vec![expected]],
+    );
 }
 
 #[test]
@@ -298,16 +309,13 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
         assert_eq!(resolver.procedure_oids(name).unwrap(), [procedure.oid]);
         assert_eq!(procedure.operator, None);
 
-        let expected = ScalarValue::from_bytes(&catalog::Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
-        check_procedure_rename(name, procedure.oid.0, &format!("SELECT {name}('abc')"), &[vec![expected]]);
+        let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
+        check_procedure_rename(name, procedure.oid, &format!("SELECT {name}('abc')"), &[vec![expected]]);
     }
 }
 
 #[test]
 fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
-    use catalog::Oid;
-    use values::ScalarValue;
-
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
     let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
@@ -319,67 +327,100 @@ fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
         vec![ScalarValue::integer(1), ScalarValue::bigint(first)],
         vec![ScalarValue::integer(2), ScalarValue::bigint(second)],
     ];
-    let stored = store(&instance, grouped.as_bytes()).unwrap();
+    query(&mut session, &format!("CREATE VIEW item_counts AS {grouped}")).unwrap();
     assert_eq!(query(&mut session, grouped).unwrap(), expected(2, 1));
 
     let engine = instance.main.engine();
     let database = database(engine);
+    let restore = |snapshot: &engine::Snapshot| {
+        database
+            .resolver(snapshot)
+            .relation("item_counts".into())
+            .unwrap()
+            .unwrap()
+            .view_query()
+    };
     query(&mut session, "BEGIN").unwrap();
     let replace = |session: &Session, transition, initial| {
         let transaction = session.active.as_ref().unwrap();
         let snapshot = engine.catalog_snapshot(transaction).unwrap();
         database.edit(&engine.catalog_transaction(transaction), &snapshot)
-            .replace_aggregate_transition_for_test(Oid(2803), Oid(transition), initial).unwrap();
+            .replace_aggregate_transition_for_test(procedure::COUNT_STAR, transition, initial).unwrap();
     };
-    // Same pg_proc aggregate OID, same SQL. Only pg_aggregate changes.
-    replace(&session, 1219, Some("10"));
+    replace(&session, procedure::INT8INC, Some("10"));
     assert_eq!(query(&mut session, grouped).unwrap(), expected(12, 11));
-    replace(&session, 3546, Some("10")); // int8dec instead of int8inc
+    // The stored view identifies count(*). The new transition must be
+    // resolved by OID even after its original name has disappeared.
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    database.edit(&engine.catalog_transaction(tx), &snapshot)
+        .rename_procedure_for_test(procedure::INT8DEC, "renamed_transition").unwrap();
+    replace(&session, procedure::INT8DEC, Some("10"));
+    let changed = engine.catalog_snapshot(tx).unwrap();
+    assert_eq!(
+        database.resolver(&changed).procedure_oids("renamed_transition").unwrap(),
+        [procedure::INT8DEC]
+    );
+    let restored = restore(&changed).unwrap();
+    let Expr::Aggregate(call) = &restored.projection[1].expression else {
+        panic!("expected count(*)")
+    };
+    assert_eq!(call.function.oid, procedure::COUNT_STAR);
     assert_eq!(query(&mut session, grouped).unwrap(), expected(8, 9));
     assert_eq!(query(&mut session, "SELECT count(*) FROM items WHERE id=0").unwrap(),
                [vec![ScalarValue::bigint(10)]]);
     // Reject an invalid int8 seed or a transition that needs an extra argument.
-    for (transition, seed) in [(1219, None), (1219, Some("")), (1219, Some("9223372036854775808")),
-                               (1841, Some("10"))] {
+    for (transition, seed) in [
+        (procedure::INT8INC, None),
+        (procedure::INT8INC, Some("")),
+        (procedure::INT8INC, Some("9223372036854775808")),
+        (procedure::INT4_SUM, Some("10")),
+    ] {
         replace(&session, transition, seed);
         let snapshot = engine.catalog_snapshot(session.active.as_ref().unwrap()).unwrap();
-        assert!(matches!(codec::decode(&stored, &database.resolver(&snapshot)),
-            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))));
+        assert!(matches!(restore(&snapshot), Err(catalog::Error::InvalidCatalog)));
     }
     assert!(query(&mut session, grouped).is_err());
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(query(&mut session, grouped).unwrap(), expected(2, 1));
-    load(&instance, &stored).unwrap();
+    restore(&engine.snapshot(None).unwrap()).unwrap();
 }
 
 #[test]
 fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
-    use catalog::Oid;
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let bytes = store(&instance, b"SELECT count(*), count(1), sum(1), sum(1::bigint)").unwrap();
     let tree = load(&instance, &bytes).unwrap();
-    for (item, expected) in tree.projection.iter().zip([2803, 2147, 2108, 2107]) {
+    let expected = [
+        procedure::COUNT_STAR,
+        procedure::COUNT_ANY,
+        procedure::SUM_INT4,
+        procedure::SUM_INT8,
+    ];
+    assert_eq!(tree.projection.len(), expected.len());
+    for (item, expected) in tree.projection.iter().zip(expected) {
         let Expr::Aggregate(call) = &item.expression else { panic!("expected aggregate") };
-        assert_eq!(call.function.oid, Oid(expected));
+        assert_eq!(call.function.oid, expected);
         assert_eq!(call.function.operator, None);
     }
     let window = store(&instance, b"SELECT row_number() OVER ()").unwrap();
     let tree = load(&instance, &window).unwrap();
     let Expr::Window(call) = &tree.projection[0].expression else { panic!("expected window") };
-    assert_eq!(call.function.oid, Oid(3100));
+    assert_eq!(call.function.oid, procedure::ROW_NUMBER);
     assert_eq!(call.function.operator, None);
     // count(*) also returns int8 without arguments, but is not a window procedure.
-    let invalid = String::from_utf8(window).unwrap().replace("3100", "2803");
+    let encoded = String::from_utf8(window).unwrap();
+    let invalid = encoded.replace(
+        &format!("[{},null]", procedure::ROW_NUMBER),
+        &format!("[{},null]", procedure::COUNT_STAR),
+    );
+    assert_ne!(invalid, encoded);
     assert!(matches!(load(&instance, invalid.as_bytes()), Err(codec::Error::InvalidDefinition)));
 }
 
 #[test]
 fn cast_function_is_resolved_in_the_current_transaction() {
-    use catalog::Oid;
-    use values::ScalarValue;
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let config =
@@ -395,7 +436,7 @@ fn cast_function_is_resolved_in_the_current_transaction() {
     // A function-backed cast takes precedence over generic string input.
     // length(text) has the right signature and an observably different result.
     database(engine).edit(&transaction, &snapshot)
-        .insert_cast_for_test(Oid::TEXT, Oid::INT4, Oid(1317)).unwrap();
+        .insert_cast_for_test(Oid::TEXT, Oid::INT4, procedure::LENGTH_TEXT).unwrap();
     assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(2)]]);
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(42)]]);
@@ -403,8 +444,6 @@ fn cast_function_is_resolved_in_the_current_transaction() {
 
 #[test]
 fn stored_casts_check_identity_signatures_and_typmod_functions() {
-    use catalog::Oid;
-
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let bytes = store(&instance, b"SELECT 1::bigint, 1::oid, 1::numeric(6,2)").unwrap();
@@ -414,22 +453,22 @@ fn stored_casts_check_identity_signatures_and_typmod_functions() {
         _ => panic!("missing catalog cast"),
     };
     let integer = cast(&tree.projection[0].expression);
-    assert_eq!((integer.oid, integer.function), (Oid(10010), Oid(481)));
+    assert_eq!((integer.oid, integer.function), (Oid(10010), procedure::INT8_FROM_INT4));
     let binary = cast(&tree.projection[1].expression);
     assert_eq!((binary.oid, binary.function), (Oid(10039), Oid::INVALID));
     let numeric = &tree.projection[2].expression;
-    assert_eq!(cast(numeric).function, Oid(1703));
+    assert_eq!(cast(numeric).function, procedure::NUMERIC_TYPMOD);
     let Expr::Call { operands, .. } = numeric else { panic!() };
-    assert_eq!(cast(&operands[0]).function, Oid(1740));
+    assert_eq!(cast(&operands[0]).function, procedure::NUMERIC_FROM_INT4);
 
     let encoded = String::from_utf8(bytes).unwrap();
-    for (old, new) in [
-        (r#""oid":10010"#, r#""oid":10011"#),
-        (r#""function":481"#, r#""function":480"#),
-        (r#""function":0"#, r#""function":481"#),
-        (r#""function":1703"#, r#""function":669"#),
+    for (field, old, new) in [
+        ("oid", Oid(10010), Oid(10011)),
+        ("function", procedure::INT8_FROM_INT4, procedure::INT4_FROM_INT8),
+        ("function", Oid::INVALID, procedure::INT8_FROM_INT4),
+        ("function", procedure::NUMERIC_TYPMOD, procedure::VARCHAR_TYPMOD),
     ] {
-        let damaged = encoded.replace(old, new);
+        let damaged = encoded.replace(&format!(r#""{field}":{old}"#), &format!(r#""{field}":{new}"#));
         assert_ne!(damaged, encoded);
         assert!(matches!(
             load(&instance, damaged.as_bytes()),

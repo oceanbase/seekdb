@@ -15,7 +15,8 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{operator_signatures, CallName, Cast, ProcedureKind, Routine, CASTS, FUNCTIONS},
+    builtins::{procedure, CASTS, OPERATORS, PROCEDURES},
+    routines::{routine, CallName, Cast, ProcedureKind, Routine},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -105,37 +106,31 @@ impl Builtins for Catalog {
         Ok(match name {
             CallName::Function("test_procedure") => vec![Routine {
                 kind: ProcedureKind::Procedure,
-                ..::sql_types::postgres::routines::routine(Oid(871)).unwrap()
+                ..routine(procedure::UPPER).unwrap()
             }],
             CallName::Function("invalid_arg") => vec![Routine {
                 args: &[Oid(13070)],
-                ..FUNCTIONS
-                    .iter()
-                    .find(|p| p.name == "int4")
-                    .copied()
-                    .unwrap()
+                ..routine(procedure::INT4_FROM_INT8).unwrap()
             }],
             CallName::Function("invalid_result") => vec![Routine {
                 result: Oid(13070),
-                ..FUNCTIONS
-                    .iter()
-                    .find(|p| p.name == "int4")
-                    .copied()
-                    .unwrap()
+                ..routine(procedure::INT4_FROM_INT8).unwrap()
             }],
-            CallName::Function(name) => FUNCTIONS
+            CallName::Function(name) => PROCEDURES
                 .iter()
-                .copied()
-                .chain(operator_signatures().map(|(_, _, procedure)| procedure))
-                .filter(|proc| proc.name == name && proc.accepts_arity(args.len()))
+                .filter(|entry| entry.name == name)
+                .filter_map(|entry| routine(entry.oid))
+                .filter(|proc| proc.accepts_arity(args.len()))
                 .collect(),
             CallName::Operator(symbol) => {
-                let candidates: Vec<_> = operator_signatures()
-                    .filter(|(_, name, procedure)| {
-                        *name == symbol && procedure.args.len() == args.len()
-                            && (!self.executable_operators_only || procedure.implementation.is_some())
+                let candidates: Vec<_> = OPERATORS
+                    .iter()
+                    .filter(|entry| entry.name.symbol() == symbol && entry.procedure.args.len() == args.len())
+                    .map(|entry| Routine {
+                        operator: Some(entry.oid),
+                        ..routine(entry.procedure.oid).unwrap()
                     })
-                    .map(|(operator, _, procedure)| Routine { operator: Some(operator), ..procedure })
+                    .filter(|proc| !self.executable_operators_only || proc.implementation.is_some())
                     .collect();
                 // Match the catalog's exact lookup for a single unknown operand.
                 if let [Some(known), None] | [None, Some(known)] = args {
@@ -355,12 +350,12 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
 fn unary_operators_preserve_order_and_both_catalog_identities() {
     let result = projection("SELECT -(+1)", |column| column.expression).unwrap();
     let mut expression = &result[0];
-    for (operator, procedure) in [(558, 212), (1918, 1912)] {
+    for (operator, procedure) in [(558, procedure::INT4UM), (1918, procedure::INT4UP)] {
         let Expr::Call { function: query::Function::Procedure(reference), operands, .. } = expression else {
             panic!("expected a bound unary operator");
         };
         assert_eq!(reference.operator, Some(Oid(operator)));
-        assert_eq!(reference.oid, Oid(procedure));
+        assert_eq!(reference.oid, procedure);
         let [operand] = &**operands else { panic!("expected one operand") };
         expression = operand;
     }
@@ -432,11 +427,6 @@ fn minus_folds_only_into_numeric_literals_before_integer_sizing() {
     ].map(Oid::sql_type));
 }
 
-fn procedure(name: &str, args: &[Oid]) -> query::ProcedureRef {
-    let signature = FUNCTIONS.iter().find(|entry| entry.name == name && entry.args == args);
-    (*signature.expect("expected built-in signature")).into()
-}
-
 #[test]
 fn window_calls_bind_partition_and_order_in_the_input_scope() {
     let sql = r#"SELECT pg_catalog.row_number() OVER (PARTITION BY secret ORDER BY "Id" DESC)
@@ -445,7 +435,7 @@ fn window_calls_bind_partition_and_order_in_the_input_scope() {
         let Expr::Window(window) = &query.projection[0].expression else {
             panic!("expected a window call");
         };
-        assert_eq!(window.function, procedure("row_number", &[]));
+        assert_eq!(window.function, routine(procedure::ROW_NUMBER).unwrap().into());
         assert_eq!(window.return_type, Some(Oid::INT8.sql_type()));
         assert!(!window.nullable);
         assert!(matches!(
@@ -597,7 +587,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, procedure("count", &[]));
+        assert_eq!(aggregate.function, routine(procedure::COUNT_STAR).unwrap().into());
         assert!(aggregate.arguments.is_empty());
     })
     .unwrap();
@@ -611,7 +601,7 @@ fn having_uses_the_resolved_aggregate_and_comparison() {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
-        assert_eq!(aggregate.function, procedure("sum", &[Oid::INT8]));
+        assert_eq!(aggregate.function, routine(procedure::SUM_INT8).unwrap().into());
         let Predicate::Compare { operator, left, .. } = &query.having[0] else {
             panic!("expected a comparison");
         };

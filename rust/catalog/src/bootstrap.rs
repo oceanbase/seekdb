@@ -15,7 +15,7 @@
 use crate::storage::Records;
 #[cfg(test)]
 use ::sql_types::postgres::routines::Coercion;
-use ::sql_types::postgres::routines::{operator_signatures, ProcedureKind, CASTS, FUNCTIONS};
+use ::sql_types::postgres::builtins::{CASTS, OPERATORS, PROCEDURES};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
 use storage_row::ScanRange;
@@ -293,12 +293,11 @@ impl Reader<'_> {
                     || n.nspname.is_empty()
                     || (n.oid >= first && n.nspname.starts_with("pg_"))
             })
-            || self.all::<Proc>()?.len()
-                != builtin_operators().count() + builtin_procedures().count()
+            || self.all::<Proc>()?.len() != PROCEDURES.len()
             || self.all::<Aggregate>()?.len() != aggregate::entries().len()
             || self.all::<Cast>()?.len() != CASTS.len()
             || self.all::<Collation>()?.len() != COLLATIONS.len()
-            || self.all::<Operator>()?.len() != builtin_operators().count()
+            || self.all::<Operator>()?.len() != OPERATORS.len()
             || self.all::<AccessMethod>()?.len() != 1
             || self.all::<OperatorFamily>()?.len() != index::families().count()
             || self.all::<OperatorClass>()?.len() != index::classes().count()
@@ -350,12 +349,34 @@ trait Seed: Copy {
                 },
             })?;
         }
-        for function in builtin_procedures() {
-            self.accept(&function)?;
+        for procedure in PROCEDURES {
+            self.accept(&Proc {
+                oid: procedure.oid,
+                proname: procedure.name.into(),
+                pronamespace: PG_CATALOG,
+                prokind: procedure.kind,
+                provariadic: procedure.variadic,
+                prorettype: procedure.result,
+                pronargs: procedure.args.len() as i64,
+                proargtypes: argument_vector(procedure.args),
+            })?;
         }
-        for (function, operator) in builtin_operators() {
-            self.accept(&function)?;
-            self.accept(&operator)?;
+        for operator in OPERATORS {
+            let procedure = operator.procedure;
+            let (left, right) = match *procedure.args {
+                [right] => (Oid::INVALID, right),
+                [left, right] => (left, right),
+                _ => unreachable!(),
+            };
+            self.accept(&Operator {
+                oid: operator.oid,
+                oprname: operator.name.symbol().into(),
+                oprnamespace: PG_CATALOG,
+                oprleft: left,
+                oprright: right,
+                oprresult: procedure.result,
+                oprcode: procedure.oid,
+            })?;
         }
         for aggregate in aggregate::entries() {
             self.accept(&aggregate)?;
@@ -449,57 +470,10 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         })
 }
 
-fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    ::sql_types::postgres::SESSION_PROCEDURES
-        .iter()
-        .map(|p| (p.oid, p.name, p.args, p.result, ProcedureKind::Function, Oid::INVALID))
-        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result, p.kind, p.variadic)))
-        .chain(::sql_types::postgres::AGGREGATE_SUPPORT_PROCEDURES.iter()
-            .map(|p| (p.oid, p.name, p.args, p.result, ProcedureKind::Function, Oid::INVALID)))
-        .map(|(oid, name, args, result, prokind, provariadic)| Proc {
-            provariadic,
-            prokind,
-            oid,
-            proname: name.into(),
-            pronamespace: PG_CATALOG,
-            prorettype: result,
-            pronargs: args.len() as i64,
-            proargtypes: argument_vector(args),
-        })
-}
-
-fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    operator_signatures().map(|(oid, symbol, procedure)| {
-        let (left, right) = match *procedure.args {
-            [r] => (Oid::INVALID, r),
-            [l, r] => (l, r),
-            _ => unreachable!(),
-        };
-        let function = Proc {
-            prokind: procedure.kind,
-            provariadic: procedure.variadic,
-            oid: procedure.oid,
-            proname: procedure.name.into(),
-            pronamespace: PG_CATALOG,
-            prorettype: procedure.result,
-            pronargs: procedure.args.len() as i64,
-            proargtypes: argument_vector(procedure.args),
-        };
-        let operator = Operator {
-            oid,
-            oprname: symbol.into(),
-            oprnamespace: PG_CATALOG,
-            oprleft: left,
-            oprright: right,
-            oprresult: procedure.result,
-            oprcode: procedure.oid,
-        };
-        (function, operator)
-    })
-}
-
 #[test]
 fn rejects_mistyped_index_keys_and_unowned_storage() {
+    use ::sql_types::postgres::builtins::procedure;
+
     for damage in [
         "attribute",
         "layout",
@@ -537,14 +511,14 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 Writer { read, tx: &engine.catalog_transaction(&tx) }.change(Some(&old), Some(&changed)).unwrap();
             }
             "aggregate_initial_value" => {
-                let old = read.require::<Aggregate>(Oid(2803)).unwrap();
+                let old = read.require::<Aggregate>(procedure::COUNT_STAR).unwrap();
                 let changed = Aggregate { agginitval: None, ..old.clone() };
                 Writer { read, tx: &engine.catalog_transaction(&tx) }
                     .change(Some(&old), Some(&changed))
                     .unwrap();
             }
             "procedure_signature" => {
-                let old = read.require::<Proc>(Oid(65)).unwrap();
+                let old = read.require::<Proc>(procedure::INT4EQ).unwrap();
                 let changed = Proc {
                     proargtypes: "20 20".into(),
                     ..old.clone()
@@ -557,7 +531,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 // A compatible function with the wrong semantics (int4lt).
                 let old = read.require::<Operator>(Oid(96)).unwrap();
                 let changed = Operator {
-                    oprcode: Oid(66),
+                    oprcode: procedure::INT4LT,
                     ..old.clone()
                 };
                 Writer { read, tx: &engine.catalog_transaction(&tx) }
@@ -565,13 +539,13 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     .unwrap();
             }
             "procedure" => {
-                let mut proc = builtin_operators().next().unwrap().0;
+                let mut proc = read.require::<Proc>(procedure::INT4EQ).unwrap();
                 proc.oid = Oid(FIRST);
                 proc.proname = "extra".into();
                 Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&proc).unwrap();
             }
             "operator" => {
-                let mut op = builtin_operators().next().unwrap().1;
+                let mut op = read.require::<Operator>(OPERATORS[0].oid).unwrap();
                 op.oid = Oid(FIRST);
                 op.oprname = "extra".into();
                 Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&op).unwrap();

@@ -17,6 +17,7 @@ use super::{RowStore, Session};
 use engine::{Error, StorageDirectory};
 use kv_api::Store;
 use kv::KVStore;
+use ::sql_types::postgres::builtins::procedure;
 use sql_types::{SqlType, Oid};
 use values::ScalarValue;
 use std::path::Path;
@@ -239,7 +240,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         ),
         (
             "SELECT oid FROM pg_proc WHERE proname='int4eq'",
-            65,
+            i64::from(procedure::INT4EQ),
             Oid::OID,
         ),
     ] {
@@ -376,7 +377,7 @@ fn point_access_requires_the_original_operator_and_procedure_pair() {
     let transaction = engine.catalog_transaction(tx);
     // int8 = int4 now invokes int84lt. A point probe for 2 would miss 1.
     database(engine).edit(&transaction, &snapshot)
-        .replace_operator_procedure_for_test(Oid(416), Oid(476)).unwrap();
+        .replace_operator_procedure_for_test(Oid(416), procedure::INT84LT).unwrap();
     check(&mut session, false, 1);
     query(&mut session, "ROLLBACK").unwrap();
     check(&mut session, true, 2);
@@ -406,19 +407,19 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &view);
     // int4pl and int4mi have identical signatures. The catalog selects the operation.
-    edit.replace_operator_procedure_for_test(Oid(551), Oid(181)).unwrap();
+    edit.replace_operator_procedure_for_test(Oid(551), procedure::INT4MI).unwrap();
     // Keep the operator keys unchanged. Make int4 '=' run int4lt and
     // '>=' run int4gt. An equality index probe would lose the matching rows.
-    edit.replace_operator_procedure_for_test(Oid(96), Oid(66))
+    edit.replace_operator_procedure_for_test(Oid(96), procedure::INT4LT)
         .unwrap();
-    edit.replace_operator_procedure_for_test(Oid(525), Oid(147))
+    edit.replace_operator_procedure_for_test(Oid(525), procedure::INT4GT)
         .unwrap();
     // Swap only int4 < int8 for int4 > int8. A binder widening both
     // operands to int8 would incorrectly keep the ordinary less-than result.
-    edit.replace_operator_procedure_for_test(Oid(37), Oid(855))
+    edit.replace_operator_procedure_for_test(Oid(37), procedure::INT48GT)
         .unwrap();
     // NOT IN combines the resolved <> procedure with ALL.
-    edit.replace_operator_procedure_for_test(Oid(518), Oid(147))
+    edit.replace_operator_procedure_for_test(Oid(518), procedure::INT4GT)
         .unwrap();
     let mut check = |sql: &str, expected: &[i32]| {
         let rows = query(&mut session, sql).unwrap_or_else(|_| panic!("{sql} failed"));
@@ -474,7 +475,7 @@ fn point_templates_follow_committed_operator_changes_and_integer_literal_types()
     let view = engine.catalog_snapshot(tx).unwrap();
     let transaction = engine.catalog_transaction(tx);
     database(engine).edit(&transaction, &view)
-        .replace_operator_procedure_for_test(Oid(416), Oid(476)).unwrap();
+        .replace_operator_procedure_for_test(Oid(416), procedure::INT84LT).unwrap();
     query(&mut session, "COMMIT").unwrap();
     assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(1)]]);
     assert_eq!(query(&mut session, large).unwrap(), [vec![ScalarValue::bigint(2147483648)]]);

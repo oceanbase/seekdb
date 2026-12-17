@@ -153,7 +153,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                     _ => return Err(LoweringError::Unsupported.into()),
                 };
                 let definition = resolve_aggregate(aggregate)?;
-                let call = AggregateCall::resolve(&definition, input, descriptor.sql_type.oid())
+                if definition.result_type != descriptor.sql_type.oid() {
+                    return Err(LoweringError::Unsupported.into());
+                }
+                let implementation = definition.implementation.ok_or(LoweringError::Unsupported)?;
+                let call = AggregateCall::new(implementation, input, definition.initial_value)
                     .ok_or(LoweringError::Unsupported)?;
                 aggregates.push(AggregateExpr::Call(call));
                 let Some(argument) = aggregate.arguments.first() else { continue };
@@ -356,10 +360,10 @@ mod tests {
     #[test]
     fn postgres_substring_uses_character_positions_and_strict_arguments() {
         use query::BoundParameter;
-        use sql_types::postgres::routines::routine;
+        use sql_types::postgres::{builtins::procedure, routines::routine};
 
         let compile = |oid| {
-            let procedure = routine(Oid(oid)).unwrap();
+            let procedure = routine(oid).unwrap();
             let operands = procedure.args.iter().enumerate().map(|(index, ty)| {
                 Expr::Parameter(BoundParameter::Prepare {
                     index,
@@ -377,7 +381,7 @@ mod tests {
         let int = ScalarValue::integer;
         let null = ScalarValue::NULL;
         let input = "Aé😀Z";
-        for oid in [883, 937] {
+        for oid in [procedure::SUBSTR_TEXT_INT4, procedure::SUBSTRING_TEXT_INT4] {
             let program = compile(oid);
             let eval = |start| program.evaluate_without_row(&[text(input), int(start)], Default::default());
             assert_eq!(program.result_type(), &Oid::TEXT.sql_type());
@@ -385,7 +389,7 @@ mod tests {
             assert_eq!(eval(0), Ok(text(input)));
             assert_eq!(eval(2), Ok(text("é😀Z")));
         }
-        for oid in [877, 936] {
+        for oid in [procedure::SUBSTR_TEXT_INT4_INT4, procedure::SUBSTRING_TEXT_INT4_INT4] {
             let program = compile(oid);
             let eval = |value, start, length| program.evaluate_without_row(&[value, start, length], Default::default());
             for (start, length, expected) in [

@@ -588,7 +588,7 @@ fn decimal_literal(
 #[test]
 fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
     use query::BoundParameter;
-    use sql_types::postgres::routines::routine;
+    use sql_types::postgres::{builtins::procedure, routines::routine};
     use executor::plan::{Projection, ProjectionItem};
 
     let compile = |oid, types: &[Oid]| {
@@ -596,14 +596,14 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
             Expr::Parameter(BoundParameter::Prepare { index, sql_type: Some(ty.sql_type()) })
         }).collect();
         Lowering::new(&[]).expression(&Expr::Call {
-            function: routine(Oid(oid)).unwrap().into(),
+            function: routine(oid).unwrap().into(),
             operands,
             return_type: Oid::TEXT.sql_type(),
             nullable: true,
         }).unwrap()
     };
     let text = |value: &str| ScalarValue::text(value.as_bytes().into(), TextCollation::C).unwrap();
-    let program = compile(3058, &[Oid::BOOL, Oid::BOOL, Oid::INT4, Oid::NUMERIC, Oid::TEXT, Oid::BYTEA]);
+    let program = compile(procedure::CONCAT, &[Oid::BOOL, Oid::BOOL, Oid::INT4, Oid::NUMERIC, Oid::TEXT, Oid::BYTEA]);
     let values = [
         ScalarValue::boolean(true), ScalarValue::boolean(false), ScalarValue::integer(-42),
         ScalarValue::decimal(Decimal::from_sql_text(b"1.20").unwrap()).unwrap(),
@@ -620,11 +620,11 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
         (Oid::FLOAT8, ScalarValue::double(f64::NEG_INFINITY), "-Infinity"),
         (Oid::FLOAT8, ScalarValue::double(f64::NAN), "NaN"),
     ] {
-        let program = compile(3058, &[kind]);
+        let program = compile(procedure::CONCAT, &[kind]);
         assert_eq!(program.evaluate_without_row(&[argument], Default::default()), Ok(text(expected)));
     }
 
-    let calls = [1258, 3058, 1258, 3058].map(|oid| compile(oid, &[Oid::TEXT, Oid::TEXT]));
+    let calls = [procedure::TEXTCAT, procedure::CONCAT, procedure::TEXTCAT, procedure::CONCAT].map(|oid| compile(oid, &[Oid::TEXT, Oid::TEXT]));
     let columns = vec![sql_types::ColumnDesc::new(Oid::TEXT.sql_type(), true); calls.len()];
     let Projection::Expressions { items, memo_slots } = super::share_projection(calls.into(), &columns).unwrap()
     else { panic!("expected expression projection") };

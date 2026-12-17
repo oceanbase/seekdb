@@ -78,10 +78,10 @@ fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
     match operator {
         ComparisonOperator::Native(comparison) => Some(comparison),
         ComparisonOperator::Catalog(procedure) => {
-            let operator = procedure.operator?;
-            sql_types::postgres::OPERATORS.iter()
-                .find(|entry| entry.oid == operator && entry.proc_oid == procedure.oid)
-                .map(|entry| entry.operation)
+            use sql_types::postgres::builtins::{operator, OperatorName};
+            let original = operator(procedure.operator?)?;
+            let OperatorName::Comparison(operation) = original.name else { return None };
+            (original.procedure.oid == procedure.oid).then_some(operation)
         }
     }
 }

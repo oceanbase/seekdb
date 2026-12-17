@@ -15,6 +15,7 @@
 //! PostgreSQL 19 pg_aggregate declarations for the registered COUNT and SUM overloads.
 
 use super::*;
+use ::sql_types::postgres::builtins::procedure::*;
 
 fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggregate {
     Aggregate {
@@ -50,7 +51,7 @@ fn count(function: Oid, transition: Oid, inverse: Oid) -> Aggregate {
         aggmtranstype: Oid::INT8,
         agginitval: Some("0".into()),
         aggminitval: Some("0".into()),
-        ..ordinary(function, transition, Oid(463), Oid::INT8)
+        ..ordinary(function, transition, INT8PL, Oid::INT8)
     }
 }
 
@@ -58,50 +59,52 @@ fn integer_sum(function: Oid, transition: Oid, moving: Oid, inverse: Oid) -> Agg
     Aggregate {
         aggmtransfn: moving,
         aggminvtransfn: inverse,
-        aggmfinalfn: Oid(3572),
+        aggmfinalfn: INT2INT4_SUM,
         aggmtranstype: Oid::INT8_ARRAY,
         aggminitval: Some("{0,0}".into()),
-        ..ordinary(function, transition, Oid(463), Oid::INT8)
+        ..ordinary(function, transition, INT8PL, Oid::INT8)
     }
 }
 
 pub(super) fn entries() -> [Aggregate; 8] {
     [
-        count(Oid(2803), Oid(1219), Oid(3546)),
-        count(Oid(2147), Oid(2804), Oid(3547)),
-        integer_sum(Oid(2109), Oid(1840), Oid(1962), Oid(3570)),
-        integer_sum(Oid(2108), Oid(1841), Oid(1963), Oid(3571)),
-        ordinary(Oid(2110), Oid(204), Oid(204), Oid::FLOAT4),
-        ordinary(Oid(2111), Oid(218), Oid(218), Oid::FLOAT8),
+        count(COUNT_STAR, INT8INC, INT8DEC),
+        count(COUNT_ANY, INT8INC_ANY, INT8DEC_ANY),
+        integer_sum(SUM_INT2, INT2_SUM, INT2_AVG_ACCUM, INT2_AVG_ACCUM_INV),
+        integer_sum(SUM_INT4, INT4_SUM, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),
+        ordinary(SUM_FLOAT4, FLOAT4PL, FLOAT4PL, Oid::FLOAT4),
+        ordinary(SUM_FLOAT8, FLOAT8PL, FLOAT8PL, Oid::FLOAT8),
         Aggregate {
-            aggfinalfn: Oid(3388),
-            aggserialfn: Oid(2786),
-            aggdeserialfn: Oid(2787),
-            aggmtransfn: Oid(2746),
-            aggminvtransfn: Oid(3387),
-            aggmfinalfn: Oid(3388),
+            aggfinalfn: NUMERIC_POLY_SUM,
+            aggserialfn: INT8_AVG_SERIALIZE,
+            aggdeserialfn: INT8_AVG_DESERIALIZE,
+            aggmtransfn: INT8_AVG_ACCUM,
+            aggminvtransfn: INT8_AVG_ACCUM_INV,
+            aggmfinalfn: NUMERIC_POLY_SUM,
             aggtransspace: 48,
             aggmtranstype: Oid::INTERNAL,
             aggmtransspace: 48,
-            ..ordinary(Oid(2107), Oid(2746), Oid(2785), Oid::INTERNAL)
+            ..ordinary(SUM_INT8, INT8_AVG_ACCUM, INT8_AVG_COMBINE, Oid::INTERNAL)
         },
         Aggregate {
-            aggfinalfn: Oid(3178),
-            aggserialfn: Oid(2740),
-            aggdeserialfn: Oid(2741),
-            aggmtransfn: Oid(2858),
-            aggminvtransfn: Oid(3548),
-            aggmfinalfn: Oid(3178),
+            aggfinalfn: NUMERIC_SUM,
+            aggserialfn: NUMERIC_AVG_SERIALIZE,
+            aggdeserialfn: NUMERIC_AVG_DESERIALIZE,
+            aggmtransfn: NUMERIC_AVG_ACCUM,
+            aggminvtransfn: NUMERIC_ACCUM_INV,
+            aggmfinalfn: NUMERIC_SUM,
             aggtransspace: 128,
             aggmtranstype: Oid::INTERNAL,
             aggmtransspace: 128,
-            ..ordinary(Oid(2114), Oid(2858), Oid(3337), Oid::INTERNAL)
+            ..ordinary(SUM_NUMERIC, NUMERIC_AVG_ACCUM, NUMERIC_AVG_COMBINE, Oid::INTERNAL)
         },
     ]
 }
 
 #[test]
 fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() -> error::Result<()> {
+    use ::sql_types::postgres::routines::ProcedureKind;
+
     let directory = tempfile::tempdir()?;
     let engine = races::store(directory.path());
     let snapshot = engine.snapshot(None)?;
@@ -137,7 +140,7 @@ fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() ->
     for initial in &attributes[20..] {
         assert_eq!((initial.atttypid, initial.attnotnull), (Oid::TEXT, 0));
     }
-    let mut sum = reader.require::<Aggregate>(Oid(2108))?;
+    let mut sum = reader.require::<Aggregate>(SUM_INT4)?;
     assert_eq!(sum.agginitval, None);
     assert_eq!(sum.aggminitval.as_deref(), Some("{0,0}"));
     sum.aggminitval = Some(String::new());

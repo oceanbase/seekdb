@@ -15,7 +15,7 @@
 //! Resolve pg_cast and check conversion procedures in the same snapshot.
 
 use super::*;
-use ::sql_types::postgres::routines::{Cast as ResolvedCast, CASTS};
+use ::sql_types::postgres::{builtins::CASTS, routines::Cast as ResolvedCast};
 
 impl Resolver<'_, '_> {
     pub fn cast(self, from: Oid, to: Oid) -> Result<Option<ResolvedCast>> {

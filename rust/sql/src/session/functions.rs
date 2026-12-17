@@ -16,21 +16,21 @@ use super::{system_view, PreparedMetadata, QueryRows, Session, SessionCommand, S
 use crate::SelectColumn;
 use parser::{BinaryOperator, LiteralKind, Node};
 use values::{ScalarValue, ScalarValueView};
-use ::sql_types::postgres::{Oid, Procedure, SessionFunction};
+use ::sql_types::postgres::{Oid, routines::{SessionProcedure, SessionFunction}};
 use ::sql_types::SqlType;
 
-fn result_column(procedure: &Procedure, label: &[u8]) -> SelectColumn {
-    system_view::column(label, procedure.result)
+fn result_column(procedure: &SessionProcedure, label: &[u8]) -> SelectColumn {
+    system_view::column(label, procedure.signature.result)
 }
 
 pub(super) fn describe(
-    procedure: &Procedure,
+    procedure: &SessionProcedure,
     args: &[Node],
     label: &[u8],
     count: usize,
 ) -> error::Result<(Vec<Option<SqlType>>, Vec<SelectColumn>)> {
     let mut parameters = vec![None; count];
-    for (arg, ty) in args.iter().zip(procedure.args) {
+    for (arg, ty) in args.iter().zip(procedure.signature.args) {
         if let Some(slot) = parameter(arg) {
             *parameters.get_mut(slot).ok_or_else(sql_error::invalid_parameters)? =
                 Some(ty.sql_type());
@@ -142,7 +142,7 @@ impl Session {
         schema: &[Node],
         name: &str,
         arity: usize,
-    ) -> error::Result<Option<&'static Procedure>> {
+    ) -> error::Result<Option<&'static SessionProcedure>> {
         let schema = match schema {
             [] => None,
             [ns] => Some(std::str::from_utf8(ns.as_text()).map_err(|_| sql_error::syntax())?),
@@ -191,7 +191,7 @@ impl Session {
         let Some(procedure) = self.resolve_function(schema, name, args.len())? else {
             return Ok(statement);
         };
-        for (arg, expected) in args.iter().zip(procedure.args) {
+        for (arg, expected) in args.iter().zip(procedure.signature.args) {
             let Some(literal) = arg.literal() else { continue };
             if !matches!((literal.kind, *expected),
                 (LiteralKind::Null | LiteralKind::Placeholder | LiteralKind::String, _)
@@ -205,7 +205,7 @@ impl Session {
         let label = projection
             .alias()
             .map(Node::as_text)
-            .unwrap_or(procedure.name.as_bytes());
+            .unwrap_or(procedure.signature.name.as_bytes());
         Ok(Statement::Session(SessionCommand::Function {
             procedure,
             args,
@@ -249,7 +249,7 @@ impl Session {
 
     pub(super) fn session_function(
         &mut self,
-        procedure: &Procedure,
+        procedure: &SessionProcedure,
         args: &[Node],
         label: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,

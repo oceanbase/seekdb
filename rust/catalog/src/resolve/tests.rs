@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use super::*;
-use ::sql_types::postgres::{routines::routine, SESSION_PROCEDURES};
+use ::sql_types::postgres::{
+    builtins::{procedure, CASTS, PROCEDURES},
+    routines::{routine, SESSION_PROCEDURES},
+};
 
 #[test]
 fn missing_operator_procedure_fails_even_when_its_kernel_is_registered() -> error::Result<()> {
@@ -30,7 +33,7 @@ fn missing_operator_procedure_fails_even_when_its_kernel_is_registered() -> erro
 
     // Only the test writer can remove this protected row. The operator
     // still supplies a registered OID, but the visible procedure is gone.
-    let function = writer.read.require::<Proc>(Oid(65))?;
+    let function = writer.read.require::<Proc>(procedure::INT4EQ)?;
     writer.remove(&function)?;
     let changed = engine.catalog_snapshot(&tx)?;
     assert!(db.local(&changed).get::<Proc>(function.oid)?.is_none());
@@ -66,8 +69,8 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
     let direct = CallName::Function("int4pl");
     let original = db.resolver(&view);
     let stored = |oid| ProcedureRef::try_from((oid, Some(Oid(551)))).unwrap();
-    assert_eq!(original.candidates(plus, &inputs)?[0].oid, Oid(177));
-    original.resolve_procedure(stored(Oid(177)))?;
+    assert_eq!(original.candidates(plus, &inputs)?[0].oid, procedure::INT4PL);
+    original.resolve_procedure(stored(procedure::INT4PL))?;
 
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
     let writer = Writer {
@@ -75,7 +78,7 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
         tx: &engine.catalog_transaction(&tx),
     };
     let addition = writer.read.require::<Operator>(Oid(551))?;
-    let subtraction = writer.read.require::<Proc>(Oid(181))?;
+    let subtraction = writer.read.require::<Proc>(procedure::INT4MI)?;
     // Same input and result types. Only the operator points to a new function.
     let redirected = Operator {
         oprcode: subtraction.oid,
@@ -88,9 +91,9 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].operator, Some(addition.oid));
     assert_eq!(selected[0].oid, subtraction.oid);
-    assert_eq!(local.candidates(direct, &inputs)?[0].oid, Oid(177));
+    assert_eq!(local.candidates(direct, &inputs)?[0].oid, procedure::INT4PL);
     assert!(matches!(
-        local.resolve_procedure(stored(Oid(177))),
+        local.resolve_procedure(stored(procedure::INT4PL)),
         Err(Error::InvalidCatalog)
     ));
     assert_eq!(
@@ -134,7 +137,7 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
         invalid.resolve_procedure(stored(subtraction.oid)),
         Err(Error::InvalidCatalog)
     ));
-    original.resolve_procedure(stored(Oid(177)))?;
+    original.resolve_procedure(stored(procedure::INT4PL))?;
     engine.abort(&tx)?;
     Ok(())
 }
@@ -154,8 +157,8 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
 
     // regproc sees every overload, including entries that are not scalar calls.
     for (name, argument, oid) in [
-        ("current_setting", Oid::TEXT, Oid(2077)),
-        ("int8inc", Oid::INT8, Oid(1219)),
+        ("current_setting", Oid::TEXT, procedure::CURRENT_SETTING),
+        ("int8inc", Oid::INT8, procedure::INT8INC),
     ] {
         assert!(original.procedure_oids(name)?.contains(&oid));
         for input in [Some(argument), None] {
@@ -170,7 +173,7 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
     let [selected] = original.candidates(name, &inputs)?[..] else {
         panic!("expected one overload")
     };
-    assert_eq!(selected.oid, Oid(883));
+    assert_eq!(selected.oid, procedure::SUBSTR_TEXT_INT4);
     let transaction = engine.begin(engine::Isolation::ReadCommitted, false)?;
     let writer = Writer {
         read: database.local(&view),
@@ -185,7 +188,7 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
     let changed = engine.catalog_snapshot(&transaction)?;
     let current = database.resolver(&changed);
 
-    assert_eq!(current.procedure_oids("substr")?, [Oid(877)]);
+    assert_eq!(current.procedure_oids("substr")?, [procedure::SUBSTR_TEXT_INT4_INT4]);
     assert_eq!(current.procedure_oids("slice_text")?, [selected.oid]);
     for arguments in [inputs, [None, None]] {
         assert!(current.candidates(name, &arguments)?.is_empty());
@@ -228,29 +231,38 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             Err(Error::InvalidCatalog)
         ));
     }
-    for &cast in ::sql_types::postgres::routines::CASTS {
+    for &cast in CASTS {
         assert_eq!(resolver.cast(cast.source, cast.target)?, Some(cast));
     }
-    for entry in SESSION_PROCEDURES {
+    for entry in SESSION_PROCEDURES.iter().map(|p| p.signature) {
         let proc = resolver
             .session_procedure(entry.name, entry.args.len())?
             .unwrap();
-        assert_eq!(proc.oid, entry.oid);
+        assert_eq!(proc.signature.oid, entry.oid);
         let arity = entry.args.len() + 1;
         let expected = SESSION_PROCEDURES
             .iter()
+            .map(|p| p.signature)
             .find(|other| other.name == entry.name && other.args.len() == arity);
         assert_eq!(
             resolver
                 .session_procedure(entry.name, arity)?
-                .map(|p| p.oid),
+                .map(|p| p.signature.oid),
             expected.map(|p| p.oid)
         );
     }
-    for function in ::sql_types::postgres::routines::FUNCTIONS {
-        let inputs: Vec<_> = function.args.iter().copied().map(Some).collect();
-        let name = CallName::Function(function.name);
-        assert_eq!(resolver.candidates(name, &inputs)?, [*function]);
+    for entry in PROCEDURES {
+        let inputs: Vec<_> = entry.args.iter().copied().map(Some).collect();
+        let actual = resolver.candidates(CallName::Function(entry.name), &inputs)?;
+        assert_eq!(actual.as_slice(), routine(entry.oid).as_slice(), "{}", entry.name);
+        // Only signatures involving catalog-only types lack an expression
+        // kernel in this seed. A missing registration must not silently turn
+        // a working function into an overload-resolution-only declaration.
+        if let [selected] = actual.as_slice() {
+            let supported = entry.result.supports_value()
+                && entry.args.iter().all(|argument| argument.supports_value());
+            assert_eq!(selected.implementation.is_some(), supported, "{entry:?}");
+        }
     }
     for operator in db.local(&view).all::<Operator>()? {
         let function = routine(operator.oprcode).unwrap();
@@ -281,13 +293,13 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     // A real function OID with a different input type must not bind.
     let gt = writer.read.require::<Operator>(Oid(521))?;
     let wrong_type = Operator {
-        oprcode: Oid(470),
+        oprcode: procedure::INT8GT,
         ..gt.clone()
     }; // int8gt
     writer.change(Some(&gt), Some(&wrong_type))?;
     let concat = writer.read.require::<Operator>(Oid(654))?;
     writer.remove(&concat)?;
-    let proc = writer.read.require::<Proc>(Oid(2077))?;
+    let proc = writer.read.require::<Proc>(procedure::CURRENT_SETTING)?;
     let renamed = Proc {
         proname: "renamed".into(),
         ..proc.clone()
@@ -317,7 +329,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     resolver.relation(attributes)?.unwrap().open()?;
     assert!(local.session_procedure("current_setting", 1)?.is_none());
     assert_eq!(
-        local.session_procedure("renamed", 1)?.unwrap().oid,
+        local.session_procedure("renamed", 1)?.unwrap().signature.oid,
         proc.oid
     );
     // A visible pg_proc row also requires visible input and result types.
@@ -345,7 +357,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
         resolver
             .session_procedure("current_setting", 1)?
             .unwrap()
-            .oid,
+            .signature.oid,
         proc.oid
     );
 
@@ -362,7 +374,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     let published = db.resolver(&current);
     assert!(published.session_procedure("current_setting", 1)?.is_none());
     assert_eq!(
-        published.session_procedure("renamed", 1)?.unwrap().oid,
+        published.session_procedure("renamed", 1)?.unwrap().signature.oid,
         proc.oid
     );
     assert!(resolver.session_procedure("renamed", 1)?.is_none());
@@ -370,7 +382,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
         resolver
             .session_procedure("current_setting", 1)?
             .unwrap()
-            .oid,
+            .signature.oid,
         proc.oid
     );
     Ok(())

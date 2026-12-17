@@ -16,7 +16,7 @@
 //! OIDs. Plan construction resolves the kernel once, outside the row loop.
 
 use ::sql_types::postgres::{
-    routines::{routine, Cast, Implementation, Routine},
+    routines::{implementation, Cast, Implementation, Routine},
     Comparison, Oid,
 };
 
@@ -47,7 +47,7 @@ impl Function {
             // Binary-compatible PG types can still differ in local value layout
             // (e.g. signed int4 versus oid). Convert uses both type OIDs.
             Self::CatalogCast(cast) if cast.function == Oid::INVALID => Implementation::Convert,
-            Self::CatalogCast(cast) => routine(cast.function)?.implementation?,
+            Self::CatalogCast(cast) => implementation(cast.function)?,
             Self::SessionSchema(procedure) if procedure.implementation()? == Implementation::CurrentSchema => {
                 Implementation::Convert
             }
@@ -71,7 +71,7 @@ pub struct ProcedureRef {
 
 impl ProcedureRef {
     pub fn implementation(self) -> Option<Implementation> {
-        routine(self.oid)?.implementation
+        implementation(self.oid)
     }
 }
 
@@ -91,7 +91,7 @@ impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
     type Error = &'static str;
 
     fn try_from((oid, operator): (Oid, Option<Oid>)) -> Result<Self, Self::Error> {
-        routine(oid).and_then(|p| p.implementation).ok_or("unknown or unsupported procedure OID")?;
+        implementation(oid).ok_or("unknown or unsupported procedure OID")?;
         Ok(Self { oid, operator })
     }
 }

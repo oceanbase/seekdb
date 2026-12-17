@@ -14,7 +14,7 @@
 
 //! Resolve the ordinary aggregation path in the same snapshot as the query.
 use super::*;
-use ::sql_types::postgres::routines::AggregateDefinition;
+use ::sql_types::postgres::routines::{aggregate_support, AggregateDefinition, AggregateSupport};
 
 impl Resolver<'_, '_> {
     /// The stored query identifies the aggregate by pg_proc OID. Rebuild the
@@ -51,15 +51,16 @@ impl Resolver<'_, '_> {
         }
         // A strict count transition cannot derive its first state from
         // its input. Validate the seed here so stored views fail on reload too.
+        let transition = aggregate_support(row.aggtransfn);
         let initial_value = match (&row.agginitval, state) {
             (Some(text), Oid::INT8) => Some(text.parse().map_err(|_| Error::InvalidCatalog)?),
-            (None, _) if !matches!(row.aggtransfn, Oid(1219 | 2804 | 3546 | 3547)) => None,
+            (None, _) if !transition.is_some_and(AggregateSupport::requires_initial_value) => None,
             _ => return Err(Error::InvalidCatalog),
         };
         Ok(AggregateDefinition {
-            transition_function: row.aggtransfn,
-            final_function: row.aggfinalfn,
-            state_type: state,
+            implementation: transition
+                .and_then(|support| support.resolve(state, row.aggfinalfn, function.result)),
+            result_type: function.result,
             initial_value,
         })
     }
@@ -67,6 +68,8 @@ impl Resolver<'_, '_> {
 
 #[test]
 fn aggregate_support_must_be_visible_and_match_the_state() -> error::Result<()> {
+    use ::sql_types::postgres::{builtins::procedure::*, routines::AggregateImplementation};
+
     let directory = tempfile::tempdir()?;
     let engine = races::store(directory.path());
     let cache = Cache::default();
@@ -80,18 +83,37 @@ fn aggregate_support_must_be_visible_and_match_the_state() -> error::Result<()> 
         read: db.local(&view),
         tx: &engine.catalog_transaction(&transaction),
     };
-    let sum = writer.read.require::<Aggregate>(Oid(2107))?;
-    assert_eq!(original.aggregate(sum.aggfnoid)?.final_function, Oid(3388));
+    let sum = writer.read.require::<Aggregate>(SUM_INT8)?;
+    assert_eq!(
+        original.aggregate(sum.aggfnoid)?.implementation,
+        Some(AggregateImplementation::BigintSum)
+    );
+    // numeric_sum and numeric_poly_sum have the same SQL signature. Only
+    // numeric_poly_sum can consume the internal state of int8_avg_accum.
+    let incompatible = Aggregate {
+        aggfinalfn: NUMERIC_SUM,
+        ..sum.clone()
+    };
+    writer.change(Some(&sum), Some(&incompatible))?;
+    let intermediate = engine.catalog_snapshot(&transaction)?;
+    assert!(db
+        .resolver(&intermediate)
+        .aggregate(SUM_INT8)?
+        .implementation
+        .is_none());
+    for oid in [SUM_FLOAT4, SUM_FLOAT8, SUM_NUMERIC] {
+        assert!(original.aggregate(oid)?.implementation.is_none());
+    }
     let missing_final = Aggregate {
         aggfinalfn: Oid::INVALID,
         ..sum.clone()
     };
-    writer.change(Some(&sum), Some(&missing_final))?;
-    writer.remove(&writer.read.require::<Aggregate>(Oid(2147))?)?;
-    writer.remove(&writer.read.require::<Proc>(Oid(1841))?)?;
+    writer.change(Some(&incompatible), Some(&missing_final))?;
+    writer.remove(&writer.read.require::<Aggregate>(COUNT_ANY)?)?;
+    writer.remove(&writer.read.require::<Proc>(INT4_SUM)?)?;
     let changed = engine.catalog_snapshot(&transaction)?;
     let local = db.resolver(&changed);
-    for oid in [Oid(2107), Oid(2147), Oid(2108)] {
+    for oid in [SUM_INT8, COUNT_ANY, SUM_INT4] {
         assert!(matches!(local.aggregate(oid), Err(Error::InvalidCatalog)));
         original.aggregate(oid)?;
     }
