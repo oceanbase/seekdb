@@ -77,9 +77,9 @@ fn check_types(conname: &str, cols: &[Attribute], target: &[Attribute]) -> Resul
 }
 
 impl CatalogEdit<'_> {
-    /// Dropping the child's foreign key removes triggers on the parent
-    /// without requiring ownership of that parent.
-    pub fn lock_referenced_for_drop(&self, id: Oid) -> Result<String, Error> {
+    /// Changing the child's foreign key also changes triggers on the
+    /// parent, without requiring ownership of that parent.
+    pub fn lock_referenced_for_change(&self, id: Oid) -> Result<String, Error> {
         let parent = self.writer().read.require::<Class>(id)?;
         Ok(self.lock_resolved(parent, catalog_storage::ObjectLockMode::AccessExclusive, None)?.relname)
     }
@@ -238,57 +238,58 @@ impl CatalogEdit<'_> {
         for edge in c.foreign_dependencies()? {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
-        if !key.state.enforced() {
-            return w.read.foreign_key(&c);
-        }
-        for spec in c.foreign_triggers()? {
-            let trigger = spec.row(&c, w.oid()?);
-            w.insert(&trigger)?;
-            w.record_dependency(
-                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
-                ObjectAddress::constraint(c.oid),
-                DependencyKind::Internal,
-            )?;
-        }
-        for table in std::iter::once(&child).chain((child.oid != parent.oid).then_some(&parent)) {
-            if table.relhastriggers == 0 {
-                let mut next = table.clone();
-                next.relhastriggers = 1;
-                w.change(Some(table), Some(&next))?;
-            }
+        if key.state.enforced() {
+            w.install_foreign_triggers(&c, &child, &parent)?;
         }
         w.read.foreign_key(&c)
     }
 
-    pub fn alter_foreign_timing(
+    /// Both relations are locked by the ALTER planner. Validation is queued
+    /// only for the transition from disabled to enabled. In particular,
+    /// ENFORCED alone must not validate an already enforced NOT VALID key.
+    pub fn alter_foreign_key(
         &self,
-        table: Oid,
-        name: &[u8],
-        timing: crate::ConstraintTiming,
-    ) -> Result<(), Error> {
+        id: Oid,
+        timing: Option<crate::ConstraintTiming>,
+        enforced: Option<bool>,
+    ) -> Result<Option<ForeignKey>, Error> {
         let w = self.writer();
-        let row = w.read.children::<Constraint>(Oid(2665), table)?
-            .into_iter().find(|c| c.conname.as_bytes() == name)
-            .ok_or(Error::ConstraintNotFound)?;
+        let row = w.read.require::<Constraint>(id)?;
         if row.contype != "f" {
             return Err(Error::WrongObjectType);
         }
         let mut next = row.clone();
-        (next.condeferrable, next.condeferred) = timing.flags();
-        if next == row {
-            return Ok(());
+        if let Some(timing) = timing {
+            (next.condeferrable, next.condeferred) = timing.flags();
         }
-        self.catalog.lock_relation(self.tx, row.confrelid, catalog_storage::ObjectLockMode::AccessExclusive, false)?;
-        let triggers = w.read.children::<Trigger>(Oid(2699), row.oid)?;
-        for spec in row.foreign_triggers()? {
-            let old = triggers.iter().find(|t| t.tgfoid == spec.function).ok_or(Error::InvalidCatalog)?;
-            let new = spec.row(&next, old.oid);
-            if *old != new {
-                w.change(Some(old), Some(&new))?;
-            }
+        if let Some(enabled) = enforced {
+            next.set_enforcement(enabled);
+        }
+        if next == row {
+            return Ok(None);
         }
         w.change(Some(&row), Some(&next))?;
-        Ok(())
+        if row.conenforced == 0 && next.conenforced != 0 {
+            let child = w.read.require::<Class>(row.conrelid)?;
+            let parent = w.read.require::<Class>(row.confrelid)?;
+            w.install_foreign_triggers(&next, &child, &parent)?;
+            return Ok(Some(w.read.foreign_key(&next)?));
+        }
+        if row.conenforced != 0 {
+            let triggers = w.read.children::<Trigger>(Oid(2699), row.oid)?;
+            for spec in row.foreign_triggers()? {
+                let old = triggers.iter().find(|t| t.tgfoid == spec.function).ok_or(Error::InvalidCatalog)?;
+                if next.conenforced == 0 {
+                    w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, old.oid))?;
+                } else {
+                    let new = spec.row(&next, old.oid);
+                    if *old != new {
+                        w.change(Some(old), Some(&new))?;
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn stage_foreign_validation(&self, id: Oid) -> Result<Option<ForeignKey>, Error> {
@@ -334,6 +335,28 @@ impl CatalogEdit<'_> {
                     r#"could not change table "{}" to {to} because it references {from} table "{}""#,
                     table.relname, other.relname,
                 )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Writer<'_> {
+    fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class) -> Result<(), Error> {
+        for spec in key.foreign_triggers()? {
+            let trigger = spec.row(key, self.oid()?);
+            self.insert(&trigger)?;
+            self.record_dependency(
+                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
+                ObjectAddress::constraint(key.oid),
+                DependencyKind::Internal,
+            )?;
+        }
+        for table in std::iter::once(child).chain((child.oid != parent.oid).then_some(parent)) {
+            if table.relhastriggers == 0 {
+                let mut next = table.clone();
+                next.relhastriggers = 1;
+                self.change(Some(table), Some(&next))?;
             }
         }
         Ok(())

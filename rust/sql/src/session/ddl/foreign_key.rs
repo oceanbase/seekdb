@@ -55,6 +55,10 @@ pub(super) fn bind<'a>(
     resolver: catalog::Resolver<'_, 'a>,
     ForeignKey { inline, key }: &ForeignKey<'a>,
 ) -> error::Result<ForeignKeySpec<'a>> {
+    if let Some((offset, message)) = key.conflicting_property {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+            message).at_offset(offset).into());
+    }
     let name = TableName {
         schema: key
             .parent

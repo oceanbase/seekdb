@@ -16,6 +16,16 @@ use super::*;
 use crate::{CheckState, DependencyEdge};
 use query::{codec, Expr};
 
+impl Constraint {
+    // Only a transition changes the validation bit. The caller must queue
+    // a scan before publishing a constraint that becomes enforced.
+    pub(super) fn set_enforcement(&mut self, enabled: bool) {
+        let state = CheckState::from_constraint(self).with_enforcement(enabled);
+        self.conenforced = state.enforced().into();
+        self.convalidated = state.validated().into();
+    }
+}
+
 impl Reader<'_> {
     pub(crate) fn check_expression(self, row: &Constraint) -> Result<(Expr, codec::References), Error> {
         let bytes = row.conbin.as_ref().ok_or(Error::InvalidCatalog)?;
@@ -222,8 +232,8 @@ impl CatalogEdit<'_> {
             .into_iter().find(|c| c.conname.as_bytes() == name)
             .ok_or(Error::ConstraintNotFound)?;
         match row.contype.as_str() {
-            "c" => Ok(ValidationTarget::Check { inherit: row.connoinherit == 0 }),
-            "f" => Ok(ValidationTarget::ForeignKey(row.oid)),
+            "c" => Ok(ValidationTarget::Check { inherit: row.connoinherit == 0, enforced: row.conenforced != 0 }),
+            "f" => Ok(ValidationTarget::ForeignKey { id: row.oid, parent: row.confrelid }),
             "n" => Ok(ValidationTarget::NotNull(row.oid)),
             _ => Err(Error::WrongObjectType),
         }
@@ -233,6 +243,25 @@ impl CatalogEdit<'_> {
         &self,
         table: &crate::Relation,
         name: &[u8],
+    ) -> Result<Option<crate::Check>, Error> {
+        self.update_check(table, name, None)
+    }
+
+    pub fn stage_check_enforcement(
+        &self,
+        table: &crate::Relation,
+        name: &[u8],
+        enabled: bool,
+        inherited: bool,
+    ) -> Result<Option<crate::Check>, Error> {
+        self.update_check(table, name, Some((enabled, inherited)))
+    }
+
+    fn update_check(
+        &self,
+        table: &crate::Relation,
+        name: &[u8],
+        enforcement: Option<(bool, bool)>,
     ) -> Result<Option<crate::Check>, Error> {
         let w = self.writer();
         let row = w
@@ -244,16 +273,42 @@ impl CatalogEdit<'_> {
         if row.contype != "c" {
             return Err(Error::WrongObjectType);
         }
-        if row.conenforced == 0 {
-            return Err(Error::CheckNotEnforced);
+        let mut next = row.clone();
+        if let Some((enabled, inherited)) = enforcement {
+            if !enabled && row.coninhcount != 0 {
+                // Ancestors are staged before descendants. A second parent
+                // outside this ALTER may still require the inherited check.
+                for link in w.read.inheritance_links(row.conrelid)? {
+                    let required = w.read.children::<Constraint>(Oid(2665), link.inhparent)?
+                        .iter().any(|parent| parent.contype == "c" && parent.conname == row.conname
+                            && parent.connoinherit == 0 && parent.conenforced != 0);
+                    if required {
+                        if inherited {
+                            return Ok(None);
+                        }
+                        let parent = w.read.require::<Class>(link.inhparent)?;
+                        return Err(Error::EnforcedParent(row.conname, parent.relname));
+                    }
+                }
+            }
+            if enabled && inherited && row.conenforced != 0 && row.convalidated == 0 {
+                return Err(Error::UnvalidatedChild(row.conname, table.name.clone()));
+            }
+            next.set_enforcement(enabled);
+        } else {
+            if row.conenforced == 0 {
+                return Err(Error::CheckNotEnforced);
+            }
+            next.convalidated = 1;
         }
-        if row.convalidated != 0 {
+        if next == row {
+            return Ok(None);
+        }
+        w.change(Some(&row), Some(&next))?;
+        if next.conenforced == 0 {
             return Ok(None);
         }
         let (expr, _) = w.read.check_expression(&row)?;
-        let mut next = row.clone();
-        next.convalidated = 1;
-        w.change(Some(&row), Some(&next))?;
         Ok(Some(crate::Check::compile(
             w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
             table.codec(),

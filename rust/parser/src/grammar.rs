@@ -2039,25 +2039,24 @@ peg::parser! {
                 / kw("set") kw("default") { Kind::SetDefault }) {
                 Node::new(Kind::ReferenceOption,vec![Node::new(action,vec![])]).value(u64::from(delete))
             }
-        rule constraint_timing() -> Node
-            = enabled(mode.postgres) value:(
-                kw("not") kw("deferrable") (kw("initially") kw("immediate"))? { 0 }
-                / kw("deferrable") initially:(kw("initially") deferred:(kw("deferred") { true } / kw("immediate") { false }) { deferred })? {
-                    if initially.unwrap_or(false) { 2 } else { 1 }
+        rule constraint_property() -> Node
+            = enabled(mode.postgres) start:position!() property:(
+                no:kw("not")? kw("deferrable") {
+                    Node::new(Kind::ConstraintTiming, vec![]).value(no.is_none().into())
                 }
-                / kw("initially") kw("deferred") kw("deferrable")? { 2 }
-                / kw("initially") kw("immediate") deferrable:kw("deferrable")? { u64::from(deferrable.is_some()) }
-            ) { Node::new(Kind::ConstraintTiming, vec![]).value(value) }
+                / kw("initially") deferred:(kw("deferred") { true } / kw("immediate") { false }) {
+                    Node::new(Kind::ConstraintInitially, vec![]).value(deferred.into())
+                }
+                / state:check_state() { Node::new(state, vec![]) }
+            ) end:position!() { property.at(start, end) }
         rule reference_clause() -> ddl::ForeignKey
             = kw("references") table:relation_name() parent:("(" _ cols:(ident() ++ ("," _)) ")" _ {cols})?
                 full:(kw("match") value:(kw("simple") { false } / kw("full") { mode.postgres } / enabled(!mode.postgres) kw("partial") { false }) { value })?
-                options:reference_option()* timing:constraint_timing()?
-                state:(enabled(mode.postgres) state:check_state() { state })? {?
+                options:reference_option()* properties:constraint_property()* {?
                 Ok(ddl::ForeignKey {
                     columns:Vec::new(), parent:Node::relation(table)?,
                     parent_columns:parent.unwrap_or_default().into_iter().map(Node::name).collect(),
-                    timing, actions:options, constraint:None, index_name:None, match_full:full.unwrap_or(false),
-                    enforced:state != Some(Kind::NotEnforced),
+                    properties, actions:options, constraint:None, index_name:None, match_full:full.unwrap_or(false),
                 })
             }
         rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key") index:ident()?
@@ -2497,8 +2496,8 @@ peg::parser! {
             / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() local:kw("no")? kw("inherit") {
                 Node::new(Kind::ConstraintInheritance, vec![Node::name(name)]).value(local.is_some().into())
             }
-            / kw("alter") kw("constraint") name:ident() timing:constraint_timing() {
-                Node::new(Kind::ConstraintTiming,vec![Node::name(name)]).value(timing.value)
+            / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() properties:constraint_property()+ {
+                Node::new(Kind::AlterConstraintProperties,properties).text(name.text)
             }
             / kw("add") value:pg_not_null() invalid:(kw("not") kw("valid"))? {
                 let flags = value.value | (u64::from(invalid.is_some()) << 1);
@@ -2513,7 +2512,15 @@ peg::parser! {
                 name:ident() state:check_state() {
                 Node::new(Kind::AlterCheckConstraint,vec![Node::name(name),Node::new(state,vec![])]).value(u64::from(check_only))
             }
-            / value:(kw("add") value:foreign_key() invalid:(enabled(mode.postgres) kw("not") kw("valid"))? { value.value(invalid.is_some().into()) }
+            / value:(kw("add") value:foreign_key()
+                invalid:(enabled(mode.postgres) kw("not") kw("valid") rest:constraint_property()* { rest })? {
+                    let mut key = value;
+                    if let Some(properties) = invalid {
+                        key.children.extend(properties);
+                        key = key.value(1);
+                    }
+                    key
+                }
                 / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
                 value
             }

@@ -1,0 +1,11 @@
+conname	conenforced
+ck	t
+ref	t
+condeferrable	condeferred
+f	f
+conenforced	convalidated
+f	f
+triggers
+4
+triggers
+0

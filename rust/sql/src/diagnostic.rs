@@ -340,7 +340,28 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
-            Catalog::ConstraintNotFound | Catalog::MissingCommentConstraint(..) | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::NotForeignKey(..) => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::CannotChangeEnforcement(..) => {
+                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                report.hint = Some("Only foreign key and check constraints can change enforceability.".into());
+                return Ok(report);
+            }
+            Catalog::AlterConstraintChildren => {
+                let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
+                report.hint = Some("Do not specify the ONLY keyword.".into());
+                return Ok(report);
+            }
+            Catalog::EnforcedParent(_, parent) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
+                report.detail = Some(format!(r#"The matching constraint on parent table "{parent}" is ENFORCED."#));
+                return Ok(report);
+            }
+            Catalog::UnvalidatedChild(_, child) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
+                report.hint = Some(format!(r#"You may need to use ALTER TABLE ... VALIDATE CONSTRAINT on table "{child}" first."#));
+                return Ok(report);
+            }
+            Catalog::MissingConstraint(..) | Catalog::ConstraintNotFound | Catalog::MissingCommentConstraint(..) | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }

@@ -27,18 +27,22 @@ struct PreparedAlter<'a> {
     rebuilds: Vec<catalog::PartitionKeyRebuild>,
 }
 
+enum ForeignChange {
+    Alter { id: catalog::Oid, timing: Option<catalog::ConstraintTiming>, enforced: Option<bool> },
+    Validate(catalog::Oid),
+}
+
 // Relation-level commands apply only to the named table. They must survive
 // a no-op layout plan, including a statement that only adds foreign keys.
 #[derive(Default)]
 pub(super) struct RelationChanges<'a> {
-    pub(super) dropped_foreign_parents: BTreeSet<catalog::Oid>,
+    pub(super) foreign_parents: BTreeSet<catalog::Oid>,
     foreign_keys: Vec<catalog::ForeignKeySpec<'a>>,
-    timings: Vec<(&'a [u8], catalog::ConstraintTiming)>,
+    foreign_changes: Vec<ForeignChange>,
     retained_columns: Vec<Vec<u8>>,
     pub(super) retained_checks: Vec<Vec<u8>>,
     pub(super) retained_requirements: Vec<Vec<u8>>,
     required_validations: Vec<catalog::Oid>,
-    validations: Vec<catalog::Oid>,
     options: Vec<catalog::RelationOption<'a>>,
     persistence: Option<(bool, i64)>,
 }
@@ -48,8 +52,78 @@ impl<'a> Alteration<'a> {
         self.relation.foreign_keys.push(key);
     }
 
-    pub fn alter_timing(&mut self, name: &'a [u8], timing: catalog::ConstraintTiming) {
-        self.relation.timings.push((name, timing));
+    pub fn alter_constraint(
+        &mut self,
+        table: &LockedTable<'_>,
+        name: &'a [u8],
+        timing: Option<catalog::ConstraintTiming>,
+        enforced: Option<bool>,
+        only: bool,
+    ) -> error::Result<()> {
+        use catalog::{Error, ValidationTarget};
+        let root = table.target.oid() == table.root.oid();
+        let constraint = || String::from_utf8_lossy(name).into_owned();
+        let relation = || table.root.name().to_owned();
+        // The ADD pass has bound these constraints, but their catalog rows
+        // do not exist yet. Publish only the final state of a new object.
+        if let Some(key) = self.relation.foreign_keys.iter_mut().find(|k| k.name.map(str::as_bytes) == Some(name)) {
+            if let Some(enabled) = enforced {
+                key.state = key.state.with_enforcement(enabled);
+            }
+            if let Some(value) = timing {
+                key.timing = value;
+            }
+            return Ok(());
+        }
+        use super::super::CheckChange;
+        let mut previous = None;
+        for change in &mut self.expressions.checks {
+            match change {
+                CheckChange::Add { name: Some(added), state, .. } if added.as_bytes() == name => {
+                    if timing.is_some() {
+                        return Err(Error::NotForeignKey(constraint(), relation()).into());
+                    }
+                    *state = state.with_enforcement(enforced.ok_or(Error::InvalidCatalog)?);
+                    return Ok(());
+                }
+                CheckChange::Enforcement { name: prior, enabled, .. } if *prior == name => previous = Some(*enabled),
+                _ => {}
+            }
+        }
+        match table.catalog.validation_target(table.root.oid(), name) {
+            Ok(ValidationTarget::ForeignKey { id, parent }) => {
+                if root {
+                    self.relation.foreign_parents.insert(parent);
+                    self.relation.foreign_changes.push(ForeignChange::Alter { id, timing, enforced });
+                }
+            }
+            Ok(ValidationTarget::Check { inherit, enforced: current }) if timing.is_none() => {
+                let enabled = enforced.ok_or(Error::InvalidCatalog)?;
+                if enabled && previous.unwrap_or(current) {
+                    return Ok(());
+                }
+                if only && inherit && table.has_descendants {
+                    return Err(Error::AlterConstraintChildren.into());
+                }
+                if root || (inherit && table.target.ordinary()) {
+                    self.expressions.checks.push(CheckChange::Enforcement {
+                        name, enabled, inherited: !root,
+                    });
+                }
+            }
+            // An ADD FOREIGN KEY plan is present on the root only.
+            Err(Error::ConstraintNotFound) if !root => {}
+            Err(Error::ConstraintNotFound) => return Err(Error::MissingConstraint(constraint(), relation()).into()),
+            Err(Error::WrongObjectType) | Ok(_) => {
+                return Err(if timing.is_some() {
+                    Error::NotForeignKey(constraint(), relation())
+                } else {
+                    Error::CannotChangeEnforcement(constraint(), relation())
+                }.into());
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
     }
 
     pub fn check_set_not_null(&mut self, table: &LockedTable<'_>, name: &[u8]) -> error::Result<()> {
@@ -78,12 +152,12 @@ impl<'a> Alteration<'a> {
                     self.relation.required_validations.push(id);
                 }
             }
-            catalog::ValidationTarget::ForeignKey(id) => {
+            catalog::ValidationTarget::ForeignKey { id, .. } => {
                 if table.target.oid() == table.root.oid() {
-                    self.relation.validations.push(id);
+                    self.relation.foreign_changes.push(ForeignChange::Validate(id));
                 }
             }
-            catalog::ValidationTarget::Check { inherit } => {
+            catalog::ValidationTarget::Check { inherit, .. } => {
                 if table.target.oid() == table.root.oid() || (table.target.ordinary() && inherit) {
                     self.expressions.checks.push(super::super::CheckChange::Validate(name));
                 }
@@ -287,11 +361,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 } else if !plan.relation.retained_columns.is_empty()
                     || !plan.relation.retained_checks.is_empty()
                     || !plan.relation.retained_requirements.is_empty()
-                    || !plan.relation.dropped_foreign_parents.is_empty()
+                    || !plan.relation.foreign_parents.is_empty()
                     || !plan.relation.foreign_keys.is_empty()
-                    || !plan.relation.timings.is_empty()
+                    || !plan.relation.foreign_changes.is_empty()
                     || !plan.relation.required_validations.is_empty()
-                    || !plan.relation.validations.is_empty()
                     || plan.relation.persistence.is_some()
                     || !plan.relation.options.is_empty()
                 {
@@ -299,9 +372,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 }
                 Ok(changed)
             })?;
-            // Explicit DROP CONSTRAINT also removes action triggers on the referenced table.
-            for &parent in &changes.dropped_foreign_parents {
-                let name = catalog.lock_referenced_for_drop(parent)?;
+            // Foreign key changes also affect action triggers on the referenced table.
+            for &parent in &changes.foreign_parents {
+                let name = catalog.lock_referenced_for_change(parent)?;
                 self.check_inactive(parent, &name, "ALTER TABLE")?;
                 self.check_pending_triggers(parent, &name, "ALTER TABLE")?;
             }
@@ -320,11 +393,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     work.foreign_keys.push(fk);
                 }
             }
-            for (constraint, timing) in changes.timings {
-                self.with_catalog(|edit| Ok(edit.alter_foreign_timing(expected.oid, constraint, timing)?))?;
-            }
-            for id in changes.validations {
-                work.foreign_keys.extend(self.with_catalog(|edit| Ok(edit.stage_foreign_validation(id)?))?);
+            for change in changes.foreign_changes {
+                let check = self.with_catalog(|edit| Ok(match change {
+                    ForeignChange::Alter { id, timing, enforced } => edit.alter_foreign_key(id, timing, enforced)?,
+                    ForeignChange::Validate(id) => edit.stage_foreign_validation(id)?,
+                }))?;
+                work.foreign_keys.extend(check);
             }
             if !changes.options.is_empty() {
                 self.with_catalog(|edit| Ok(edit.alter_options(name, &changes.options)?))?;

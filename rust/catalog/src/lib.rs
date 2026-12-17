@@ -409,6 +409,18 @@ pub enum Error {
     InvalidDomainData(String, String),
     #[error(r#"constraint "{0}" for {1} {2} does not exist"#)]
     MissingCommentConstraint(String, &'static str, String),
+    #[error(r#"constraint "{0}" of relation "{1}" does not exist"#)]
+    MissingConstraint(String, String),
+    #[error(r#"constraint "{0}" of relation "{1}" is not a foreign key constraint"#)]
+    NotForeignKey(String, String),
+    #[error(r#"cannot alter enforceability of constraint "{0}" of relation "{1}""#)]
+    CannotChangeEnforcement(String, String),
+    #[error("constraint must be altered on child tables too")]
+    AlterConstraintChildren,
+    #[error(r#"cannot mark inherited constraint "{0}" as NOT ENFORCED"#)]
+    EnforcedParent(String, String),
+    #[error(r#"constraint "{0}" conflicts with NOT VALID constraint on child table "{1}""#)]
+    UnvalidatedChild(String, String),
     #[error("constraint does not exist")]
     ConstraintNotFound,
     #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]

@@ -44,6 +44,7 @@ pub enum CheckChange<'a> {
         bind: Box<dyn FnOnce(&Relation) -> error::Result<query::Expr> + 'a>,
     },
     Validate(&'a [u8]),
+    Enforcement { name: &'a [u8], enabled: bool, inherited: bool },
     Inherit(std::sync::Arc<catalog::InheritedCheck>),
 }
 
@@ -114,6 +115,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     self.with_catalog(|catalog| Ok(catalog.stage_validation(table, name)?))?;
                     for child in children.iter_mut().flatten() {
                         child.expressions.checks.push(CheckChange::Validate(name));
+                    }
+                }
+                CheckChange::Enforcement { name, enabled, inherited } => {
+                    self.with_catalog(|catalog| Ok(catalog.stage_check_enforcement(table, name, enabled, inherited)?))?;
+                    for child in children.iter_mut().flatten() {
+                        child.expressions.checks.push(CheckChange::Enforcement { name, enabled, inherited: true });
                     }
                 }
                 CheckChange::Inherit(_) => return Err(catalog::Error::InvalidCatalog.into()),
@@ -197,6 +204,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         state.validated().then_some(check)
                     }
                     CheckChange::Validate(name) => catalog.stage_validation(table, name)?,
+                    CheckChange::Enforcement { name, enabled, inherited } =>
+                        catalog.stage_check_enforcement(table, name, enabled, inherited)?,
                     CheckChange::Inherit(check) => match catalog.inherit_check(table, &check)? {
                         catalog::CheckInheritance::Added(program) => program,
                         catalog::CheckInheritance::Merged(name) => {

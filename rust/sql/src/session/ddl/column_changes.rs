@@ -112,12 +112,14 @@ impl Session {
                                 edits.checks.push(check);
                             }
                         }
-                        Cmd::Timing(name, value) => {
-                            if root { plan.alter_timing(name, super::foreign_key::timing(value)); }
+                        // Apply these after binding all ADD expressions.
+                        Cmd::Properties(..) if actions.only && relation.is_partitioned_table() => {
+                            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                                "constraint must be altered in child tables too");
+                            report.hint = Some("Do not specify the ONLY keyword.".into());
+                            return Err(report.into());
                         }
-                        Cmd::Validate(name) => {
-                            edits.validations.push(name);
-                        }
+                        Cmd::Properties(..) | Cmd::Validate(_) => {}
                         Cmd::DropConstraint {name, behavior, if_exists} => {
                             let removed = dropped_checks.entry(name).or_default();
                             let result = plan.drop_constraint(locked, name, behavior, if_exists, actions.only, removed)
@@ -297,8 +299,14 @@ impl Session {
                 }
                 if root || locked.target.ordinary() {
                     plan.expressions = self.table_expressions(owner, resolver, edits.generated, edits.checks)?;
-                    for name in edits.validations {
-                        plan.validate_constraint(locked, name)?;
+                    for command in &actions.commands {
+                        match *command {
+                            Cmd::Validate(name) => plan.validate_constraint(locked, name)?,
+                            Cmd::Properties(name, timing, enforced) => plan.alter_constraint(
+                                locked, name, timing.map(super::foreign_key::timing), enforced, actions.only,
+                            )?,
+                            _ => {}
+                        }
                     }
                 }
                 Ok(changed)
@@ -410,7 +418,6 @@ impl Session {
 
 #[derive(Default)]
 struct ColumnEdits<'a> {
-    validations: Vec<&'a [u8]>,
     foreign_keys: Vec<crate::ddl::definition::ForeignKey<'a>>,
     typed: BTreeSet<u64>,
     checks: Vec<parser::CheckConstraintSyntax<'a>>,

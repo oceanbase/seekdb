@@ -1,0 +1,11 @@
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "a"
+rel	conenforced	convalidated
+p1	f	f
+p2	f	f
+shared	f	f
+parent [The matching constraint on parent table "p2" is ENFORCED.]
+enabled
+0
+enabled
+4

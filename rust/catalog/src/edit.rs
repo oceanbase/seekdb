@@ -116,8 +116,8 @@ pub use indexes::ConstraintTarget;
 
 pub enum ValidationTarget {
     NotNull(Oid),
-    Check { inherit: bool },
-    ForeignKey(Oid),
+    Check { inherit: bool, enforced: bool },
+    ForeignKey { id: Oid, parent: Oid },
 }
 pub use publication::{PersistenceChange, TableChange};
 pub use table::TableEdit;

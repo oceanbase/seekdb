@@ -70,6 +70,16 @@ impl CheckState {
         self != Self::NotEnforced
     }
 
+    /// Only a transition to enforced requires validation of existing rows.
+    /// A redundant ENFORCED clause keeps NOT VALID intact.
+    pub fn with_enforcement(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (_, false) => Self::NotEnforced,
+            (Self::NotEnforced, true) => Self::Validated,
+            _ => self,
+        }
+    }
+
     pub fn validated(self) -> bool {
         self == Self::Validated
     }

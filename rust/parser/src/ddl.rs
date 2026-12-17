@@ -1033,19 +1033,52 @@ pub enum ConstraintTiming {
     Deferred,
 }
 
-impl ConstraintTiming {
-    fn from_node(node: &Node) -> Self {
-        match node.value {
-            1 => Self::Deferrable,
-            2 => Self::Deferred,
-            _ => Self::Immediate,
+#[derive(Default)]
+struct ConstraintProperties {
+    timing: Option<ConstraintTiming>,
+    enforced: Option<bool>,
+    conflict: Option<(usize, &'static str)>,
+}
+
+impl ConstraintProperties {
+    fn parse(nodes: &[Node], alter: bool) -> Self {
+        let mut result = Self::default();
+        let mut deferrable = None;
+        let mut deferred = None;
+        for property in nodes {
+            let (slot, value, duplicate) = match property.kind {
+                Kind::ConstraintTiming => (&mut deferrable, property.value != 0,
+                    "multiple DEFERRABLE/NOT DEFERRABLE clauses not allowed"),
+                Kind::ConstraintInitially => (&mut deferred, property.value != 0,
+                    "multiple INITIALLY IMMEDIATE/DEFERRED clauses not allowed"),
+                Kind::Enforced | Kind::NotEnforced => (&mut result.enforced, property.kind == Kind::Enforced,
+                    "multiple ENFORCED/NOT ENFORCED clauses not allowed"),
+                _ => continue,
+            };
+            if slot.is_some_and(|old| !alter || old != value) {
+                let message = if alter { "conflicting constraint properties" } else { duplicate };
+                result.conflict = Some((property.span().start, message));
+                break;
+            }
+            *slot = Some(value);
+            if deferred == Some(true) && deferrable == Some(false) {
+                result.conflict = Some((property.span().start,
+                    "constraint declared INITIALLY DEFERRED must be DEFERRABLE"));
+                break;
+            }
         }
+        result.timing = match (deferrable, deferred) {
+            (None, None) => None,
+            (_, Some(true)) => Some(ConstraintTiming::Deferred),
+            (Some(true), _) => Some(ConstraintTiming::Deferrable),
+            _ => Some(ConstraintTiming::Immediate),
+        };
+        result
     }
 }
 
 pub(crate) struct ForeignKey {
-    pub enforced: bool,
-    pub timing: Option<Node>,
+    pub properties: Vec<Node>,
     pub match_full: bool,
     pub columns: Vec<Node>,
     pub parent: Node,
@@ -1066,8 +1099,7 @@ impl ForeignKey {
         }
         children.extend(self.constraint.filter(|name| name.children[0].kind != Kind::Missing));
         children.extend(self.index_name);
-        children.extend(self.timing);
-        if !self.enforced { children.push(Node::new(Kind::NotEnforced, vec![])); }
+        children.extend(self.properties);
         Node::new(Kind::ForeignKey, children)
     }
 }
@@ -1088,6 +1120,7 @@ pub enum ReferenceAction {
 }
 
 pub struct ForeignKeySyntax<'a> {
+    pub conflicting_property: Option<(usize, &'static str)>,
     pub enforced: bool,
     pub timing: ConstraintTiming,
     pub match_full: bool,
@@ -1105,10 +1138,11 @@ impl Node {
             return None;
         }
         let parent = child(self, Kind::ForeignKeyParent)?;
+        let properties = ConstraintProperties::parse(&self.children, false);
         Some(ForeignKeySyntax {
-            enforced: child(self, Kind::NotEnforced).is_none(),
-            timing: child(self, Kind::ConstraintTiming)
-                .map_or(ConstraintTiming::Immediate, ConstraintTiming::from_node),
+            conflicting_property: properties.conflict,
+            enforced: properties.enforced.unwrap_or(true),
+            timing: properties.timing.unwrap_or(ConstraintTiming::Immediate),
             match_full: parent.value != 0,
             not_valid: self.value != 0,
             parent: TableNameSyntax::from_relation(child(parent, Kind::Relation)?),
@@ -2049,7 +2083,12 @@ pub enum AlterConstraintSyntax<'a> {
     Rename(&'a [u8], &'a [u8]),
     AddCheck(CheckConstraintSyntax<'a>),
     Validate(&'a [u8]),
-    Timing(&'a [u8], ConstraintTiming),
+    Properties {
+        name: &'a [u8],
+        timing: Option<ConstraintTiming>,
+        enforced: Option<bool>,
+        conflict: Option<(usize, &'static str)>,
+    },
     Inheritance(&'a [u8], bool),
     AddForeignKey(ForeignKeySyntax<'a>),
     DropChecks(&'a [Node]),
@@ -2081,7 +2120,15 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::RenameConstraint, [src, dest]) => Some(Rename(src.as_text(), dest.as_text())),
             (Kind::ConstraintInheritance, [name]) => Some(Inheritance(name.as_text(), self.value != 0)),
-            (Kind::ConstraintTiming, [name]) => Some(Timing(name.as_text(), ConstraintTiming::from_node(self))),
+            (Kind::AlterConstraintProperties, nodes) => {
+                let properties = ConstraintProperties::parse(nodes, true);
+                Some(Properties {
+                    name: self.as_text(),
+                    timing: properties.timing,
+                    enforced: properties.enforced,
+                    conflict: properties.conflict,
+                })
+            }
             (Kind::ValidateConstraint, [name]) => Some(Validate(name.as_text())),
             (Kind::CheckConstraint, _) => self.check_constraint().map(AddCheck),
             (Kind::ForeignKey, _) => self.foreign_key().map(AddForeignKey),

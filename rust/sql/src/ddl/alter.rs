@@ -73,7 +73,7 @@ pub(crate) enum AlterTableCmd<'a> {
     NotNullInheritance(&'a [u8], bool),
     LocalNotNull(&'a [u8], bool),
     Validate(&'a [u8]),
-    Timing(&'a [u8], parser::ConstraintTiming),
+    Properties(&'a [u8], Option<parser::ConstraintTiming>, Option<bool>),
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl AlterTableCmd<'_> {
             Self::Column(change) => change.pass(),
             Self::Exclude(_) | Self::AddIndex(_) | Self::UsingIndex { .. } => Pass::Index,
             Self::LocalNotNull(..) | Self::NotNullInheritance(..) | Self::AddNotNull(..) | Self::AddCheck(_) | Self::AddForeignKey(_) => Pass::Constraint,
-            Self::Validate(_) | Self::Timing(..) => Pass::Validate,
+            Self::Validate(_) | Self::Properties(..) => Pass::Validate,
             Self::Attribute(_) => Pass::Attributes,
             Self::Rename { .. } | Self::RenameConstraint { .. }
             | Self::ReplicaIdentity(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::WithoutOids | Self::OfType(_) | Self::SetSchema(_)
@@ -130,7 +130,7 @@ impl<'a> AlterTable<'a> {
             .map(|command| match command {
                 AlterTableCmd::Attribute(_) | AlterTableCmd::Validate(_) | AlterTableCmd::Options(..) | AlterTableCmd::Cluster(_) => AlterMode::Validate,
                 AlterTableCmd::AddForeignKey(_) => AlterMode::ForeignKey,
-                AlterTableCmd::Timing(..)
+                AlterTableCmd::Properties(..)
                 | AlterTableCmd::Column(_)
                 | AlterTableCmd::LocalNotNull(..) | AlterTableCmd::NotNullInheritance(..)
                 | AlterTableCmd::AddNotNull(..)
@@ -163,7 +163,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
     for action in alter.actions {
         let command = bind_command(table.name, action, alter.only)?;
         if alter.only && !matches!(command,
-            AlterTableCmd::LocalNotNull(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
+            AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
                 | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
@@ -311,7 +311,13 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         }
         Some(parser::AlterConstraintSyntax::AddCheck(check)) => AddCheck(check),
         Some(parser::AlterConstraintSyntax::Inheritance(name, local)) => NotNullInheritance(name, local),
-        Some(parser::AlterConstraintSyntax::Timing(name, value)) => Timing(name, value),
+        Some(parser::AlterConstraintSyntax::Properties { name, timing, enforced, conflict }) => {
+            if let Some((offset, message)) = conflict {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                    message).at_offset(offset).into());
+            }
+            Properties(name, timing, enforced)
+        }
         Some(parser::AlterConstraintSyntax::Validate(name)) => Validate(name),
         _ => match column_change(action)? {
             ColumnChange::NotNull(name, enabled) if only => LocalNotNull(name, enabled),

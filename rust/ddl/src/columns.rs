@@ -267,7 +267,7 @@ impl Alteration<'_> {
                     return Ok(ConstraintDrop::Metadata);
                 }
                 if parent != table.root.oid() {
-                    self.relation.dropped_foreign_parents.insert(parent);
+                    self.relation.foreign_parents.insert(parent);
                 }
                 self.deletions.push((address, mode));
                 ConstraintDrop::Metadata
