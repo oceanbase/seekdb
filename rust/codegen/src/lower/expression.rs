@@ -470,6 +470,7 @@ impl<'a> Lowering<'a> {
                         BinaryOp::JsonbContains, self.expression(document)?, self.expression(query)?),
                     (Implementation::Encode, [data, format]) => PhysicalExprKind::Binary(
                         BinaryOp::Encode, self.expression(data)?, self.expression(format)?),
+                    (Implementation::HashText, [value]) => PhysicalExprKind::HashText(self.expression(value)?),
                     (Implementation::HashTextExtended, [value, seed]) => PhysicalExprKind::Binary(
                         BinaryOp::HashTextExtended, self.expression(value)?, self.expression(seed)?),
                     (Implementation::JsonbConcat, [left, right]) => PhysicalExprKind::Binary(

@@ -928,6 +928,20 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Convert { input: T },
     /// COLLATE preserves the source type and typmod, changing only its collation.
     Collate { input: T, target: SqlType },
+    Round { input: T, places: Option<T>, result: SqlType },
+    HashText(T),
+    ByteLength(T),
+    CharacterLength(T),
+    /// CHARSET/COLLATION evaluate the input, then return its bound type's name (also for NULL).
+    CollationLabel {
+        input: T,
+        label: ScalarValue,
+    },
+    ToDouble(T),
+    ToFloat {
+        input: T,
+        overflow: OverflowPolicy,
+    },
     AssignFloating {
         input: T,
         target: SqlType,
@@ -1072,6 +1086,17 @@ impl<T> PhysicalExprKind<T> {
             },
             Self::Convert { input } => PhysicalExprKind::Convert { input: map(input)? },
             Self::Collate { input, target } => PhysicalExprKind::Collate { input: map(input)?, target },
+            Self::Round { input, places, result } => PhysicalExprKind::Round {
+                input: map(input)?,
+                places: places.map(&mut map).transpose()?,
+                result,
+            },
+            Self::CollationLabel { input, label } => PhysicalExprKind::CollationLabel { input: map(input)?, label },
+            Self::HashText(value) => PhysicalExprKind::HashText(map(value)?),
+            Self::ByteLength(value) => PhysicalExprKind::ByteLength(map(value)?),
+            Self::CharacterLength(value) => PhysicalExprKind::CharacterLength(map(value)?),
+            Self::ToDouble(value) => PhysicalExprKind::ToDouble(map(value)?),
+            Self::ToFloat { input, overflow } => PhysicalExprKind::ToFloat { input: map(input)?, overflow },
             Self::AssignFloating { input, target, overflow } => PhysicalExprKind::AssignFloating {
                 input: map(input)?,
                 target,
@@ -1149,7 +1174,17 @@ impl<T> PhysicalExprKind<T> {
             | Self::Truth(value)
             | Self::IsNull(value)
             | Self::IsNotNull(value)
-            | Self::ToBinary(value) => {
+            | Self::CollationLabel { input: value, .. }
+            | Self::HashText(value)
+            | Self::ByteLength(value)
+            | Self::CharacterLength(value)
+            | Self::ToDouble(value)
+            | Self::NegateDouble(value)
+            | Self::Sqrt(value)
+            | Self::ToBinary(value)
+            | Self::TryInteger(value)
+            | Self::NegateInteger(value)
+            | Self::IntegerToDecimal(value) => {
                 visit(value);
             }
             Self::IsTruth { input, .. }
@@ -1786,6 +1821,63 @@ impl PhysicalExpr {
                 }
                 value.validate_type(target)?;
                 Ok(value)
+            }
+            PhysicalExprKind::Round { input, places, result } => {
+                let value = operand(input)?;
+                let places = places.as_ref().map(operand).transpose()?;
+                let places = match places.as_ref().map(EvalValue::view).transpose()? {
+                    None => 0,
+                    Some(ScalarValueView::Null(_)) => return Ok(ScalarValue::NULL),
+                    Some(ScalarValueView::Signed { value: places, .. }) => places,
+                    _ => return Err(Error::TypeMismatch),
+                };
+                numeric_function(value.view()?, result, Some(places))
+            }
+            PhysicalExprKind::CollationLabel { input, label } => {
+                operand(input)?;
+                Ok(label.clone())
+            }
+            PhysicalExprKind::HashText(input) => {
+                let value = child(input)?;
+                let Some(bytes) = value.as_bytes()? else { return Ok(ScalarValue::NULL) };
+                // PostgreSQL hash_bytes returns the low word of the unseeded extended hash.
+                let hash = sql_types::postgres::hash_bytes_extended(bytes, 0) as i32;
+                Ok(ScalarValue::bigint(i64::from(hash)))
+            }
+            PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
+                let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
+                let length = match operand(id)?.view()? {
+                    ScalarValueView::Null(_) => return Ok(ScalarValue::NULL),
+                    ScalarValueView::Text { bytes, collation, .. }
+                        if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
+                    {
+                        let mut count = 0;
+                        for width in collation.charset().char_widths(bytes) {
+                            if count % 1024 == 0 {
+                                context.control.check().map_err(Error::Interrupted)?;
+                            }
+                            width.map_err(|_| Error::TypeMismatch)?;
+                            count += 1;
+                        }
+                        count
+                    }
+                    ScalarValueView::Binary { bytes, .. } | ScalarValueView::Text { bytes, .. } => {
+                        bytes.len()
+                    }
+                    ScalarValueView::Signed { value, .. } => {
+                        digits(value.unsigned_abs()) + usize::from(value < 0)
+                    }
+                    ScalarValueView::Decimal { value, .. } => value.to_sql_text().len(),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                Ok(ScalarValue::bigint(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
+            }
+            PhysicalExprKind::ToDouble(id) => match operand(id)?.view()? {
+                ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
+                value => Ok(ScalarValue::double(value.to_double()?)),
+            },
+            PhysicalExprKind::ToFloat { input, overflow } => {
+                assign_floating(operand(input)?.view()?, &Oid::FLOAT4.sql_type(), *overflow)
             }
             PhysicalExprKind::AssignFloating {
                 input,
