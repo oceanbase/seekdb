@@ -52,7 +52,7 @@ pub use query::Aggregate;
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
     distinct: bool,
-    filter: Option<Box<OperandInput<'sql>>>,
+    pub(crate) filter: Option<Box<OperandInput<'sql>>>,
     pub(crate) arguments: Vec<OperandInput<'sql>>,
     order: Vec<SortInput<OperandInput<'sql>>>,
 }
@@ -161,35 +161,11 @@ impl<'sql> AggregateInput<'sql> {
         let mut filter = None;
         if let Some(test) = self.filter.as_deref() {
             let Some(condition) = bind_operand(test)? else { return Ok(None) };
-            let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
-                || matches!(condition, Expr::Parameter(_) | Expr::Null)
-            {
-                let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
-                crate::overload::coerce(catalog, condition, Oid::BOOL.sql_type(),
-                    sql_types::postgres::routines::Coercion::Implicit)?
-            } else {
-                if condition.try_return_type().is_some_and(|ty| ty.base_type().builtin() != Some(Oid::BOOL)) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
-                        "argument of FILTER must be type boolean").into());
-                }
-                condition
-            };
+            let condition = filter_condition(condition, parameters)?;
             if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg) {
                 filter = Some(condition);
             } else {
-                // These aggregates ignore NULL inputs. A searched CASE keeps
-                // rejected arguments unevaluated, including for COUNT(DISTINCT).
-                let value = match arguments.len() {
-                    0 if self.function == AggregateFunction::Count => Expr::Boolean(true),
-                    1 => arguments.pop().unwrap(),
-                    _ => return Err(sql_error::unsupported()),
-                };
-                let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
-                arguments.push(Expr::Case(Box::new(query::CaseExpr {
-                    operand: None, comparison_type: Default::default(),
-                    arms: vec![[condition, value]], otherwise: Expr::Null,
-                    nullable: true, return_type, display_width: ColumnWidth::Default,
-                })));
+                filter_null_skipping_input(self.function, &mut arguments, condition)?;
             }
         }
         let mut order = Vec::with_capacity(self.order.len());
@@ -237,6 +213,47 @@ impl<'sql> AggregateInput<'sql> {
             return_type,
         }))))
     }
+}
+
+pub(crate) fn filter_condition(
+    condition: Expr,
+    parameters: &impl crate::BindingCatalog,
+) -> error::Result<Expr> {
+    let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
+        || matches!(condition, Expr::Parameter(_) | Expr::Null)
+    {
+        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+        crate::overload::coerce(catalog, condition, Oid::BOOL.sql_type(),
+            sql_types::postgres::routines::Coercion::Implicit)?
+    } else {
+        if condition.try_return_type().is_some_and(|ty| ty.base_type().builtin() != Some(Oid::BOOL)) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                "argument of FILTER must be type boolean").into());
+        }
+        condition
+    };
+    Ok(condition)
+}
+
+pub(crate) fn filter_null_skipping_input(
+    function: AggregateFunction,
+    arguments: &mut Vec<Expr>,
+    condition: Expr,
+) -> error::Result<()> {
+    // These aggregates ignore NULL inputs. A searched CASE keeps
+    // rejected arguments unevaluated, including for COUNT(DISTINCT).
+    let value = match arguments.len() {
+        0 if function == AggregateFunction::Count => Expr::Boolean(true),
+        1 => arguments.pop().unwrap(),
+        _ => return Err(sql_error::unsupported()),
+    };
+    let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
+    arguments.push(Expr::Case(Box::new(query::CaseExpr {
+        operand: None, comparison_type: Default::default(),
+        arms: vec![[condition, value]], otherwise: Expr::Null,
+        nullable: true, return_type, display_width: ColumnWidth::Default,
+    })));
+    Ok(())
 }
 
 pub(crate) fn result_type(

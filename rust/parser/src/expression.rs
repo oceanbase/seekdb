@@ -549,15 +549,20 @@ impl Node {
 
     pub(crate) fn with_aggregate_filter(mut self, filter: Option<Node>) -> Result<Self, &'static str> {
         if let Some(condition) = filter {
-            if !matches!(self.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
+            let nested = self.kind == Kind::WindowFunction;
+            let aggregate = if nested { &mut self.children[0] } else { &mut self };
+            if !matches!(aggregate.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
                 | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg | Kind::JsonbAgg | Kind::StringAgg) {
                 return Err("FILTER requires a supported aggregate");
             }
-            if condition.depth >= crate::node::MAX_DEPTH {
+            if condition.depth + usize::from(nested) >= crate::node::MAX_DEPTH {
                 return Err("expression depth below 1024 levels");
             }
-            self.depth = self.depth.max(condition.depth + 1);
-            self.children.push(Node::new(Kind::Where, vec![condition]));
+            aggregate.depth = aggregate.depth.max(condition.depth + 1);
+            aggregate.children.push(Node::new(Kind::Where, vec![condition]));
+            if nested {
+                self.depth = self.depth.max(self.children[0].depth + 1);
+            }
         }
         Ok(self)
     }

@@ -21,8 +21,8 @@ mod set;
 pub(super) use set::{except, finish_set, generate_set_values};
 
 use executor::plan::{
-    AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
-    ScanAccess,
+    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
+    ScanAccess, WindowCount,
 };
 use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
@@ -119,6 +119,15 @@ fn filtered_value(
     }, ty)
 }
 
+/// Counts without ORDER BY are independent of order within each partition.
+/// They can use the same stream as ROW_NUMBER with the same partition keys.
+struct WindowGroup<'a> {
+    partition: &'a [Expr],
+    order: &'a [SortKey],
+    number: Option<scalar::InputSlot>,
+    counts: Vec<(scalar::InputSlot, Option<&'a Expr>)>,
+}
+
 pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
@@ -134,7 +143,7 @@ pub(super) fn project_query<'sql, T, I>(
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
     let mut aggregates = Vec::new();
-    let mut window = None;
+    let mut windows = Vec::<WindowGroup>::new();
     let mut group_keys = Vec::new();
     for key in &query.group_keys {
         // AggregateExpr::GroupKey forwards this value to the result. A key
@@ -202,14 +211,30 @@ pub(super) fn project_query<'sql, T, I>(
         let mut condition = None;
         let (expression,column) = match target {
             Expr::Window(expression) => {
-                if window.is_some()
-                    || !expression.arguments.is_empty() || expression.frame_written
-                {
-                    return Err(LoweringError::Unsupported.into());
+                if expression.frame_written || expression.distinct || expression.ignore_nulls {
+                    return Err(LoweringError::Unsupported);
                 }
-                let function = sql_function::FunctionManager::prepare_window(expression.function.oid)
-                    .ok_or(LoweringError::Unsupported)?;
-                window = Some((scalar::InputSlot(slots.len()), &expression.specification, function));
+                let spec = &expression.specification;
+                let slot = scalar::InputSlot(slots.len());
+                let index = windows.iter().position(|group| group.partition == spec.partition)
+                    .unwrap_or_else(|| {
+                        windows.push(WindowGroup {
+                            partition: &spec.partition, order: &[], number: None, counts: Vec::new(),
+                        });
+                        windows.len() - 1
+                    });
+                let group = &mut windows[index];
+                match expression.function {
+                    WindowFunction::RowNumber if expression.arguments.is_empty() && group.number.is_none() => {
+                        group.order = &spec.order;
+                        group.number = Some(slot);
+                    }
+                    WindowFunction::Aggregate(AggregateFunction::Count)
+                        if spec.order.is_empty() && expression.arguments.len() <= 1 => {
+                        group.counts.push((slot, expression.arguments.first()));
+                    }
+                    _ => return Err(LoweringError::Unsupported),
+                }
                 // The window operator fills this output slot after sorting.
                 slots.push(scalar::PhysicalExpr::constant(
                     values::ScalarValue::NULL,
@@ -351,8 +376,8 @@ pub(super) fn project_query<'sql, T, I>(
         }
         slot_expressions.push(expression);
     }
-    if !aggregates.is_empty() && (aggregates.len() != target_count || window.is_some()) {
-        return Err(LoweringError::Unsupported.into());
+    if !aggregates.is_empty() && (aggregates.len() != target_count || !windows.is_empty()) {
+        return Err(LoweringError::Unsupported);
     }
     if !query.having.is_empty() && aggregates.is_empty() {
         // A constant HAVING still forms a single group without GROUP BY,
@@ -394,9 +419,10 @@ pub(super) fn project_query<'sql, T, I>(
         }
         ordering = Some(keys);
     }
-    let window_plan = if let Some((output, spec, function)) = window {
-        if !group_keys.is_empty() {
-            return Err(LoweringError::Unsupported.into());
+    let mut window_plans = Vec::new();
+    for group in windows {
+        if !group_keys.is_empty() || !aggregates.is_empty() {
+            return Err(LoweringError::Unsupported);
         }
         let columns_before = slots.len();
         let mut compile_key = |expression: &Expr, descending, nulls_first| {
@@ -410,17 +436,27 @@ pub(super) fn project_query<'sql, T, I>(
             };
             Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
         };
-        let partition = spec.partition.iter().map(|expression| compile_key(expression, false, true))
+        let partition = group.partition.iter().map(|expression| compile_key(expression, false, true))
             .collect::<Result<Vec<_>, _>>()?;
         let mut keys = partition.clone();
-        for order in &spec.order {
+        for order in group.order {
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
+        let mut counts = Vec::with_capacity(group.counts.len());
+        for (output, argument) in group.counts {
+            let argument = if let Some(value) = argument {
+                let slot = scalar::InputSlot(slots.len());
+                slots.push(lowering.expression(value)?);
+                columns.push(output_column(value)?);
+                Some(slot)
+            } else {
+                None
+            };
+            counts.push(WindowCount { argument, output });
+        }
         has_hidden_columns |= slots.len() != columns_before;
-        Some((output, partition, keys, function))
-    } else {
-        None
-    };
+        window_plans.push((group.number, counts, partition, keys));
+    }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
     // leaving the full stream intact for ordinary aggregates.
@@ -480,7 +516,7 @@ pub(super) fn project_query<'sql, T, I>(
     };
     let mut output = RowLayout::new(output);
     let post_group=grouped;let grouped = !aggregates.is_empty();
-    if grouped || window_plan.is_some() || ordering.is_some() {
+    if grouped || !window_plans.is_empty() || ordering.is_some() {
         let input_layout = Arc::new(RowLayout::new(columns));
         if grouped {
             if !group_order.is_empty() {
@@ -503,17 +539,26 @@ pub(super) fn project_query<'sql, T, I>(
                 root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns())?};
             }
         }
-        if let Some((output, partition, keys, function)) = window_plan {
+        for (number, counts, partition, keys) in window_plans {
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
-            root = PhysicalNode::RowNumber {
-                function,
-                input: Box::new(root),
-                input_layout: input_layout.clone(),
-                partition,
-                output,
-            };
+            if !counts.is_empty() {
+                root = PhysicalNode::WindowCounts {
+                    input: Box::new(root),
+                    input_layout: input_layout.clone(),
+                    partition: partition.clone(),
+                    expressions: counts,
+                };
+            }
+            if let Some(output) = number {
+                root = PhysicalNode::RowNumber {
+                    input: Box::new(root),
+                    input_layout: input_layout.clone(),
+                    partition,
+                    output,
+                };
+            }
         }
         if let Some(keys) = ordering {
             let input_layout = if grouped { Arc::new(output.clone()) } else { input_layout };

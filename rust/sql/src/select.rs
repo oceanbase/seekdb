@@ -371,6 +371,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
+        PhysicalNode::WindowCounts { partition, expressions, .. } => write!(description, "Window counts {expressions:?} by {partition:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
         PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
         PhysicalNode::Page { count, offset, .. } => match offset {
