@@ -939,6 +939,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// COLLATE preserves the source type and typmod, changing only its collation.
     Collate { input: T, target: SqlType },
     Round { input: T, places: Option<T>, result: SqlType },
+    Md5(T),
     HashText(T),
     ByteLength(T),
     CharacterLength(T),
@@ -1102,6 +1103,7 @@ impl<T> PhysicalExprKind<T> {
                 result,
             },
             Self::CollationLabel { input, label } => PhysicalExprKind::CollationLabel { input: map(input)?, label },
+            Self::Md5(value) => PhysicalExprKind::Md5(map(value)?),
             Self::HashText(value) => PhysicalExprKind::HashText(map(value)?),
             Self::ByteLength(value) => PhysicalExprKind::ByteLength(map(value)?),
             Self::CharacterLength(value) => PhysicalExprKind::CharacterLength(map(value)?),
@@ -1185,6 +1187,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::IsNull(value)
             | Self::IsNotNull(value)
             | Self::CollationLabel { input: value, .. }
+            | Self::Md5(value)
             | Self::HashText(value)
             | Self::ByteLength(value)
             | Self::CharacterLength(value)
@@ -1846,6 +1849,12 @@ impl PhysicalExpr {
             PhysicalExprKind::CollationLabel { input, label } => {
                 operand(input)?;
                 Ok(label.clone())
+            }
+            PhysicalExprKind::Md5(input) => {
+                let value = child(input)?;
+                let Some(bytes) = value.as_bytes()? else { return Ok(ScalarValue::NULL) };
+                let digest = format!("{:x}", md5::compute(bytes));
+                Ok(ScalarValue::binary(digest.into_bytes().into()))
             }
             PhysicalExprKind::HashText(input) => {
                 let value = child(input)?;

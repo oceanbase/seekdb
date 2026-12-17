@@ -442,6 +442,7 @@ pub enum Implementation {
     ColumnSize,
     StoredColumnSize,
     Encode,
+    Md5,
     HashText,
     HashTextExtended,
     JsonbConcat,
@@ -608,6 +609,8 @@ routines! {
     2505: pg_get_viewdef(TEXT,BOOL) -> TEXT, ViewDefinition;
     2506: pg_get_viewdef(OID,BOOL) -> TEXT, ViewDefinition;
     3159: pg_get_viewdef(OID,INT4) -> TEXT, ViewDefinition;
+    2311: md5(TEXT) -> TEXT, Md5;
+    2321: md5(BYTEA) -> TEXT, Md5;
     400: hashtext(TEXT) -> INT4, HashText;
     448: hashtextextended(TEXT,INT8) -> INT8, HashTextExtended;
     2649: clock_timestamp() -> TIMESTAMPTZ, ClockTimestamp;

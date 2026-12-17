@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT md5('') AS empty, md5('中文') AS utf8, md5(NULL::text) AS missing;
+SELECT md5('\x00017fff'::bytea) AS binary_hash, md5(NULL::bytea) AS missing;
+CREATE TABLE profiles(id int primary key, owner_id int, name text);
+CREATE TABLE owners(id int primary key);
+INSERT INTO owners VALUES(1),(2),(3);
+INSERT INTO profiles VALUES(4,1,'c'),(1,1,'a'),(2,2,'b');
+SELECT o.id,(SELECT md5(coalesce(string_agg(p.name, ',' ORDER BY p.id),'')) FROM profiles p WHERE p.owner_id=o.id) AS version FROM owners o ORDER BY o.id;
+UPDATE profiles SET name='new' WHERE id=4;
+SELECT md5(string_agg(name, ',' ORDER BY id)) AS version FROM profiles WHERE owner_id=1;
+DROP TABLE profiles,owners;

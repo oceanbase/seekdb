@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22.1"
+md5 = "0.8.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 uuid-generator = { path = "../uuid-generator" }
