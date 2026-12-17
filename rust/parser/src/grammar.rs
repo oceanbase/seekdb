@@ -2376,11 +2376,12 @@ peg::parser! {
                 Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),enforcement]).value(1)
             }
         rule pg_column_attribute() -> Node
-            = begin:position!() kw("generated") kw("always") kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _
+            = begin:position!() kw("generated") mode_start:position!() always:identity_mode() kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _
               storage:(kw("virtual") { Kind::VirtualColumn } / kw("stored") { Kind::StoredColumn })? finish:position!() {
                 let mut nodes = vec![value.at(start,end)];
                 nodes.extend(storage.map(|kind| Node::new(kind,vec![])));
-                Node::new(Kind::GeneratedColumn, nodes).at(begin,finish)
+                Node::new(Kind::GeneratedColumn, nodes).value(always.into())
+                    .at(if always { begin } else { mode_start },finish)
             }
             / column_attribute()
         rule column_definition() -> Node

@@ -546,7 +546,7 @@ impl ColumnTail {
             GeneratedColumn {
                 expression: children.next().expect("generation expression"),
                 storage: children.next(),
-                always: true,
+                always: clause.value != 0,
                 offset,
             }
         });

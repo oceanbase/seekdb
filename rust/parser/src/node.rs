@@ -243,17 +243,23 @@ impl Node {
     }
 
     pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
+        self.find_column_reference(|path| matches!(path, [name] if matches(name.as_text()))).is_some()
+    }
+
+    /// Find the first reference in source order, retaining its byte position
+    /// for diagnostics.
+    pub fn find_column_reference(&self, matches: impl Fn(&[Self]) -> bool) -> Option<&Self> {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {
             if node.kind == Kind::Column {
-                if matches!(node.column_path(), Some([name]) if matches(name.as_text())) {
-                    return true;
+                if node.column_path().is_some_and(&matches) {
+                    return Some(node);
                 }
             } else {
-                pending.extend(&node.children);
+                pending.extend(node.children.iter().rev());
             }
         }
-        false
+        None
     }
 
     pub fn user_variable_reference(&self) -> Option<&[u8]> {

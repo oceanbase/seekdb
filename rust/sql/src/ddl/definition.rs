@@ -220,6 +220,10 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
     let mut identity = None;
     let mut nullable = None;
     let generated = node.generation_offset();
+    if let Some(offset) = generated.filter(|_| !node.generated_always()) {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+            "for a generated column, GENERATED ALWAYS must be specified").at_offset(offset).into());
+    }
     let conflict = |message: &str, offset: Option<usize>| -> error::Error {
         let report = sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
             format!(r#"{message} for column "{}" of table "{}""#,

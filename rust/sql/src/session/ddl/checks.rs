@@ -40,17 +40,28 @@ impl Session {
         resolver: Resolver<'a, 'a>,
         declarations: Vec<(&'a [u8], &'a parser::Node)>,
     ) -> Vec<ddl::GeneratedColumn<'a>> {
+        let generated = std::sync::Arc::new(
+            declarations.iter().map(|(name, _)| *name).collect::<std::collections::BTreeSet<_>>(),
+        );
         declarations
             .into_iter()
-            .map(|(name, expression)| ddl::GeneratedColumn {
-                name,
-                bind: Box::new(move |table, slot| {
-                    let ty = table.codec().columns()[slot].column_type.sql_type.clone();
-                    self.bind_row_expression(
-                        owner, resolver, table.metadata(), expression,
-                        ddl::ExpressionUse::Generated { ty, virtual_column: table.codec().is_virtual(slot) },
-                    )
-                }),
+            .map(|(name, expression)| {
+                let generated = generated.clone();
+                ddl::GeneratedColumn {
+                    name,
+                    bind: Box::new(move |table, slot| {
+                        let ty = table.codec().columns()[slot].column_type.sql_type.clone();
+                        let mut metadata = table.metadata();
+                        // A sibling declared in this statement is not in pg_attrdef yet.
+                        for column in &mut metadata.columns {
+                            column.generated |= generated.contains(column.name.as_slice());
+                        }
+                        self.bind_row_expression(
+                            owner, resolver, metadata, expression,
+                            ddl::ExpressionUse::Generated { ty, virtual_column: table.codec().is_virtual(slot) },
+                        )
+                    }),
+                }
             })
             .collect()
     }

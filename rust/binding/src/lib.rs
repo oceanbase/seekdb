@@ -1128,12 +1128,13 @@ fn bind_schema_expression(
     tables: &Scope<'_>,
     context: BindingContext<'_>,
     catalog: &(impl CatalogSnapshot + ParameterFacts),
+    preserve_position: bool,
 ) -> error::Result<Expr> {
     let scope = Namespace::from_tables(tables);
     let operand = OperandInput::read(node, context).ok_or_else(sql_error::unsupported)?;
     operand
         .bind(&scope, context, ColumnScope::Where, catalog)
-        .map_err(|error| diagnostic::schema_lookup(error, tables))?
+        .map_err(|error| diagnostic::schema_lookup(error, tables, preserve_position))?
         .ok_or_else(sql_error::unsupported)
 }
 

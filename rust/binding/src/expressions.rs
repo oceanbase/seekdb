@@ -24,8 +24,19 @@ pub fn bind_table_expression(
     node: &Node,
     table: catalog_types::Table,
     name: &[u8],
+    context: BindingContext<'_>,
+    catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    bind_table_expression_at(node, table, name, context, catalog, false)
+}
+
+fn bind_table_expression_at(
+    node: &Node,
+    table: catalog_types::Table,
+    name: &[u8],
     mut context: BindingContext<'_>,
     catalog: &(impl CatalogSnapshot + ParameterFacts),
+    preserve_position: bool,
 ) -> error::Result<Expr> {
     context.set_catalog_mode(true);
     context.view_definition = true;
@@ -47,7 +58,46 @@ pub fn bind_table_expression(
         context,
     )?
     .ok_or_else(sql_error::unsupported)?;
-    bind_schema_expression(node, &tables, context, catalog)
+    bind_schema_expression(node, &tables, context, catalog, preserve_position)
+}
+
+fn check_row_references(node: &Node, table: &catalog_types::Table, name: &[u8], generated: bool) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    let Some(reference) = node.find_column_reference(|parts| {
+        let Some((field, qualifiers)) = parts.split_last() else { return false };
+        if !matches!(qualifiers, [] | [_]) || qualifiers.first().is_some_and(|q| q.as_text() != name) {
+            return false;
+        }
+        let field = field.as_text();
+        if ::catalog::is_system_column(field) {
+            return field != ::catalog::TABLE_OID_NAME.as_bytes();
+        }
+        generated && match table.columns.iter().find(|c| c.name == field) {
+            Some(column) => column.generated,
+            None => qualifiers.is_empty() && field == name,
+        }
+    }) else { return Ok(()) };
+    let field = reference.column_path().and_then(|p| p.last()).ok_or_else(sql_error::syntax)?.as_text();
+    let label = String::from_utf8_lossy(field);
+    let report = if ::catalog::is_system_column(field) {
+        let message = if generated {
+            format!(r#"cannot use system column "{label}" in column generation expression"#)
+        } else {
+            format!(r#"system column "{label}" reference in check constraint is invalid"#)
+        };
+        Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE, message)
+    } else if table.columns.iter().any(|c| c.name == field) {
+        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+            format!(r#"cannot use generated column "{label}" in column generation expression"#));
+        report.detail = Some("A generated column cannot reference another generated column.".into());
+        report
+    } else {
+        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+            "cannot use whole-row variable in column generation expression");
+        report.detail = Some("This would cause the generated column to depend on its own value.".into());
+        report
+    };
+    Err(report.at_offset(reference.span().start).into())
 }
 
 /// Schema expressions see exactly one table, without subquery scopes or parameters.
@@ -61,6 +111,14 @@ pub fn bind_row_expression(
 ) -> error::Result<Expr> {
     use query::RowExpressionKind::*;
     use sql_error::{Diagnostic, SqlState};
+    let generated = matches!(usage, Generated { .. });
+    if generated && node.contains_subquery() {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot use subquery in column generation expression").at_offset(node.span().start).into());
+    }
+    if (generated || matches!(usage, Check)) && !node.contains_subquery() {
+        check_row_references(node, &table, name, generated)?;
+    }
     if matches!(usage, PartitionKey) && node.contains_subquery() {
         return Err(Diagnostic::error(
             SqlState::FEATURE_NOT_SUPPORTED,
@@ -68,7 +126,22 @@ pub fn bind_row_expression(
         )
         .into());
     }
-    let value = bind_table_expression(node, table, name, context, catalog).map_err(|error| {
+    let value = bind_table_expression_at(node, table, name, context, catalog, generated).map_err(|error| {
+        if generated {
+            let (state, offset) = if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
+                (located.diagnostic.state, located.offset)
+            } else if let Some(report) = error.downcast_ref::<Diagnostic>() {
+                (report.state, node.span().start)
+            } else {
+                return error;
+            };
+            let message = match state {
+                SqlState::GROUPING_ERROR => "aggregate functions are not allowed in column generation expressions",
+                SqlState::WINDOWING_ERROR => "window functions are not allowed in column generation expressions",
+                _ => return error,
+            };
+            return Diagnostic::error(state, message).at_offset(offset).into();
+        }
         if !matches!(usage, PartitionKey) {
             return error;
         }
@@ -94,7 +167,10 @@ pub fn bind_row_expression(
             Check => "check constraints",
             Index => "index expressions",
             Statistics => "statistics expressions",
-            Assignment(_) | Generated { .. } => "column expressions",
+            Generated { .. } => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "set-returning functions are not allowed in column generation expressions")
+                .at_offset(node.span().start).into()),
+            Assignment(_) => "column expressions",
             PartitionKey => "partition key expressions",
         };
         return Err(Diagnostic::error(
@@ -201,7 +277,7 @@ pub fn bind_scalar_expression(
                 .at_offset(node.span().start)
                 .into());
             }
-            return bind_schema_expression(node, &[], context, catalog);
+            return bind_schema_expression(node, &[], context, catalog, true);
         }
         ScalarUse::Default => (
             "DEFAULT expression",
@@ -226,7 +302,7 @@ pub fn bind_scalar_expression(
         .at_offset(node.span().start)
         .into());
     }
-    let value = crate::bind_schema_expression(source, &[], context, catalog).map_err(|error| {
+    let value = crate::bind_schema_expression(source, &[], context, catalog, true).map_err(|error| {
         let (state, offset) = if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
             (located.diagnostic.state, located.offset)
         } else if let Some(report) = error.downcast_ref::<Diagnostic>() {

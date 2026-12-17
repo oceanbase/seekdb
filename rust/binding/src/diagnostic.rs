@@ -131,7 +131,7 @@ pub(crate) fn unsupported_relation(name: &[u8], message: &'static str) -> error:
 
 /// Stored expressions have their own source, so positions within them do not
 /// refer to offsets in the enclosing utility statement.
-pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>) -> error::Error {
+pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>, preserve_position: bool) -> error::Error {
     use crate::namespace::LookupError;
     // With no input relation there is no hint to compute. Keep the
     // reference offset for the enclosing DEFAULT or partition diagnostic.
@@ -143,6 +143,11 @@ pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>) -> e
     };
     let mut report = unknown_column(name);
     report.hint = column_hint(name, tables);
+    if preserve_position {
+        if let Some(LookupError::UnknownColumn(_, _, Some(offset))) = error.downcast_ref() {
+            return report.at_offset(*offset).into();
+        }
+    }
     report.into()
 }
 
