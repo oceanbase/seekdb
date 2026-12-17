@@ -23,15 +23,20 @@ mod info;
 mod manager;
 mod registry;
 
-pub use builtins::aggregate::{AggregateInfo, AggregateState, Window};
-pub use builtins::cast::{cast_integer, convert_value};
-pub use builtins::numeric::{FloatingOperation, IntegerOperation};
-pub use call::FunctionCall;
+use call::FunctionCall;
+use info::ScalarFunction;
+use registry::FunctionRegistry;
+
+pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use context::{ExecutionControl, ExecutionServices, FunctionContext};
 pub use error::{ExecutionInterruption, FunctionError};
-pub use info::{CallDescription, FunctionInfo, ScalarFunction};
+pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
-pub use registry::FunctionRegistry;
+
+/// Value conversions shared with the scalar evaluator.
+pub mod conversion {
+    pub use crate::builtins::cast::{cast_integer, convert_value};
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

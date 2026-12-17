@@ -295,22 +295,63 @@ fn signed_arithmetic_reports_overflow_and_division_by_zero() {
     assert_eq!(
         program[4].evaluate(&[ScalarValue::bigint(i64::MIN)]),
         Err(Error::Overflow {
-            operation: IntegerOperation::Add,
+            operation: Arithmetic::Add,
             left: i64::MIN,
             right: -1
         })
     );
     assert_eq!(program[5].evaluate(&[]), Err(Error::DivisionByZero));
+    let division = program[6].evaluate(&[]).unwrap_err();
     assert_eq!(
-        program[6].evaluate(&[]),
-        Err(Error::Overflow {
-            operation: IntegerOperation::Div,
+        division,
+        Error::Overflow {
+            operation: Arithmetic::Divide,
             left: i64::MIN,
             right: -1
-        })
+        }
+    );
+    assert_eq!(
+        overflow_details(division),
+        Some(("BIGINT", "'(-9223372036854775808 div -1)'".into()))
     );
     assert_eq!(program[7].evaluate(&[]), Ok(ScalarValue::bigint(0)));
     assert_eq!(program[8].evaluate(&[]), Err(Error::DivisionByZero));
+}
+
+#[test]
+fn floating_overflow_reports_operator_precision_and_operands() {
+    for (function, left, right, type_name, detail) in [
+        (
+            procedure::FLOAT4DIV,
+            ScalarValue::float(f32::MAX),
+            ScalarValue::float(0.5),
+            "BINARY_FLOAT",
+            "'(3.402823e+38 / 5.000000e-01)'",
+        ),
+        (
+            procedure::FLOAT4MUL,
+            ScalarValue::float(f32::MAX),
+            ScalarValue::float(2.0),
+            "FLOAT",
+            "'(3.402823e+38 * 2.000000e+00)'",
+        ),
+        (
+            procedure::FLOAT8DIV,
+            ScalarValue::double(f64::MAX),
+            ScalarValue::double(0.5),
+            "DOUBLE",
+            "'(1.797693e+308 / 5.000000e-01)'",
+        ),
+    ] {
+        let signature = procedure::signature(function).unwrap();
+        let result = signature.result.sql_type();
+        let arguments = [left, right].map(|value| PhysicalExpr::constant(value, result.clone()));
+        let expression = PhysicalExpr::try_new(test_call(function, arguments), result).unwrap();
+        assert_eq!(
+            overflow_details(expression.evaluate(&[]).unwrap_err()),
+            Some((type_name, detail.into()))
+        );
+    }
 }
 
 #[test]

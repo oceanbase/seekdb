@@ -19,103 +19,63 @@ use values::{
     Decimal, DecimalError, ScalarValue, ScalarValueView,
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum IntegerOperation {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-}
-
-impl IntegerOperation {
-    pub fn sql_operator(self) -> &'static str {
-        match self {
-            Self::Add => "+",
-            Self::Sub => "-",
-            Self::Mul => "*",
-            Self::Div => "div",
-            Self::Mod => "mod",
-        }
-    }
-
-    pub fn checked_signed(self, left: i64, right: i64) -> Option<i64> {
-        match self {
-            Self::Add => left.checked_add(right),
-            Self::Sub => left.checked_sub(right),
-            Self::Mul => left.checked_mul(right),
-            Self::Div => left.checked_div(right),
-            Self::Mod if right == -1 => Some(0),
-            Self::Mod => left.checked_rem(right),
-        }
+fn checked_signed(operation: Arithmetic, left: i64, right: i64) -> Option<i64> {
+    match operation {
+        Arithmetic::Add => left.checked_add(right),
+        Arithmetic::Subtract => left.checked_sub(right),
+        Arithmetic::Multiply => left.checked_mul(right),
+        Arithmetic::Divide => left.checked_div(right),
+        Arithmetic::Modulo if right == -1 => Some(0),
+        Arithmetic::Modulo => left.checked_rem(right),
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum FloatingOperation {
-    Add,
-    Sub,
-    Mul,
-    Div,
-}
-
-impl FloatingOperation {
-    pub fn sql_operator(self) -> char {
-        match self {
-            Self::Add => '+',
-            Self::Sub => '-',
-            Self::Mul => '*',
-            Self::Div => '/',
-        }
-    }
-
-    fn apply(
-        self,
-        left: ScalarValueView<'_>,
-        right: ScalarValueView<'_>,
-    ) -> Result<ScalarValue, FunctionError> {
-        let (single_precision, left_bits, right_bits) = match (left, right) {
-            (
-                ScalarValueView::Float32 { value: left, .. },
-                ScalarValueView::Float32 { value: right, .. },
-            ) => {
-                let value = match self {
-                    Self::Add => left + right,
-                    Self::Sub => left - right,
-                    Self::Mul => left * right,
-                    Self::Div if right == 0.0 => return Err(FunctionError::DivisionByZero),
-                    Self::Div => left / right,
-                };
-                if !value.is_infinite() {
-                    return Ok(ScalarValue::float(value));
-                }
-                (true, f64::from(left).to_bits(), f64::from(right).to_bits())
+fn floating(
+    operation: Arithmetic,
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+) -> Result<ScalarValue, FunctionError> {
+    macro_rules! calculate {
+        ($left:ident, $right:ident) => {
+            match operation {
+                Arithmetic::Add => $left + $right,
+                Arithmetic::Subtract => $left - $right,
+                Arithmetic::Multiply => $left * $right,
+                Arithmetic::Divide if $right == 0.0 => return Err(FunctionError::DivisionByZero),
+                Arithmetic::Divide => $left / $right,
+                Arithmetic::Modulo => return Err(FunctionError::TypeMismatch),
             }
-            (
-                ScalarValueView::Float64 { value: left, .. },
-                ScalarValueView::Float64 { value: right, .. },
-            ) => {
-                let value = match self {
-                    Self::Add => left + right,
-                    Self::Sub => left - right,
-                    Self::Mul => left * right,
-                    Self::Div if right == 0.0 => return Err(FunctionError::DivisionByZero),
-                    Self::Div => left / right,
-                };
-                if !value.is_infinite() {
-                    return Ok(ScalarValue::double(value));
-                }
-                (false, left.to_bits(), right.to_bits())
-            }
-            _ => return Err(FunctionError::TypeMismatch),
         };
-        Err(FunctionError::FloatingOverflow {
-            operation: self,
-            single_precision,
-            left_bits,
-            right_bits,
-        })
     }
+    let (single_precision, left_bits, right_bits) = match (left, right) {
+        (
+            ScalarValueView::Float32 { value: left, .. },
+            ScalarValueView::Float32 { value: right, .. },
+        ) => {
+            let value = calculate!(left, right);
+            if !value.is_infinite() {
+                return Ok(ScalarValue::float(value));
+            }
+            (true, f64::from(left).to_bits(), f64::from(right).to_bits())
+        }
+        (
+            ScalarValueView::Float64 { value: left, .. },
+            ScalarValueView::Float64 { value: right, .. },
+        ) => {
+            let value = calculate!(left, right);
+            if !value.is_infinite() {
+                return Ok(ScalarValue::double(value));
+            }
+            (false, left.to_bits(), right.to_bits())
+        }
+        _ => return Err(FunctionError::TypeMismatch),
+    };
+    Err(FunctionError::FloatingOverflow {
+        operation,
+        single_precision,
+        left_bits,
+        right_bits,
+    })
 }
 
 macro_rules! arithmetic_functions {
@@ -139,49 +99,34 @@ fn arithmetic(
     let right = call.view(1)?;
     match (left, right) {
         (Signed { value: left, .. }, Signed { value: right, .. }) => {
-            let operation = match operation {
-                Arithmetic::Add => IntegerOperation::Add,
-                Arithmetic::Subtract => IntegerOperation::Sub,
-                Arithmetic::Multiply => IntegerOperation::Mul,
-                Arithmetic::Divide | Arithmetic::Modulo if right == 0 => {
-                    return Err(FunctionError::DivisionByZero)
-                }
-                Arithmetic::Divide => IntegerOperation::Div,
-                Arithmetic::Modulo => IntegerOperation::Mod,
-            };
+            if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
+                return Err(FunctionError::DivisionByZero);
+            }
             // int2/int4 arithmetic must fail at this operation even if an
             // outer cast could hold the mathematical result.
             let width = call
                 .return_type()
                 .integer_width()
                 .ok_or(FunctionError::TypeMismatch)?;
-            let value = operation
-                .checked_signed(left, right)
-                .ok_or(FunctionError::Overflow {
-                    operation,
-                    left,
-                    right,
-                })?;
+            let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
+                operation,
+                left,
+                right,
+            })?;
             ScalarValue::signed_integer(width, value)
                 .map_err(|_| FunctionError::SignedOutOfRange { width, value })
         }
         (Float32 { .. } | Float64 { .. }, Float32 { .. } | Float64 { .. }) => {
-            let operation = match operation {
-                Arithmetic::Add => FloatingOperation::Add,
-                Arithmetic::Subtract => FloatingOperation::Sub,
-                Arithmetic::Multiply => FloatingOperation::Mul,
-                Arithmetic::Divide => FloatingOperation::Div,
-                Arithmetic::Modulo => return Err(FunctionError::TypeMismatch),
-            };
             // Mixed float48/float84 procedures compute in double precision.
             // Keep the original slot types and widen only inside the kernel.
             if call.return_type().is_f64() {
-                operation.apply(
+                floating(
+                    operation,
                     ScalarValueView::float64(left.to_double()?),
                     ScalarValueView::float64(right.to_double()?),
                 )
             } else {
-                operation.apply(left, right)
+                floating(operation, left, right)
             }
         }
         _ => numeric(operation, left, right),

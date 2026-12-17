@@ -13,11 +13,12 @@
 // limitations under the License.
 
 use super::*;
+use crate::conversion::convert_value;
 use crate::test_support::with_context;
 use sql_types::{
     postgres::{
         builtins::{procedure, CASTS, PROCEDURES},
-        routines::{NullBehavior, ProcedureKind},
+        routines::{AggregateDefinition, NullBehavior, ProcedureKind},
     },
     Oid, SqlType,
 };
@@ -60,17 +61,48 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
         let actual = FunctionManager::prepare(description(signature.oid));
         assert_eq!(actual.is_ok(), expected, "{signature:?} -> {actual:?}");
     }
-    assert!(FunctionRegistry::transition(procedure::INT8INC).is_some());
-    assert!(FunctionRegistry::transition(procedure::COUNT_STAR).is_none());
-    assert!(FunctionRegistry::window(procedure::ROW_NUMBER).is_some());
-    assert!(FunctionRegistry::final_function(procedure::NUMERIC_POLY_SUM).is_some());
-    assert!(FunctionRegistry::final_function(procedure::INT8INC).is_none());
     let mut call = description(procedure::LOWER);
     call.function_oid = Oid::INVALID;
     assert_eq!(
         FunctionManager::prepare(call),
         Err(PrepareError::NoScalarEntry(Oid::INVALID))
     );
+}
+
+#[test]
+fn window_call_uses_the_position_supplied_by_each_partition() {
+    let row_number = FunctionManager::prepare_window(procedure::ROW_NUMBER).unwrap();
+    for position in [1, 2, 1] {
+        assert_eq!(
+            row_number.invoke(position),
+            Ok(ScalarValue::bigint(position))
+        );
+    }
+    for oid in [procedure::COUNT_STAR, procedure::INT8INC, procedure::LOWER] {
+        assert!(FunctionManager::prepare_window(oid).is_none());
+    }
+}
+
+#[test]
+fn aggregate_support_requires_the_correct_calling_convention() {
+    let count = |transition, final_function| AggregateDefinition {
+        transition,
+        transition_strict: true,
+        state_type: Oid::INT8,
+        final_function,
+        result_type: Oid::INT8,
+        initial_value: Some(0),
+    };
+    // These procedures all have signature (int8) -> int8.
+    let rows = count(procedure::INT8INC, Oid::INVALID);
+    let aggregate = FunctionManager::prepare_aggregate(rows, false).unwrap();
+    let state = aggregate.advance(aggregate.initial, None).unwrap();
+    assert_eq!(aggregate.finish(state), Ok(ScalarValue::bigint(1)));
+
+    let scalar_transition = count(procedure::ABS_INT8, Oid::INVALID);
+    assert!(FunctionManager::prepare_aggregate(scalar_transition, false).is_none());
+    let transition_as_final = count(procedure::INT8INC, procedure::INT8DEC);
+    assert!(FunctionManager::prepare_aggregate(transition_as_final, false).is_none());
 }
 
 #[test]

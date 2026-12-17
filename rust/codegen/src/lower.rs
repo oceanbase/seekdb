@@ -133,7 +133,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                 {
                     return Err(LoweringError::Unsupported.into());
                 }
-                let function = executor::plan::WindowCall::prepare(expression.function.oid)
+                let function = sql_function::FunctionManager::prepare_window(expression.function.oid)
                     .ok_or(LoweringError::Unsupported)?;
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification, function));
                 // The window operator fills this output slot after sorting.

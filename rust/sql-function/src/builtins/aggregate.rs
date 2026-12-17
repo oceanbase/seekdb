@@ -15,7 +15,7 @@
 //! Aggregate support procedures and window kernels have their own protocols.
 //! In particular, an internal transition state is not a SQL argument.
 
-use crate::{FunctionError, FunctionRegistry};
+use crate::{FunctionError, FunctionManager, FunctionRegistry};
 use sql_types::{
     postgres::{builtins::procedure, routines::AggregateDefinition},
     Oid,
@@ -28,7 +28,17 @@ pub struct AggregateState(Option<i128>);
 pub(crate) type Transition =
     fn(AggregateState, Option<&ScalarValue>) -> Result<AggregateState, FunctionError>;
 pub(crate) type Finalize = fn(AggregateState) -> Result<ScalarValue, FunctionError>;
-pub type Window = fn(i64) -> Result<ScalarValue, FunctionError>;
+pub(crate) type Window = fn(i64) -> Result<ScalarValue, FunctionError>;
+
+/// The window operator manages partitions and supplies the one-based position.
+#[derive(Clone, Copy)]
+pub struct WindowInfo(Window);
+
+impl WindowInfo {
+    pub fn invoke(self, position: i64) -> Result<ScalarValue, FunctionError> {
+        (self.0)(position)
+    }
+}
 
 #[derive(Debug)]
 pub struct AggregateInfo {
@@ -38,8 +48,15 @@ pub struct AggregateInfo {
     finalize: Finalize,
 }
 
-impl AggregateInfo {
-    pub fn prepare(definition: AggregateDefinition, has_input: bool) -> Option<Self> {
+impl FunctionManager {
+    pub fn prepare_window(oid: Oid) -> Option<WindowInfo> {
+        FunctionRegistry::window(oid).map(WindowInfo)
+    }
+
+    pub fn prepare_aggregate(
+        definition: AggregateDefinition,
+        has_input: bool,
+    ) -> Option<AggregateInfo> {
         let signature = procedure::signature(definition.transition)?;
         let state = definition.state_type;
         if signature.args.first() != Some(&state)
@@ -63,14 +80,16 @@ impl AggregateInfo {
             }
             FunctionRegistry::final_function(definition.final_function)?
         };
-        Some(Self {
+        Some(AggregateInfo {
             initial: AggregateState(definition.initial_value.map(i128::from)),
             strict: definition.transition_strict,
             transition: FunctionRegistry::transition(definition.transition)?,
             finalize,
         })
     }
+}
 
+impl AggregateInfo {
     pub fn advance(
         &self,
         state: AggregateState,

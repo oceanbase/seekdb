@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use sql_types::IntegerWidth;
+use sql_types::{postgres::routines::Arithmetic, IntegerWidth};
 use values::{Decimal, DecimalError};
 
 fn decimal(value: &str) -> ScalarValue {
@@ -71,8 +71,8 @@ fn direct_calls_and_operators_use_the_same_implementation_and_check_result_width
 fn signed_arithmetic_reports_overflow_and_division_by_zero() {
     let minimum = ScalarValue::bigint(i64::MIN);
     for (function, operation) in [
-        (procedure::INT8PL, IntegerOperation::Add),
-        (procedure::INT8DIV, IntegerOperation::Div),
+        (procedure::INT8PL, Arithmetic::Add),
+        (procedure::INT8DIV, Arithmetic::Divide),
     ] {
         assert_eq!(
             invoke(function, &[minimum.clone(), ScalarValue::bigint(-1)]),

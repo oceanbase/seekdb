@@ -16,7 +16,7 @@
 //! Each group owns an independent copy of the initial transition state.
 
 use scalar::{Error, InputSlot};
-use sql_function::{AggregateInfo, AggregateState};
+use sql_function::{AggregateInfo, AggregateState, FunctionManager};
 use sql_types::postgres::routines::AggregateDefinition;
 use values::ScalarValue;
 
@@ -30,7 +30,7 @@ impl AggregateCall {
     pub fn new(definition: AggregateDefinition, input: Option<InputSlot>) -> Option<Self> {
         Some(Self {
             input,
-            function: AggregateInfo::prepare(definition, input.is_some())?,
+            function: FunctionManager::prepare_aggregate(definition, input.is_some())?,
         })
     }
 

@@ -14,7 +14,7 @@
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 use sql_types::RowLayout;
-use sql_function::AggregateState;
+use sql_function::{AggregateState, WindowInfo};
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
@@ -81,7 +81,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     output: InputSlot,
-    function: crate::plan::WindowCall,
+    function: WindowInfo,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
@@ -109,7 +109,8 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? = function.evaluate(number)?;
+            *row.get_mut(output.0).ok_or(Error::MissingInput)? =
+                function.invoke(number).map_err(Error::from)?;
         }
         Ok(Some(rows))
     })

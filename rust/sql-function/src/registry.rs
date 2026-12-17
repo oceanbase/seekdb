@@ -78,7 +78,7 @@ macro_rules! emit_registry {
 
 sql_types::builtin_procedures!(emit_registry);
 
-pub struct FunctionRegistry;
+pub(crate) struct FunctionRegistry;
 
 impl FunctionRegistry {
     pub(crate) fn scalar(oid: Oid) -> Result<ScalarEntry, PrepareError> {
@@ -102,7 +102,7 @@ impl FunctionRegistry {
         }
     }
 
-    pub fn window(oid: Oid) -> Option<Window> {
+    pub(crate) fn window(oid: Oid) -> Option<Window> {
         match lookup(oid) {
             Some(Entry::Window(entry)) => Some(entry),
             _ => None,

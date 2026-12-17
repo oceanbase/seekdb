@@ -20,7 +20,7 @@ use values::{ScalarValue, ScalarValueView};
 
 /// The evaluator owns the argument slots and finishes evaluating *all* of
 /// them before invoke applies pg_proc's NULL policy.
-pub struct FunctionCall<'call> {
+pub(crate) struct FunctionCall<'call> {
     info: &'call FunctionInfo,
     arguments: &'call [ScalarValue],
     context: &'call FunctionContext<'call>,

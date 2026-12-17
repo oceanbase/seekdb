@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{Oid, postgres::builtins::procedure};
+use sql_types::{postgres::{builtins::procedure, routines::Arithmetic}, Oid};
 use scalar::test_call;
 use super::*;
-use scalar::{ColumnDesc, InputSlot, IntegerOperation, SqlType};
+use scalar::{ColumnDesc, InputSlot, SqlType};
 
 fn double(reversed: bool) -> Projection {
     let bigint = Oid::INT8.sql_type();
@@ -170,7 +170,7 @@ fn multiply_reports_first_overflow_and_keeps_nulls() {
             assert_eq!(
                 p.apply(batch.clone(), &[], context).unwrap_err(),
                 Error::Overflow {
-                    operation: IntegerOperation::Mul,
+                    operation: Arithmetic::Multiply,
                     left,
                     right
                 }
@@ -247,7 +247,7 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
         assert_eq!(
             evaluate(&[3, 2, 1, 1, 0]).unwrap_err(),
             Error::Overflow {
-                operation: IntegerOperation::Mul,
+                operation: Arithmetic::Multiply,
                 left: i64::MAX,
                 right: 2,
             }

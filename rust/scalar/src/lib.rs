@@ -17,9 +17,9 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use sql_types::Oid;
-use sql_function::{FunctionContext, FunctionInfo, FunctionError};
-pub use sql_function::{ExecutionInterruption, IntegerOperation, FloatingOperation};
+use sql_types::{postgres::routines::Arithmetic, Oid};
+use sql_function::{conversion, FunctionContext, FunctionError, FunctionInfo};
+pub use sql_function::ExecutionInterruption;
 pub use diagnostic::interruption_diagnostic;
 pub use sql_types::postgres::Comparison;
 
@@ -140,12 +140,12 @@ pub enum Error {
     SpillLimit,
     SpillIo(std::io::ErrorKind),
     Overflow {
-        operation: IntegerOperation,
+        operation: Arithmetic,
         left: i64,
         right: i64,
     },
     FloatingOverflow {
-        operation: FloatingOperation,
+        operation: Arithmetic,
         single_precision: bool,
         left_bits: u64,
         right_bits: u64,
@@ -210,12 +210,12 @@ impl From<FunctionError> for Error {
     }
 }
 
-pub fn cast_integer(
+fn cast_integer(
     target: IntegerWidth,
     value: ScalarValueView<'_>,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    Ok(sql_function::cast_integer(target, value, overflow)?)
+    Ok(conversion::cast_integer(target, value, overflow)?)
 }
 
 fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
@@ -289,7 +289,7 @@ impl PreparedSubjectComparison {
         };
         let converted = match &cast.function {
             Some(function) => function.invoke(std::slice::from_ref(left), &context.functions)?,
-            None => sql_function::convert_value(&context.functions, left.clone(), left_type, &cast.target)?,
+            None => conversion::convert_value(&context.functions, left.clone(), left_type, &cast.target)?,
         };
         self.comparison.test(&converted, right()?, &cast.target, right_type, context)
     }
@@ -1111,7 +1111,7 @@ impl PhysicalExpr {
                 }
                 Ok(ScalarValue::NULL)
             }
-            PhysicalExprKind::Convert { input } => Ok(sql_function::convert_value(
+            PhysicalExprKind::Convert { input } => Ok(conversion::convert_value(
                 &context.functions, child(input)?, input.result_type(), &self.result_type,
             )?),
             PhysicalExprKind::Collate { input, target } => {
@@ -1203,7 +1203,7 @@ impl PhysicalExpr {
                     ScalarValueView::Null(_) => None,
                     ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
                     | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
-                        return Ok(sql_function::convert_value(&context.functions, value, input.result_type(), target)?);
+                        return Ok(conversion::convert_value(&context.functions, value, input.result_type(), target)?);
                     }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
                         return values::decimal::assign_floating_decimal(

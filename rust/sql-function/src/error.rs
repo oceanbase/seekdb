@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FloatingOperation, IntegerOperation};
-use sql_types::IntegerWidth;
+use sql_types::{postgres::routines::Arithmetic, IntegerWidth};
 use values::DecimalError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,12 +44,12 @@ pub enum FunctionError {
     InvalidIntegerText,
     UnknownSetting,
     Overflow {
-        operation: IntegerOperation,
+        operation: Arithmetic,
         left: i64,
         right: i64,
     },
     FloatingOverflow {
-        operation: FloatingOperation,
+        operation: Arithmetic,
         single_precision: bool,
         left_bits: u64,
         right_bits: u64,

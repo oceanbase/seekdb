@@ -29,7 +29,8 @@ pub struct CallDescription {
     pub null_behavior: NullBehavior,
 }
 
-pub type ScalarFunction = for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
+pub(crate) type ScalarFunction =
+    for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
 
 /// The implementation address is process-local and has no SQL identity.
 /// Only the catalog-derived description participates in equality and hashing.
@@ -39,6 +40,7 @@ pub struct FunctionInfo {
     pub(crate) entry: ScalarFunction,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl FunctionInfo {
     pub fn description(&self) -> &CallDescription {
         &self.description
