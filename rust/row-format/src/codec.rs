@@ -169,6 +169,27 @@ impl RowCodec {
         Ok(ColumnDesc::new(sql_type.clone(), c.nullable && c.key_position != 1))
     }
 
+    /// Logical columns can be bound before any physical row layout is needed.
+    pub fn column_metadata(c: &ColumnDefinition) -> Result<Column, Error> {
+        let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
+        let column_type = Self::column_type(c)?;
+        let nullable = column_type.nullable;
+        Ok(Column {
+            id: c.storage.id,
+            name: c.name.clone(),
+            visibility: if c.visible {
+                ColumnVisibility::Visible
+            } else {
+                ColumnVisibility::Hidden
+            },
+            not_null_for_read: !nullable,
+            auto_increment: false,
+            generated: c.generated,
+            column_type,
+            width: ColumnWidth::declared(c.storage.precision, length),
+        })
+    }
+
     fn layout_for<'a>(columns: impl IntoIterator<Item = &'a ColumnDefinition>) -> Result<TableLayout, Error> {
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
@@ -186,8 +207,8 @@ impl RowCodec {
             {
                 return Err(Error::Unsupported);
             }
-            let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
-            let column_type = Self::column_type(c)?;
+            let column = Self::column_metadata(c)?;
+            let column_type = &column.column_type;
             let nullable = column_type.nullable;
             let default = if c.storage.has_current_default && !c.storage.current_default_is_expression {
                 Some(decode_default(&column_type.sql_type, &c.storage.current_default)?)
@@ -196,20 +217,7 @@ impl RowCodec {
             };
             typed.push(ColumnDesc::new(column_type.sql_type.clone(), nullable || c.has_unvalidated_not_null()));
             defaults.push(default);
-            metadata.push(Column {
-                id: c.storage.id,
-                name: c.name.clone(),
-                visibility: if c.visible {
-                    ColumnVisibility::Visible
-                } else {
-                    ColumnVisibility::Hidden
-                },
-                not_null_for_read: !nullable,
-                auto_increment: false,
-                generated: c.generated,
-                column_type,
-                width: ColumnWidth::declared(c.storage.precision, length),
-            });
+            metadata.push(column);
         }
         if keys != 1 {
             return Err(Error::Unsupported);

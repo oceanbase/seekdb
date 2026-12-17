@@ -161,7 +161,7 @@ impl PartitionEdit {
         crate::Relation::parent(
             &self.parent,
             codec,
-            Vec::new(),
+            None,
             Vec::new(),
             Default::default(),
         )

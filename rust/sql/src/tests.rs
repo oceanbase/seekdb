@@ -71,9 +71,9 @@ impl ReadCatalog for LocalCatalog {
     type Table = ();
     type Index = ();
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, _: &mut crate::select::ColumnChecks) -> error::Result<Option<crate::select::ReadSource<bool>>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
-        Ok(ReadTable {
+        Ok(Some(crate::select::ReadSource::Base(ReadTable {
             virtuals: Default::default(),
             handle: source.name == b"sample",
             name: source.name.to_vec(),
@@ -97,10 +97,12 @@ impl ReadCatalog for LocalCatalog {
             primary_key: Some(16),
             ordinary_columns: true,
             fulltext_columns: false,
-        })
+        })))
     }
 
-    fn authorize_select(&mut self, allowed: bool) -> error::Result<()> {
+    fn prepare_scan(&mut self, _: bool, _: bool, _: &[query::Predicate], _: query::VirtualColumns) -> error::Result<()> { Ok(()) }
+
+    fn authorize_select(&mut self, allowed: &bool) -> error::Result<()> {
         allowed.then_some(()).ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE, "permission denied").into())
     }
 

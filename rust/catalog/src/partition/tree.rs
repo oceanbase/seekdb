@@ -29,6 +29,23 @@ enum Target {
 }
 
 impl PartitionMap {
+    // An incomplete proof must keep every child, including DEFAULT.
+    fn scan_range(&self, codec: &row_store::RowCodec, equal: &[(&query::Expr, Datum)])
+        -> Result<std::ops::Range<usize>>
+    {
+        let mut key = Vec::new();
+        for (i, source) in self.sources.iter().enumerate() {
+            if matches!(self.orders[i], KeyOrder::Sql(_)) {
+                return Ok(0..self.items.len());
+            }
+            let Some((_, value)) = equal.iter().find(|(expr, _)|
+                expr.sql_type().is_some_and(|ty| ty.oid() == self.key_type(i).oid())
+                    && source.matches(expr, codec)) else { return Ok(0..self.items.len()) };
+            key.push(value.clone());
+        }
+        Ok(self.route_index(&key)?.map_or(0..0, |i| i..i+1))
+    }
+
     fn missing(&self, key: &[Datum]) -> Error {
         let values = key
             .iter()
@@ -67,45 +84,6 @@ impl PartitionMap {
 }
 
 impl Dispatch {
-    /// Only a complete equality key can use the same dispatch as a write.
-    /// Branches without a proof are kept, including their default partition.
-    pub(crate) fn candidates(
-        tree: &[Self],
-        codec: &row_store::RowCodec,
-        equal: &[(&query::Expr, Datum)],
-    ) -> Result<Vec<usize>> {
-        let mut pending = vec![0];
-        let mut leaves = Vec::new();
-        while let Some(branch) = pending.pop() {
-            let node = tree.get(branch).ok_or(Error::InvalidCatalog)?;
-            let map = &node.map;
-            let mut key = Vec::new();
-            for (i, source) in map.sources.iter().enumerate() {
-                if matches!(map.orders[i], KeyOrder::Sql(_)) {
-                    break;
-                }
-                let Some((_, value)) = equal.iter().find(|(expr, _)|
-                    expr.sql_type().is_some_and(|ty| ty.oid() == map.key_type(i).oid())
-                        && source.matches(expr, codec)) else { break; };
-                key.push(value.clone());
-            }
-            let targets = if key.len() == map.sources.len() {
-                let Some(i) = map.route_index(&key)? else { continue; };
-                std::slice::from_ref(&node.targets[i])
-            } else {
-                &node.targets[..]
-            };
-            for target in targets {
-                match *target {
-                    Target::Branch(i) => pending.push(i),
-                    Target::Leaf(i) => leaves.push(i),
-                }
-            }
-        }
-        leaves.sort_unstable();
-        Ok(leaves)
-    }
-
     pub(crate) fn route<'a>(
         tree: &[Self],
         leaves: &'a [Relation],
@@ -172,6 +150,40 @@ impl Reader<'_> {
         Ok(constraints)
     }
 
+    /// A read needs only the qualifying leaves. Never construct write dispatches
+    /// or open a child descriptor before its parent bound has been checked.
+    pub(crate) fn open_partition_scan(
+        self, class: &Class, schema: VersionedColumns, only: bool,
+        equal: &[(&query::Expr, Datum)], virtuals: query::VirtualColumns,
+    ) -> Result<Relation> {
+        let mut pending = std::collections::VecDeque::new();
+        if !only {
+            pending.push_back(self.partition_children(class, &schema, false)?);
+        }
+        let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;
+        let mut seen = BTreeSet::from([class.oid]);
+        let mut leaves = Vec::new();
+        while let Some((map, children)) = pending.pop_front() {
+            for index in map.scan_range(&codec, equal)? {
+                let child = children.get(index).ok_or(Error::InvalidCatalog)?;
+                if child.relkind == "p" {
+                    if !seen.insert(child.oid) { return Err(Error::InvalidCatalog); }
+                    let schema = self.column_schema(child)?;
+                    let (mut map, children) = self.partition_children(child, &schema, false)?;
+                    map.use_root_layout(&codec, &schema)?;
+                    pending.push_back((map, children));
+                } else {
+                    let ns = self.require::<Namespace>(child.relnamespace)?;
+                    let leaf = self.cached_relation(child, || self.open(child))?
+                        .in_schema(&ns.nspname)
+                        .under_parent(&codec)?;
+                    leaves.push(leaf);
+                }
+            }
+        }
+        Relation::parent(class, codec, None, leaves, (Default::default(), virtuals))
+    }
+
     pub(crate) fn open_parent(self, class: &Class) -> Result<Relation> {
         let schema = self.column_schema(class)?;
         let root = self.partition_children(class, &schema, false)?;
@@ -206,6 +218,6 @@ impl Reader<'_> {
             }
             routing.push(Dispatch { map, targets });
         }
-        Relation::parent(class, codec, routing, leaves, defaults)
+        Relation::parent(class, codec, Some(routing), leaves, defaults)
     }
 }

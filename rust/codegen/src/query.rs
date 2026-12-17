@@ -63,6 +63,7 @@ pub trait PlanCatalog {
     fn take_table(
         &mut self,
         source: &RelationRef<'_>,
+        filter: &[query::Predicate],
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
@@ -105,7 +106,7 @@ fn input<C: PlanCatalog>(
 ) -> Result<Input<C::Table, C::Index>, C::Error> {
     match node {
         LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
-            let table = catalog.take_table(&table)?;
+            let table = catalog.take_table(&table, &[])?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
             Ok(Input { source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
@@ -399,7 +400,7 @@ fn generate_block<'sql, C: PlanCatalog>(
     }
     match node {
         LogicalPlan::Scan { relation, table } => {
-            let mut input = catalog.take_table(&table)?;
+            let mut input = catalog.take_table(&table, &spec.filter)?;
             let access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel,
             )?;

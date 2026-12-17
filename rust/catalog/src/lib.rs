@@ -44,7 +44,7 @@ pub use records::TypeDefinition;
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod};
 mod resolve;
-pub use resolve::{Resolver, SearchPath, ResolvedRelation};
+pub use resolve::{Resolver, SearchPath, ResolvedRelation, ScanDefinition, ScanSource};
 mod storage;
 use records::*;
 use storage::*;

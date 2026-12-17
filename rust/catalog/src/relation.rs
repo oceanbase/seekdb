@@ -83,7 +83,7 @@ impl Defaults {
         Self::load_columns(owner, schema, reader, false)
     }
 
-    fn load_columns(
+    pub(crate) fn load_columns(
         owner: Oid,
         schema: &catalog_types::native_table::VersionedColumns,
         reader: Reader<'_>,
@@ -151,7 +151,7 @@ enum Storage {
     Leaf(LeafStorage),
     Partitioned {
         codec: RowCodec,
-        routing: Vec<crate::partition::Dispatch>,
+        routing: Option<Vec<crate::partition::Dispatch>>,
         leaves: Vec<Relation>,
     },
 }
@@ -396,7 +396,7 @@ impl Relation {
     pub(crate) fn parent(
         class: &crate::records::Class,
         codec: RowCodec,
-        routing: Vec<crate::partition::Dispatch>,
+        routing: Option<Vec<crate::partition::Dispatch>>,
         leaves: Vec<Self>,
         (defaults, virtuals): (Defaults, query::VirtualColumns),
     ) -> Result<Self> {
@@ -451,17 +451,6 @@ impl Relation {
             Storage::Partitioned { leaves, .. } => leaves,
         }
     }
-    pub fn scan_partitions(
-        &self,
-        equal: &[(&query::Expr, crate::partition::Datum)],
-    ) -> Result<Option<Vec<usize>>> {
-        let Storage::Partitioned { routing, codec, leaves } = &self.storage else {
-            return Ok(None);
-        };
-        let selected = crate::partition::Dispatch::candidates(routing, codec, equal)?;
-        Ok((selected.len() < leaves.len()).then_some(selected))
-    }
-
     pub fn route(&self, row: &[values::ScalarValue]) -> error::Result<&Self> {
         for (child, map) in self.ancestors.as_deref().unwrap_or_default() {
             if map.route(row)? != *child {
@@ -470,7 +459,8 @@ impl Relation {
         }
         match &self.storage {
             Storage::Leaf(_) => Ok(self),
-            Storage::Partitioned { routing, leaves, .. } =>
+            Storage::Partitioned { routing: None, .. } => Err(Error::WrongObjectType.into()),
+            Storage::Partitioned { routing: Some(routing), leaves, .. } =>
                 crate::partition::Dispatch::route(routing, leaves, row),
         }
     }

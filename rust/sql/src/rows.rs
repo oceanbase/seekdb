@@ -208,6 +208,16 @@ impl Access<'_> {
         nowait: bool,
         read: impl FnOnce(catalog::ResolvedRelation<'_, '_>) -> error::Result<T>,
     ) -> error::Result<Option<T>> {
+        self.with_locked_snapshot(name, mode, nowait, |r, _| read(r))
+    }
+
+    fn with_locked_snapshot<T>(
+        &self,
+        name: catalog::TableName<'_>,
+        mode: engine::ObjectLockMode,
+        nowait: bool,
+        read: impl FnOnce(catalog::ResolvedRelation<'_, '_>, &Snapshot) -> error::Result<T>,
+    ) -> error::Result<Option<T>> {
         let engine = self.instance.engine();
         let catalog = self.instance.catalog()?;
         let path = self.path;
@@ -223,7 +233,7 @@ impl Access<'_> {
                 }
                 reads.record(catalog, table.oid())?;
             }
-            return table.map(read).transpose();
+            return table.map(|r| read(r, &self.snapshot)).transpose();
         };
         let mut snapshot = engine.catalog_snapshot(tx)?;
         loop {
@@ -241,7 +251,7 @@ impl Access<'_> {
             catalog.lock_relation(&engine.catalog_transaction(tx), table.oid(), mode, nowait)?;
             let current = engine.catalog_snapshot(tx)?;
             if current.version() == snapshot.version() {
-                return read(table).map(Some);
+                return read(table, &snapshot).map(Some);
             }
             let latest = catalog
                 .resolver(&current)
@@ -249,7 +259,7 @@ impl Access<'_> {
                 .relation(name)?;
             let Some(latest) = latest else { return Ok(None) };
             if latest.oid() == table.oid() && latest.parent_oids()? == ancestors {
-                return read(latest).map(Some);
+                return read(latest, &current).map(Some);
             }
             snapshot = current;
         }
@@ -444,7 +454,7 @@ pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Res
 }
 
 pub(crate) enum Source {
-    Stored(Relation),
+    Stored(catalog::ScanSource, Snapshot),
     Virtual(catalog::RelationVersion, VirtualSource),
 }
 
@@ -453,19 +463,15 @@ impl ReadCatalog for &Access<'_> {
     type Table = BindingId;
     type Index = Oid;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Source>> {
-        base_table(self.table(source)?)
-    }
-
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
         let name = table_name(source)?;
-        self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
+        self.with_locked_snapshot(name, engine::ObjectLockMode::AccessShare, false, |r, snapshot| {
             checks.add(&r, self.actor()?, None)?;
             if let Some(view) = VirtualSource::resolve(&r) {
                 return Ok(ReadSource::Base(virtual_table(&r, view)?));
             }
             if !r.is_view() {
-                return Ok(ReadSource::Base(base_table(r.open_for_scan()?)?));
+                return Ok(ReadSource::Base(base_table(r, snapshot)?));
             }
             Ok(ReadSource::View(view_metadata(&r)?))
         })
@@ -481,7 +487,7 @@ impl ReadCatalog for &Access<'_> {
             schema: Some(&reference.schema),
             name: &reference.name,
         })?;
-        self.read_relation(name, |r| {
+        self.with_locked_snapshot(name, engine::ObjectLockMode::AccessShare, false, |r, snapshot| {
             checks.add(&r, self.actor()?, via)?;
             if r.oid() != reference.id || r.revision()? != reference.version {
                 return Err(
@@ -499,26 +505,22 @@ impl ReadCatalog for &Access<'_> {
                 }
                 Ok(ReadSource::View(Box::new(query)))
             } else {
-                Ok(ReadSource::Base(base_table(r.open_for_scan()?)?))
+                Ok(ReadSource::Base(base_table(r, snapshot)?))
             }
-        })
+        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
 
-    fn authorize_select(&mut self, source: Source) -> error::Result<BindingId> {
-        Ok(match source {
-            Source::Stored(table) => self.bind(table),
-            Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
-        })
-    }
-
-    fn scan_scope(&mut self, id: &BindingId, only: bool) -> error::Result<()> {
-        let ScanSource::Stored(slot) = id.source else { return Ok(()) };
-        let mut bindings = self.bindings.borrow_mut();
-        let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
-        let table = &binding.table;
-        if only {
-            binding.selected = Some(if table.is_partitioned() { Vec::new() } else { vec![0] });
-        } else if table.has_descendants() {
+    fn prepare_scan(&mut self, source: Source, only: bool, filters: &[query::Predicate],
+        virtuals: query::VirtualColumns) -> error::Result<BindingId>
+    {
+        let (source, snapshot) = match source {
+            Source::Stored(source, snapshot) => (source, snapshot),
+            Source::Virtual(version, source) => return Ok(BindingId { version, source: ScanSource::Virtual(source) }),
+        };
+        let resolver = self.instance.catalog()?.resolver(&snapshot);
+        let equal = if source.is_partitioned() && !only { partition_equalities(filters) } else { vec![] };
+        let table = source.open(resolver, only, &equal, virtuals)?;
+        if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
             // Lock only descendants actually included in the scan.
             let catalog = self.instance.catalog()?;
@@ -545,37 +547,15 @@ impl ReadCatalog for &Access<'_> {
                 }
             }
         }
-        Ok(())
-    }
-
-    fn restrict_scan(&mut self, version: &BindingId, filters: &[query::Predicate]) -> error::Result<()> {
-        let mut bindings = self.bindings.borrow_mut();
-        let ScanSource::Stored(slot) = version.source else { return Ok(()) };
-        let Some(binding) = bindings.get_mut(slot) else {
-            return Ok(());
-        };
-        if !binding.table.is_partitioned() {
-            return exclusion::restrict(self, binding, filters);
-        }
-        let mut equal = Vec::new();
-        for predicate in filters {
-            let query::Predicate::Compare {
-                operator: sql_types::postgres::Comparison::Eq, left, right, ..
-            } = predicate else { continue; };
-            let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
-            if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
-                continue;
-            }
-            if let Some(value) = crate::select::constant_value(constant) {
-                if let Ok(datum) = catalog::partition::Datum::from_value(&value) {
-                    equal.push((key, datum));
-                }
+        let id = self.bind(table);
+        if !only && !filters.is_empty() {
+            let ScanSource::Stored(slot) = id.source else { unreachable!() };
+            let binding = &mut self.bindings.borrow_mut()[slot];
+            if !binding.table.is_partitioned() {
+                exclusion::restrict(self, binding, filters)?;
             }
         }
-        if !equal.is_empty() {
-            binding.selected = binding.table.scan_partitions(&equal)?;
-        }
-        Ok(())
+        Ok(id)
     }
 
     fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
@@ -617,8 +597,28 @@ impl ReadCatalog for &Access<'_> {
     }
 }
 
-fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
-    let mut columns = table.metadata();
+fn partition_equalities(filters: &[query::Predicate]) -> Vec<(&query::Expr, catalog::partition::Datum)> {
+    let mut equal = Vec::new();
+    for predicate in filters {
+        let query::Predicate::Compare {
+            operator: sql_types::postgres::Comparison::Eq, left, right, ..
+        } = predicate else { continue; };
+        let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
+        if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
+            continue;
+        }
+        if let Some(value) = crate::select::constant_value(constant) {
+            if let Ok(datum) = catalog::partition::Datum::from_value(&value) {
+                equal.push((key, datum));
+            }
+        }
+    }
+    equal
+}
+
+fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot) -> error::Result<ReadTable<Source>> {
+    let name = relation.name().table.as_bytes().to_vec();
+    let catalog::ScanDefinition { mut columns, mut slots, virtuals, primary_key, source } = relation.scan_definition()?;
     let logical = sql_types::postgres::Oid::OID.sql_type();
     // Explicit names can resolve system attributes. Star expansion and
     // NATURAL joins only use user attributes.
@@ -632,18 +632,12 @@ fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
         generated: false,
         column_type: binding::column_type(logical, false)?,
     });
-    let slots = table.codec().columns().iter().map(|c| c.id)
-        .chain([catalog::TABLE_OID_COLUMN]).collect();
+    slots.push(catalog::TABLE_OID_COLUMN);
     Ok(ReadTable {
-        virtuals: table.virtual_columns().clone(),
-        name: table.name.as_bytes().to_vec(),
-        columns,
-        slots,
-        primary_key: (!table.has_descendants()).then(||table.codec().columns()[table.codec().primary_slot()].id),
-
+        virtuals, name, columns, slots, primary_key,
         ordinary_columns: true,
         fulltext_columns: false,
-        handle: Source::Stored(table),
+        handle: Source::Stored(source, snapshot.clone()),
     })
 }
 

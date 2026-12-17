@@ -38,7 +38,7 @@ mod describe;
 mod metadata;
 mod namespace;
 mod partition_def;
-pub use namespace::{ResolvedRelation, SearchPath};
+pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};
 
 const PG_CATALOG: Oid = Oid(11);
 
