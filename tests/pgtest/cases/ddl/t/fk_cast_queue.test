@@ -1,0 +1,27 @@
+--disable_query_log
+create table allowed(id int primary key);
+create table audit_log(id int references allowed deferrable initially deferred);
+create type ticket as (id int);
+--delimiter //
+create function ticket_id(ticket) returns int language plpgsql as $$
+begin
+  insert into audit_log values(9);
+  return $1.id;
+end;
+$$//
+--delimiter ;
+create cast (ticket as int) with function ticket_id(ticket) as implicit;
+insert into allowed values(1);
+create table issued(t ticket references allowed(id) deferrable initially deferred);
+begin;
+insert into issued values(row(1)::ticket);
+select count(*) from audit_log;
+--error 23503
+commit;
+select count(*) from issued;
+begin;
+insert into issued values(row(1)::ticket);
+insert into allowed values(9);
+commit;
+select * from audit_log;
+select * from issued;

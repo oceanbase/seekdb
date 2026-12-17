@@ -213,6 +213,21 @@ impl DeferredChecks {
         &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
         selected: Option<&BTreeSet<Oid>>,
     ) -> error::Result<()> {
+        let mut extra = Self::default();
+        self.validate_round(session, store, tx, path, selected, &mut extra)?;
+        // User casts can issue further writes. Drain their checks with
+        // fresh snapshots without recursing on a chain of deferred keys.
+        while !extra.events.is_empty() {
+            let current = std::mem::take(&mut extra);
+            current.validate_round(session, store, tx, path, None, &mut extra)?;
+        }
+        Ok(())
+    }
+
+    fn validate_round(
+        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>, generated: &mut Self,
+    ) -> error::Result<()> {
         if self.events.is_empty() {
             return Ok(());
         }
@@ -289,7 +304,8 @@ impl DeferredChecks {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
                             "cannot execute SELECT FOR KEY SHARE in a read-only transaction").into());
                     }
-                    if !lookup.contains(&values)? {
+                    let compared = super::references::probe_values(session, tx, &fk, &values, generated)?;
+                    if compared.iter().any(ScalarValue::is_null) || !lookup.contains(&compared)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
                                 resolver, &fk, &parent, &child, &values, false,

@@ -48,6 +48,18 @@ pub(super) fn project(row: &[ScalarValue], slots: &[usize]) -> Vec<ScalarValue> 
     slots.iter().map(|&i| row[i].clone()).collect()
 }
 
+pub(super) fn probe_values<'a>(
+    session: &crate::Session, tx: &engine::Transaction, fk: &ForeignKey,
+    values: &'a [ScalarValue], pending: &mut DeferredChecks,
+) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
+    let mut result = std::borrow::Cow::Borrowed(values);
+    for &(slot, function) in &fk.casts {
+        let converted = session.reference_function(tx, function, std::slice::from_ref(&values[slot]), pending)?;
+        result.to_mut()[slot] = converted;
+    }
+    Ok(result)
+}
+
 pub(super) fn missing_reference(
     resolver: catalog::Resolver<'_, '_>, fk: &ForeignKey, child: &Relation, parent: &Relation,
     slots: &[usize], values: Vec<ScalarValue>,
@@ -86,6 +98,7 @@ pub(super) fn still_referenced(
 impl References {
     pub(super) fn record(
         &mut self,
+        resolver: catalog::Resolver<'_, '_>,
         leaf: &Relation,
         moved: bool,
         old: Option<&[ScalarValue]>,
@@ -93,6 +106,11 @@ impl References {
     ) -> error::Result<()> {
         if let Some(row) = new {
             for check in &mut self.checks {
+                if old.is_some() {
+                    for &(_, function) in &check.key.casts {
+                        resolver.require_execute(function)?;
+                    }
+                }
                 if old.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
                     continue;
                 }
@@ -279,12 +297,14 @@ impl References {
                 .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
                 .collect::<error::Result<Vec<_>>>()?;
             'reference: for (leaf, values) in check.values {
+                let compared = probe_values(writer.session, writer.tx, &check.key, &values, pending)?;
                 'candidate: for (base, read, probe) in &probes {
-                    let key = probe.key(&values)?;
+                    if compared.iter().any(ScalarValue::is_null) { break; }
+                    let key = probe.key(&compared)?;
                     let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
                     let locator = probe.locator(base.tablet, &key, &row.value)?;
                     for &(slot, function) in &operators {
-                        let v = values[slot].clone();
+                        let v = compared[slot].clone();
                         let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
                         if equal.as_i64().map_err(scalar::Error::from)? != Some(1) { continue 'candidate; }
                     }

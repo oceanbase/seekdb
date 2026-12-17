@@ -96,6 +96,8 @@ pub struct ForeignKey {
     pub parent: Oid,
     pub columns: Vec<u64>,
     pub referenced: Vec<u64>,
+    /// Referencing field and conversion routine, resolved on each open.
+    pub casts: Vec<(usize, Oid)>,
     pub delete_columns: Option<Vec<u64>>,
     pub match_full: bool,
     pub update: ReferenceAction,
@@ -217,6 +219,13 @@ impl ReferenceTrigger {
 }
 
 impl Reader<'_> {
+    pub(crate) fn implicit_reference_cast(self, source: Oid, target: Oid) -> Result<Option<Oid>> {
+        if source == target || (source.is_builtin() && target.is_builtin()) { return Ok(None); }
+        Ok(self.cast_by_types(source, target)?.filter(|cast|
+            cast.castcontext == sql_types::postgres::routines::Coercion::Implicit
+                && cast.castfunc >= Oid(FIRST)).map(|cast| cast.castfunc))
+    }
+
     pub(crate) fn foreign_key(self, c: &Constraint) -> Result<ForeignKey> {
         let cols = |rel: Oid, keys: &str| -> Result<Vec<u64>> {
             numbers(keys)?
@@ -238,7 +247,17 @@ impl Reader<'_> {
         if columns.len() != referenced.len() || !matches!(c.confmatchtype.as_str(), "s" | "f") {
             return Err(Error::InvalidCatalog);
         }
+        let mut casts = Vec::new();
+        let parent = numbers(c.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
+        for (i, (a, b)) in numbers(&c.conkey)?.into_iter().zip(parent).enumerate() {
+            let source = self.require::<Attribute>((i64::from(c.conrelid) << 16) | a)?;
+            let target = self.require::<Attribute>((i64::from(c.confrelid) << 16) | b)?;
+            if let Some(function) = self.implicit_reference_cast(source.atttypid, target.atttypid)? {
+                casts.push((i, function));
+            }
+        }
         Ok(ForeignKey {
+            casts,
             timing: match (c.condeferrable, c.condeferred) {
                 (0, 0) => ConstraintTiming::Immediate,
                 (1, 0) => ConstraintTiming::Deferrable,
@@ -465,7 +484,15 @@ impl ForeignKey {
         let key = disclose.then(|| {
             slots.iter().zip(values).map(|(&slot, value)| {
                 let column = &child.codec().columns()[slot];
-                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.base_type().builtin(), value)
+                let ty = column.column_type.sql_type.base_type();
+                let (kind, value) = if let Ok(label) = value.view(ty).and_then(|v| v.named_enum_label()) {
+                    (Some(Oid::TEXT), ScalarValue::binary(label.as_bytes().into()))
+                } else if ty.is_composite() {
+                    (Some(Oid::TEXT), value)
+                } else {
+                    (ty.builtin(), value)
+                };
+                (String::from_utf8_lossy(&column.name).into_owned(), kind, value)
             }).collect()
         });
         Error::MissingReference {

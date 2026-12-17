@@ -124,8 +124,8 @@ impl Resolver<'_, '_> {
                 let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
                 if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
                 let ty = self.reader.require::<TypeDefinition>(oid)?;
-                if ty.typtype != "c" { return Err(Error::InvalidCatalog); }
-                Ok(SqlType::composite(oid).ok_or(Error::InvalidCatalog)?)
+                if !matches!(ty.typtype.as_str(), "c" | "e") { return Err(Error::InvalidCatalog); }
+                self.resolve_type(oid, -1, ty.typcollation)
             })
             .collect::<Result<Vec<_>>>()?;
         let (defaults, default_refs) = self.parameter_defaults(p)?;

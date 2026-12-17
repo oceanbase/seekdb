@@ -66,6 +66,7 @@ fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[At
             }
             continue;
         }
+        if read.implicit_reference_cast(a.atttypid, b.atttypid)?.is_some() { continue; }
         let base = |mut id: Oid| -> Result<Oid, Error> {
             while id.as_builtin().is_none() {
                 let ty = read.require::<TypeDefinition>(id)?;
@@ -79,7 +80,9 @@ fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[At
         // Comparison follows the referenced index's operator family.
         if source != target && !matches!((source, target),
             (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
-            | (Oid::TEXT | Oid::VARCHAR, Oid::TEXT | Oid::VARCHAR)) {
+            | (Oid::TEXT | Oid::VARCHAR, Oid::TEXT | Oid::VARCHAR)
+            | (Oid::INT2_ARRAY, Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+            | (Oid::INT4_ARRAY, Oid::INT8_ARRAY)) {
             return Err(Error::IncompatibleForeignKey {
                 constraint: conname.into(),
                 columns: Box::new((a.attname.clone(), b.attname.clone(), source, target)),
