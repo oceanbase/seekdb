@@ -1105,6 +1105,8 @@ macro_rules! json_fields {
 }
 
 json_fields! {
+    3213: "#>",  JSONB, TEXT_ARRAY, JSONB, 3217, jsonb_extract_path;
+    3206: "#>>", JSONB, TEXT_ARRAY, TEXT,  3940, jsonb_extract_path_text;
     3962: "->",  JSON,  TEXT, JSON,  3947, json_object_field;
     3963: "->>", JSON,  TEXT, TEXT,  3948, json_object_field_text;
     3964: "->",  JSON,  INT4, JSON,  3949, json_array_element;

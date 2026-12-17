@@ -284,7 +284,7 @@ peg::parser! {
             / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* "\""
             / "`" ("``" / !"`" [_])* "`"
             / "/*" !"!" (!"*/" [_])* "*/"
-            / line_comment()
+            / ("--" &(space() / ![_]) / enabled(!mode.postgres) "#") (!"\n" [_])*
         rule executable_comment_start() -> (usize,usize)
             = start:position!() "/*!" ([b'0'..=b'9']*<5>)? content:position!() { (start,content) }
         pub rule executable_comments() -> Vec<ExecutableComment> = spans:(
@@ -329,7 +329,7 @@ peg::parser! {
         )
         rule _() = quiet!{(space() / block_comment()
             / "--" enabled(mode.postgres) (!("\n" / "\r") [_])*
-            / ("--" &(space() / ![_]) / "#") (!"\n" [_])*)*}
+            / ("--" &(space() / ![_]) / enabled(!mode.postgres) "#") (!"\n" [_])*)*}
         rule hint_gap() = quiet!{(space() / !"/*+" block_comment())*}
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
         rule word() = [b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\x80'..=b'\xff'] cont()*
@@ -979,14 +979,14 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$("<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$("#>>" / "#>" / "<<" / "|" !"|" / "->>" / "->" / "?" / "&&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);

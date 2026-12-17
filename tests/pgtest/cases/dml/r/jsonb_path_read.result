@@ -1,0 +1,14 @@
+unquoted	absent	present
+abc	NULL	null
+deep	exact_value
+a	123456789123456789.2500
+numeric_name	positive
+2	2
+scalar	bad_index	outside
+NULL	NULL	NULL
+null_key	null_path
+NULL	NULL
+part
+1234
+kept
+7

@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT '"abc"'::jsonb #>> '{}' AS unquoted, 'null'::jsonb #>> '{}' AS absent, 'null'::jsonb #> '{}' AS present;
+SELECT '{"x":[true,{"k":"a"}]}'::jsonb #>> '{x,-1,k}' AS deep, '{"n":123456789123456789.2500}'::jsonb #> '{n}' AS exact_value;
+SELECT '{"0":[2]}'::jsonb #> ARRAY['0','0'] AS numeric_name, '[1,2]'::jsonb #>> '{+1}' AS positive;
+SELECT '3'::jsonb #>> '{0}' AS scalar, '[1]'::jsonb #>> '{bad}' AS bad_index, '[1]'::jsonb #> '{-2}' AS outside;
+SELECT '{"a":1}'::jsonb #>> ARRAY[NULL::text] AS null_key, '{"a":1}'::jsonb #>> NULL::text[] AS null_path;
+SELECT substring('"0123456789"'::jsonb #>> '{}' FROM 2 FOR 4) AS part;
+SELECT 7 AS kept WHERE ('"abc"'::jsonb #>> '{}') LIKE 'ab%';

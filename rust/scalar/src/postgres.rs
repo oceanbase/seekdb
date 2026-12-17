@@ -1157,6 +1157,14 @@ pub(super) fn json_field(
     use json::postgres::Subscript;
     let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
+    if subscript == Oid::TEXT_ARRAY {
+        let path = std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
+            .map_err(|_| Error::InvalidText)?;
+        let path = Array::parse(path, subscript).ok_or(Error::InvalidText)?;
+        return Ok(json::postgres::extract_path(raw, &path.elements, as_text)
+            .map_err(|_| Error::InvalidText)?
+            .map_or(ScalarValue::NULL, text));
+    }
     let selector = match subscript {
         Oid::INT4 => Subscript::Element(key.as_i64()?.ok_or(Error::TypeMismatch)?),
         Oid::TEXT => Subscript::Field(

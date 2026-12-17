@@ -54,8 +54,34 @@ pub fn extract(
     jsonb: bool,
 ) -> Result<Option<String>, Error> {
     let root: &RawValue = serde_json::from_str(input)?;
+    extract_value(child(root, key, jsonb)?, text)
+}
+
+/// Traverse raw slices to preserve JSONB numeric precision. An empty path
+/// selects the root, while a missing or SQL NULL step yields SQL NULL.
+pub fn extract_path(input: &str, path: &[Option<String>], text: bool) -> Result<Option<String>, Error> {
+    let mut current: &RawValue = serde_json::from_str(input)?;
+    for step in path {
+        let Some(key) = step.as_deref() else { return Ok(None) };
+        let selector = match current.get().as_bytes()[0] {
+            b'{' => Subscript::Field(key),
+            b'[' => {
+                let Ok(index) = key.trim_start_matches(|c: char| c.is_ascii_whitespace()).parse::<i32>() else {
+                    return Ok(None);
+                };
+                Subscript::Element(i64::from(index))
+            }
+            _ => return Ok(None),
+        };
+        let Some(next) = child(current, selector, false)? else { return Ok(None) };
+        current = next;
+    }
+    extract_value(Some(current), text)
+}
+
+fn child<'a>(root: &'a RawValue, key: Subscript<'_>, jsonb: bool) -> Result<Option<&'a RawValue>, Error> {
     let raw = root.get();
-    let child = match (raw.as_bytes()[0], key) {
+    Ok(match (raw.as_bytes()[0], key) {
         (b'{', Subscript::Field(key)) => serde_json::Deserializer::from_str(raw)
             .deserialize_map(ObjectFields)?
             .into_iter()
@@ -76,8 +102,7 @@ pub fn extract(
         (b'{' | b'[', _) => None,
         (_, Subscript::Element(0 | -1)) if jsonb => Some(root),
         _ => None,
-    };
-    extract_value(child, text)
+    })
 }
 
 fn extract_value(child: Option<&RawValue>, text: bool) -> Result<Option<String>, Error> {
