@@ -55,6 +55,10 @@ impl Network {
             Some(text) => text.parse().ok()?,
             None => default_bits,
         };
+        Self::new(address, bits, cidr)
+    }
+
+    pub fn new(address: IpAddr, bits: u8, cidr: bool) -> Option<Self> {
         let (value, width) = match address {
             IpAddr::V4(v) => (u128::from(u32::from(v)), 32u8),
             IpAddr::V6(v) => (u128::from(v), 128u8),

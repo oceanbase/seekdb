@@ -46,13 +46,32 @@ pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     Ok(())
 }
 
+fn text_parameter(ty: Oid, bytes: &[u8]) -> PgWireResult<ScalarValue> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, "invalid UTF-8 in parameter"))?;
+    scalar::postgres_input(raw.to_owned(), ty, -1)
+        .map_err(|e| super::errors::query_error(e.into()))
+}
+
+fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<ScalarValue> {
+    if format == FieldFormat::Text {
+        return text_parameter(ty, bytes);
+    }
+    let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary network address");
+    if bytes.len() < 4 {
+        return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
+    }
+    let raw = postgres_protocol::types::inet_from_sql(bytes).map_err(|_| invalid())?;
+    let network = sql_types::postgres::Network::new(raw.addr(), raw.netmask(), ty == Oid::CIDR)
+        .ok_or_else(invalid)?;
+    ScalarValue::text(network.to_string().into_bytes().into(), charset::TextCollation::C)
+        .map_err(|_| invalid())
+}
+
 fn array_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<ScalarValue> {
     use fallible_iterator::FallibleIterator;
     if format == FieldFormat::Text {
-        let raw = std::str::from_utf8(bytes)
-            .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in array"))?;
-        return scalar::postgres_input(raw.to_owned(), ty, -1)
-            .map_err(|e| super::errors::query_error(e.into()));
+        return text_parameter(ty, bytes);
     }
     let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary array");
     let input = postgres_protocol::types::array_from_sql(bytes).map_err(|_| invalid())?;
@@ -74,6 +93,12 @@ fn array_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<S
                 Oid::UUID => sql_types::postgres::Uuid::from_slice(data).map_err(|_| invalid())?.to_string(),
                 Oid::TID => SystemId::decode(&Type::TID, data, true)
                     .and_then(sql_types::postgres::TupleId::unpack).ok_or_else(invalid)?.to_string(),
+                Oid::FLOAT4 => sql_types::postgres::FloatText(
+                    f32::from_be_bytes(data.try_into().map_err(|_| invalid())?)
+                ).to_string(),
+                Oid::FLOAT8 => sql_types::postgres::FloatText(
+                    f64::from_be_bytes(data.try_into().map_err(|_| invalid())?)
+                ).to_string(),
                 Oid::INT8 => i64::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
                 Oid::INT4 => i32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
                 Oid::INT2 => i16::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
@@ -348,6 +373,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             };
             let value = match pg_type {
                 Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
+                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY
                 | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(
                     Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
                     portal.parameter_format.format_for(i),
@@ -502,28 +528,17 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
                     .map(|b| ScalarValue::bigint(i64::from(b))),
-                Type::BYTEA => portal
-                    .parameter::<Vec<u8>>(i, &pg_type)?
-                    .map(|bytes| ScalarValue::binary(bytes.into())),
-                Type::CHAR => {
-                    let byte = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        let [byte] = bytes else {
-                            return Err(error(
-                                SqlState::INVALID_BINARY_REPRESENTATION,
-                                "expected one byte for binary \"char\" parameter",
-                            ));
-                        };
-                        *byte
+                Type::INET | Type::CIDR => Some(network_parameter(
+                    Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
+                    portal.parameter_format.format_for(i),
+                )?),
+                Type::BYTEA => {
+                    let bytes = portal.parameters[i].as_deref().unwrap();
+                    Some(if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        ScalarValue::binary(bytes.into())
                     } else {
-                        if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
-                            return Err(error(
-                                SqlState::INVALID_TEXT_REPRESENTATION,
-                                "invalid text parameter",
-                            ));
-                        }
-                        values::parse_postgres_char(bytes)
-                    };
-                    Some(ScalarValue::binary([byte].into()))
+                        text_parameter(Oid::BYTEA, bytes)?
+                    })
                 }
                 Type::NAME | Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = ty.text_collation().ok_or_else(|| {

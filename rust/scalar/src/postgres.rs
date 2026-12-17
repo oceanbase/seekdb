@@ -546,18 +546,8 @@ fn convert(
             {
                 Ok(ScalarValue::binary(n.to_be_bytes()[8 - source.len_bytes() as usize..].into()))
             }
-            ScalarValueView::Text { bytes: b, .. } if b.starts_with(b"\\x") => {
-                let mut bytes = vec![];
-                for pair in b[2..].chunks(2) {
-                    if pair.len() != 2 {
-                        return Err(Error::InvalidText);
-                    }
-                    bytes.push(
-                        u8::from_str_radix(std::str::from_utf8(pair).map_err(|_| Error::InvalidText)?, 16)
-                            .map_err(|_| Error::InvalidText)?,
-                    );
-                }
-                Ok(ScalarValue::binary(bytes.into()))
+            ScalarValueView::Text { bytes, .. } if bytes.contains(&b'\\') => {
+                bytea::input(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?)
             }
             ScalarValueView::Binary { .. } | ScalarValueView::Text { .. } => {
                 Ok(ScalarValue::binary(value.into_bytes()?))

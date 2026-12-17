@@ -46,6 +46,17 @@ pub(crate) fn decode(value: &ScalarValue, format: &ScalarValue) -> Result<Scalar
         .map_err(|_| Error::InvalidText)?;
     let format = std::str::from_utf8(format.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
+    decode_text(input, format)
+}
+
+pub(super) fn input(input: &str) -> Result<ScalarValue, Error> {
+    match input.strip_prefix(r"\x") {
+        Some(hex) => decode_text(hex, "hex"),
+        None => decode_text(input, "escape"),
+    }
+}
+
+fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
     let mut bytes = Vec::with_capacity(input.len());
     if format.eq_ignore_ascii_case("base64") {
         decode_base64(input, &mut bytes)?;
