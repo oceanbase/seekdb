@@ -138,7 +138,9 @@ impl Session {
             Some(resolver),
         );
         column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
-        column.sql_type = Some(result.clone());
+        // Same-OID assignments can forward a stored column unchanged. The
+        // inner projection must retain its layout, including LOB metadata.
+        column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
         let plan = crate::select::plan_select(analyzed)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
         let functions = crate::session::functions::Calls::new(self, access);
