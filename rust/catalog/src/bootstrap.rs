@@ -16,12 +16,16 @@ use crate::storage::Records;
 use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
+use catalog_types::acl::{
+    ACL_ALL_RIGHTS_RELATION, ACL_ALL_RIGHTS_SCHEMA, ACL_ID_PUBLIC, ACL_SELECT, ACL_USAGE, Acl,
+    AclItem,
+};
 use storage_row::ScanRange;
 #[cfg(test)]
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v9";
+const FORMAT: &[u8] = b"pg-catalog-v10";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -129,7 +133,7 @@ impl ClusterCatalog {
     pub fn validate_storage_references(&self, engine: &impl Bootstrap) -> Result<()> {
         let snapshot = engine.current_view()?;
         let shared = self.shared(&snapshot);
-        shared.verify_ownership()?;
+        let roles = shared.verify_ownership()?;
         let mut owners = std::collections::BTreeSet::new();
         let mut layouts = std::collections::BTreeSet::new();
         for id in roots(GLOBAL) {
@@ -155,7 +159,8 @@ impl ClusterCatalog {
             }
             reader.seed()?;
             reader.verify_seed_inventory()?;
-            reader.verify_dependencies()?;
+            reader.verify_local_ownership(&roles)?;
+            reader.verify_dependencies(&roles)?;
             for d in TABLES {
                 if !d.shared {
                     (d.validate)(reader)?;
@@ -280,6 +285,25 @@ impl Seed for Reader<'_> {
     }
 }
 
+/// initdb gives PUBLIC SELECT on every system table but pg_authid, whose
+/// password verifiers stay owner-only.
+fn system_table_acl(oid: Oid) -> Acl {
+    let owner = AclItem::new(Oid(10), Oid(10), ACL_ALL_RIGHTS_RELATION, 0);
+    if oid == Role::DEF.oid {
+        return Acl::from_iter([owner]);
+    }
+    Acl::from_iter([AclItem::new(ACL_ID_PUBLIC, Oid(10), ACL_SELECT, 0), owner])
+}
+
+/// initdb grants PUBLIC USAGE on pg_catalog and public; information_schema
+/// keeps the same default until its views arrive.
+fn system_namespace_acl(owner: Oid) -> Acl {
+    Acl::from_iter([
+        AclItem::new(ACL_ID_PUBLIC, owner, ACL_USAGE, 0),
+        AclItem::new(owner, owner, ACL_ALL_RIGHTS_SCHEMA, 0),
+    ])
+}
+
 const NAMESPACES: &[(Oid, &str)] = &[
     (Oid(11), "pg_catalog"),
     (Oid(2200), "public"),
@@ -321,7 +345,7 @@ trait Seed: Copy {
                 oid,
                 nspname: name.into(),
                 nspowner: Oid(10),
-                nspacl: None,
+                nspacl: Some(system_namespace_acl(Oid(10))),
             })?;
         }
         for ty in builtin_types() {
@@ -372,6 +396,7 @@ trait Seed: Copy {
             );
             class.relisshared = d.shared.into();
             class.relhasindex = (!d.indexes.is_empty()).into();
+            class.relacl = Some(system_table_acl(d.oid));
             self.accept(&class)?;
             self.accept(&class.row_type())?;
             for (n, c) in visible.iter().enumerate() {
@@ -679,6 +704,180 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
         assert!(
             matches!(
                 catalog.validate_storage_references(engine),
+                Err(Error::InvalidCatalog)
+            ),
+            "{damage}"
+        );
+    }
+}
+
+#[test]
+fn system_tables_get_postgres_default_privileges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::races::store(tmp.path());
+    let catalog = ClusterCatalog;
+    let snapshot = store.snapshot(None).unwrap();
+    // pg_class rows live in every database, including those of shared tables.
+    let reader = catalog
+        .database(&snapshot, DEFAULT_DATABASE)
+        .unwrap()
+        .local(&snapshot);
+    let owner_only = Acl::from_iter([AclItem::new(Oid(10), Oid(10), ACL_ALL_RIGHTS_RELATION, 0)]);
+    let world_readable = Acl::from_iter([
+        AclItem::new(ACL_ID_PUBLIC, Oid(10), ACL_SELECT, 0),
+        AclItem::new(Oid(10), Oid(10), ACL_ALL_RIGHTS_RELATION, 0),
+    ]);
+    for class in reader.all::<Class>().unwrap() {
+        if class.oid.0 >= FIRST {
+            continue;
+        }
+        // Indexes carry no privileges, as in PostgreSQL.
+        let expected = match class.relkind.as_str() {
+            "i" => None,
+            _ if class.oid == Role::DEF.oid => Some(owner_only.clone()),
+            _ => Some(world_readable.clone()),
+        };
+        assert_eq!(class.relacl, expected, "{}", class.relname);
+    }
+}
+
+#[test]
+fn system_schemas_grant_public_usage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::races::store(tmp.path());
+    let catalog = ClusterCatalog;
+    let snapshot = store.snapshot(None).unwrap();
+    let reader = catalog
+        .database(&snapshot, DEFAULT_DATABASE)
+        .unwrap()
+        .local(&snapshot);
+    for oid in [Oid(11), Oid(2200), Oid(13207)] {
+        assert_eq!(
+            reader.require::<Namespace>(oid).unwrap().nspacl,
+            Some(Acl::from_iter([
+                AclItem::new(ACL_ID_PUBLIC, Oid(10), ACL_USAGE, 0),
+                AclItem::new(Oid(10), Oid(10), ACL_ALL_RIGHTS_SCHEMA, 0),
+            ]))
+        );
+    }
+    // A user schema starts without an ACL.
+    let tx = store.begin(Isolation::ReadCommitted, false).unwrap();
+    catalog
+        .database(&snapshot, DEFAULT_DATABASE)
+        .unwrap()
+        .edit(&store.catalog_transaction(&tx), &snapshot)
+        .create_schema("app", false)
+        .unwrap();
+    store.commit(&tx).unwrap();
+    let snapshot = store.snapshot(None).unwrap();
+    let reader = catalog
+        .database(&snapshot, DEFAULT_DATABASE)
+        .unwrap()
+        .local(&snapshot);
+    assert_eq!(
+        reader
+            .require::<Namespace>(reader.namespace("app").unwrap().unwrap())
+            .unwrap()
+            .nspacl,
+        None
+    );
+}
+
+#[test]
+fn rejects_acl_and_owner_references_to_unknown_roles() {
+    use catalog_types::acl::{ACL_SELECT, ACL_USAGE};
+    for damage in [
+        "acl_grantee",
+        "acl_grantor",
+        "namespace_owner",
+        "table_owner",
+        "membership_member",
+        "default_acl_role",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::races::store(tmp.path());
+        let catalog = ClusterCatalog;
+        catalog.validate_storage_references(&store).unwrap();
+        let snapshot = store.snapshot(None).unwrap();
+        let tx = store.begin(Isolation::ReadCommitted, false).unwrap();
+        let shared = catalog.shared(&snapshot);
+        let read = shared.database(DEFAULT_DATABASE).unwrap();
+        let bogus = Oid(FIRST + 500);
+        let namespace = Namespace {
+            oid: Oid(16000),
+            nspname: "extra".into(),
+            nspowner: Oid(10),
+            nspacl: None,
+        };
+        let class = Class::relation(
+            Oid(16001),
+            "extra",
+            Oid(16000),
+            LocalTabletId(FIRST + 501),
+            "r",
+            Oid(16002),
+            0,
+        );
+        match damage {
+            "acl_grantee" => Writer { read, tx: &store.catalog_transaction(&tx) }.insert(&Namespace {
+                nspacl: Some(Acl::from_iter([AclItem::new(
+                    bogus,
+                    Oid(10),
+                    ACL_SELECT,
+                    0,
+                )])),
+                ..namespace
+            }),
+            "acl_grantor" => Writer { read, tx: &store.catalog_transaction(&tx) }.insert(&Namespace {
+                nspacl: Some(Acl::from_iter([AclItem::new(
+                    Oid(10),
+                    bogus,
+                    ACL_SELECT,
+                    0,
+                )])),
+                ..namespace
+            }),
+            "namespace_owner" => Writer { read, tx: &store.catalog_transaction(&tx) }.insert(&Namespace {
+                nspowner: bogus,
+                nspacl: Some(Acl::from_iter([AclItem::new(
+                    Oid(10),
+                    Oid(10),
+                    ACL_USAGE,
+                    0,
+                )])),
+                ..namespace
+            }),
+            "table_owner" => Writer { read, tx: &store.catalog_transaction(&tx) }.insert(&Class {
+                relowner: bogus,
+                ..class
+            }),
+            "membership_member" => Writer {
+                read: shared,
+                tx: &store.catalog_transaction(&tx),
+            }
+            .insert(&Membership {
+                oid: Oid(16000),
+                roleid: Oid(10),
+                member: bogus,
+                grantor: Oid(10),
+                admin_option: 0,
+                inherit_option: 1,
+                set_option: 1,
+            }),
+            "default_acl_role" => Writer { read, tx: &store.catalog_transaction(&tx) }.insert(&DefaultAcl {
+                oid: Oid(16000),
+                defaclrole: bogus,
+                defaclnamespace: Oid(0),
+                defaclobjtype: "r".into(),
+                defaclacl: Acl::empty(),
+            }),
+            _ => unreachable!(),
+        }
+        .unwrap();
+        store.commit(&tx).unwrap();
+        assert!(
+            matches!(
+                ClusterCatalog.validate_storage_references(&store),
                 Err(Error::InvalidCatalog)
             ),
             "{damage}"

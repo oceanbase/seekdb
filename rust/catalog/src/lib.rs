@@ -72,6 +72,8 @@ pub enum Error {
     SchemaNotFound,
     #[error("permission denied for schema")]
     ProtectedSchema,
+    #[error("cannot change privileges on a system catalog")]
+    ProtectedCatalog,
     #[error("permission denied")]
     InsufficientPrivilege,
     #[error("role already exists")]
@@ -193,7 +195,7 @@ impl ClusterCatalog {
             db: self.shared(snapshot).database(name)?.db,
         })
     }
-    fn shared<'s>(&self, snapshot: &'s dyn View) -> Reader<'s> {
+    pub(crate) fn shared<'s>(&self, snapshot: &'s dyn View) -> Reader<'s> {
         Reader {
             snapshot,
             db: GLOBAL,

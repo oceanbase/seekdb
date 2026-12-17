@@ -38,9 +38,9 @@ pub struct RoleOptions {
 
 impl ClusterEdit<'_> {
     pub fn create_role(&self, name: &str, options: RoleOptions) -> Result<Oid> {
-        let snapshot = self.catalog.engine.catalog_snapshot(self.tx)?;
+        let view = self.tx.view()?;
         let writer = crate::Writer {
-            read: self.catalog.shared(&snapshot),
+            read: self.catalog.shared(&*view),
             tx: self.tx,
         };
         if writer
@@ -94,9 +94,9 @@ impl ClusterEdit<'_> {
         inherit: bool,
         set: bool,
     ) -> Result<()> {
-        let snapshot = self.catalog.engine.catalog_snapshot(self.tx)?;
+        let view = self.tx.view()?;
         let writer = crate::Writer {
-            read: self.catalog.shared(&snapshot),
+            read: self.catalog.shared(&*view),
             tx: self.tx,
         };
         let existing = writer
@@ -132,9 +132,9 @@ impl ClusterEdit<'_> {
         admin_only: bool,
         _cascade: bool,
     ) -> Result<()> {
-        let snapshot = self.catalog.engine.catalog_snapshot(self.tx)?;
+        let view = self.tx.view()?;
         let writer = crate::Writer {
-            read: self.catalog.shared(&snapshot),
+            read: self.catalog.shared(&*view),
             tx: self.tx,
         };
         let row = writer
@@ -157,9 +157,9 @@ impl ClusterEdit<'_> {
     /// P1 intentionally does not scan object ownership or ACL dependencies in
     /// every database; the full pg_shdepend check is a later phase.
     pub fn drop_role(&self, name: &str) -> Result<()> {
-        let snapshot = self.catalog.engine.catalog_snapshot(self.tx)?;
+        let view = self.tx.view()?;
         let writer = crate::Writer {
-            read: self.catalog.shared(&snapshot),
+            read: self.catalog.shared(&*view),
             tx: self.tx,
         };
         let role = writer
@@ -190,8 +190,9 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
-        let edit = catalog.edit(&tx, &snapshot);
+        let catalog = ClusterCatalog;
+        let changes = engine.catalog_transaction(&tx);
+        let edit = catalog.edit(&changes, &snapshot);
         let role = edit.create_role("reader", RoleOptions::default()).unwrap();
         let alice = edit.create_role("alice", RoleOptions::default()).unwrap();
         edit.grant_role(role, alice, Oid(10), false, true, true)
@@ -213,7 +214,8 @@ mod tests {
         assert_eq!(membership.set_option, 1);
 
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let edit = catalog.edit(&tx, &snapshot);
+        let changes = engine.catalog_transaction(&tx);
+        let edit = catalog.edit(&changes, &snapshot);
         edit.revoke_role(role, alice, Oid(10), true, false).unwrap();
         engine.commit(&tx).unwrap();
         let snapshot = engine.snapshot(None).unwrap();
@@ -227,7 +229,7 @@ mod tests {
         assert_eq!(membership.admin_option, 0);
 
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        catalog.edit(&tx, &snapshot).drop_role("alice").unwrap();
+        catalog.edit(&engine.catalog_transaction(&tx), &snapshot).drop_role("alice").unwrap();
         engine.commit(&tx).unwrap();
         let snapshot = engine.snapshot(None).unwrap();
         let reader = catalog.shared(&snapshot);
@@ -252,8 +254,9 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
-        let edit = catalog.edit(&tx, &snapshot);
+        let catalog = ClusterCatalog;
+        let changes = engine.catalog_transaction(&tx);
+        let edit = catalog.edit(&changes, &snapshot);
         edit.create_role("alice", RoleOptions::default()).unwrap();
         assert!(matches!(
             edit.create_role("alice", RoleOptions::default()),

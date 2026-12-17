@@ -149,9 +149,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
             Catalog::SchemaNotFound => Some(SqlState::INVALID_SCHEMA_NAME),
-            Catalog::ProtectedSchema | Catalog::InsufficientPrivilege => {
-                Some(SqlState::INSUFFICIENT_PRIVILEGE)
-            }
+            Catalog::ProtectedSchema
+            | Catalog::ProtectedCatalog
+            | Catalog::InsufficientPrivilege => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::DuplicateRole => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::UndefinedRole | Catalog::UndefinedObject => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::AttributeNotFound => Some(SqlState::UNDEFINED_COLUMN),
@@ -343,6 +343,10 @@ mod tests {
         );
         assert_eq!(
             state_of(Catalog::InsufficientPrivilege),
+            SqlState::INSUFFICIENT_PRIVILEGE
+        );
+        assert_eq!(
+            state_of(Catalog::ProtectedCatalog),
             SqlState::INSUFFICIENT_PRIVILEGE
         );
     }

@@ -18,7 +18,7 @@ use catalog_types::acl::{
     acldefault, aclmask, Acl, AclMode, ObjectType, ACL_DELETE, ACL_INSERT, ACL_TRUNCATE,
     ACL_UPDATE, ACL_USAGE,
 };
-use engine::Snapshot;
+use catalog_storage::View;
 use std::collections::BTreeSet;
 
 use crate::{
@@ -47,8 +47,8 @@ pub struct RoleSet {
 
 impl RoleSet {
     /// Load the direct and transitive memberships of `user`.
-    pub fn load(catalog: &ClusterCatalog<'_>, snapshot: &Snapshot, user: Oid) -> Result<Self> {
-        let reader = catalog.shared(snapshot);
+    pub fn load(snapshot: &dyn View, user: Oid) -> Result<Self> {
+        let reader = ClusterCatalog.shared(snapshot);
         let role = reader.require::<Role>(user)?;
         let mut set = Self {
             user,
@@ -102,7 +102,7 @@ impl RoleSet {
 /// Privileges held by `roles` on a relation.
 pub fn pg_class_aclmask(
     catalog: &DatabaseCatalog<'_>,
-    snapshot: &Snapshot,
+    snapshot: &dyn View,
     oid: Oid,
     roles: &RoleSet,
     mask: AclMode,
@@ -144,7 +144,7 @@ pub fn pg_class_aclmask(
 /// Privileges held by `roles` on a schema.
 pub fn pg_namespace_aclmask(
     catalog: &DatabaseCatalog<'_>,
-    snapshot: &Snapshot,
+    snapshot: &dyn View,
     oid: Oid,
     roles: &RoleSet,
     mask: AclMode,
@@ -173,8 +173,8 @@ pub fn pg_namespace_aclmask(
 
 /// Privileges held by `roles` on a database.
 pub fn pg_database_aclmask(
-    catalog: &ClusterCatalog<'_>,
-    snapshot: &Snapshot,
+    catalog: &ClusterCatalog,
+    snapshot: &dyn View,
     oid: Oid,
     roles: &RoleSet,
     mask: AclMode,
@@ -201,7 +201,7 @@ pub fn pg_database_aclmask(
 /// fall back to the table-level ACL.
 pub fn pg_attribute_aclmask(
     catalog: &DatabaseCatalog<'_>,
-    snapshot: &Snapshot,
+    snapshot: &dyn View,
     relation: Oid,
     attnum: i64,
     roles: &RoleSet,
@@ -306,10 +306,10 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         let writer = crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         };
         writer.insert(&role(20, "alice", false)).unwrap();
         writer.insert(&role(30, "reader", false)).unwrap();
@@ -327,7 +327,7 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let set = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let set = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(set.user, Oid(20));
         assert!(!set.superuser);
         assert_eq!(set.inherited, BTreeSet::from([Oid(30), Oid(40)]));
@@ -346,10 +346,10 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&role(20, "alice", false))
         .unwrap();
@@ -358,7 +358,7 @@ mod tests {
             .unwrap();
         crate::Writer {
             read: db.local(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&Class {
             oid: Oid(20000),
@@ -385,7 +385,7 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let alice = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let alice = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(
             pg_class_aclmask(
                 &db,
@@ -397,7 +397,7 @@ mod tests {
             .unwrap(),
             ACL_SELECT | ACL_UPDATE
         );
-        let root = RoleSet::load(&catalog, &snapshot, Oid(10)).unwrap();
+        let root = RoleSet::load(&snapshot, Oid(10)).unwrap();
         assert_eq!(
             pg_class_aclmask(
                 &db,
@@ -433,10 +433,10 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&role(20, "alice", false))
         .unwrap();
@@ -445,7 +445,7 @@ mod tests {
             .unwrap();
         crate::Writer {
             read: db.local(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&Class {
             oid: Oid(20000),
@@ -469,12 +469,12 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let alice = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let alice = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(
             pg_class_aclmask(&db, &snapshot, Oid(20000), &alice, ACL_SELECT).unwrap(),
             0
         );
-        let root = RoleSet::load(&catalog, &snapshot, Oid(10)).unwrap();
+        let root = RoleSet::load(&snapshot, Oid(10)).unwrap();
         assert_eq!(
             pg_class_aclmask(&db, &snapshot, Oid(20000), &root, ACL_SELECT).unwrap(),
             ACL_SELECT
@@ -487,10 +487,10 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&role(20, "alice", false))
         .unwrap();
@@ -499,7 +499,7 @@ mod tests {
             .unwrap();
         crate::Writer {
             read: db.local(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&Namespace {
             oid: Oid(20000),
@@ -516,7 +516,7 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let alice = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let alice = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(
             pg_namespace_aclmask(
                 &db,
@@ -528,7 +528,7 @@ mod tests {
             .unwrap(),
             ACL_USAGE
         );
-        let root = RoleSet::load(&catalog, &snapshot, Oid(10)).unwrap();
+        let root = RoleSet::load(&snapshot, Oid(10)).unwrap();
         assert_eq!(
             pg_namespace_aclmask(
                 &db,
@@ -548,16 +548,16 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&role(20, "alice", false))
         .unwrap();
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&Database {
             oid: Oid(20000),
@@ -570,7 +570,7 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let alice = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let alice = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(
             pg_database_aclmask(
                 &catalog,
@@ -582,7 +582,7 @@ mod tests {
             .unwrap(),
             ACL_CONNECT | ACL_CREATE_TEMP
         );
-        let root = RoleSet::load(&catalog, &snapshot, Oid(10)).unwrap();
+        let root = RoleSet::load(&snapshot, Oid(10)).unwrap();
         assert_eq!(
             pg_database_aclmask(
                 &catalog,
@@ -602,10 +602,10 @@ mod tests {
         let engine = store(tmp.path());
         let snapshot = engine.snapshot(None).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let catalog = ClusterCatalog::new(&engine);
+        let catalog = ClusterCatalog;
         crate::Writer {
             read: catalog.shared(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         }
         .insert(&role(20, "alice", false))
         .unwrap();
@@ -614,7 +614,7 @@ mod tests {
             .unwrap();
         let writer = crate::Writer {
             read: db.local(&snapshot),
-            tx: &tx,
+            tx: &engine.catalog_transaction(&tx),
         };
         writer
             .insert(&Class {
@@ -664,12 +664,12 @@ mod tests {
         engine.commit(&tx).unwrap();
 
         let snapshot = engine.snapshot(None).unwrap();
-        let alice = RoleSet::load(&catalog, &snapshot, Oid(20)).unwrap();
+        let alice = RoleSet::load(&snapshot, Oid(20)).unwrap();
         assert_eq!(
             pg_attribute_aclmask(&db, &snapshot, Oid(20000), 1, &alice, ACL_SELECT).unwrap(),
             0
         );
-        let root = RoleSet::load(&catalog, &snapshot, Oid(10)).unwrap();
+        let root = RoleSet::load(&snapshot, Oid(10)).unwrap();
         assert_eq!(
             pg_attribute_aclmask(&db, &snapshot, Oid(20000), 1, &root, ACL_SELECT).unwrap(),
             ACL_SELECT
