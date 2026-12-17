@@ -92,7 +92,7 @@ impl FunctionBody {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FunctionNotice {
     pub parts: Vec<String>,
-    pub arguments: Vec<usize>,
+    pub arguments: Vec<sql_types::postgres::NoticeArgument<usize>>,
 }
 
 impl SqlFunction {

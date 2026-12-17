@@ -22,6 +22,7 @@ use values::ScalarValue;
 pub struct StatisticsSample {
     relation: crate::Relation,
     definitions: Vec<Statistics>,
+    indexes: Vec<Oid>,
     capacity: usize,
     random: RandomState,
     count: u64,
@@ -88,7 +89,18 @@ impl CatalogEdit<'_> {
             target = target.max(row.stxstattarget.unwrap_or(100));
             definitions.push(row);
         }
-        if definitions.is_empty() {
+        let mut indexes = Vec::new();
+        if columns.is_empty() {
+            for index in &edit.table().indexes {
+                if index.ready && (index.predicate.is_some()
+                    || index.parts.iter().any(|p| matches!(p, crate::IndexPart::Expression(..))))
+                {
+                    indexes.push(index.oid);
+                    target = target.max(100);
+                }
+            }
+        }
+        if definitions.is_empty() && indexes.is_empty() {
             return Ok(None);
         }
         let relation = read.cached_relation(&edit.before, || read.open(&edit.before))?;
@@ -96,6 +108,7 @@ impl CatalogEdit<'_> {
         Ok(Some(StatisticsSample {
             relation,
             definitions,
+            indexes,
             capacity,
             random: RandomState::new(),
             count: 0,
@@ -108,10 +121,29 @@ impl CatalogEdit<'_> {
         sample: StatisticsSample,
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<u64> {
+        let w = self.writer();
+        // Use the same predicate and key projection as the index build.
+        // For partial indexes estimate the population from matching tuples.
+        for id in &sample.indexes {
+            let target = sample.relation.index_target(*id)?;
+            let codec = sample.relation.codec();
+            let mut matches = 0u64;
+            for row in &sample.rows {
+                let primary = row_store::row_key(codec, row)?;
+                let entries = target.entries_with_notice(codec, &primary, row, notice)?;
+                matches += u64::from(!entries.is_empty());
+            }
+            let old = w.read.require::<Class>(*id)?;
+            let mut new = old.clone();
+            new.reltuples = (sample.count as f32 * matches as f32 / sample.rows.len().max(1) as f32).into();
+            if new != old {
+                w.change(Some(&old), Some(&new))?;
+                w.invalidate_relation(*id)?;
+            }
+        }
         if sample.rows.is_empty() {
             return Ok(0);
         }
-        let w = self.writer();
         for definition in &sample.definitions {
             let data = definition.analyze(w.read, &sample, notice)?;
             let prior = w.read.get::<StatisticsData>(data._key)?;

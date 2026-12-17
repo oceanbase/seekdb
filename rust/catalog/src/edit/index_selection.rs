@@ -64,9 +64,7 @@ impl CatalogEdit<'_> {
         if entry.indpred.is_some() {
             return Err(Error::PartialClusterIndex(name.into()));
         }
-        // Tablet iteration is in row-key order. Never claim to have
-        // physically reordered a table by a secondary key.
-        if mode == AccessExclusive && !entry.is_clustered_key(&index) {
+        if mode == AccessExclusive && index.relam != crate::IndexAccess::Btree.oid() {
             return Err(Error::UnsupportedConstraint);
         }
         Ok(entry.indexrelid)
@@ -76,7 +74,7 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         index: Option<&str>,
-    ) -> Result<TableEdit, Error> {
+    ) -> Result<(TableEdit, Option<Oid>), Error> {
         let class = self.lock_class(name, "r", AccessExclusive)?;
         let previous;
         let index = match index {
@@ -94,8 +92,13 @@ impl CatalogEdit<'_> {
         };
         let target = self.cluster_index(&class, index, AccessExclusive)?;
         let edit = self.open_locked(class, name.schema)?;
+        let secondary = !self.writer().read.clustered_index(target)?;
+        // Only a heap can receive new row IDs in secondary-key order.
+        if secondary && !edit.table().schema().columns.first().is_some_and(|c| !c.definition.visible) {
+            return Err(Error::UnsupportedConstraint);
+        }
         self.select_index(edit.table().oid, Some(target), |e| &mut e.indisclustered)?;
-        Ok(edit)
+        Ok((edit, secondary.then_some(target)))
     }
 
     pub fn set_cluster_index(

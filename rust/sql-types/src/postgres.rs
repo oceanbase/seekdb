@@ -17,6 +17,16 @@
 use crate::SqlType;
 use std::cmp::Ordering;
 
+/// Inputs for RAISE NOTICE in a scalar PL/pgSQL body. Resolve settings at
+/// execution time, including when the body belongs to a cached expression.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum NoticeArgument<T> {
+    Input(T),
+    Setting(String),
+}
+
+pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";
+
 pub mod builtins;
 pub mod acl;
 mod snapshot;

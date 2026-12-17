@@ -324,6 +324,14 @@ impl Session {
             for (format, values) in program.notices {
                 let mut arguments = Vec::new();
                 for value in values {
+                    use sql_types::postgres::NoticeArgument;
+                    let value = match value {
+                        NoticeArgument::Input(value) => value,
+                        NoticeArgument::Setting(key) => {
+                            arguments.push(NoticeArgument::Setting(key));
+                            continue;
+                        }
+                    };
                     let name = std::str::from_utf8(&value)?;
                     let slot = match name.strip_prefix('$') {
                         Some(number) => number.parse::<usize>().ok().and_then(|i| i.checked_sub(1)),
@@ -331,7 +339,7 @@ impl Session {
                     }
                     .filter(|&i| i < args.len())
                     .ok_or_else(sql_error::syntax)?;
-                    arguments.push(slot);
+                    arguments.push(NoticeArgument::Input(slot));
                 }
                 let parts = notice_parts(&format, arguments.len())?;
                 notices.push(query::FunctionNotice { parts, arguments });

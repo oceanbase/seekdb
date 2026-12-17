@@ -141,10 +141,11 @@ fn index_keys<'a>(
     primary: &'a [u8],
     before: Option<&'a [ScalarValue]>,
     after: Option<&'a [ScalarValue]>,
+    notice: Option<&'a dyn Fn(String)>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| {
-            index.entries(&table.codec, primary, row)
+            index.entries_with_notice(&table.codec, primary, row, notice)
         };
         Ok(IndexKeys {
             encoding: index.encoding,
@@ -182,14 +183,20 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, false).map(drop)
+        self.insert_row(table, row, false, None).map(drop)
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, true).map(drop)
+        self.insert_rewritten_with_notice(table, row, None)
     }
 
-    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool) -> Result<[u8; 8], Error> {
+    pub fn insert_rewritten_with_notice(
+        &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+    ) -> Result<(), Error> {
+        self.insert_row(table, row, true, notice).map(drop)
+    }
+
+    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>) -> Result<[u8; 8], Error> {
         let mut physical;
         let row =
             if table.codec.columns().first().is_some_and(|c| {
@@ -216,7 +223,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(table, &key, None, Some(row)),
+            index_keys(table, &key, None, Some(row), notice),
         )?;
         Ok(key)
     }
@@ -230,7 +237,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(table, &key, Some(row), None),
+            index_keys(table, &key, Some(row), None, None),
         )
     }
 
@@ -256,7 +263,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         // removes every index posting that still points to the old version.
         if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
             self.delete(table, before)?;
-            let next = self.insert_row(table, after, false)?;
+            let next = self.insert_row(table, after, false, None)?;
             return self.writes.record_heap_update(table.base.tablet, key, next).map_err(Error::Engine);
         }
         let old = table.codec.encode_before(before)?;
@@ -268,7 +275,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(table, &key, Some(before), Some(after)),
+            index_keys(table, &key, Some(before), Some(after), None),
         )
     }
 }

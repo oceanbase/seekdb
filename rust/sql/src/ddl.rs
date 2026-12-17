@@ -69,6 +69,7 @@ pub(crate) enum DdlStatement<'sql> {
     Maintenance {
         table: TableReference<'sql>,
         vacuum: bool,
+        full: bool,
         analyze: bool,
         columns: Vec<&'sql str>,
     },
@@ -81,6 +82,7 @@ pub(crate) enum DdlStatement<'sql> {
         unlogged: bool,
     },
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
+    ReindexTable(TableReference<'sql>),
     ReindexIndex(TableReference<'sql>, bool),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
     TruncateTable {
@@ -379,13 +381,13 @@ pub(crate) fn prepare_ddl<'a>(
             }
         }
         NodeKind::PgMaintenance => {
-            let (name, vacuum, analyze, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
+            let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
             let table = TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             };
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
-            DdlStatement::Maintenance { table, vacuum, analyze, columns }
+            DdlStatement::Maintenance { table, vacuum, analyze, full, columns }
         }
         NodeKind::PgDo => DdlStatement::Block(node.as_text()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
@@ -553,6 +555,13 @@ pub(crate) fn prepare_ddl<'a>(
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
             let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
             DdlStatement::AttachIndex { parent, child, if_exists }
+        }
+        NodeKind::ReindexTable => {
+            let name = node.reindex_table().ok_or_else(sql_error::syntax)?;
+            DdlStatement::ReindexTable(TableReference {
+                schema: name.schema.map(Node::as_text),
+                name: name.table.as_text(),
+            })
         }
         NodeKind::ReindexIndex => {
             let (name, concurrent) = node.reindex_index().ok_or_else(sql_error::syntax)?;

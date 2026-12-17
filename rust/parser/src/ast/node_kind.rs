@@ -461,6 +461,7 @@ pub enum NodeKind {
     Charset,
     DropTable,
     ReindexIndex,
+    ReindexTable,
     AttachIndex,
     TruncateTable,
     Temporary,

@@ -160,7 +160,7 @@ impl Writer<'_> {
                     c.visibility == catalog_types::ColumnVisibility::Visible && c.name == field.as_bytes()
                 }).ok_or_else(|| catalog::Error::UnknownAttribute(field.clone(), root.name.clone()))?;
                 let ty = column.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
-                arguments.push((slot, ty));
+                arguments.push(sql_types::postgres::NoticeArgument::Input((slot, ty)));
             }
             let format = scalar::FunctionNotice { arguments, parts: parts.clone() };
             if let Some(report) = self.transitions.get_mut(index) {
@@ -175,7 +175,7 @@ impl Writer<'_> {
 
     fn capture_old(&mut self, row: &[ScalarValue]) -> error::Result<()> {
         for report in &mut self.transitions {
-            report.messages.push(report.format.render(row)?);
+            report.messages.push(report.format.render(row, None)?);
         }
         Ok(())
     }

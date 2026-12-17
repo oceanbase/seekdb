@@ -701,8 +701,11 @@ impl Session {
                 ddl.change_insert_rule(owner, name, target, update)?;
                 if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
             }
-            Maintenance { table, vacuum, analyze, columns } => {
+            Maintenance { table, vacuum, analyze, full, columns } => {
                 let name = self.lookup_name(tx, table)?;
+                if full {
+                    ddl.vacuum_full(name, &columns)?;
+                }
                 ddl.maintain_table(name, &columns, analyze)?;
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
@@ -903,6 +906,10 @@ impl Session {
                     }
                 }
                 "ALTER INDEX"
+            }
+            ReindexTable(table) => {
+                ddl.reindex_table(self.existing_name(table)?)?;
+                "REINDEX"
             }
             ReindexIndex(index, concurrent) => {
                 let name = self.existing_name(index).map_err(|error| {

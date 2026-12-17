@@ -586,6 +586,10 @@ impl Table {
     pub fn schema(&self) -> &VersionedColumns {
         &self.schema
     }
+    pub fn has_clustered_primary(&self) -> bool {
+        self.primary_name.is_some()
+    }
+
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.indexes.iter().map(|i| i.tablet))
     }

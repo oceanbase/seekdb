@@ -17,7 +17,7 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use sql_types::{postgres::routines::Arithmetic, Oid};
+use sql_types::{postgres::{routines::Arithmetic, NoticeArgument}, Oid};
 use sql_function::{conversion, FunctionContext, FunctionError, FunctionInfo};
 pub use sql_function::ExecutionInterruption;
 pub use diagnostic::interruption_diagnostic;
@@ -517,18 +517,27 @@ pub enum CharacterAssignment {
 #[derive(Clone, Debug)]
 pub struct FunctionNotice {
     pub parts: Vec<String>,
-    pub arguments: Vec<(usize, sql_types::Oid)>,
+    pub arguments: Vec<NoticeArgument<(usize, sql_types::Oid)>>,
 }
 
 impl FunctionNotice {
-    pub fn render(&self, inputs: &[ScalarValue]) -> Result<String, Error> {
+    pub fn render(&self, inputs: &[ScalarValue], functions: Option<FunctionContext<'_>>) -> Result<String, Error> {
         let mut text = self.parts[0].clone();
-        for ((i, ty), suffix) in self.arguments.iter().zip(&self.parts[1..]) {
-            let value = inputs.get(*i).ok_or(Error::MissingInput)?;
+        for (arg, suffix) in self.arguments.iter().zip(&self.parts[1..]) {
+            let setting;
+            let (value, ty) = match arg {
+                NoticeArgument::Input((i, ty)) => (inputs.get(*i).ok_or(Error::MissingInput)?, *ty),
+                NoticeArgument::Setting(key) => {
+                    let name = ScalarValue::binary(key.as_bytes().to_vec().into());
+                    setting = functions.ok_or(Error::MissingInput)?.services
+                        .call(SessionFunction::CurrentSetting, &[name])?;
+                    (&setting, Oid::TEXT)
+                }
+            };
             if value.is_null() {
                 text.push_str("<NULL>");
             } else {
-                text.push_str(&diagnostic_value(value, *ty)?);
+                text.push_str(&diagnostic_value(value, ty)?);
             }
             text.push_str(suffix);
         }
@@ -1029,7 +1038,10 @@ impl PhysicalExpr {
             bytes += body.retained_bytes() + notices.capacity() * size_of::<FunctionNotice>();
             for n in notices {
                 bytes += n.parts.capacity() * size_of::<String>() + n.parts.iter().map(String::capacity).sum::<usize>();
-                bytes += n.arguments.capacity() * size_of::<(usize, sql_types::Oid)>();
+                bytes += n.arguments.capacity() * size_of::<NoticeArgument<(usize, sql_types::Oid)>>();
+                for argument in &n.arguments {
+                    if let NoticeArgument::Setting(key) = argument { bytes += key.capacity(); }
+                }
             }
         }
         self.kind.visit_children(|child| bytes += size_of::<Arc<Self>>() + child.retained_bytes());
@@ -1286,7 +1298,7 @@ impl PhysicalExpr {
                 }
                 if let Some(emit) = context.notice {
                     for notice in notices {
-                        emit(notice.render(&inputs)?);
+                        emit(notice.render(&inputs, Some(context.functions))?);
                     }
                 }
                 body.evaluate_with_context(&inputs, context)

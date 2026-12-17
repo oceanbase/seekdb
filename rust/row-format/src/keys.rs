@@ -101,7 +101,13 @@ impl IndexTarget {
         primary: &[u8],
         row: &[ScalarValue],
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false)
+        self.entries_with_notice(codec, primary, row, None)
+    }
+
+    pub fn entries_with_notice(
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+    ) -> Result<storage_row::IndexRows, Error> {
+        self.project_entries(codec, primary, row, false, notice)
     }
 
     /// Compare logical values without the row locator that distinguishes
@@ -109,14 +115,14 @@ impl IndexTarget {
     pub fn constraint_key(
         &self, codec: &RowCodec, row: &[ScalarValue],
     ) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.project_entries(codec, &[], row, true)?.pop().map(|entry| entry.key))
+        Ok(self.project_entries(codec, &[], row, true, None)?.pop().map(|entry| entry.key))
     }
 
     fn project_entries(
-        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool,
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool, notice: Option<&dyn Fn(String)>,
     ) -> Result<storage_row::IndexRows, Error> {
         if let Some(predicate) = &self.predicate {
-            match predicate.evaluate(row).map_err(Error::Engine)?.as_i64() {
+            match predicate.evaluate_with_notice(row, notice).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(Default::default()),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
@@ -132,7 +138,7 @@ impl IndexTarget {
                 let field = match part {
                     KeyPart::Column(slot, _) => row.get(*slot).ok_or(Error::InvalidRow)?,
                     KeyPart::Expression(eval, _) => {
-                        computed = eval.evaluate(row).map_err(Error::Engine)?;
+                        computed = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
                         &computed
                     }
                     _ => return Err(Error::InvalidRow),
@@ -159,7 +165,7 @@ impl IndexTarget {
             let [KeyPart::Record(eval, layout, _)] = self.parts.as_slice() else {
                 return Err(Error::InvalidRow);
             };
-            let record = eval.evaluate(row).map_err(Error::Engine)?;
+            let record = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
             let bytes = record.as_bytes().map_err(|_| Error::InvalidRow)?;
             let keys = if self.encoding == super::IndexEncoding::RecordArray {
                 layout.postings(bytes)?
@@ -182,7 +188,7 @@ impl IndexTarget {
             let field = match self.parts.as_slice() {
                 [KeyPart::Column(slot, _)] => row.get(*slot).ok_or(Error::InvalidRow)?,
                 [KeyPart::Expression(eval, _)] => {
-                    computed = eval.evaluate(row).map_err(Error::Engine)?;
+                    computed = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
                     &computed
                 }
                 _ => return Err(Error::InvalidRow),
@@ -236,7 +242,7 @@ impl IndexTarget {
                 KeyPart::Column(slot, order) => (row.get(*slot).ok_or(Error::InvalidRow)?, order),
                 KeyPart::Record(eval, layout, order) => {
                     let start = key.len();
-                    let record = eval.evaluate(row).map_err(Error::Engine)?;
+                    let record = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
                     if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
                         layout.append(&mut key, text)?;
@@ -248,7 +254,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Expression(eval, order) => {
-                    value = eval.evaluate(row).map_err(Error::Engine)?;
+                    value = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
                     (&value, order)
                 }
             };

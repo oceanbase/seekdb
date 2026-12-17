@@ -426,7 +426,9 @@ pub fn decode_body<C: Catalog>(
     let data = data.strip_prefix(BODY).ok_or(Error::UnknownFormat)?;
     let mut value: RoutineBody = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
     for notice in &value.notices {
-        if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|&i| i >= args.len()) {
+        if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|arg| {
+            matches!(arg, sql_types::postgres::NoticeArgument::Input(i) if *i >= args.len())
+        }) {
             return Err(Error::InvalidDefinition);
         }
     }

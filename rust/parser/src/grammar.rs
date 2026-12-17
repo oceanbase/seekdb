@@ -83,7 +83,7 @@ pub struct RecordBody {
 }
 
 pub struct ScalarBody {
-    pub notices: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    pub notices: Vec<(Vec<u8>, Vec<sql_types::postgres::NoticeArgument<Vec<u8>>>)>,
     pub result: Vec<u8>,
 }
 
@@ -3101,7 +3101,14 @@ peg::parser! {
             }
         pub rule scalar_body() -> ScalarBody
             = _ kw("begin") notices:(kw("raise") kw("notice") message:string()
-                arguments:("," _ arg:(p:parameter() { p.as_text().to_vec() } / name:ident() { name.text.into_bytes() }) { arg })* ";" _ {
+                arguments:("," _ arg:(
+                    kw("current_setting") "(" _ key:string() ")" _ {?
+                        let name = std::str::from_utf8(key.as_text()).map_err(|_| "setting name")?;
+                        Ok(sql_types::postgres::NoticeArgument::Setting(name.to_owned()))
+                    }
+                    / p:parameter() { sql_types::postgres::NoticeArgument::Input(p.as_text().to_vec()) }
+                    / name:ident() { sql_types::postgres::NoticeArgument::Input(name.text.into_bytes()) }
+                ) { arg })* ";" _ {
                     (message.as_text().to_vec(), arguments)
                 })* kw("return") result:$(expr(0)) ";" _ kw("end") (";" _)? {
                 ScalarBody { notices, result:[b"SELECT ".as_slice(),result].concat() }
@@ -3585,6 +3592,9 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?];
                 children.extend(index);
                 Ok(Node::new(Kind::ClusterTable, children))
+            }
+            / enabled(mode.postgres) kw("reindex") kw("table") name:relation_name() {?
+                Ok(Node::new(Kind::ReindexTable, vec![Node::relation(name)?]))
             }
             / enabled(mode.postgres) kw("reindex") kw("index") concurrent:kw("concurrently")? name:relation_name() {?
                 Ok(Node::new(Kind::ReindexIndex,vec![Node::relation(name)?]).value(concurrent.is_some().into()))
@@ -4353,13 +4363,13 @@ peg::parser! {
             / (kw("deallocate") / kw("drop")) kw("prepare") name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
         rule pg_maintenance() -> Node
             = enabled(mode.postgres) options:(
-                kw("analyze") { (false, true) }
-                / kw("vacuum") analyze:kw("analyze")? { (true, analyze.is_some()) }
+                kw("analyze") { (false, true, false) }
+                / kw("vacuum") full:kw("full")? analyze:kw("analyze")? { (true, analyze.is_some(), full.is_some()) }
             ) table:relation_name() columns:("(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
                 if !options.1 && columns.is_some() { return Err("ANALYZE"); }
                 let mut children = vec![Node::relation(table)?];
                 children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
-                Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1)))
+                Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1) | (u64::from(options.2) << 2)))
             }
         rule analyze() -> Node = kw("analyze") kw("table") value:(
                 table:(names:relation_name() {? Node::relation(names) }) kw("update") kw("histogram") kw("on")

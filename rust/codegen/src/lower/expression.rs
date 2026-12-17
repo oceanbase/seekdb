@@ -397,8 +397,14 @@ impl<'a> Lowering<'a> {
                                 arguments: n
                                     .arguments
                                     .iter()
-                                    .map(|&i| {
-                                        Ok((i, def.args[i].builtin().ok_or(LoweringError::Unsupported)?))
+                                    .map(|arg| {
+                                        use sql_types::postgres::NoticeArgument;
+                                        Ok(match arg {
+                                            NoticeArgument::Input(i) => NoticeArgument::Input((
+                                                *i, def.args[*i].builtin().ok_or(LoweringError::Unsupported)?,
+                                            )),
+                                            NoticeArgument::Setting(key) => NoticeArgument::Setting(key.clone()),
+                                        })
                                     })
                                     .collect::<Result<_, LoweringError>>()?,
                             })

@@ -138,8 +138,14 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         columns: &[&str],
     ) -> Result<TableEdit, Error> {
+        self.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
+    }
+
+    pub fn lock_for_maintenance(
+        &self, name: TableName<'_>, columns: &[&str], mode: catalog_storage::ObjectLockMode,
+    ) -> Result<TableEdit, Error> {
         let class = self.lock_with_privilege(
-            name, &["r"], catalog_storage::ObjectLockMode::ShareUpdateExclusive, Privileges::MAINTAIN,
+            name, &["r"], mode, Privileges::MAINTAIN,
         )?;
         let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {

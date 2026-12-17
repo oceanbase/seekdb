@@ -1,0 +1,28 @@
+input
+7
+Warnings:
+NOTICE	00000	7 in public
+Warnings:
+NOTICE	00000	1 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+Warnings:
+NOTICE	00000	1 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+Warnings:
+NOTICE	00000	1 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+reltuples
+2
+Warnings:
+NOTICE	00000	1 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+Warnings:
+NOTICE	00000	1 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+NOTICE	00000	2 in pg_catalog, pg_temp
+NOTICE	00000	1 in pg_catalog, pg_temp
+v
+2
+1
+search_path
+public

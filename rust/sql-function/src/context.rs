@@ -93,6 +93,16 @@ struct Standalone<'a> {
 }
 
 impl ExecutionServices for Standalone<'_> {
+    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        if let (SessionFunction::CurrentSetting, [name]) = (function, arguments) {
+            if name.as_bytes()?.is_some_and(|n| n.eq_ignore_ascii_case(b"search_path")) {
+                let path = sql_types::postgres::MAINTENANCE_SEARCH_PATH;
+                return Ok(ScalarValue::binary(path.as_bytes().to_vec().into()));
+            }
+        }
+        Err(FunctionError::MissingInput)
+    }
+
     fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
         let (id, name) = self.relation.ok_or(FunctionError::MissingInput)?;
         if value.as_i64().ok().flatten() != Some(id.into()) {
