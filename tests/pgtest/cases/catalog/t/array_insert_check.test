@@ -1,0 +1,22 @@
+--disable_query_log
+create table extra(k int primary key, a int[] default '{2,4}',b text default 'base');
+create view extra_v as select a as items,k,b from extra where k=any(a) with check option;
+alter view extra_v alter column b set default 'view';
+alter view extra_v alter column items set default '{1,2}';
+insert into extra_v(items[4], k) values(1,1);
+--error 44000
+insert into extra_v(items[-2],k,items[1]) values(2,2,3),(4,3,1);
+--echo [$pg_error_detail]
+insert into extra_v(k) values(2);
+insert into extra(k,a['2']) values(4,'12');
+--error 22003
+insert into extra(k,a[1]) values(7,'2147483648');
+--error 42703
+insert into extra(k,a[k]) values(5,5);
+--error 22P02
+update extra set a[3]='bad' where false;
+--error 22P02
+prepare fail as insert into extra(k,a[1]) values(9,'bad');
+select * from extra order by k;
+drop view extra_v;
+drop table extra;

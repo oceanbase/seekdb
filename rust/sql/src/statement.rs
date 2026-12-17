@@ -158,6 +158,21 @@ impl ParsedStatement<'_> {
         }
     }
 
+    /// A separately parsed PREPARE body has already converted its byte
+    /// offsets to characters. Add only the characters before the body.
+    pub(crate) fn locate_body(&self, offset: usize, error: error::Error) -> error::Error {
+        match error.downcast::<sql_error::Diagnostic>() {
+            Ok(mut diagnostic) => {
+                if let Some(position) = diagnostic.position {
+                    diagnostic.position = character_position(self.source, self.leading, offset)
+                        .map(|start| start - 1 + position);
+                }
+                diagnostic.into()
+            }
+            Err(other) => self.locate(other),
+        }
+    }
+
     pub(crate) fn bind_locals(&mut self, names: &[String]) -> error::Result<Vec<usize>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
         if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }
@@ -246,7 +261,7 @@ pub(crate) enum SessionCommand<'sql> {
     ResetParameter(&'sql [u8]),
     SetParameter(&'sql Node),
     AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
-    Prepare { name: &'sql [u8], query: &'sql [u8], types: &'sql [Node] },
+    Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
     Execute { name: &'sql [u8], args: &'sql [Node] },
     Deallocate(&'sql [u8]),
     DeallocateAll,
@@ -314,7 +329,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some(types) = root.prepared_types() {
         let span = root.span();
-        return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, types });
+        return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, offset: span.start, types });
     }
     if let Some(args) = root.execution_arguments() {
         return Some(SessionCommand::Execute { name: root.as_text(), args });

@@ -549,8 +549,8 @@ impl Session {
                 self.alter_defaults(database, role, action)?;
                 Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
             }
-            Statement::Session(SessionCommand::Prepare { name, query, types }) => {
-                self.prepare_named(name, query, types)?;
+            Statement::Session(SessionCommand::Prepare { name, query, offset, types }) => {
+                self.prepare_named(name, query, types).map_err(|e| parsed.locate_body(offset, e))?;
                 Ok(Reply::Command("PREPARE", None))
             }
             Statement::Session(SessionCommand::Execute { name, args }) => {

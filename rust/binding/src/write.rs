@@ -14,7 +14,7 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use query::BoundWrite;
+use query::{Assignment, AssignmentValue, BoundWrite};
 use crate::type_rules::bind_assignment;
 use crate::{
     BoundInsertSource, Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
@@ -76,6 +76,20 @@ pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
     })
 }
 
+// One assignment per subscripted column. Preserve the order of edits and
+// leave whole-column duplicates to the command's own diagnostic.
+fn append_assignment(row: &mut Vec<Assignment>, mut item: Assignment) {
+    if let AssignmentValue::ArrayElements(edits) = &mut item.value {
+        if let Some(prior) = row.iter_mut().find(|a| a.column == item.column) {
+            if let AssignmentValue::ArrayElements(previous) = &mut prior.value {
+                previous.append(edits);
+                return;
+            }
+        }
+    }
+    row.push(item);
+}
+
 impl WriteTarget<'_> {
     pub fn bind<'sql, C: CatalogSnapshot + ParameterFacts>(
         &self,
@@ -116,7 +130,7 @@ impl WriteTarget<'_> {
                     for (&position, value) in input.column_order.iter().zip(assignments) {
                         let column = &insert.columns[position];
                         let item=bind_assignment(catalog,crate::CatalogColumnId(column.id),column.column_type.sql_type.clone(),value)?;
-                        row.push(item);
+                        append_assignment(&mut row, item);
                     }
                     rows.push(row);
                 }
@@ -129,7 +143,7 @@ impl WriteTarget<'_> {
                 let mut assignments = Vec::with_capacity(update.assignments.len());
                 for assignment in update.assignments {
                     let Some(id) = assignment.target.catalog_id() else {return Ok(None)};
-                    assignments.push(bind_assignment(
+                    append_assignment(&mut assignments, bind_assignment(
                         catalog, id, assignment.target.column_type.sql_type, assignment.value,
                     )?);
                 }

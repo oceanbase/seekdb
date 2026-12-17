@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::namespace::LookupError;
+use crate::subscript::Subscript;
 use std::cell::RefCell;
 
 use parser::{InsertSource, Node, NodeKind};
@@ -296,12 +297,11 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let context = BindingContext { unicode_column_names: true, ..context };
     let Some(explicit_columns) = columns
         .iter()
-        .map(|column| match column.column_path()? {
-            [name] if (context.catalog_types || ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text()))
-                && !name.as_text().starts_with(b"__") => {
-                Some(name)
-            }
-            _ => None,
+        .map(|column| {
+            let (column, subscript) = Subscript::split(column);
+            let [name] = column.column_path()? else { return None };
+            let valid = context.catalog_types || ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text());
+            (valid && !name.as_text().starts_with(b"__")).then_some((name, subscript))
         })
         .collect::<Option<Vec<_>>>()
     else {
@@ -332,10 +332,10 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
 
     let explicit = !explicit_columns.is_empty();
     let mut columns = if explicit {
-        let mut seen = std::collections::HashSet::with_capacity(explicit_columns.len());
+        let mut seen = std::collections::HashMap::with_capacity(explicit_columns.len());
         explicit_columns
             .iter()
-            .map(|node| {
+            .map(|&(node, subscript)| {
                 let name = node.as_text();
                 let column = table.columns.iter()
                     .find(|column| catalog.identifier_names_equal(&column.name, name))
@@ -345,8 +345,19 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
                         }
                         LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList, None).into()
                     })?;
-                if !seen.insert(column.id) {
-                    return Err(crate::diagnostic::duplicate_column(&column.name));
+                // Only element assignments may repeat a target column.
+                let partial = subscript.is_some();
+                if let Some(previous) = seen.insert(column.id, partial) {
+                    if !previous || !partial {
+                        let report = crate::diagnostic::duplicate_column(&column.name);
+                        if context.catalog_types {
+                            return Err(match report.downcast::<sql_error::Diagnostic>() {
+                                Ok(d) => d.at_offset(node.span().start).into(),
+                                Err(other) => other,
+                            });
+                        }
+                        return Err(report);
+                    }
                 }
                 Ok(column)
             })
@@ -367,7 +378,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     }
     let source = syntax
         .insert_value_rows()
-        .and_then(|rows| bind_rows(rows, &table, &columns, explicit, context, catalog))
+        .and_then(|rows| bind_rows(rows, &table, &columns, &explicit_columns, context, catalog))
         .map(BoundInsertSource::Rows);
     let duplicate_update = bind_duplicate_update(syntax, &table, &columns, context, catalog);
     let columns = columns
@@ -469,7 +480,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     input: impl ExactSizeIterator<Item = &'sql [Node]>,
     table: &ScopedTable<'sql>,
     columns: &[&Column],
-    explicit: bool,
+    targets: &[(&Node, Option<Subscript<'sql>>)],
     context: BindingContext<'_>,
     catalog: &C,
 ) -> Option<InsertRows> {
@@ -477,7 +488,13 @@ fn bind_rows<'sql, C: BindingCatalog>(
         RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
         _ => unreachable!("a named INSERT target resolves to a table or view"),
     };
-    let scope = Namespace::from_tables(std::slice::from_ref(table));
+    // A PG VALUES expression has no old tuple. Neither its subscript
+    // nor the value expression can read the target table.
+    let scope = if context.catalog_types {
+        Namespace::from_tables(&[])
+    } else {
+        Namespace::from_tables(std::slice::from_ref(table))
+    };
     let column_order: Vec<_> = [false, true]
         .into_iter()
         .flat_map(|generated| {
@@ -497,7 +514,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
         }
 
         let row = if empty {
-            if explicit || !first_empty {
+            if !targets.is_empty() || !first_empty {
                 InsertRow::Error {
                     prefix: Vec::new(),
                     error: crate::diagnostic::values_width(),
@@ -522,25 +539,40 @@ fn bind_rows<'sql, C: BindingCatalog>(
             for &position in &column_order {
                 let value = &values[position];
                 let column = columns[position];
-                if value.kind() == NodeKind::Default {
-                    prefix.push(AssignmentValue::Default);
-                    continue;
-                }
-                let operand = OperandInput::read(value, context)?;
-                if !is_insert_scalar(&operand, false) {
-                    return None;
-                }
-                match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
-                    Ok(Some(_)) if column.generated => {
-                        error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
-                        break;
+                let subscript = targets.get(position).and_then(|(_, subscript)| *subscript);
+                let assignment = if value.kind() == NodeKind::Default {
+                    AssignmentValue::Default
+                } else {
+                    let operand = OperandInput::read(value, context)?;
+                    if !is_insert_scalar(&operand, false) {
+                        return None;
                     }
-                    Ok(Some(value)) => prefix.push(AssignmentValue::Scalar(value)),
-                    Ok(None) => return None,
-                    Err(diagnostic) => {
-                        error = Some(diagnostic);
-                        break;
+                    match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
+                        Ok(Some(_)) if column.generated => {
+                            error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
+                            break;
+                        }
+                        Ok(Some(value)) => AssignmentValue::Scalar(value),
+                        Ok(None) => return None,
+                        Err(diagnostic) => {
+                            error = Some(inaccessible_column(diagnostic, table, catalog));
+                            break;
+                        }
                     }
+                };
+                if let Some(subscript) = subscript {
+                    match subscript.bind(
+                        &scope, context, catalog,
+                        column.column_type.sql_type.oid(), assignment, value.span().start,
+                    ) {
+                        Ok(value) => prefix.push(value),
+                        Err(diagnostic) => {
+                            error = Some(inaccessible_column(diagnostic, table, catalog));
+                            break;
+                        }
+                    }
+                } else {
+                    prefix.push(assignment);
                 }
             }
             if first_empty {
@@ -558,6 +590,24 @@ fn bind_rows<'sql, C: BindingCatalog>(
         }
     }
     Some(InsertRows { column_order, rows })
+}
+
+fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &impl BindingCatalog) -> error::Error {
+    let Some(LookupError::UnknownColumn(name, _, position)) = error.downcast_ref::<LookupError>() else {
+        return error;
+    };
+    if !table.columns.iter().any(|column| catalog.identifier_names_equal(&column.name, name)) {
+        return error;
+    }
+    let mut report = crate::diagnostic::unknown_column(name);
+    report.detail = Some(format!(
+        r#"There is a column named "{}" in table "{}", but it cannot be referenced from this part of the query."#,
+        String::from_utf8_lossy(name), String::from_utf8_lossy(table.relation.visible_name()),
+    ));
+    match position {
+        Some(offset) => report.at_offset(*offset).into(),
+        None => report.into(),
+    }
 }
 
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {

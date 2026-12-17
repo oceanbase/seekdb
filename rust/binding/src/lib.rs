@@ -50,6 +50,7 @@ mod type_rules;
 pub use temporal::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 pub mod types;
 pub use type_rules::assignment_expression;
+mod subscript;
 mod update;
 mod values;
 mod view;

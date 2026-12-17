@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{
-    write::{WriteOperation, WriteRows, WriteValue},
+    write::{Assignment, WriteOperation, WriteRows, WriteValue},
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
@@ -51,6 +51,34 @@ pub trait StatementWriter {
     ) -> Result<(), Self::Error>;
 }
 
+// INSERT has no input tuple, so a subscripted target starts at NULL even
+// if the column has a default. UPDATE evaluates every expression on the old row.
+fn evaluate_assignment<W: StatementWriter>(
+    writer: &W,
+    storage: &W::Storage,
+    assignment: &Assignment,
+    before: Option<&Row>,
+    parameters: &[ScalarValue],
+    context: EvalContext<'_>,
+) -> Result<ScalarValue, W::Error> {
+    let evaluate = |expr: &scalar::PhysicalExpr| match before {
+        Some(row) => expr.evaluate_row_with_parameters(row, parameters, context),
+        None => expr.evaluate_without_row(parameters, context),
+    };
+    match &assignment.value {
+        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0),
+        WriteValue::Expression(value) => Ok(evaluate(value)?),
+        WriteValue::ArrayElements { ty, changes } => {
+            let base = match before {
+                Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
+                None => &ScalarValue::NULL,
+            };
+            let edits = changes.iter().map(|[key, value]| Ok((evaluate(key)?, evaluate(value)?)));
+            Ok(scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, edits)?)
+        }
+    }
+}
+
 pub fn execute_write<W: StatementWriter>(
     operation: &WriteOperation,
     parameters: &[ScalarValue],
@@ -70,11 +98,9 @@ pub fn execute_write<W: StatementWriter>(
                 let mut row = Row::nulls(layout);
                 for assignment in assignments {
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = match &assignment.value {
-                        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
-                        WriteValue::ArrayElements { .. } => return Err(Error::InvalidProgram.into()),
-                        WriteValue::Expression(value) => value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?,
-                    };
+                    let value = evaluate_assignment(
+                        writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval },
+                    )?;
                     row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -105,22 +131,9 @@ pub fn execute_write<W: StatementWriter>(
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    // All right-hand sides and subscripts use the statement's
-                    // original row, including repeated writes to one array.
-                    let context = EvalContext { assignment_site, ..eval };
-                    let value = match &assignment.value {
-                        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
-                        WriteValue::Expression(value) => value.evaluate_row_with_parameters(&before, parameters, context)?,
-                        WriteValue::ArrayElements { ty, changes } => {
-                            let base = before.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?;
-                            scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, changes.iter().map(|[index, value]| {
-                                Ok((
-                                    index.evaluate_row_with_parameters(&before, parameters, context)?,
-                                    value.evaluate_row_with_parameters(&before, parameters, context)?,
-                                ))
-                            }))?
-                        }
-                    };
+                    let value = evaluate_assignment(
+                        writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval },
+                    )?;
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());

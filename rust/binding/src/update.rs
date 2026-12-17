@@ -15,6 +15,7 @@
 use parser::{Node, NodeKind};
 
 use crate::namespace::{bind_catalog_column, bind_column};
+use crate::subscript::Subscript;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BoundWriteFrom, CatalogSnapshot, Var, ColumnScope, Conditions,
@@ -46,7 +47,8 @@ pub use query::AssignmentValue;
 
 pub(crate) struct AssignmentInput<'sql> {
     target: &'sql [Node],
-    subscript: Option<(usize, &'sql Node)>,
+    subscript: Option<Subscript<'sql>>,
+    value_offset: usize,
     pub(crate) value: Option<OperandInput<'sql>>,
 }
 
@@ -56,12 +58,10 @@ impl<'sql> AssignmentInput<'sql> {
         value: &'sql Node,
         context: BindingContext<'_>,
     ) -> Option<Self> {
-        let (target, subscript) = match target.array_assignment_target() {
-            Some((column, key)) if context.catalog_types => (column, Some((target.span().start, key))),
-            _ => (target, None),
-        };
+        let (target, subscript) = Subscript::split(target);
         Some(Self {
             subscript,
+            value_offset: value.span().start,
             target: if context.catalog_types {
                 target.column_path().filter(|path| (1..=3).contains(&path.len()))
             } else { ordinary_column_path(target, false) }
@@ -102,16 +102,8 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             AssignmentValue::Default
         };
-        let value = if let Some((offset, key)) = self.subscript {
-            let Some(index) = OperandInput::read(key, context) else { return Ok(None) };
-            let Some(index) = index.bind(scope, context, ColumnScope::FieldList, catalog)? else {
-                return Ok(None);
-            };
-            let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
-            bind_element(
-                catalog.builtins().ok_or_else(sql_error::unsupported)?,
-                (&target, name), (index, key.span().start), value, offset,
-            )?
+        let value = if let Some(subscript) = self.subscript {
+            subscript.bind(scope, context, catalog, target.column_type.sql_type.oid(), value, self.value_offset)?
         } else {
             value
         };
@@ -122,51 +114,6 @@ impl<'sql> AssignmentInput<'sql> {
         }
         Ok(Some(assignment))
     }
-}
-
-fn bind_element(
-    catalog: &dyn crate::catalog::Builtins,
-    (target, name): (&Var, &[u8]),
-    (index, position): (query::Expr, usize),
-    value: AssignmentValue,
-    offset: usize,
-) -> error::Result<AssignmentValue> {
-    use crate::type_rules::assignment_expression;
-    use sql_error::{Diagnostic, SqlState};
-    use sql_types::postgres::Oid;
-    let ty = target.column_type.sql_type.oid();
-    let Some(element) = ty.array_element() else {
-        let label = catalog.type_label(ty)?;
-        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-            format!("cannot subscript type {label} because it does not support subscripting"))
-            .at_offset(offset).into());
-    };
-    if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-        return Err(sql_error::unsupported());
-    }
-    let AssignmentValue::Scalar(value) = value else {
-        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-            "cannot set an array element to DEFAULT").at_offset(offset).into());
-    };
-    let index = assignment_expression(catalog, index, Oid::INT4.sql_type()).map_err(|e| {
-        if e.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
-            Diagnostic::error(SqlState::DATATYPE_MISMATCH, "array subscript must have type integer")
-                .at_offset(position).into()
-        } else {
-            e
-        }
-    })?;
-    let input = value.sql_type().and_then(|t| t.builtin());
-    let value = assignment_expression(catalog, value, element.sql_type()).map_err(|e| {
-        let Some(from) = input.filter(|_| e.downcast_ref::<Diagnostic>()
-            .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)) else { return e };
-        let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
-            r#"subscripted assignment to "{}" requires type {} but expression is of type {}"#,
-            String::from_utf8_lossy(name), element.display_name(), from.display_name()));
-        report.hint = Some("You will need to rewrite or cast the expression.".into());
-        report.at_offset(offset).into()
-    })?;
-    Ok(AssignmentValue::ArrayElements(vec![[index, value]]))
 }
 
 pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -270,21 +217,11 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         {
             return Ok(None);
         }
-        let Some(mut assignment) = assignment? else {
+        let Some(assignment) = assignment? else {
             return Ok(None);
         };
         if !bound_write_target(&from.scope[assignment.target.relation.0].relation, mode) {
             return Ok(None);
-        }
-        // Multiple subscripts of one column form one write. Whole-column
-        // duplicates still reach the normal duplicate assignment check.
-        if let AssignmentValue::ArrayElements(changes) = &mut assignment.value {
-            if let Some(existing) = assignments.iter_mut().find(|a| a.target == assignment.target) {
-                if let AssignmentValue::ArrayElements(previous) = &mut existing.value {
-                    previous.append(changes);
-                    continue;
-                }
-            }
         }
         assignments.push(assignment);
     }

@@ -116,19 +116,20 @@ impl Session {
             let input = expr.sql_type().and_then(|ty| ty.builtin());
             let value =
                 binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {
-                    let Some(from) = input.filter(|_| {
-                        e.downcast_ref::<Diagnostic>()
-                            .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
-                    }) else {
-                        return e;
+                    let mut report = match e.downcast::<Diagnostic>() {
+                        Ok(report) => report,
+                        Err(other) => return other,
                     };
-                    let mut report =
-                        Diagnostic::error(
-                            SqlState::DATATYPE_MISMATCH,
-                            format!(
-                    "parameter ${} of type {} cannot be coerced to the expected type {}",
-                    slot + 1, from.display_name(), ty.oid().display_name()),
-                        );
+                    let Some(from) = input.filter(|_| report.state == SqlState::DATATYPE_MISMATCH) else {
+                        return report.at_offset(node.span().start).into();
+                    };
+                    report = Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,
+                        format!(
+                            "parameter ${} of type {} cannot be coerced to the expected type {}",
+                            slot + 1, from.display_name(), ty.oid().display_name()
+                        ),
+                    );
                     report.hint = Some("You will need to rewrite or cast the expression.".into());
                     report.at_offset(node.span().start).into()
                 })?;
