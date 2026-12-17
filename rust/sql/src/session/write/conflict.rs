@@ -40,12 +40,6 @@ impl Conflict {
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
-            // The insert path runs its own triggers before arbitration.
-            // An UPDATE action also needs its own statement-trigger phases.
-            || table.row_triggers(catalog::TriggerEvent::Update).any(|trigger|
-                trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
-            || [true, false].into_iter().any(|before|
-                table.statement_triggers(catalog::TriggerEvent::Update, before).next().is_some())
             || !table.generated_columns().is_empty()
             || !table.record_fields().is_empty()
         {
@@ -191,6 +185,16 @@ impl Conflict {
         let mut guard = Vec::new();
         let update = action
             .map(|(node, count, condition)| {
+                // DO NOTHING cannot fire an UPDATE trigger. Only the update
+                // action requires the additional before/statement phases.
+                let event = catalog::TriggerEvent::Update;
+                if table.row_triggers(event).any(|trigger|
+                    trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
+                    || [true, false].into_iter().any(|before|
+                        table.statement_triggers(event, before).next().is_some())
+                {
+                    return Err(sql_error::unsupported());
+                }
                 let mut params = columns
                     .iter()
                     .map(|c| Some(c.column_type.sql_type.clone()))
