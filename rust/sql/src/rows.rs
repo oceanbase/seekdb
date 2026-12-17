@@ -470,7 +470,6 @@ impl Access<'_> {
             virtuals: table.virtual_columns().clone(),
             catalog,
             handle: self.bind_actions(table, actions),
-            name: source.name.to_vec(),
             columns,
         })
     }

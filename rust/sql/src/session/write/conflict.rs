@@ -36,7 +36,7 @@ impl Conflict {
         table: &Relation,
         target: parser::query::ConflictTarget<'_>,
         insert: &super::WritePlan,
-        types: crate::catalog::Parameters<'_>,
+        types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
@@ -81,13 +81,11 @@ impl Conflict {
             }
             ConflictTarget::Columns(names) => {
                 let resolver = access.resolver()?;
-                let lookup = crate::catalog::Snapshot::new(
-                    |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                    crate::catalog::Parameters::Simple, resolver,
-                );
+                let lookup = binding::state::Binder::simple(resolver);
                 let bind = |node: &parser::Node| binding::bind_row_expression(
                     node, table.metadata(), table.name.as_bytes(),
                     write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
+                    query::RowExpressionKind::Index,
                 );
                 for name in names {
                     let name = if name.kind() == parser::NodeKind::Ident {
@@ -208,7 +206,7 @@ impl Conflict {
                 }
                 let internal = params.len();
                 if count > 0 {
-                    let crate::catalog::Parameters::Prepared(hints) = types else {
+                    let binding::state::Parameters::Prepared(hints) = types else {
                         return Err(sql_error::unsupported());
                     };
                     let mut external = insert.parameter_types(count);
@@ -223,14 +221,14 @@ impl Conflict {
                         node: &node,
                         ..write
                     },
-                    crate::catalog::Parameters::Prepared(&params),
+                    binding::state::Parameters::Prepared(&params),
                 )?;
                 if count > 0 {
                     parameters = update.parameter_types(params.len()).split_off(internal);
                 }
                 if let Some(condition) = condition {
                     let plan = compile_write(access, crate::WriteSource { node: &condition, ..write },
-                        crate::catalog::Parameters::Prepared(&params))?;
+                        binding::state::Parameters::Prepared(&params))?;
                     if count > 0 {
                         for (slot, inferred) in parameters.iter_mut().zip(
                             plan.parameter_types(params.len()).into_iter().skip(internal)) {

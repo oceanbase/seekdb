@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::RefCell;
-
-use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
+use crate::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use sql_function::resolve::FunctionCatalog;
@@ -24,34 +22,47 @@ use sql_types::{SqlType, Oid};
 /// A simple query cannot contain placeholders. During Parse, absent
 /// slots are inferred. During Bind the prepared identities are retained.
 #[derive(Clone, Copy)]
-pub(crate) enum Parameters<'a> {
+pub enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
 }
 
-pub(crate) struct Snapshot<'a, F> {
+/// One statement shares its resolver and parameter inference across all clauses.
+pub struct Binder<'a> {
     resolver: ::catalog::Resolver<'a, 'a>,
-    lookup: RefCell<F>,
     inference: ParameterInference,
     parameters: Parameters<'a>,
 }
 
-impl<'a, F> Snapshot<'a, F> {
-    pub(crate) fn new(
-        lookup: F,
-        parameters: Parameters<'a>,
-        resolver: ::catalog::Resolver<'a, 'a>,
-    ) -> Self {
-        Self {
-            resolver,
-            lookup: RefCell::new(lookup),
-            parameters,
-            inference: ParameterInference::default(),
-        }
+/// Only queries have FROM sources. The SQL caller retains locks, column
+/// privileges and planning handles for each occurrence of a relation.
+pub trait StatementCatalog {
+    fn binder(&self) -> &Binder<'_>;
+
+    fn lookup_source(&self, name: &TableName<'_>) -> error::Result<RelationLookup>;
+}
+
+impl StatementCatalog for Binder<'_> {
+    fn binder(&self) -> &Binder<'_> {
+        self
+    }
+
+    fn lookup_source(&self, _: &TableName<'_>) -> error::Result<RelationLookup> {
+        Err(sql_error::unsupported())
     }
 }
 
-impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
+impl<'a> Binder<'a> {
+    pub fn simple(resolver: ::catalog::Resolver<'a, 'a>) -> Self {
+        Self::new(resolver, Parameters::Simple)
+    }
+
+    pub fn new(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
+        Self { resolver, parameters, inference: ParameterInference::default() }
+    }
+}
+
+impl crate::catalog::Builtins for Binder<'_> {
     fn parameter_inference(&self) -> &ParameterInference {
         &self.inference
     }
@@ -74,7 +85,7 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
             .composite_fields(oid)?)
     }
     fn regclass_input(&self, text: &str) -> error::Result<Oid> {
-        crate::relation_names::input(self.resolver, text)
+        crate::catalog::regclass_input(self.resolver, text)
     }
 
     fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
@@ -138,7 +149,7 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     }
 }
 
-impl<F> FunctionCatalog for Snapshot<'_, F> {
+impl FunctionCatalog for Binder<'_> {
     type Error = error::Error;
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
@@ -158,55 +169,35 @@ impl<F> FunctionCatalog for Snapshot<'_, F> {
     }
 }
 
-impl<F> CatalogSnapshot for Snapshot<'_, F>
-where
-    F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
-{
+impl<T: StatementCatalog> CatalogSnapshot for T {
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         left == right
     }
 
-    fn builtins(&self) -> Option<&dyn binding::catalog::Builtins> {
-        Some(self)
+    fn builtins(&self) -> Option<&dyn crate::catalog::Builtins> {
+        Some(self.binder())
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
-        let mut lookup = self.lookup.borrow_mut();
-        names.iter().map(&mut *lookup).collect()
+        names.iter().map(|name| self.lookup_source(name)).collect()
     }
 }
 
-impl<F> ParameterFacts for Snapshot<'_, F> {
+impl<T: StatementCatalog> ParameterFacts for T {
     fn parameter(&self, index: usize) -> ParameterLookup {
-        match self.parameters {
+        let binder = self.binder();
+        match binder.parameters {
             Parameters::Simple => ParameterLookup::Missing,
             Parameters::Prepared(types) => ParameterLookup::Prepare(
                 types
                     .get(index)
                     .cloned()
                     .flatten()
-                    .or_else(|| self.inference.get(index)),
+                    .or_else(|| binder.inference.get(index)),
             ),
         }
     }
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
         None
-    }
-}
-
-/// Statement-local regproc display names. SQL casts and the wire encoder share
-/// one map, built only for statements that request a procedure name.
-pub(crate) struct ProcedureLabels(std::collections::BTreeMap<Oid, String>);
-
-impl ProcedureLabels {
-    pub(crate) fn load(resolver: ::catalog::Resolver<'_, '_>) -> error::Result<Self> {
-        Ok(Self(resolver.procedure_labels()?))
-    }
-
-    pub(crate) fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
-        if oid == Oid::INVALID {
-            return "-".into();
-        }
-        self.0.get(&oid).map_or_else(|| oid.to_string().into(), |name| name.as_str().into())
     }
 }

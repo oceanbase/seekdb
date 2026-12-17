@@ -17,7 +17,8 @@ use catalog_types::Table;
 use executor::plan::write::WriteOperation;
 use sql_types::SqlType;
 
-use crate::{catalog::Snapshot, TableReference, WriteSource};
+use binding::state::Binder;
+use crate::{TableReference, WriteSource};
 
 mod view;
 pub(crate) use view::{WriteView, ViewCheck};
@@ -33,7 +34,6 @@ pub(crate) struct WriteTable<T> {
     pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub catalog: Table,
-    pub name: Vec<u8>,
     pub columns: Vec<WriteColumn>,
 }
 
@@ -63,7 +63,7 @@ pub(crate) struct CompiledWrite<T> {
 
 pub fn prepare_write<T>(
     resolver: ::catalog::Resolver<'_, '_>,
-    statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
+    statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
@@ -71,18 +71,11 @@ pub fn prepare_write<T>(
     let table = resolve((&target.source).into(), &target.kind)?;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
+        target: Some(input),
         query: settings.binding(&input.schema, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::new(|name: &catalog_types::TableName<'_>| {
-        let matches = catalog_types::name_matches(true, &input.schema, name.schema)
-            && catalog_types::name_matches(true, &table.name, name.name);
-        Ok::<_, error::Error>(if matches {
-            catalog_types::RelationLookup::Table(input.clone())
-        } else {
-            catalog_types::RelationLookup::Missing
-        })
-    }, parameters, resolver);
+    let snapshot = Binder::new(resolver, parameters);
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;

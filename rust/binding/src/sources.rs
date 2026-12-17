@@ -182,7 +182,7 @@ pub(crate) struct SourceInput<'sql> {
 }
 
 pub(crate) struct BoundFrom<'sql> {
-    pub(crate) scope: Vec<ScopedTable<'sql>>,
+    pub(crate) scope: crate::RangeTable<'sql>,
     pub(crate) sources: Sources,
     pub(crate) row: Option<JoinRow>,
 }
@@ -501,7 +501,7 @@ impl<'sql> SourceInput<'sql> {
             context.hidden_rowid_visible,
         ).into_iter();
         let mut named = named.into_iter();
-        let mut scope = Vec::with_capacity(count);
+        let mut scope = crate::RangeTable::with_capacity(count);
         let mut nodes = Vec::with_capacity(self.nodes.len());
         let mut rows = self.needs_rows.then(|| JoinRows {
             rows: (0..self.nodes.len()).map(|_| None).collect(),
@@ -525,16 +525,8 @@ impl<'sql> SourceInput<'sql> {
                                 alias: source.alias.map(Into::into),
                             },
                         };
-                        let id = RelationIndex(scope.len());
                         check_table_alias(&scope, relation.schema(), relation.visible_name(), context)?;
-                        scope.push(ScopedTable {
-                            id,
-                            relation,
-                            columns: columns.to_vec(),
-                            has_triggers: false,
-                            null_extended: false,
-                        });
-                        id
+                        scope.register(relation, columns.to_vec(), false)
                     } else {
                         let lookup = lookups.next().expect("catalog lookup for FROM table");
                         let relation = match lookup {
@@ -580,8 +572,7 @@ impl<'sql> SourceInput<'sql> {
                         let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
                         *generated = Some((id, name));
                     }
-                    let relation = RelationIndex(scope.len());
-                    scope.push(ScopedTable { id: relation, relation: value_table, columns, has_triggers: false, null_extended: false });
+                    let relation = scope.register(value_table, columns, false);
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
@@ -598,7 +589,7 @@ impl<'sql> SourceInput<'sql> {
                     };
                     let Some(input) = input else { return Ok(None) };
                     // PostgreSQL function arguments can refer to preceding FROM items.
-                    let previous = if table.function_source { scope.as_slice() } else { &[] };
+                    let previous = if table.function_source { &scope[..] } else { &[] };
                     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
                     let Some(argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
@@ -646,30 +637,23 @@ impl<'sql> SourceInput<'sql> {
                             column_type:crate::overload::column_type(ty,true)?,
                         });
                     }
-                    let relation = RelationIndex(scope.len());
-                    scope.push(ScopedTable {
-                        id: relation,
-                        relation: RangeTableEntry::Generator {
+                    let relation = scope.register(RangeTableEntry::Generator {
                             argument,
                             alias,
                             name: table.name,
                             generated_id,function_source:table.function_source,ordinality:table.ordinality,
                         },
-                        columns,
-                        has_triggers: false,
-                        null_extended: false,
-                    });
+                        columns, false);
                     Source::Table(relation)
                 }
                 SourceInputNode::JsonTable(table) => {
-                    let Some(relation) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
+                    let Some((relation, columns)) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
-                    let relation_index = relation.id;
+                    let relation_index = scope.register(relation, columns, false);
                     if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&relation));
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation_index.0]));
                     }
-                    scope.push(relation);
                     Source::Table(relation_index)
                 }
                 SourceInputNode::Derived(table, prefix) => {
@@ -742,7 +726,7 @@ fn allocate_scoped_source_name(
 
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: DerivedTable<'sql>,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
@@ -787,7 +771,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: HybridSearchTable<'sql>,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
@@ -820,7 +804,7 @@ fn append_derived_table<'sql>(
     snapshot: Option<Box<Expr>>,
     hybrid_search: bool,
     lateral: bool,
-    scope: &mut Vec<ScopedTable<'sql>>,
+    scope: &mut crate::RangeTable<'sql>,
     context: BindingContext<'_>,
 ) -> error::Result<Option<RelationIndex>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
@@ -857,10 +841,7 @@ fn append_derived_table<'sql>(
     } else {
         (Cow::Borrowed(&[][..]), None)
     };
-    let id = RelationIndex(scope.len());
-    scope.push(ScopedTable {
-        id,
-        relation: RangeTableEntry::Derived {
+    let id = scope.register(RangeTableEntry::Derived {
             query: Box::new(query),
             alias,
             anonymous_id,
@@ -869,10 +850,7 @@ fn append_derived_table<'sql>(
             hybrid_search,
             lateral,
         },
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    });
+        columns, false);
     Ok(Some(id))
 }
 
@@ -968,7 +946,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
-) -> error::Result<Option<ScopedTable<'sql>>> {
+) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
     let Some(alias) = table.alias else { return Ok(None) };
     let name = alias.as_text();
     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
@@ -1001,13 +979,9 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
     frame.deferred_child_checks.set(true);
-    Ok(Some(ScopedTable {
-        id: RelationIndex(scope.len()),
-        relation: RangeTableEntry::JsonTable(BoundJsonTable { name, document, path: crate::source_range(table.path), columns: layout }),
-        columns,
-        has_triggers: false,
-        null_extended: false,
-    }))
+    Ok(Some((RangeTableEntry::JsonTable(BoundJsonTable {
+        name, document, path: crate::source_range(table.path), columns: layout,
+    }), columns)))
 }
 
 fn json_table_column_type(

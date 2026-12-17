@@ -72,7 +72,7 @@ fn prepare_select(
     query: crate::QuerySource<'_>,
     prepared: bool,
 ) -> error::Result<crate::CompiledQuery<(), ()>> {
-    use crate::catalog::Parameters;
+    use binding::state::Parameters;
     let directory = tempfile::tempdir().unwrap();
     let rows = crate::RowDirectory::open(directory.path(), true).unwrap();
     let metadata = kv::KVStore::open(directory.path().join("kv")).unwrap();

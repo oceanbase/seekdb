@@ -14,7 +14,6 @@
 
 //! SQL sessions, planning and execution over the storage engine.
 
-mod catalog;
 mod ddl;
 mod diagnostic;
 mod point_read;

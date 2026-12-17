@@ -14,7 +14,7 @@
 
 //! A column default belongs to future writes. Only ADD COLUMN also needs
 //! a value for tuples written before the column existed.
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::Binder;
 use binding::BindingContext;
 use catalog::Resolver;
 use catalog_types::column_history::ColumnDefinition;
@@ -57,13 +57,9 @@ pub(crate) fn set<'a>(
     // A typed NULL suppresses an inherited default. DROP DEFAULT has no node.
     if let Some(node) = node.filter(|n| n.kind() != NodeKind::Null
         || column.sql_type.as_ref().is_some_and(|ty| ty.is_domain())) {
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            resolver,
-        );
+        let lookup = Binder::simple(resolver);
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-        let input = binding::bind_default(node, context, &lookup)?;
+        let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;
         let literal = node
             .literal()
@@ -82,11 +78,7 @@ pub(crate) fn serial<'a>(
     sequence: catalog::Oid,
     addition: Option<scalar::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    let lookup = Snapshot::new(
-        |_: &catalog_types::TableName<'_>| Err::<catalog_types::RelationLookup, _>(sql_error::unsupported()),
-        Parameters::Simple,
-        resolver,
-    );
+    let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
     let assigned = binding::ddl::serial_default(&lookup, sequence, ty)?;
     install(resolver, column, assigned, addition, false)

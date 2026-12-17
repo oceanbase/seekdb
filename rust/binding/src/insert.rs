@@ -281,6 +281,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<BoundInsert<'sql>>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
@@ -300,7 +301,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let Some(table) = bind_write_target(
-        target, original_sql, context, crate::view::WriteTargetMode::AssignColumns, catalog,
+        target, original_sql, context, crate::view::WriteTargetMode::AssignColumns, resolved, catalog,
     )? else {
         return Ok(None);
     };

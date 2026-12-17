@@ -284,7 +284,7 @@ fn write_filters_check_unconstrained_parameters_after_binding() {
     let sql = "DELETE FROM db.tab WHERE concat($1) = 'x'";
     let parsed = parse_postgres(sql);
     let target = write_target(parsed.root()).unwrap();
-    let context = StatementContext { query: BindingContext::default(), safe_updates: false };
+    let context = StatementContext { target: None, query: BindingContext::default(), safe_updates: false };
     let error = target
         .bind(parsed.root(), sql.as_bytes(), context, &Catalog::default())
         .err()

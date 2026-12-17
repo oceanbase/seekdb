@@ -211,3 +211,14 @@ pub use predicate_rules::same_comparison_type;
 
 mod write;
 pub use write::{Assignment, AssignmentValue, BoundWrite};
+
+/// Context shared by initial binding and ALTER revalidation.
+#[derive(Clone)]
+pub enum RowExpressionKind {
+    Check,
+    Index,
+    Statistics,
+    Assignment(sql_types::SqlType),
+    Generated { ty: sql_types::SqlType, virtual_column: bool },
+    PartitionKey,
+}

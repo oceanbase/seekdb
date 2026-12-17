@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Access, ExecContext, ScalarValue, Session, Writer};
-use crate::catalog::Parameters;
+use binding::state::Parameters;
 use crate::rows::{CommonRows, DeferredChecks};
 use crate::session::{QueryRows, compile_read, functions};
 use crate::{QuerySource, WriteSource};

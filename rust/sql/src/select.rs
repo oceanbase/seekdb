@@ -24,7 +24,11 @@ use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::{catalog::Snapshot, QuerySource, TableReference};
+use binding::state::{Binder, StatementCatalog};
+use catalog_types::{RelationLookup, TableName};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use crate::{QuerySource, TableReference};
 
 pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
     if expr.depends_on_row() || expr.uses_parameter()
@@ -115,7 +119,7 @@ pub(crate) struct ReadTable<T> {
 
 #[derive(Clone)]
 pub struct SelectColumn {
-    pub(crate) procedure_labels: Option<std::sync::Arc<crate::catalog::ProcedureLabels>>,
+    pub(crate) procedure_labels: Option<std::sync::Arc<crate::relation_names::ProcedureLabels>>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
@@ -398,9 +402,9 @@ fn describe_node<'a, T, I>(
 }
 
 pub(crate) enum SelectPurpose<'a> {
-    InsertReturning(crate::catalog::Parameters<'a>),
-    WriteSource(crate::catalog::Parameters<'a>),
-    Execute(crate::catalog::Parameters<'a>),
+    InsertReturning(binding::state::Parameters<'a>),
+    WriteSource(binding::state::Parameters<'a>),
+    Execute(binding::state::Parameters<'a>),
     View,
 }
 
@@ -412,6 +416,62 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     parallel: bool,
     index_scan: bool,
     timeout_hint_us: Option<u64>,
+}
+
+struct SelectCatalog<'a, C: ReadCatalog> {
+    binder: Binder<'a>,
+    insert_returning: bool,
+    sources: RefCell<ReadSources<C>>,
+}
+
+struct ReadSources<C: ReadCatalog> {
+    catalog: C,
+    tables: Vec<ReadTable<C::Metadata>>,
+    views: BTreeSet<catalog_types::Oid>,
+    checks: ColumnChecks,
+}
+
+impl<C: ReadCatalog> StatementCatalog for SelectCatalog<'_, C> {
+    fn binder(&self) -> &Binder<'_> {
+        &self.binder
+    }
+
+    fn lookup_source(&self, name: &TableName<'_>) -> error::Result<RelationLookup> {
+        let mut sources = self.sources.borrow_mut();
+        let ReadSources { catalog, tables, views, checks } = &mut *sources;
+        let reference = TableReference {
+            schema: name.schema_explicit.then_some(name.schema),
+            name: name.name,
+        };
+        let Some(source) = catalog.lookup_source(reference, checks)? else {
+            return Ok(RelationLookup::Missing);
+        };
+        let schema = match source {
+            ReadSource::Base(mut table) => {
+                if self.insert_returning {
+                    table.columns.columns.push(catalog_types::Column {
+                        id: catalog::XMAX_COLUMN,
+                        name: b"xmax".to_vec(),
+                        visibility: catalog_types::ColumnVisibility::Hidden,
+                        width: catalog_types::ColumnWidth::Default,
+                        not_null_for_read: true,
+                        auto_increment: false,
+                        generated: false,
+                        column_type: binding::column_type(sql_types::Oid::XID.sql_type(), false)?,
+                    });
+                    table.slots.push(catalog::XMAX_COLUMN);
+                }
+                let schema = table.columns.clone();
+                tables.push(table);
+                schema
+            }
+            ReadSource::View(schema) => {
+                views.insert(schema.id);
+                schema
+            }
+        };
+        Ok(RelationLookup::Table(schema))
+    }
 }
 
 /// Resolve and authorize one SELECT. A view stores this tree before rewrite.
@@ -436,58 +496,25 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         | SelectPurpose::WriteSource(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
-            crate::catalog::Parameters::Simple
+            binding::state::Parameters::Simple
         }
     };
-    let mut catalog = catalog()?;
-    let mut tables = Vec::new();
-    let mut views = std::collections::BTreeSet::new();
-    let mut checks = ColumnChecks::default();
-    let bound = {
-        let snapshot = Snapshot::new(
-            |name: &catalog_types::TableName<'_>| {
-                let Some(source) = catalog.lookup_source(TableReference {
-                    schema: name.schema_explicit.then_some(name.schema),
-                    name: name.name,
-                }, &mut checks)?
-                else {
-                    return Ok(catalog_types::RelationLookup::Missing);
-                };
-                let schema = match source {
-                    ReadSource::Base(mut table) => {
-                        if matches!(purpose, SelectPurpose::InsertReturning(_)) {
-                            table.columns.columns.push(catalog_types::Column {
-                                id: catalog::XMAX_COLUMN,
-                                name: b"xmax".to_vec(),
-                                visibility: catalog_types::ColumnVisibility::Hidden,
-                                width: catalog_types::ColumnWidth::Default,
-                                not_null_for_read: true,
-                                auto_increment: false,
-                                generated: false,
-                                column_type: binding::column_type(sql_types::Oid::XID.sql_type(), false)?,
-                            });
-                            table.slots.push(catalog::XMAX_COLUMN);
-                        }
-                        let schema = table.columns.clone();
-                        tables.push(table);
-                        schema
-                    }
-                    ReadSource::View(schema) => {
-                        views.insert(schema.id);
-                        schema
-                    }
-                };
-                Ok(catalog_types::RelationLookup::Table(schema))
-            },
-            parameters,
-            resolver,
-        );
-        if matches!(purpose, SelectPurpose::WriteSource(_)) {
-            binding::bind_write_source(node, sql, context, &snapshot)
-        } else {
-            binding::bind_native_read(node, sql, context, &snapshot)
-        }
+    let statement = SelectCatalog {
+        binder: Binder::new(resolver, parameters),
+        insert_returning: matches!(purpose, SelectPurpose::InsertReturning(_)),
+        sources: RefCell::new(ReadSources {
+            catalog: catalog()?,
+            tables: Vec::new(),
+            views: BTreeSet::new(),
+            checks: ColumnChecks::default(),
+        }),
     };
+    let bound = if matches!(purpose, SelectPurpose::WriteSource(_)) {
+        binding::bind_write_source(node, sql, context, &statement)
+    } else {
+        binding::bind_native_read(node, sql, context, &statement)
+    };
+    let ReadSources { mut catalog, tables, views, checks } = statement.sources.into_inner();
     // Check privilege even when binding rejected a column on a table it resolved.
     for table in &tables {
         catalog.authorize_select(&table.handle)?;
@@ -511,7 +538,7 @@ pub fn prepare_select<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     schema: &[u8],
     query: QuerySource<'_>,
-    parameters: crate::catalog::Parameters<'_>,
+    parameters: binding::state::Parameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?.plan(resolver)

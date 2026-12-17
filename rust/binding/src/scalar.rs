@@ -497,7 +497,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::MatchScore => {
                 if matches!(location, ColumnScope::From | ColumnScope::Where | ColumnScope::On | ColumnScope::NamedWindow)
-                    || !scope.query.is_some_and(|frame| frame.fulltext.get() == FulltextMatches::Elastic)
+                    || !scope.query.is_some_and(|frame| frame.state.fulltext.get() == FulltextMatches::Elastic)
                 {
                     return Ok(None);
                 }

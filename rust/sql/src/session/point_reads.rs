@@ -96,7 +96,7 @@ impl PointReads {
     ) -> error::Result<ReadExecution> {
         let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
         if !self.current(access) {
-            let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&metadata.parameters))?;
+            let plan = compile_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters))?;
             metadata.validate_result(plan.columns())?;
             return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
         }
@@ -111,7 +111,7 @@ impl PointReads {
             }
             self.entries.remove(index);
         }
-        let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&metadata.parameters))?;
+        let plan = compile_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters))?;
         metadata.validate_result(plan.columns())?;
         if let Some(id) = plan.primary_point_table().filter(|_| {
             matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
@@ -190,7 +190,7 @@ fn compile_template(
     // Inferring the parameter from a BIGINT key would turn int84eq into int8eq.
     let literal = Expr::signed_integer_type(point.value());
     let parameters = [Some(literal.clone())];
-    let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&parameters)).ok()?;
+    let plan = compile_read(access, query, binding::state::Parameters::Prepared(&parameters)).ok()?;
     // The relation version covers a direct column read. A computed value
     // such as current_schema also depends on namespaces with no such table.
     if !matches!(plan.columns(), [column] if !column.computed) {
@@ -219,7 +219,7 @@ fn compile_literal(
     query: Option<QuerySource<'_>>,
     settings: CompileSettings,
 ) -> error::Result<ReadExecution> {
-    let bind = |query| compile_read(access, query, crate::catalog::Parameters::Simple);
+    let bind = |query| compile_read(access, query, binding::state::Parameters::Simple);
     let plan = if let Some(query) = query {
         bind(query)?
     } else {

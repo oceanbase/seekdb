@@ -250,7 +250,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let crate::Statement::Select { query: source, .. } =
             parsed.classify().ok().unwrap() else { panic!("expected select") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+        let plan = super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
         assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
@@ -369,7 +369,7 @@ fn point_access_requires_the_original_operator_and_procedure_pair() {
         let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
             else { panic!("expected SELECT") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+        let plan = super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.primary_point_table().is_some(), point);
         drop(access);

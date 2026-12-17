@@ -60,7 +60,7 @@ struct WriteResult {
 
 impl Returning {
     fn bind(
-        access: &Access<'_>, query: crate::QuerySource<'_>, types: crate::catalog::Parameters<'_>,
+        access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
         table: &catalog::Relation, kind: &crate::WriteKind, inputs: &mut Vec<query::TargetEntry<'_>>,
     ) -> error::Result<Self> {
         let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
@@ -137,7 +137,7 @@ impl WritePlan {
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
-        types: crate::catalog::Parameters<'_>,
+        types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
             let mutation = crate::WriteSource { node: &mutation, ..write };
@@ -182,7 +182,6 @@ impl WritePlan {
                         return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
                     }
                     table.catalog.schema = parent.schema_name.as_bytes().to_vec();
-                    table.name = parent.name.as_bytes().to_vec();
                     let plan = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
                     children.push(plan);
                 }
@@ -193,14 +192,14 @@ impl WritePlan {
         Self::projected(access, input, types, 0, None, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             compile_write(access, crate::WriteSource { node: &node, ..write },
-                crate::catalog::Parameters::Prepared(inputs))
+                binding::state::Parameters::Prepared(inputs))
         })
     }
 
     fn joined(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
-        types: crate::catalog::Parameters<'_>,
+        types: binding::state::Parameters<'_>,
         target: parser::query::NamedTable<'_>,
         returning: Option<crate::QuerySource<'_>>,
     ) -> error::Result<Self> {
@@ -221,7 +220,7 @@ impl WritePlan {
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
         Self::projected(access, input, types, key.len(), returning, |inputs| {
             crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
-                crate::catalog::Parameters::Prepared(inputs), |_, _| Ok(table))
+                binding::state::Parameters::Prepared(inputs), |_, _| Ok(table))
         })
     }
 
@@ -230,7 +229,7 @@ impl WritePlan {
     fn projected(
         access: &Access<'_>,
         input: crate::QuerySource<'_>,
-        types: crate::catalog::Parameters<'_>,
+        types: binding::state::Parameters<'_>,
         key_width: usize,
         returning: Option<crate::QuerySource<'_>>,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
@@ -246,7 +245,7 @@ impl WritePlan {
             _ => column.sql_type.clone(),
         }).collect::<Vec<_>>();
         let target = target(&projected)?;
-        let lookup = crate::catalog::Snapshot::new((), types, resolver);
+        let lookup = binding::state::Binder::new(resolver, types);
         for ((column, known), assigned) in output.iter_mut().zip(&projected).zip(target.parameter_types(projected.len())) {
             if known.is_none() {
                 let ty = assigned.ok_or_else(sql_error::unsupported)?;
@@ -458,7 +457,7 @@ impl Session {
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
-        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
+        params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
         self.with_block_writer(access, |writer| {
             let result = self.execute_write(access, writer, control, pending, write, params)?;
@@ -508,7 +507,7 @@ impl Session {
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
-        (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
+        (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);

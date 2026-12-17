@@ -136,16 +136,12 @@ impl Session {
         }
         let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let catalog = crate::catalog::Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            crate::catalog::Parameters::Simple,
-            resolver,
-        );
+        let catalog = binding::state::Binder::simple(resolver);
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {
             let ty = ty.as_ref().ok_or_else(sql_error::unsupported)?;
-            let expr = binding::bind_execute_argument(node, context, &catalog)?;
+            let expr = binding::bind_scalar_expression(node, context, &catalog, binding::ScalarUse::ExecuteArgument)?;
             let input = expr.sql_type().and_then(|ty| ty.builtin());
             let value =
                 binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {

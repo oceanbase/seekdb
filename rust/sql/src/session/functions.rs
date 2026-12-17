@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{catalog::ProcedureLabels, SelectColumn};
+use crate::{relation_names::ProcedureLabels, SelectColumn};
 use executor::ExecContext;
 use scalar::{EvalContext, ExecControl, ExpressionState};
 use sql_function::{ExecutionServices, FunctionContext, FunctionError};
@@ -1179,7 +1179,8 @@ impl Session {
 mod tests {
     use super::*;
     use crate::session::{compile_read, parse, tests::Instance};
-    use crate::{catalog::Parameters, system_view::text, Statement};
+    use binding::state::Parameters;
+    use crate::{system_view::text, Statement};
     use std::num::NonZeroUsize;
     use variables::instance::Config;
 

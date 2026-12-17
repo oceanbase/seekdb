@@ -94,7 +94,7 @@ impl Session {
         args: &[SqlType], result: &SqlType,
         call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
     ) -> error::Result<Option<values::ScalarValue>> {
-        use crate::catalog::{Snapshot, Parameters};
+        use binding::state::{Binder, Parameters};
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         let slots = if count == 0 {
@@ -132,7 +132,7 @@ impl Session {
             return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                 "return type mismatch in function declared to return a scalar").into());
         };
-        let lookup = Snapshot::new((), Parameters::Simple, resolver);
+        let lookup = Binder::simple(resolver);
         column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
         // Same-OID assignments can forward a stored column unchanged. The
         // inner projection must retain its layout, including LOB metadata.

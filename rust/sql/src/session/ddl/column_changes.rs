@@ -837,7 +837,7 @@ fn convert_generation(
     target: sql_types::SqlType,
 ) -> error::Result<()> {
     let lookup =
-        crate::catalog::Snapshot::new((), crate::catalog::Parameters::Simple, resolver);
+        binding::state::Binder::simple(resolver);
     let storage = &mut column.storage;
     let expression = resolver.generation_expression(owner, &storage.current_default)?;
     let assigned = binding::assignment_expression(&lookup, expression, target.clone()).map_err(|error| {
@@ -996,7 +996,7 @@ fn convert_default(
 ) -> error::Result<()> {
     let source = old.sql_type.as_ref().and_then(|ty| ty.builtin()).ok_or_else(sql_error::unsupported)?;
     let dest = target.builtin().ok_or_else(sql_error::unsupported)?;
-    let lookup = crate::catalog::Snapshot::new((), crate::catalog::Parameters::Simple, resolver);
+    let lookup = binding::state::Binder::simple(resolver);
     if !binding::can_assign(&lookup, source, dest)? {
         return Err(cast_error(&old.name, target, CastSource::Default));
     }

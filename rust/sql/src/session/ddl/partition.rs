@@ -15,7 +15,7 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::Binder;
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,
@@ -83,11 +83,7 @@ impl Session {
         // stage_parent has made the table's named row type visible in this transaction.
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            resolver,
-        );
+        let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
@@ -145,12 +141,13 @@ impl Session {
                 }) {
                     return Err(pseudo(Oid::UNKNOWN).into());
                 }
-                let expr = binding::bind_partition_key(
+                let expr = binding::bind_row_expression(
                     node,
                     table.clone(),
                     name.table.as_bytes(),
                     context,
                     &lookup,
+                    query::RowExpressionKind::PartitionKey,
                 )?;
                 if let Some(ty) = expr
                     .sql_type()
@@ -265,17 +262,13 @@ impl Session {
                 Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
             };
             let bind = |map: &PartitionMap| {
-                let lookup = Snapshot::new(
-                    |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                    Parameters::Simple,
-                    resolver,
-                );
+                let lookup = Binder::simple(resolver);
                 let context = self
                     .compile_settings()
                     .binding(parent.schema.as_bytes(), false);
                 let eval_datum = |item: &Node, i: usize| {
                     let ty = map.key_type(i);
-                    let value = binding::bind_partition_bound(item, context, &lookup)?;
+                    let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
                     if matches!(value, query::Expr::Null) {
                         return Ok(Datum::Null);
                     }
