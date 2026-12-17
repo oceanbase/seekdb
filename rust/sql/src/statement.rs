@@ -81,7 +81,14 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
 }
 
 pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
-    let mode = parser::SqlMode { postgres: true, ansi_quotes: true, ..settings.sql_mode.parser_mode() };
+    // With PostgreSQL standard strings, a backslash belongs to the type's
+    // input function (e.g. the octal escape for internal "char").
+    let mode = parser::SqlMode {
+        postgres: true,
+        ansi_quotes: true,
+        no_backslash_escapes: true,
+        ..settings.sql_mode.parser_mode()
+    };
     parse_with_mode(sql, bounds, settings, mode)
 }
 

@@ -25,6 +25,27 @@ pub(super) struct Vector<'a>(pub &'a str);
 
 type Encoded = Result<IsNull, Box<dyn Error + Sync + Send>>;
 
+#[derive(Debug)]
+pub(super) struct InternalChar(pub u8);
+
+impl ToSql for InternalChar {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_u8(self.0);
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::CHAR
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for InternalChar {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        values::write_postgres_char(out, self.0)?;
+        Ok(IsNull::No)
+    }
+}
+
 impl ToSql for Vector<'_> {
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
         let small = *ty == Type::INT2_VECTOR;

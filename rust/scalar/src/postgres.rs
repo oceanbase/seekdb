@@ -28,6 +28,16 @@ fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
     SqlType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
 }
 
+fn append_text(result: &mut String, bytes: &[u8], source: Oid) -> Result<(), Error> {
+    if source == Oid::CHAR {
+        let [byte] = bytes else { return Err(Error::TypeMismatch) };
+        values::write_postgres_char(result, *byte).map_err(|_| Error::InvalidProgram)?;
+    } else {
+        result.push_str(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?);
+    }
+    Ok(())
+}
+
 fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
     Ok(match value {
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
@@ -43,9 +53,11 @@ fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
         ScalarValueView::Float32 { value: n, .. } => n.to_string(),
         ScalarValueView::Float64 { value: n, .. } => n.to_string(),
         ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
-        ScalarValueView::Text { bytes, .. } => std::str::from_utf8(bytes)
-            .map_err(|_| Error::InvalidText)?
-            .into(),
+        ScalarValueView::Text { bytes, .. } => {
+            let mut result = String::new();
+            append_text(&mut result, bytes, source)?;
+            result
+        }
         ScalarValueView::Binary { bytes, .. } => {
             use std::fmt::Write;
             let mut s = String::from("\\x");
@@ -70,9 +82,7 @@ pub(super) fn append_output(
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
             result.push(if value == 0 { 'f' } else { 't' });
         }
-        ScalarValueView::Text { bytes, .. } => {
-            result.push_str(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?);
-        }
+        ScalarValueView::Text { bytes, .. } => append_text(result, bytes, source)?,
         ScalarValueView::NamedEnum { .. } => result.push_str(value.named_enum_label()?),
         ScalarValueView::Float32 { value, .. } => {
             values::write_postgres_float(result, value).map_err(|_| Error::InvalidProgram)?;
@@ -130,8 +140,9 @@ fn convert(
                 {
                     ScalarValueView::signed_with_type(&bigint, n as i32 as i64)?
                 }
-                ScalarValueView::Text { bytes: s, .. } if source == Oid::CHAR => {
-                    let signed = i64::from(s.first().copied().unwrap_or(0) as i8);
+                ScalarValueView::Text { bytes, .. } if source == Oid::CHAR => {
+                    let [byte] = bytes else { return Err(Error::TypeMismatch) };
+                    let signed = i64::from(*byte as i8);
                     ScalarValueView::signed_with_type(&bigint, signed)?
                 }
                 ScalarValueView::Float32 { value: n, .. } => {
@@ -169,7 +180,17 @@ fn convert(
             }
             Ok(ScalarValue::bigint(i64::from(n as u32)))
         }
-        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::CHAR => {
+        Oid::CHAR => {
+            let byte = match view {
+                ScalarValueView::Signed { value, .. } => {
+                    i8::try_from(value).map_err(|_| Error::IntegerDomainOutOfRange)? as u8
+                }
+                ScalarValueView::Text { bytes, .. } => values::parse_postgres_char(bytes),
+                _ => return Err(Error::TypeMismatch),
+            };
+            Ok(ScalarValue::from_bytes(result, &[byte])?)
+        }
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
             let mut s = render(view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
@@ -180,15 +201,6 @@ fn convert(
                     end -= 1;
                 }
                 s.truncate(end);
-            } else if target == Oid::CHAR {
-                if let ScalarValueView::Signed { value: n, .. } = view {
-                    s = char::from(
-                        i8::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)? as u8
-                    )
-                    .to_string();
-                } else {
-                    s = s.chars().take(1).collect();
-                }
             } else if let Some(width) = result.max_chars() {
                 let width = width as usize;
                 if let Some((i, _)) = s.char_indices().nth(width) {

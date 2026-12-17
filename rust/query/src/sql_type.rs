@@ -25,11 +25,13 @@ impl Expr {
         match (source, target) {
             (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
             (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => true,
-            // Only skip input conversion when it cannot truncate the literal.
-            // NAME reserves its last byte for a terminating zero.
-            (None, Oid::NAME | Oid::CHAR) => matches!(self, Expr::Literal(literal)
+            // Empty input for "char" becomes a zero byte. NAME reserves
+            // its last byte for a terminating zero.
+            (None, Oid::CHAR) => matches!(self, Expr::Literal(literal)
+                if literal.form == LiteralForm::Text && literal.bytes.len() == 1),
+            (None, Oid::NAME) => matches!(self, Expr::Literal(literal)
                 if literal.form == LiteralForm::Text
-                    && literal.bytes.len() <= target.len_bytes() as usize - usize::from(target == Oid::NAME)),
+                    && literal.bytes.len() < target.len_bytes() as usize),
             // INT4 is binary compatible. INT8 requires the catalog's cast
             // function even when the literal fits in an OID.
             (Some(Oid::INT4), Oid::OID) =>

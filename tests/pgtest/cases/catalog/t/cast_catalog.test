@@ -10,6 +10,9 @@ SELECT 0::regproc AS invalid_proc, 2::regproc AS unassigned, 65::regproc AS equa
 SELECT 'int4eq'::regproc::oid AS equality_oid, 'pg_catalog.int4pl'::regproc::text AS addition, 2026::regproc AS pid_function;
 SELECT 0::regtype AS invalid_type, 'pg_catalog."char"'::regtype AS catalog_char, 'text'::regtype AS text_type;
 SELECT 65::"char" AS letter, 'ab'::text::pg_catalog."char" AS initial, 'ab'::char AS padded;
+SELECT 'é'::"char" = 'á' AS same_byte, 'é'::"char" > 'A' AS unsigned_order, 'é'::"char"::int4 AS signed_byte, 'é'::"char"::text::"char" = 'á' AS round_trip;
+SELECT 'é'::"char" AS raw_output, 'é'::text::"char"::text AS text_output, concat('é'::"char") AS joined, 'é'::char(1) AS regular_char;
+SELECT 0::"char" = '' AS zero_byte, concat('A'::"char", ''::"char", 'B'::"char") AS letters, (-61)::"char" AS negative_byte;
 --error 42725
 SELECT 'abs'::regproc;
 --error 42883
@@ -17,3 +20,4 @@ SELECT 'missing_function'::regproc;
 SELECT 2276::regtype AS pseudo_type, '"any"'::regtype::oid AS pseudo_oid;
 --error 42601
 SELECT 'any'::regtype;
+SELECT '\303'::"char"::int4 AS escaped_byte;
