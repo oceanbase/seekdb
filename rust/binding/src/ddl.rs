@@ -33,6 +33,8 @@ pub enum ColumnError {
     DuplicateColumn(Vec<u8>),
     MultiplePrimaryKeys,
     ConflictingAttributes,
+    NotNullNames(String, String),
+    NotNullInheritance { column: Vec<u8>, inline: bool },
     InvalidBoolean,
     TypeMismatch,
     IntegerDefault(catalog_types::integer_defaults::DecodeError),
@@ -472,6 +474,7 @@ fn bind_column_definitions<'a>(
         let mut key = false;
         let mut nullable = true;
         let mut allow_null = false;
+        let mut no_inherit = None;
         let mut default = None;
         let mut autoincrement = false;
         for attribute in column.attributes {
@@ -491,21 +494,24 @@ fn bind_column_definitions<'a>(
                     ),
                 NodeKind::NotNull if !allow_null => {
                     nullable = false;
+                    let local = attribute.not_null_no_inherit();
+                    if no_inherit.replace(local).is_some_and(|old| old != local) {
+                        return Err(ColumnError::NotNullInheritance { column: name.to_vec(), inline: true });
+                    }
                     if !attribute.as_text().is_empty() || attribute.not_null_no_inherit() {
                         let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
-                        if let Some(existing) = output.not_null.iter().find(|n| n.column == name) {
-                            if existing.constraint.as_bytes() == attribute.as_text() {
-                                continue;
+                        let constraint = std::str::from_utf8(attribute.as_text()).map_err(|_| ColumnError::Unsupported)?;
+                        if let Some(existing) = output.not_null.iter_mut().find(|n| n.column == name) {
+                            if existing.constraint.is_empty() {
+                                constraint.clone_into(&mut existing.constraint);
+                            } else if !constraint.is_empty() && existing.constraint != constraint {
+                                return Err(ColumnError::NotNullNames(existing.constraint.clone(), constraint.into()));
                             }
-                            return Err(ColumnError::ConflictingAttributes);
+                        } else {
+                            output.not_null.push(NotNullName {
+                                validated: true, no_inherit: local, column: name.to_vec(), constraint: constraint.into(),
+                            });
                         }
-                        output.not_null.push(NotNullName {
-                            validated: true,
-                            no_inherit: attribute.not_null_no_inherit(),
-                            column: name.to_vec(),
-                            constraint: std::str::from_utf8(attribute.as_text())
-                                .map_err(|_| ColumnError::Unsupported)?.to_owned(),
-                        });
                     }
                 }
                 NodeKind::Nullable if nullable => allow_null = true,
@@ -555,6 +561,9 @@ fn bind_column_definitions<'a>(
         }
 
         let serial = constraints.as_deref().is_some_and(|c| c.serials.last() == Some(&slot));
+        if no_inherit == Some(true) && (key || definition.identity.is_some() || serial) {
+            return Err(ColumnError::NotNullInheritance { column: name.to_vec(), inline: true });
+        }
         if definition.identity.is_some() || serial {
             if allow_null || default.is_some() || autoincrement || (serial && definition.identity.is_some()) {
                 return Err(ColumnError::ConflictingAttributes);
@@ -589,6 +598,9 @@ fn bind_column_definitions<'a>(
         for name in names {
             let slot = columns.iter().position(|c| catalog_types::name_matches(case_sensitive, &c.name, name.as_text()))
                 .ok_or(ColumnError::UnknownColumn)?;
+            if constraints.as_ref().is_some_and(|c| c.not_null.iter().any(|n| n.column == columns[slot].name && n.no_inherit)) {
+                return Err(ColumnError::NotNullInheritance { column: columns[slot].name.clone(), inline: false });
+            }
             if names.len() == 1 && constraints.as_ref().is_none_or(|c| c.primary_include.is_empty()) {
                 columns[slot].key_position = 1;
             } else {

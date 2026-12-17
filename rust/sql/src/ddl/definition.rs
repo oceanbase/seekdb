@@ -121,8 +121,19 @@ impl<'a> TableElements<'a> {
         for (name, declaration) in required {
             let column = columns.iter_mut().find(|c| c.name == name && c.visible)
                 .ok_or_else(|| catalog::Error::MissingKeyColumn(String::from_utf8_lossy(name).into_owned()))?;
+            let spec = not_null(name, declaration)?;
+            let previous = constraints.not_null.iter_mut().find(|n| n.column == name);
+            if !column.nullable && previous.as_ref().is_some_and(|n| n.no_inherit) != spec.no_inherit {
+                return Err(super::column_error(binding::ddl::ColumnError::NotNullInheritance {
+                    column: name.to_vec(), inline: false,
+                }));
+            }
             column.nullable = false;
-            constraints.not_null.push(not_null(name, declaration)?);
+            if let Some(old) = previous {
+                merge_not_null_name(old, spec.constraint)?;
+            } else {
+                constraints.not_null.push(spec);
+            }
         }
         foreign_keys.extend(constraints.foreign_keys.into_iter().map(|(slot,key)| ForeignKey {
             inline: Some(columns[slot].name.clone()), key,
@@ -190,6 +201,15 @@ impl<'a> TableElements<'a> {
             not_null: constraints.not_null,
         })
     }
+}
+
+pub(crate) fn merge_not_null_name(old: &mut NotNullName, name: String) -> error::Result<()> {
+    if old.constraint.is_empty() {
+        old.constraint = name;
+    } else if !name.is_empty() && old.constraint != name {
+        return Err(super::column_error(binding::ddl::ColumnError::NotNullNames(old.constraint.clone(), name)));
+    }
+    Ok(())
 }
 
 fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {

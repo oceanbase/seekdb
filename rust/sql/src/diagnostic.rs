@@ -256,6 +256,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::PartitionNotNullChange(..) | Catalog::PartitionNotNull => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::NotNullNameConflict { existing, .. } => {
+                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                report.detail = Some(format!(r#"A not-null constraint named "{existing}" already exists for this column."#));
+                return Ok(report);
+            }
             Catalog::SetNotNullInheritance(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::CheckNotEnforced => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::NotNullInheritance(..) | Catalog::UnvalidatedNotNull(..) | Catalog::PrimaryNotNull { .. } => {

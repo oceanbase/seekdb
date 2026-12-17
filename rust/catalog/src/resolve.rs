@@ -129,10 +129,11 @@ impl Resolver<'_, '_> {
     }
 
     pub(crate) fn checks(self, oid: Oid) -> Result<Vec<(String, query::Expr)>> {
-        self.reader
-            .children::<Constraint>(Oid(2665), oid)?
-            .into_iter()
-            .filter(|row| row.contype == "c" && row.conenforced != 0)
+        // PostgreSQL reports the first failed CHECK in constraint name order.
+        let mut checks = self.reader.children::<Constraint>(Oid(2665), oid)?;
+        checks.retain(|row| row.contype == "c" && row.conenforced != 0);
+        checks.sort_unstable_by(|a, b| a.conname.cmp(&b.conname));
+        checks.into_iter()
             .map(|row| {
                 let (expr, _) = self.reader.check_expression(&row)?;
                 Ok((row.conname, expr))

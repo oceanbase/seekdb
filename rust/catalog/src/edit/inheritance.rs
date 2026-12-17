@@ -125,6 +125,14 @@ impl CatalogEdit<'_> {
             if declaration.validated && row.convalidated == 0 {
                 return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
             }
+            if !target.inherited() && !declaration.constraint.is_empty() && declaration.constraint != row.conname {
+                return Err(Error::NotNullNameConflict {
+                    name: declaration.constraint.clone(),
+                    column: String::from_utf8_lossy(&declaration.column).into_owned(),
+                    table: target.name().into(),
+                    existing: row.conname,
+                });
+            }
         }
         Ok(())
     }

@@ -1013,6 +1013,15 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
         ).into(),
         ColumnError::MultiplePrimaryKeys => crate::diagnostic::invalid_definition(),
         ColumnError::ConflictingAttributes => sql_error::syntax(),
+        ColumnError::NotNullNames(first, second) => sql_error::Diagnostic::error(
+            sql_error::SqlState::SYNTAX_ERROR,
+            format!(r#"conflicting not-null constraint names "{first}" and "{second}""#),
+        ).into(),
+        ColumnError::NotNullInheritance { column, inline } => {
+            let what = if inline { "declarations for not-null constraints" } else { "declaration for not-null constraint" };
+            sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                format!(r#"conflicting NO INHERIT {what} on column "{}""#, String::from_utf8_lossy(&column))).into()
+        }
         ColumnError::InvalidBoolean => scalar::Error::InvalidText.into(),
         ColumnError::TypeMismatch => sql_error::Diagnostic::error(
             sql_error::SqlState::DATATYPE_MISMATCH,

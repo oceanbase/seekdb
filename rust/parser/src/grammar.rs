@@ -2259,6 +2259,13 @@ peg::parser! {
                 value:(kw("default") { String::from("default") } / name:ident() { name.text }) end:position!() {
                 Node::new(kind,vec![]).text(value).at(begin,end)
             }
+        // PostgreSQL uses a restricted expression for an unparenthesized
+        // column default. Parentheses still accept the full expression grammar.
+        rule column_default_expr() -> Node
+            = enabled(mode.postgres) left:bit_or(0) tails:(!kw("is") tail:comparison_tail(0) { tail })* {?
+                tails.into_iter().try_fold(left, |value, tail| tail.apply(value))
+            }
+            / enabled(!mode.postgres) value:expr(0) { value }
         rule column_attribute() -> Node
             = enabled(mode.postgres) identity:identity_definition() { identity }
             / constraint:constraint_name()? key:reference_clause() {
@@ -2268,7 +2275,7 @@ peg::parser! {
             / enabled(mode.postgres) storage:pg_storage() { storage }
             / storage_chunk()
             / kw("auto_increment") { Node::new(Kind::AutoIncrement, vec![]) }
-            / begin:position!() kw("default") value:expr(0) end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
+            / begin:position!() kw("default") value:column_default_expr() end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
             / kw("on") kw("update") value:current_timestamp() { Node::new(Kind::OnUpdate,vec![value]) }
             / kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) }
             / kw("column_format") (kw("default") / kw("fixed") / kw("dynamic")) { Node::missing() }

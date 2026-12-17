@@ -56,7 +56,14 @@ impl Session {
                     merged.push(check.name.clone());
                 }
             }
-            columns.not_null.append(&mut copy.not_null);
+            for mut copied in copy.not_null.drain(..) {
+                if let Some(local) = columns.not_null.iter_mut().find(|n| n.column == copied.column) {
+                    crate::ddl::definition::merge_not_null_name(&mut copied, std::mem::take(&mut local.constraint))?;
+                    *local = copied;
+                } else {
+                    columns.not_null.push(copied);
+                }
+            }
         }
         parents.merge_requirements(&mut columns.not_null);
         for col in &columns.columns {
