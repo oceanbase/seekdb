@@ -25,7 +25,8 @@ use values::{ScalarValue, ScalarValueView};
 
 const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
-use super::catalog_value::{ArrayField, InternalChar, Object, SystemId};
+use super::array::ArrayField;
+use super::catalog_value::{InternalChar, Object, SystemId};
 use super::errors::error;
 use super::numeric::{Float, Numeric};
 use super::Prepared;
@@ -66,52 +67,6 @@ fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult
         .ok_or_else(invalid)?;
     ScalarValue::text(network.to_string().into_bytes().into(), charset::TextCollation::C)
         .map_err(|_| invalid())
-}
-
-fn array_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<ScalarValue> {
-    use fallible_iterator::FallibleIterator;
-    if format == FieldFormat::Text {
-        return text_parameter(ty, bytes);
-    }
-    let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary array");
-    let input = postgres_protocol::types::array_from_sql(bytes).map_err(|_| invalid())?;
-    let element = ty.array_element().ok_or_else(invalid)?;
-    if element.0 != input.element_type() {
-        return Err(invalid());
-    }
-    let mut dimensions = input.dimensions();
-    let lower = dimensions.next().map_err(|_| invalid())?.map_or(1, |dim| dim.lower_bound);
-    if dimensions.next().map_err(|_| invalid())?.is_some() {
-        return Err(error(SqlState::FEATURE_NOT_SUPPORTED, "multidimensional arrays are not supported"));
-    }
-    let mut values = input.values();
-    let mut elements = Vec::new();
-    while let Some(item) = values.next().map_err(|_| invalid())? {
-        let text = match item {
-            None => None,
-            Some(data) => Some(match element {
-                Oid::UUID => sql_types::postgres::Uuid::from_slice(data).map_err(|_| invalid())?.to_string(),
-                Oid::TID => SystemId::decode(&Type::TID, data, true)
-                    .and_then(sql_types::postgres::TupleId::unpack).ok_or_else(invalid)?.to_string(),
-                Oid::FLOAT4 => sql_types::postgres::FloatText(
-                    f32::from_be_bytes(data.try_into().map_err(|_| invalid())?)
-                ).to_string(),
-                Oid::FLOAT8 => sql_types::postgres::FloatText(
-                    f64::from_be_bytes(data.try_into().map_err(|_| invalid())?)
-                ).to_string(),
-                Oid::INT8 => i64::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
-                Oid::INT4 => i32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
-                Oid::INT2 => i16::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
-                Oid::OID => u32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
-                Oid::TEXT => std::str::from_utf8(data).map_err(|_| invalid())?.to_owned(),
-                _ => return Err(invalid()),
-            }),
-        };
-        elements.push(text);
-    }
-    let array = sql_types::postgres::Array { lower, elements };
-    Ok(ScalarValue::text(array.to_string().into_bytes().into(), charset::TextCollation::C)
-        .map_err(|_| invalid())?)
 }
 
 fn wire_type(ty: Oid) -> error::Result<Type> {
@@ -355,14 +310,21 @@ fn encode_value(
                     encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
                 }
                 TextOutput::Array => {
-                    let mut array = sql_types::postgres::Array::parse(text, oid).ok_or_else(sql_error::invalid_row)?;
-                    if oid == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                    let resolved;
+                    let text = if oid == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                        // Stored OIDs need the current statement's object names.
+                        let mut array = sql_types::postgres::Array::parse(text, oid)
+                            .ok_or_else(sql_error::invalid_row)?;
                         for item in array.elements.iter_mut().flatten() {
                             let id = item.parse().map_err(|_| sql_error::invalid_row())?;
                             *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
                         }
-                    }
-                    encoder.encode_field(&ArrayField { ty: oid, array })
+                        resolved = array.to_string();
+                        &resolved
+                    } else {
+                        text
+                    };
+                    encoder.encode_field(&ArrayField { ty: oid, text })
                 }
                 TextOutput::Plain => encoder.encode_field(&text),
             }
@@ -430,8 +392,22 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
-                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY
-                | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(ty.oid(), bytes, format)?),
+                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::OID_ARRAY | Type::TEXT_ARRAY
+                | Type::REGCLASS_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                    let kind = ty.oid();
+                    Some(if binary {
+                        super::array::binary_parameter(kind, bytes)?
+                    } else if matches!(kind, Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY) {
+                        // Resolve regclass names on the execution snapshot.
+                        let input = if kind == Oid::REGCLASS_ARRAY { Oid::TEXT_ARRAY } else { kind };
+                        let array = std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0'))
+                            .and_then(|s| sql_types::postgres::Array::parse(s, input))
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?;
+                        ScalarValue::binary(array.to_string().into_bytes().into())
+                    } else {
+                        text_parameter(kind, bytes)?
+                    })
+                }
                 Type::JSON | Type::JSONB => {
                     let mut raw = bytes;
                     if pg_type == Type::JSONB && binary {
@@ -505,20 +481,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         error(state, format!("invalid input for {pg_type}"))
                     })?;
                     Some(ScalarValue::bigint(id))
-                }
-                Type::REGCLASS_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
-                    let kind = ty.oid();
-                    let array = if binary {
-                        kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
-                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, format!("invalid input for {pg_type}")))?
-                    } else {
-                        // regclass names are resolved on the execution snapshot.
-                        let input = if kind == Oid::REGCLASS_ARRAY { Oid::TEXT_ARRAY } else { kind };
-                        std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0'))
-                            .and_then(|s| sql_types::postgres::Array::parse(s, input))
-                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?
-                    };
-                    Some(ScalarValue::binary(array.to_string().into_bytes().into()))
                 }
                 Type::REGCLASS => {
                     if binary {
@@ -741,6 +703,55 @@ mod tests {
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
         assert!(output_type(&opaque).is_err());
+    }
+
+    #[test]
+    fn mixed_formats_preserve_array_bounds_escapes_and_nulls() {
+        // PG17 array_send for a text[] with lower bound -2.
+        let text = r#"[-2:3]={NULL,"NULL","","a,b","a\"b","q\\p"}"#;
+        let binary = [
+            &b"\0\0\0\x01\0\0\0\x01\0\0\0\x19\0\0\0\x06\xff\xff\xff\xfe"[..],
+            b"\xff\xff\xff\xff\0\0\0\x04NULL\0\0\0\0",
+            b"\0\0\0\x03a,b\0\0\0\x03a\"b\0\0\0\x03q\\p",
+        ].concat();
+        let types = [Oid::INT4, Oid::TEXT_ARRAY, Oid::TEXT_ARRAY, Oid::TEXT_ARRAY]
+            .map(Oid::sql_type);
+        let prepared = std::sync::Arc::new(sql::PreparedStatement::protocol(
+            "SELECT $1, $2, $3, $4".into(),
+            sql::PreparedMetadata::new(types.iter().cloned().map(Some).collect(), Vec::new()),
+        ));
+        let statement = StoredStatement::new(String::new(), prepared, Vec::new());
+        let bind = Bind::new(
+            None, None, vec![0, 1, 0, 1],
+            vec![Some("9".into()), Some(binary.clone().into()), Some(text.into()), None],
+            vec![1, 0, 1, 0],
+        );
+        let portal = Portal::try_new(&bind, statement.into()).unwrap();
+        let values = parameters(&portal, None).unwrap();
+        let mut fields = Vec::new();
+        let mut codecs = Vec::new();
+        for (i, ty) in types.iter().enumerate() {
+            let format = portal.result_column_format.format_for(i);
+            fields.push(FieldInfo::new(
+                i.to_string(), None, None, output_type(ty).unwrap().0, format,
+            ));
+            codecs.push(ColumnEncoding::new(ty, format));
+        }
+        let mut encoder = DataRowEncoder::new(fields.into());
+        for _ in 0..2 {
+            for (codec, value) in codecs.iter().zip(&values) {
+                encode_value(&mut encoder, codec, value, None, chrono_tz::UTC).unwrap();
+            }
+            let row = encoder.take_row();
+            let mut want = vec![0, 0, 0, 4, 0, 0, 0, 9];
+            for field in [text.as_bytes(), &binary] {
+                want.extend_from_slice(&(field.len() as i32).to_be_bytes());
+                want.extend_from_slice(field);
+            }
+            want.extend_from_slice(&(-1i32).to_be_bytes());
+            assert_eq!(row.field_count, 4);
+            assert_eq!(row.data.as_ref(), want);
+        }
     }
 
     #[test]

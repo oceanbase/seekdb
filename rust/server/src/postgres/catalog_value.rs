@@ -17,10 +17,7 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
-use sql_types::postgres::Oid;
 use std::error::Error;
-
-use sql_types::postgres::Array;
 
 #[derive(Debug)]
 pub(super) struct InternalChar(pub u8);
@@ -266,120 +263,7 @@ impl ToSqlText for SystemId {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct ArrayField {
-    pub ty: Oid,
-    pub array: Array,
-}
-
 type Encoded = Result<IsNull, Box<dyn Error + Sync + Send>>;
-
-impl ArrayField {
-    /// Decode the same one-dimensional values as the binary encoder.
-    /// Grow from the actual payload, never from the caller's element count.
-    pub(super) fn decode_binary(bytes: &[u8], element: Oid) -> Option<Array> {
-        use fallible_iterator::FallibleIterator;
-        let input = postgres_protocol::types::array_from_sql(bytes).ok()?;
-        if input.element_type() != element.0 {
-            return None;
-        }
-        let mut dimensions = input.dimensions();
-        let lower = match dimensions.next().ok()? {
-            Some(dim) => {
-                dim.lower_bound.checked_add(dim.len)?;
-                if dimensions.next().ok()?.is_some() {
-                    return None;
-                }
-                dim.lower_bound
-            }
-            None => 1,
-        };
-        let mut values = input.values();
-        let mut elements = Vec::new();
-        while let Some(item) = values.next().ok()? {
-            let Some(raw) = item else {
-                elements.push(None);
-                continue;
-            };
-            let value = match element {
-                Oid::OID | Oid::REGCLASS => u32::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::INT2 => i16::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::INT4 => i32::from_be_bytes(raw.try_into().ok()?).to_string(),
-                Oid::FLOAT4 => sql_types::postgres::FloatText(f32::from_be_bytes(raw.try_into().ok()?)).to_string(),
-                Oid::FLOAT8 => sql_types::postgres::FloatText(f64::from_be_bytes(raw.try_into().ok()?)).to_string(),
-                Oid::TEXT | Oid::NAME if !raw.contains(&0) => std::str::from_utf8(raw).ok()?.to_owned(),
-                Oid::CHAR if raw == [0] => String::new(),
-                Oid::CHAR if raw.len() == 1 => std::str::from_utf8(raw).ok()?.to_owned(),
-                _ => return None,
-            };
-            elements.push(Some(value));
-        }
-        Some(Array { lower, elements })
-    }
-}
-
-impl ToSql for ArrayField {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
-        let element = self.ty.array_element().ok_or("expected array type")?;
-        let values = &self.array.elements;
-        out.put_i32(i32::from(!values.is_empty()));
-        out.put_i32(i32::from(values.iter().any(Option::is_none)));
-        out.put_u32(element.0);
-        if !values.is_empty() {
-            out.put_i32(values.len().try_into()?);
-            out.put_i32(self.array.lower);
-        }
-        for value in values {
-            let Some(value) = value else {
-                out.put_i32(-1);
-                continue;
-            };
-            match element {
-                Oid::FLOAT4 => { out.put_i32(4); out.put_f32(value.parse()?); }
-                Oid::FLOAT8 => { out.put_i32(8); out.put_f64(value.parse()?); }
-                Oid::INT2 => { out.put_i32(2); out.put_i16(value.parse()?); }
-                Oid::INT4 => { out.put_i32(4); out.put_i32(value.parse()?); }
-                Oid::INT8 => { out.put_i32(8); out.put_i64(value.parse()?); }
-                Oid::TID => {
-                    let id = sql_types::postgres::TupleId::parse(value).ok_or("invalid tuple ID")?;
-                    out.put_i32(6);
-                    out.put_slice(&id.packed().to_be_bytes()[2..]);
-                }
-                Oid::UUID => {
-                    let id = sql_types::postgres::parse_uuid(value.as_bytes()).ok_or("invalid UUID")?;
-                    out.put_i32(16);
-                    out.put_slice(id.as_bytes());
-                }
-                Oid::OID | Oid::REGCLASS => { out.put_i32(4); out.put_u32(value.parse()?); }
-                Oid::CHAR => { out.put_i32(1); out.put_u8(value.as_bytes().first().copied().unwrap_or(0)); }
-                Oid::TEXT | Oid::NAME => {
-                    out.put_i32(value.len().try_into()?);
-                    out.put_slice(value.as_bytes());
-                }
-                _ => return Err("unsupported array element".into()),
-            }
-        }
-        Ok(IsNull::No)
-    }
-    fn accepts(ty: &Type) -> bool {
-        Oid::as_builtin(Oid(ty.oid())).and_then(Oid::array_element).is_some()
-    }
-    to_sql_checked!();
-}
-
-impl ToSqlText for ArrayField {
-    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        if matches!(self.ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            for (index, value) in self.array.elements.iter().flatten().enumerate() {
-                if index > 0 { out.put_u8(b' '); }
-                out.put_slice(value.as_bytes());
-            }
-        } else {
-            out.put_slice(self.array.to_string().as_bytes());
-        }
-        Ok(IsNull::No)
-    }
-}
 
 #[derive(Debug)]
 pub(super) struct Object(pub u32, pub String);
