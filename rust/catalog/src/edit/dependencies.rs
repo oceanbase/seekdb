@@ -70,7 +70,9 @@ fn drop_dependents(
         let label = match object.class_id {
             oid if oid == DefaultExpr::DEF.oid => {
                 let value = read.require::<DefaultExpr>(id)?;
-                if dropping(ObjectAddress::relation(value.adrelid)) { continue; }
+                if dropping(ObjectAddress::relation(value.adrelid))
+                    || dropping(ObjectAddress::column(value.adrelid, value.adnum)?)
+                { continue; }
                 resolver.default_label(&value)?
             }
             oid if oid == Constraint::DEF.oid => {
@@ -104,6 +106,27 @@ fn drop_dependents(
     objects.sort_by_key(|(id, _)| *id);
     objects.dedup();
     Ok(objects.into_iter().map(|(_, name)| name.into()).collect())
+}
+
+// Dropping a table or attribute also removes its owned sequences. Other
+// tables can depend on those sequences through defaults or stored expressions.
+fn sequence_blockers(
+    read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
+    dropping: impl Fn(ObjectAddress) -> bool,
+) -> Result<Vec<crate::Dependent>, Error> {
+    let mut blockers = Vec::new();
+    if root.class_id != Class::DEF.oid { return Ok(blockers); }
+    let resolver = read.resolver().with_search_path(path);
+    for sequence in read.owned_sequences(root)? {
+        let address = ObjectAddress::relation(sequence.oid);
+        if dropping(address) { continue; }
+        for mut user in drop_dependents(read, address, path, &dropping)? {
+            let name = resolver.relation_label(sequence.oid)?.ok_or(Error::InvalidCatalog)?;
+            user.via = Some(format!("sequence {name}"));
+            blockers.push(user);
+        }
+    }
+    Ok(blockers)
 }
 
 /// A deletion closure is tied to the writer that read the graph. A lock
@@ -165,7 +188,8 @@ impl CatalogEdit<'_> {
                     return Ok(Some(Error::ObjectInUse(name, blockers.into_values().collect())));
                 }
             }
-            let dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            let mut dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            dependents.extend(sequence_blockers(read, root, path, |id| roots.contains(&id))?);
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
                     format!("type {}", resolver.format_type(root.object_id, None)?)
@@ -237,6 +261,7 @@ impl CatalogEdit<'_> {
                 blockers.push(crate::Dependent { object: label, via: via.clone() });
             }
         }
+        blockers.extend(sequence_blockers(read, root, self.path, |id| roots.contains_key(&id))?);
         if blockers.is_empty() { return Ok(None); }
         let table = read.require::<Class>(root.object_id)?;
         let key = (i64::from(table.oid) << 16) | i64::from(root.sub_id);

@@ -80,6 +80,20 @@ def compare_column_dependencies(db, outcomes):
     assert execute(db, "SELECT * FROM drop_second") == "42P01"
     db.execute("DROP TABLE drop_source")
 
+    db.execute("CREATE TABLE tickets(k int GENERATED ALWAYS AS IDENTITY, v int)")
+    db.execute("CREATE TABLE client(n int DEFAULT nextval('tickets_k_seq'))")
+    for sql in ("ALTER TABLE tickets DROP COLUMN k", "DROP TABLE tickets"):
+        try:
+            db.execute(sql)
+        except psycopg.errors.DependentObjectsStillExist as exc:
+            d = exc.diag
+            outcomes[sql] = (exc.sqlstate, d.message_primary, d.message_detail, d.message_hint)
+            assert d.message_detail and "tickets_k_seq" in d.message_detail
+        else:
+            raise AssertionError("DROP ignored a reference to an owned sequence")
+    db.execute("DROP TABLE client")
+    db.execute("DROP TABLE tickets")
+
 
 def protocol_outcomes(open_connection, reference):
     # The SQL schedules live in pgtest/concurrency and ddl.statement_errors.
