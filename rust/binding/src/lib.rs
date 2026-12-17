@@ -1049,7 +1049,7 @@ fn append_relation<'sql>(
     let table = match lookup? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(LookupError::MissingTable(name).into()),
-        RelationLookup::View(_) | RelationLookup::StoredView(_) | RelationLookup::Unsupported => return Ok(None),
+        RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
     let schema = if table.schema.is_empty() { schema } else { table.schema };
     if schema.is_empty() {

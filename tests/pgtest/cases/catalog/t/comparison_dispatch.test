@@ -27,13 +27,12 @@ SELECT 9007199254740993 BETWEEN 0::float8 AND 9007199254740992 AS inside_range,
 SELECT 1 BETWEEN 1 AND 2.5 AS mixed_bounds, 1 NOT BETWEEN 1 AND NULL AS unknown_result,
        3 NOT BETWEEN NULL AND 2 AS known_result;
 CREATE VIEW mixed_bounds AS SELECT 1 BETWEEN 1 AND 2.5 AS val;
-SELECT * FROM mixed_bounds;
 DROP VIEW mixed_bounds;
 SELECT pg_typeof(1) IN ('int4','int8') AS found,
        pg_typeof(1) NOT IN ('int8','int4') AS excluded,
        pg_typeof(1) IN ('text',NULL) AS unknown_result;
 CREATE VIEW regtype_membership AS SELECT 'int4'::regtype NOT IN ('int8','text') AS absent;
-SELECT * FROM regtype_membership;
+SELECT 'int4'::regtype NOT IN ('int8','text') AS absent;
 DROP VIEW regtype_membership;
 SELECT 2147483648 = 2147483648::oid AS same_oid, 3::oid = 2147483648 AS different_oid;
 --error 22003

@@ -537,16 +537,6 @@ impl<'sql> SourceInput<'sql> {
                     } else {
                         let lookup = lookups.next().expect("catalog lookup for FROM table");
                         let relation = match lookup {
-                            Ok(crate::catalog::RelationLookup::StoredView(query)) => {
-                                if source.index_hints.is_some() || source.sampling.is_some()
-                                    || snapshot.is_some() || !partitions.is_empty() {
-                                    return Ok(None);
-                                }
-                                append_derived_table(
-                                    *query, Some(source.alias.unwrap_or(name)), Vec::new(),
-                                    None, false, false, &mut scope, context,
-                                )
-                            }
                             Ok(crate::catalog::RelationLookup::View(view)) => {
                                 crate::view::bind_view(source, view, &mut scope, frame, context, catalog)
                             }

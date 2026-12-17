@@ -143,21 +143,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
 }
 
 impl<'n> ResolvedRelation<'_, 'n> {
-    pub fn oid(&self) -> Oid {
-        self.class.oid
-    }
-
-    pub fn is_view(&self) -> bool {
-        self.class.relkind == "v"
-    }
-
     pub fn name(&self) -> TableName<'n> {
         self.name
     }
 
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
-        if !self.is_view() {
+        if self.class.relkind != "v" {
             return Err(Error::WrongObjectType);
         }
         self.reader.view_definition(&self.class).map(|(query, _)| query)

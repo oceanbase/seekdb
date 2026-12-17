@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::catalog::RelationLookup;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -33,7 +32,7 @@ pub(crate) trait ReadCatalog {
     type Table;
     type Index;
 
-    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<ReadSource<Self::Metadata>>;
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
     fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
@@ -42,11 +41,6 @@ pub(crate) trait ReadCatalog {
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
-}
-
-pub(crate) enum ReadSource<T> {
-    Table(ReadTable<T>),
-    View(Box<query::Query<'static>>),
 }
 
 /// Resolved table and the snapshot offered to the binder.
@@ -276,21 +270,13 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let bound = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
-                let source = catalog.lookup_source(TableReference {
+                let table = catalog.lookup_table(TableReference {
                     schema: name.schema_explicit.then_some(name.schema),
                     name: name.name,
                 })?;
-                match source {
-                    ReadSource::Table(table) => {
-                        let schema = table.columns.clone();
-                        tables.push(table);
-                        Ok(RelationLookup::Table(schema))
-                    }
-                    // Expanding a view while defining another one would lose
-                    // the dependency on the object owning the stored rule.
-                    ReadSource::View(_) if context.view_definition => Err(sql_error::unsupported()),
-                    ReadSource::View(query) => Ok(RelationLookup::StoredView(query)),
-                }
+                let schema = table.columns.clone();
+                tables.push(table);
+                Ok(catalog_types::RelationLookup::Table(schema))
             },
             parameters,
             resolver,

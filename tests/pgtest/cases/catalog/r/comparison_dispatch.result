@@ -42,8 +42,6 @@ inside_range	outside_range
 f	t
 mixed_bounds	unknown_result	known_result
 t	NULL	t
-val
-t
 found	excluded	unknown_result
 t	f	NULL
 absent

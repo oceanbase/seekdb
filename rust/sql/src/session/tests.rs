@@ -923,21 +923,15 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
 }
 
 #[test]
-fn session_dependent_views_reopen_with_the_callers_search_path() {
+fn session_functions_follow_the_current_search_path() {
     use crate::system_view::text;
     let directory = tempfile::tempdir().unwrap();
     let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
-    let select = "SELECT * FROM public.session_values";
-    {
-        let instance = Instance::open(directory.path()).unwrap();
-        let mut session = Session::new(instance.main, config.clone(), || false, 1);
-        query(&mut session, "CREATE SCHEMA reporting").unwrap();
-        query(&mut session, "CREATE VIEW session_values AS SELECT current_schema() AS active_schema,
-            concat(65::regproc) AS label").unwrap();
-        assert_eq!(query(&mut session, select).unwrap(), [vec![text("public"), text("int4eq")]]);
-    }
-    let instance = Instance::open_existing(directory.path()).unwrap();
-    let mut session = Session::new(instance.main, config, || false, 2);
+    let select = "SELECT current_schema(), concat(65::regproc)";
+    let instance = Instance::open(directory.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE SCHEMA reporting").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![text("public"), text("int4eq")]]);
     query(&mut session, "SET search_path TO missing, reporting, public").unwrap();
     assert_eq!(query(&mut session, select).unwrap(), [vec![text("reporting"), text("int4eq")]]);
     query(&mut session, "SET search_path TO missing").unwrap();

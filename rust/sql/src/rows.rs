@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{select::ReadSource, RowStore};
+use crate::RowStore;
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use catalog::{Oid, Relation};
 use catalog_types::FulltextIndex;
@@ -97,47 +97,35 @@ impl Access<'_> {
         mode: engine::ObjectLockMode,
         nowait: bool,
     ) -> error::Result<Option<Relation>> {
-        self.lookup_locked(name, mode, nowait, |relation| Ok(relation.open()?))
-    }
-
-    /// Recheck the identity after a lock wait for both tables and stored views.
-    fn lookup_locked<T>(
-        &self,
-        name: catalog::TableName<'_>,
-        mode: engine::ObjectLockMode,
-        nowait: bool,
-        open: impl Fn(&catalog::ResolvedRelation<'_, '_>) -> error::Result<T>,
-    ) -> error::Result<Option<T>> {
         let engine = self.instance.engine();
         let catalog = self.instance.catalog()?;
         let path = crate::session::environment::search_path(self.state);
-        let find = |view: &Snapshot| -> error::Result<Option<(Oid, T)>> {
-            catalog.resolver(view).with_search_path(path).relation(name)?
-                .map(|relation| Ok((relation.oid(), open(&relation)?))).transpose()
+        let find = |view: &Snapshot| {
+            catalog.resolver(view).with_search_path(path).relation(name)?.map(|r| r.open()).transpose()
         };
         let Some(tx) = self.owner else {
             let table = find(&self.snapshot)?;
-            if let (Some(reads), Some((oid, _))) = (self.reads, &table) {
-                reads.borrow_mut().record(catalog, *oid)?;
+            if let (Some(reads), Some(table)) = (self.reads, &table) {
+                reads.borrow_mut().record(catalog, table.oid())?;
             }
-            return Ok(table.map(|(_, source)| source));
+            return Ok(table);
         };
         let mut snapshot = engine.catalog_snapshot(tx)?;
         loop {
-            let Some((oid, source)) = find(&snapshot)? else {
+            let Some(table) = find(&snapshot)? else {
                 return Ok(None);
             };
-            catalog.lock_relation(&engine.catalog_transaction(tx), oid, mode, nowait)?;
+            catalog.lock_relation(&engine.catalog_transaction(tx), table.oid(), mode, nowait)?;
             let current = engine.catalog_snapshot(tx)?;
             if current.version() == snapshot.version() {
-                return Ok(Some(source));
+                return Ok(Some(table));
             }
             let latest = find(&current)?;
             if latest
                 .as_ref()
-                .is_none_or(|(current_oid, _)| *current_oid == oid)
+                .is_none_or(|t| t.oid() == table.oid())
             {
-                return Ok(latest.map(|(_, source)| source));
+                return Ok(latest);
             }
             snapshot = current;
         }
@@ -195,23 +183,17 @@ impl ReadCatalog for &Access<'_> {
     type Table = RelationVersion;
     type Index = Oid;
 
-    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<ReadSource<Relation>> {
-        let name = table_name(source)?;
-        self.lookup_locked(name, engine::ObjectLockMode::AccessShare, false, |relation| {
-            if relation.is_view() {
-                return Ok(ReadSource::View(Box::new(relation.view_query()?)));
-            }
-            let table = relation.open()?;
-            Ok(ReadSource::Table(ReadTable {
-                name: source.name.to_vec(),
-                columns: table.metadata(),
-                slots: table.codec().columns().iter().map(|column| column.id).collect(),
-                primary_key: Some(table.codec().columns()[table.codec().primary_slot()].id),
-                ordinary_columns: true,
-                fulltext_columns: false,
-                handle: table,
-            }))
-        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Relation>> {
+        let table = self.table(source)?;
+        Ok(ReadTable {
+            name: source.name.to_vec(),
+            columns: table.metadata(),
+            slots: table.codec().columns().iter().map(|c| c.id).collect(),
+            primary_key: Some(table.codec().columns()[table.codec().primary_slot()].id),
+            ordinary_columns: true,
+            fulltext_columns: false,
+            handle: table,
+        })
     }
 
     fn authorize_select(&mut self, table: Relation) -> error::Result<RelationVersion> {

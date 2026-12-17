@@ -215,10 +215,10 @@ impl ReadCatalog for View {
     type Table = Relation;
     type Index = ();
 
-    fn lookup_source(
+    fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> error::Result<crate::select::ReadSource<Relation>> {
+    ) -> error::Result<ReadTable<Relation>> {
         if resolve(source) != Some(self.relation) {
             return Err(crate::diagnostic::unknown_table());
         }
@@ -240,7 +240,7 @@ impl ReadCatalog for View {
                 }
             })
             .collect();
-        Ok(crate::select::ReadSource::Table(ReadTable {
+        Ok(ReadTable {
             handle: self.relation,
             name: self.relation.name().to_vec(),
             columns: Table {
@@ -254,7 +254,7 @@ impl ReadCatalog for View {
             primary_key: None,
             ordinary_columns: true,
             fulltext_columns: false,
-        }))
+        })
     }
 
     fn authorize_select(&mut self, relation: Relation) -> error::Result<Relation> {

@@ -13,12 +13,6 @@ src	3	n
 stats	0	i
 rulename
 rulename
-bound_schema	bound_type	label	regproc_name
-reporting	integer	bc	int4eq
-bound_schema	bound_type	label	regproc_name
-public	integer	bc	int4eq
-bound_schema	bound_type	label	regproc_name
-reporting	integer	bc	int4eq
 relname	attname	attnum
 stats	k	1
 stats	next_value	2

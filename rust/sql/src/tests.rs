@@ -114,9 +114,9 @@ impl ReadCatalog for LocalCatalog {
     type Table = ();
     type Index = ();
 
-    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<crate::select::ReadSource<bool>> {
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
-        Ok(crate::select::ReadSource::Table(ReadTable {
+        Ok(ReadTable {
             handle: source.name == b"sample",
             name: source.name.to_vec(),
             columns: Table {
@@ -139,7 +139,7 @@ impl ReadCatalog for LocalCatalog {
             primary_key: Some(16),
             ordinary_columns: true,
             fulltext_columns: false,
-        }))
+        })
     }
 
     fn authorize_select(&mut self, allowed: bool) -> error::Result<()> {

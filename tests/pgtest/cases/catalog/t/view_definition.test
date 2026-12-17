@@ -42,6 +42,7 @@ DROP VIEW stats;
 SELECT rulename FROM pg_rewrite;
 ROLLBACK;
 CREATE VIEW session_value AS SELECT current_schema() AS bound_schema,pg_typeof(NULL::int4) AS bound_type,lower(substr('ABCD',2,2)) AS label,concat(65::regproc) AS regproc_name;
+--error 42809
 SELECT * FROM session_value;
 --let $saved = query_digest("SELECT * FROM pg_rewrite")
 ALTER TABLE src RENAME COLUMN v TO amount;
@@ -54,12 +55,9 @@ TRUNCATE TABLE renamed;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored query changed on rename, layout change or restart
 }
-SET search_path TO public, reporting;
+--error 42809
 SELECT * FROM reporting.session_value;
-SET search_path TO reporting, public;
-SELECT * FROM session_value;
-DROP VIEW session_value;
-SET search_path TO public;
+DROP VIEW reporting.session_value;
 SELECT c.relname,a.attname,a.attnum FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname='stats' ORDER BY a.attnum;
 --error 0A000
 ALTER TABLE renamed ALTER COLUMN amount TYPE BIGINT;

@@ -34,7 +34,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
             let table = db
                 .find_table(&snapshot, std::str::from_utf8(name.name).unwrap())?
                 .ok_or(catalog::Error::TableNotFound)?;
-            Ok(binding::catalog::RelationLookup::Table(
+            Ok(catalog_types::RelationLookup::Table(
                 table.into_descriptor()?.metadata(),
             ))
         },
@@ -713,9 +713,30 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_input() {
         load(&instance, &bytes[..bytes.len() - 1]),
         Err(codec::Error::InvalidEncoding(_))
     ));
-    let bytes = store(&instance, b"SELECT current_schema(), pg_typeof(1)").unwrap();
-    let tree = load(&instance, &bytes).unwrap();
-    for (column, expected) in tree.projection.iter().zip([procedure::CURRENT_SCHEMA, procedure::PG_TYPEOF]) {
+}
+
+#[test]
+fn stored_view_preserves_function_oids_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let instance = Instance::open(directory.path()).unwrap();
+        let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+        let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+        query(
+            &mut session,
+            "CREATE VIEW session_values AS SELECT current_schema() AS active_schema,
+                pg_typeof(1) AS value_type, concat(65::regproc) AS label",
+        ).unwrap();
+    }
+    let instance = Instance::open_existing(directory.path()).unwrap();
+    let engine = instance.main.engine();
+    let snapshot = engine.snapshot(None).unwrap();
+    let catalog = database(engine);
+    let view = catalog.resolver(&snapshot).relation("session_values".into()).unwrap().unwrap();
+    let tree = view.view_query().unwrap();
+    let expected = [procedure::CURRENT_SCHEMA, procedure::PG_TYPEOF, procedure::CONCAT];
+    assert_eq!(tree.projection.len(), expected.len());
+    for (column, expected) in tree.projection.iter().zip(expected) {
         let Expr::Call { function: Function::Procedure(function), .. } = &column.expression else {
             panic!("missing procedure identity");
         };

@@ -51,9 +51,9 @@ pub fn prepare_write<T>(
         let matches = catalog_types::name_matches(true, &table.catalog.schema, name.schema)
             && catalog_types::name_matches(true, &table.name, name.name);
         Ok::<_, error::Error>(if matches {
-            binding::catalog::RelationLookup::Table(table.catalog.clone())
+            catalog_types::RelationLookup::Table(table.catalog.clone())
         } else {
-            binding::catalog::RelationLookup::Missing
+            catalog_types::RelationLookup::Missing
         })
     }, parameters, resolver);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;

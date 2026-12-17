@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
-use binding::catalog::{RelationLookup, TableName};
+use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};

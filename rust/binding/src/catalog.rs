@@ -12,16 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use catalog_types::{Column, ColumnVisibility, Table, TableName, View};
-
-pub enum RelationLookup {
-    Table(Table),
-    View(View),
-    /// An already decoded, catalog-validated SELECT. Never parse a stored rule as SQL.
-    StoredView(Box<query::Query<'static>>),
-    Missing,
-    Unsupported,
-}
+pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
 use ::sql_types::postgres::{Oid, routines::{CallName, Cast, Routine}};
 

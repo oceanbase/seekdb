@@ -42,7 +42,7 @@ ROLLBACK;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored function call changed on restart
 }
-SELECT * FROM labels;
+SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
 DROP VIEW labels;
 SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
 SELECT k,n FROM typed WHERE n>=20 ORDER BY k;
