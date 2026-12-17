@@ -485,7 +485,8 @@ fn inherit_identity(parent: &[Attribute], attr: &mut Attribute, attach: bool) ->
     let source = parent.iter().find(|a| a.attisdropped == 0 && a.attname == attr.attname)
         .ok_or(Error::InvalidCatalog)?;
     if attach {
-        if !attr.attidentity.is_empty() || source.attgenerated != attr.attgenerated
+        super::ordinary_membership::check_child_generation(source, attr)?;
+        if !attr.attidentity.is_empty()
             || (!source.attidentity.is_empty() && attr.atthasdef != 0)
         {
             return Err(Error::InvalidPartition);

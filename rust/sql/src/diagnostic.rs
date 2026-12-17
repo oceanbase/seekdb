@@ -372,6 +372,17 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::SequenceBounds(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::ConflictingPersistence => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::GenerationKind(_, parent_virtual) => {
+                let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());
+                let (parent, child) = if *parent_virtual { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
+                report.detail = Some(format!("Parent column is {parent}, child column is {child}."));
+                return Ok(report);
+            }
+            Catalog::GenerationConflict(_) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, catalog.to_string());
+                report.hint = Some("To resolve the conflict, specify a generation expression explicitly.".into());
+                return Ok(report);
+            }
             Catalog::PartitionIdentity { .. } => {
                 let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
                 report.detail = Some("The new partition may not contain an identity column.".into());

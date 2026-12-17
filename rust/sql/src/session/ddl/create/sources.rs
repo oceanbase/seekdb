@@ -63,6 +63,12 @@ pub(super) fn expand(
                         format!(r#"merging multiple inherited definitions of column "{name}""#),
                     ));
                     check_bound_merge(resolver, existing, column, true)?;
+                    let generated = |copy: &TableCopy| copy.generated.iter().any(|(n, _)| n == &column.name);
+                    if parents.copies.iter().any(generated) != generated(&source)
+                        || existing.storage.virtual_only != column.storage.virtual_only {
+                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            format!(r#"inherited column "{name}" has a generation conflict"#)).into());
+                    }
                 }
             }
             parents.add(source)?;

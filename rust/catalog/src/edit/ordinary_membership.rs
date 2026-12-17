@@ -147,8 +147,8 @@ impl Writer<'_> {
                     child.relname
                 )));
             }
-            if !detach && !src.attgenerated.is_empty() && old.attgenerated != src.attgenerated {
-                return Err(Error::InvalidColumnDefinition);
+            if !detach {
+                check_child_generation(&src, old)?;
             }
             let mut next = old.clone();
             adjust(&mut next.attinhcount, &mut next.attislocal, detach)?;
@@ -243,6 +243,22 @@ fn adjust(count: &mut i64, local: &mut i64, detach: bool) -> Result<(), Error> {
             return Err(Error::InvalidColumnDefinition);
         }
         *count += 1;
+    }
+    Ok(())
+}
+
+pub(super) fn check_child_generation(parent: &Attribute, child: &Attribute) -> Result<(), Error> {
+    let name = &parent.attname;
+    if parent.attgenerated != child.attgenerated {
+        if parent.attgenerated.is_empty() {
+            return Err(Error::InheritanceMismatch(format!(
+                r#"column "{name}" in child table must not be a generated column"#)));
+        }
+        if child.attgenerated.is_empty() {
+            return Err(Error::InheritanceMismatch(format!(
+                r#"column "{name}" in child table must be a generated column"#)));
+        }
+        return Err(Error::GenerationKind(name.clone(), parent.attgenerated == "v"));
     }
     Ok(())
 }

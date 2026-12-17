@@ -157,6 +157,10 @@ pub enum Error {
     TypedDependents(String),
     #[error("inherited column definitions are incompatible")]
     InvalidColumnDefinition,
+    #[error(r#"column "{0}" inherits from generated column of different kind"#)]
+    GenerationKind(String, bool),
+    #[error(r#"column "{0}" inherits conflicting generation expressions"#)]
+    GenerationConflict(String),
     #[error("cannot drop inherited column \"{0}\"")]
     InheritedColumn(String),
     #[error(r#"cannot rename inherited column "{0}""#)]
