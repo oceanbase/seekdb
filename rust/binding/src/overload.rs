@@ -55,6 +55,14 @@ fn allowed_by(
     {
         return Ok(true);
     }
+    // Array conversions obey the cast context of their elements.
+    if matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+        && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
+    {
+        if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
+            return allowed(catalog, source, target, context);
+        }
+    }
     // PostgreSQL also permits assignment to strings and explicit conversion
     // from strings through the destination input function.
     Ok((context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
@@ -123,6 +131,14 @@ fn resolution_error(
             if target == Oid::ANYARRAY {
                 if source.category() != "A" || array_type.is_some_and(|ty| ty != source) {
                     continue 'candidate;
+                }
+                if let Candidate::Builtin(routine) = &proc {
+                    use sql_types::postgres::Comparison::{Ge, Gt, Le, Lt};
+                    if matches!(routine.implementation, Implementation::Compare(Ge | Gt | Le | Lt))
+                        && !sql_types::postgres::Array::supports_order(source)
+                    {
+                        continue 'candidate;
+                    }
                 }
                 array_type = Some(source);
                 continue;

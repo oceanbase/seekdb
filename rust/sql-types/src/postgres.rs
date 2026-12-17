@@ -538,7 +538,7 @@ operators! {
     DATE, DATE: Eq(1093,1086,date_eq), Ne(1094,1091,date_ne), Lt(1095,1087,date_lt), Le(1096,1088,date_le), Gt(1097,1089,date_gt), Ge(1098,1090,date_ge);
     TIMESTAMPTZ, TIMESTAMPTZ: Eq(1320,1152,timestamptz_eq), Ne(1321,1153,timestamptz_ne), Lt(1322,1154,timestamptz_lt), Le(1323,1155,timestamptz_le), Gt(1324,1157,timestamptz_gt), Ge(1325,1156,timestamptz_ge);
     TIMESTAMP, TIMESTAMP: Eq(2060,2052,timestamp_eq), Ne(2061,2053,timestamp_ne), Lt(2062,2054,timestamp_lt), Le(2063,2055,timestamp_le), Gt(2064,2057,timestamp_gt), Ge(2065,2056,timestamp_ge);
-    ANYARRAY, ANYARRAY: Eq(1070,744,array_eq), Ne(1071,390,array_ne);
+    ANYARRAY, ANYARRAY: Eq(1070,744,array_eq), Ne(1071,390,array_ne), Lt(1072,391,array_lt), Le(1074,393,array_le), Gt(1073,392,array_gt), Ge(1075,396,array_ge);
     FLOAT4, FLOAT4: Eq(620,287,float4eq), Ne(621,288,float4ne), Lt(622,289,float4lt), Gt(623,291,float4gt), Le(624,290,float4le), Ge(625,292,float4ge);
     FLOAT8, FLOAT8: Eq(670,293,float8eq), Ne(671,294,float8ne), Lt(672,295,float8lt), Le(673,296,float8le), Gt(674,297,float8gt), Ge(675,298,float8ge);
     FLOAT4, FLOAT8: Eq(1120,299,float48eq), Ne(1121,300,float48ne), Lt(1122,301,float48lt), Gt(1123,303,float48gt), Le(1124,302,float48le), Ge(1125,304,float48ge);

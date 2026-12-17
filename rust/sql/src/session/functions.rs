@@ -331,6 +331,20 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
                 Ok(ScalarValue::bigint(index as i64))
             }
+            (StringToArray, [input, delimiter, rest @ ..]) => {
+                if input.is_null() { return Ok(ScalarValue::NULL); }
+                let input = text_arg(input)?;
+                let delimiter = (!delimiter.is_null()).then(|| text_arg(delimiter)).transpose()?;
+                let null = rest.first().filter(|arg| !arg.is_null()).map(text_arg).transpose()?;
+                let part = |s: &str| (Some(s) != null).then(|| s.to_owned());
+                let elements = match delimiter {
+                    _ if input.is_empty() => Vec::new(),
+                    None => input.char_indices().map(|(i, c)| part(&input[i..i+c.len_utf8()])).collect(),
+                    Some("") => vec![part(input)],
+                    Some(separator) => input.split(separator).map(part).collect(),
+                };
+                Ok(scalar::text_array(elements))
+            }
             (SplitPart, [input, delimiter, field]) => {
                 let input = text_arg(input)?;
                 let delimiter = text_arg(delimiter)?;

@@ -253,6 +253,7 @@ pub enum SessionFunction {
     StartsWith,
     Strpos,
     SplitPart,
+    StringToArray,
     Left,
     Right,
     RegexpReplace,
@@ -408,12 +409,12 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::JsonBuildObject | Self::JsonBuildArray | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -669,6 +670,8 @@ routines! {
     1368: power(FLOAT8,FLOAT8) -> FLOAT8, Power;
     3464: make_interval(INT4,INT4,INT4,INT4,INT4,INT4,FLOAT8) -> INTERVAL, Session(MakeInterval);
     868: strpos(TEXT,TEXT) -> INT4, Session(Strpos);
+    394: string_to_array(TEXT,TEXT) -> TEXT_ARRAY, Session(StringToArray);
+    376: string_to_array(TEXT,TEXT,TEXT) -> TEXT_ARRAY, Session(StringToArray);
     2088: split_part(TEXT,TEXT,INT4) -> TEXT, Session(SplitPart);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
     1717: convert_to(TEXT,NAME) -> BYTEA, ConvertTo;

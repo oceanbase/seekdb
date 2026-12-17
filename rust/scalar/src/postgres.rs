@@ -287,6 +287,21 @@ fn convert(
             ScalarValueView::Signed { value: n, .. } => Ok(ScalarValue::bigint(i64::from(n as u32))),
             _ => Err(Error::TypeMismatch),
         },
+        Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
+            if matches!(source, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) => {
+            let width = target.array_element().and_then(|ty| ty.sql_type().integer_width())
+                .ok_or(Error::TypeMismatch)?;
+            let input = std::str::from_utf8(view.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?;
+            let mut array = Array::parse(input, source).ok_or(Error::InvalidText)?;
+            let ty = Oid::TEXT.sql_type();
+            for item in array.elements.iter_mut().flatten() {
+                let value = ScalarValueView::try_bytes(&ty, item.as_bytes())?;
+                let integer = cast_integer(width, value, OverflowPolicy::Error)?;
+                *item = integer.as_i64()?.ok_or(Error::TypeMismatch)?.to_string();
+            }
+            Ok(text(array.to_string()))
+        }
         Oid::INT2_VECTOR
         | Oid::OID_VECTOR
         | Oid::FLOAT4_ARRAY

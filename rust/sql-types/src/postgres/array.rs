@@ -47,6 +47,11 @@ pub struct Array {
 }
 
 impl Array {
+    pub fn supports_order(ty: Oid) -> bool {
+        matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
+            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY)
+    }
+
     /// Compare one-dimensional arrays element by element. A NULL element
     /// sorts last. Dimensions and lower bounds break ties between equal prefixes.
     pub fn compare(&self, other: &Self, ty: Oid) -> Option<std::cmp::Ordering> {

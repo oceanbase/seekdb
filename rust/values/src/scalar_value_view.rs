@@ -16,7 +16,7 @@
 
 use crate::{Decimal, Error, ScalarValue};
 use charset::TextCollation;
-use sql_types::postgres::Oid;
+use sql_types::postgres::{Array, Oid};
 use sql_types::{IntegerWidth, SqlType};
 use std::cmp::Ordering;
 
@@ -249,6 +249,17 @@ impl<'a> ScalarValueView<'a> {
         };
         if left_rule.charset() != rule.charset() || right_rule.charset() != rule.charset() {
             return Err(Error::TypeMismatch);
+        }
+        let ty = left_type.oid();
+        if ty == right_type.oid() && Array::supports_order(ty) {
+            // Canonical array text must be decoded to compare numeric elements,
+            // NULLs and lower bounds in their SQL order.
+            let parse = |bytes: &[u8]| {
+                std::str::from_utf8(bytes).ok()
+                    .and_then(|s| Array::parse(s, ty))
+                    .ok_or(Error::TypeMismatch)
+            };
+            return parse(a)?.compare(&parse(b)?, ty).ok_or(Error::TypeMismatch);
         }
         let padding = if left_type.is_char() && right_type.is_char() {
             Padding::TrimTrailingSpaces
