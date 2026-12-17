@@ -203,8 +203,17 @@ impl Session {
         };
         for key in &index.keys {
             if let Some(class) = &key.class {
-                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
-                let ty = def.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
+                let ty = if let Some(column_name) = key.plain_name {
+                    column(column_name, key.expression)?.column_type.sql_type.builtin()
+                } else if index.method == IndexMethod::Gin {
+                    // Resolve the requested operator class against the expression's
+                    // type before checking the storage encoder's restrictions.
+                    self.bind_row_expression(
+                        name, access.resolver()?, table.metadata(), key.expression, ddl::ExpressionUse::Index,
+                    )?.sql_type().and_then(|ty| ty.builtin())
+                } else {
+                    None
+                }.ok_or_else(sql_error::unsupported)?;
                 if index.method == IndexMethod::Gin {
                     super::opclass::check_jsonb_path_class(access.resolver()?, class, ty)?;
                 } else {
@@ -219,7 +228,8 @@ impl Session {
                 let [key] = index.keys.as_slice() else {
                     return Err(sql_error::unsupported());
                 };
-                if key.class.is_none() || key.descending || key.nulls_first || index.unique
+                // JSONB path encoding reads a stored column slot.
+                if key.plain_name.is_none() || key.class.is_none() || key.descending || key.nulls_first || index.unique
                     || table.is_partitioned() || kind == ::ddl::IndexKind::Exclusion || index.nulls_not_distinct
                 {
                     return Err(sql_error::unsupported());

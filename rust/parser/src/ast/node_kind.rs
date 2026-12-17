@@ -319,6 +319,7 @@ pub enum NodeKind {
     Commit,
     Rollback,
     UseDatabase,
+    CreateExtension,
     CreateSchema,
     DropSchema,
     RenameSchema,

@@ -1149,6 +1149,19 @@ impl Session {
                     // its result independently, against the same transaction.
                     let parsed = parse(sql, self.compile_settings())?;
                     frame.row_count = match parsed.classify()? {
+                        crate::Statement::Ddl(command @ (super::DdlStatement::CreateExtension(_)
+                            | super::DdlStatement::CreateIndex(_))) => {
+                            if matches!(&command, super::DdlStatement::CreateIndex(index) if index.concurrently) {
+                                return Err(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
+                                ).into());
+                            }
+                            let notice = |message| self.function_notice(message);
+                            let context = self.ddl_context(tx)?.with_notice(&notice);
+                            self.stage_utility(context, command, notices, settings, &mut Default::default())?;
+                            0
+                        }
                         crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) => {
                             self.alter_table(ddl, table, actions, notices, settings)?;
                             0

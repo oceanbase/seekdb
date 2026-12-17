@@ -160,6 +160,7 @@ pub(crate) enum DdlStatement<'sql> {
         relations: Vec<TableReference<'sql>>,
         if_exists: bool,
     },
+    CreateExtension(&'sql str),
     CreateIndex(CreateIndex<'sql>),
     DropIndex {
         table: TableReference<'sql>,
@@ -636,6 +637,7 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
             }
         }
+        NodeKind::CreateExtension => DdlStatement::CreateExtension(std::str::from_utf8(node.as_text())?),
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or_else(sql_error::unsupported)?,
         ),

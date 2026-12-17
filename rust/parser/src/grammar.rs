@@ -3444,6 +3444,9 @@ peg::parser! {
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
+            / enabled(mode.postgres) kw("create") kw("extension") absent:if_not_exists()? name:ident() {
+                Node::new(Kind::CreateExtension, vec![Node::optional(absent)]).text(name.text)
+            }
             / kw("create") kw("schema") absent:if_not_exists()? spec:(
                 enabled(mode.postgres) owner:schema_authorization() { (Node::missing(),owner) }
                 / name:ident() owner:(enabled(mode.postgres) value:schema_authorization() { value })? {
