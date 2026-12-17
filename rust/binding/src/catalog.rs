@@ -14,19 +14,16 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::sql_types::postgres::{Oid, routines::{CallName, Cast, Routine}};
+use sql_function::resolve::FunctionCatalog;
+use ::sql_types::postgres::Oid;
 
-/// Snapshot-scoped metadata. The binding layer owns candidate selection.
-pub trait Builtins {
+/// Binding and function resolution share one catalog snapshot.
+pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn parameter_inference(&self) -> &crate::ParameterInference;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>>;
-    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
-    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>>;
 }
 
 pub trait CatalogSnapshot {

@@ -18,6 +18,8 @@ eq	small_value	binary_value
 t	123	12
 absent
 NULL
+exact_call	literal_cast	text_cast	root
+1	4	5	3
 total	wide	n8	label	magnitude	len	uc
 3	5	1	Hi	1	2	HI
 7	9	3	abc	3	3	ABC

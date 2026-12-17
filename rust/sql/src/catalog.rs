@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
+use sql_function::resolve::FunctionCatalog;
 use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
 
@@ -70,6 +71,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
         Ok(self.resolver.procedure_oids(name)?)
     }
+}
+
+impl<F> FunctionCatalog for Snapshot<'_, F> {
+    type Error = error::Error;
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.builtin_type(name)?)

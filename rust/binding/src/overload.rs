@@ -12,16 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Select a concrete PostgreSQL signature once, before rewriting expressions.
+//! Apply resolved signatures and construct typed expressions.
 
 mod identity;
 
 use query::{Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
+use sql_function::resolve::{self, ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
 use ::sql_types::postgres::routines::{
-    CallName, Cast, Coercion, ProcedureKind, ResultCollation, ResultNullability, Routine,
+    CallName, Coercion, ProcedureKind, ResultCollation, ResultNullability, Routine,
 };
 use ::sql_types::postgres::Oid;
 
@@ -63,184 +64,57 @@ fn allowed(
     Ok(coercion(catalog, from, to, context)?.is_some())
 }
 
-/// A viable signature owns its implicit cast edges. Only the winning plan
-/// may infer parameters or build conversion nodes.
-struct Candidate {
-    routine: Routine,
-    conversions: Vec<ArgumentConversion>,
-}
-
-enum ArgumentConversion {
-    Any,
-    Exact,
-    Unknown,
-    Cast(Cast),
-}
-
-impl Candidate {
-    fn apply(&self, catalog: &dyn Builtins, index: usize, value: Expr) -> error::Result<Expr> {
-        let target = self.routine.argument_type(index);
-        match self.conversions[index] {
-            ArgumentConversion::Any => {
-                if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
-                    catalog.parameter_inference().record_untyped(*index);
-                }
-                Ok(value)
-            }
-            ArgumentConversion::Exact => Ok(value),
-            ArgumentConversion::Unknown => coerce(catalog, value, &target.sql_type(), Coercion::Implicit),
-            ArgumentConversion::Cast(cast) => {
-                let result = result_collation(target.sql_type(), std::iter::once(&value))?;
-                Ok(call(Function::CatalogCast(cast), vec![value], result))
-            }
-        }
-    }
-
-    fn arguments(&self, catalog: &dyn Builtins, values: Vec<Expr>) -> error::Result<Vec<Expr>> {
-        values.into_iter().enumerate()
-            .map(|(index, value)| self.apply(catalog, index, value))
-            .collect()
-    }
-}
-
-/// PostgreSQL func_select_candidate evaluates all unknown positions against
-/// the same candidate set. A category conflict cancels the entire pass.
-fn prefer_unknown_arguments(
+fn apply_conversion(
     catalog: &dyn Builtins,
-    inputs: &[Option<Oid>],
-    candidates: &mut Vec<Candidate>,
-) -> error::Result<()> {
-    let mut keep = vec![true; candidates.len()];
-    for (index, input) in inputs.iter().enumerate() {
-        if input.is_some() {
-            continue;
+    conversion: ArgumentConversion,
+    value: Expr,
+) -> error::Result<Expr> {
+    match conversion {
+        ArgumentConversion::Any => {
+            if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+                catalog.parameter_inference().record_untyped(*index);
+            }
+            Ok(value)
         }
-        let types = candidates
-            .iter()
-            .map(|candidate| catalog.preference(candidate.routine.argument_type(index)))
-            .collect::<error::Result<Vec<_>>>()?;
-        let category = if types.iter().any(|t| t.0 == b'S') {
-            b'S'
-        } else if types.iter().all(|t| t.0 == types[0].0) {
-            types[0].0
-        } else {
-            return Ok(());
-        };
-        let preferred = types.contains(&(category, true));
-        for (retain, preference) in keep.iter_mut().zip(types) {
-            *retain &= preference == (category, preferred);
+        ArgumentConversion::Exact => Ok(value),
+        ArgumentConversion::Unknown(target) => coerce(catalog, value, &target.sql_type(), Coercion::Implicit),
+        ArgumentConversion::Cast(cast) => {
+            let result = result_collation(cast.target.sql_type(), std::iter::once(&value))?;
+            Ok(call(Function::CatalogCast(cast), vec![value], result))
         }
     }
-    if keep.iter().any(|&retain| retain) {
-        let mut keep = keep.into_iter();
-        candidates.retain(|_| keep.next().unwrap());
-    }
-    Ok(())
 }
 
-fn select(
-    catalog: &dyn Builtins,
+fn resolution_error(
+    error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
-    candidates: Vec<Routine>,
-) -> error::Result<Candidate> {
-    let mut best = (0, 0);
-    let mut matches = Vec::new();
-    'candidate: for &routine in &candidates {
-        if !routine.accepts_arity(inputs.len()) {
-            return Err(sql_error::unsupported());
-        }
-        // A fixed signature in the same namespace hides an identical
-        // expansion of a variadic function (e.g. jsonb_delete).
-        if routine.expands_variadic() && candidates.iter().any(|other| {
-            !other.expands_variadic() && other.args.len() == inputs.len()
-                && other.args.iter().enumerate().all(|(i, &ty)| ty == routine.argument_type(i))
-        }) {
-            continue;
-        }
-        let mut score = (0, 0);
-        let mut conversions = Vec::with_capacity(inputs.len());
-        for (index, &source) in inputs.iter().enumerate() {
-            let target = routine.argument_type(index);
-            conversions.push(match source {
-                _ if target == Oid::ANY => ArgumentConversion::Any,
-                None => ArgumentConversion::Unknown,
-                Some(from) if from == target => {
-                    score.0 += 1;
-                    ArgumentConversion::Exact
-                }
-                Some(from) => {
-                    let Some(Function::CatalogCast(cast)) = coercion(catalog, from, target, Coercion::Implicit)? else {
-                        continue 'candidate;
-                    };
-                    if catalog.preference(target)? == (catalog.preference(from)?.0, true) {
-                        score.1 += 1;
-                    }
-                    ArgumentConversion::Cast(cast)
-                }
-            });
-        }
-        if score > best {
-            matches.clear();
-            best = score;
-        }
-        if score == best {
-            matches.push(Candidate { routine, conversions });
-        }
-    }
-    if matches.len() > 1 && inputs.contains(&None) {
-        prefer_unknown_arguments(catalog, inputs, &mut matches)?;
-    }
-    if matches.len() > 1 && inputs.contains(&None) {
-        if let Some(known) = inputs.iter().flatten().copied().next() {
-            if inputs.iter().flatten().all(|t| *t == known) {
-                let mut viable = Vec::new();
-                'outer: for (position, candidate) in matches.iter().enumerate() {
-                    for (index, source) in inputs.iter().enumerate() {
-                        if source.is_some() {
-                            continue; // already validated when building this candidate
-                        }
-                        let arg = candidate.routine.argument_type(index);
-                        if arg != Oid::ANY && !allowed(catalog, known, arg, Coercion::Implicit)? {
-                            continue 'outer;
-                        }
-                    }
-                    viable.push(position);
-                }
-                if let [winner] = viable.as_slice() {
-                    matches = vec![matches.swap_remove(*winner)];
-                }
-            }
-        }
-    }
-    if matches.len() == 1 {
-        let selected = matches.pop().unwrap();
-        let only = selected.routine;
-        // A declaration contributes to type resolution even without a kernel.
-        // Only the winning signature must be executable.
-        if !only.executable
-            || !only.result.supports_value()
-            || only.args.iter().any(|argument| !argument.supports_value())
-        {
-            return Err(sql_error::unsupported());
-        }
-        return Ok(selected);
-    }
+) -> error::Error {
+    let (state, reason) = match error {
+        ResolutionError::Catalog(error) => return error,
+        ResolutionError::Unsupported => return sql_error::unsupported(),
+        ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
+        ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
+    };
     let (kind, name) = match name {
-        CallName::Function(n) => ("function", n),
-        CallName::Operator(n) => ("operator", n),
+        CallName::Function(name) => ("function", name),
+        CallName::Operator(name) => ("operator", name),
     };
     let types = inputs
         .iter()
-        .map(|t| t.map_or("unknown", Oid::name))
+        .map(|input| input.map_or("unknown", Oid::name))
         .collect::<Vec<_>>()
         .join(", ");
-    let (state, reason) = if matches.is_empty() {
-        (SqlState::UNDEFINED_FUNCTION, "does not exist")
-    } else {
-        (SqlState::AMBIGUOUS_FUNCTION, "is not unique")
-    };
-    Err(Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into())
+    Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into()
+}
+
+fn resolve_operator(
+    catalog: &dyn Builtins,
+    symbol: &str,
+    inputs: &[Option<Oid>],
+) -> error::Result<ResolvedFunction> {
+    resolve::operator(catalog, symbol, inputs)
+        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs))
 }
 
 fn call(function: Function, operands: Vec<Expr>, return_type: SqlType) -> Expr {
@@ -507,7 +381,7 @@ pub(crate) fn membership(
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
     let apply = |index, value: &mut Expr| -> error::Result<()> {
         if !value.comparison_relabel(source, selected.routine.argument_type(index), false) {
-            *value = selected.apply(catalog, index, std::mem::replace(value, Expr::Null))?;
+            *value = apply_conversion(catalog, selected.conversions[index], std::mem::replace(value, Expr::Null))?;
         }
         Ok(())
     };
@@ -530,9 +404,8 @@ fn comparison_candidate(
     catalog: &dyn Builtins,
     operator: query::Comparison,
     signature: [Option<Oid>; 2],
-) -> error::Result<Candidate> {
-    let name = CallName::Operator(operator.symbol());
-    let selected = select(catalog, name, &signature, catalog.candidates(name, &signature)?)?;
+) -> error::Result<ResolvedFunction> {
+    let selected = resolve_operator(catalog, operator.symbol(), &signature)?;
     if selected.routine.operator.is_none() || selected.routine.comparison.is_none() {
         return Err(sql_error::unsupported());
     }
@@ -545,7 +418,7 @@ fn comparison_operands(
     left: &Expr,
     right: &Expr,
     predicate: bool,
-) -> error::Result<Candidate> {
+) -> error::Result<ResolvedFunction> {
     let signature = [input(left)?, input(right)?];
     let mut selected = comparison_candidate(catalog, operator, signature)?;
     // The catalog represents VARCHAR BINARY as VARCHAR. Keep the original
@@ -573,7 +446,7 @@ fn bind_comparison(
     let selected = comparison_operands(catalog, operator, left, right, predicate)?;
     for (index, value) in [left, right].into_iter().enumerate() {
         let expr = std::mem::replace(value, Expr::Null);
-        *value = selected.apply(catalog, index, expr)?;
+        *value = apply_conversion(catalog, selected.conversions[index], expr)?;
     }
     Ok(query::ComparisonOperator::Catalog(selected.routine.into()))
 }
@@ -593,7 +466,7 @@ pub(super) fn subject_comparison(
         ArgumentConversion::Cast(cast) => Some(cast),
         _ => return Err(sql_error::unsupported()),
     };
-    *other = selected.apply(catalog, 1, std::mem::replace(other, Expr::Null))?;
+    *other = apply_conversion(catalog, selected.conversions[1], std::mem::replace(other, Expr::Null))?;
     Ok(query::SubjectComparison {
         operator: query::ComparisonOperator::Catalog(selected.routine.into()),
         cast,
@@ -601,7 +474,7 @@ pub(super) fn subject_comparison(
 }
 
 pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {
-    FunctionResolver(catalog).operator(symbol, vec![value])
+    bind_operator(catalog, symbol, vec![value])
 }
 
 pub(crate) fn operator(
@@ -610,83 +483,80 @@ pub(crate) fn operator(
     left: Expr,
     right: Expr,
 ) -> error::Result<Expr> {
-    FunctionResolver(catalog).operator(name, vec![left, right])
+    bind_operator(catalog, name, vec![left, right])
 }
 
-pub(super) enum ResolvedCall {
+pub(super) enum BoundCall {
     Scalar(Expr),
     Aggregate(Routine, Vec<Expr>),
     Window(Routine, Vec<Expr>),
 }
 
-pub(super) struct FunctionResolver<'catalog>(pub(super) &'catalog dyn Builtins);
-
-impl FunctionResolver<'_> {
-    fn operator(&self, symbol: &str, values: Vec<Expr>) -> error::Result<Expr> {
-        match self.resolve(CallName::Operator(symbol), values, false)? {
-            ResolvedCall::Scalar(value) => Ok(value),
-            _ => Err(sql_error::unsupported()),
-        }
+fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>) -> error::Result<Expr> {
+    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
+    let selected = resolve_operator(catalog, symbol, &inputs)?;
+    if selected.routine.kind != ProcedureKind::Function {
+        return Err(sql_error::unsupported());
     }
+    let arguments = bind_arguments(catalog, selected.conversions, values)?;
+    scalar_call(selected.routine, arguments)
+}
 
-    pub(super) fn function(
-        &self,
-        syntax: &crate::function::CallInput<'_>,
-        values: Vec<Expr>,
-    ) -> error::Result<ResolvedCall> {
-        self.resolve(CallName::Function(syntax.name), values, syntax.scalar_arguments().is_some())
+pub(super) fn bind_function(
+    catalog: &dyn Builtins,
+    syntax: &crate::function::CallInput<'_>,
+    values: Vec<Expr>,
+) -> error::Result<BoundCall> {
+    let name = syntax.name;
+    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
+    let resolved = resolve::function(catalog, name, &inputs, syntax.scalar_arguments().is_some())
+        .map_err(|error| resolution_error(error, CallName::Function(name), &inputs))?;
+    let selected = match resolved {
+        FunctionMatch::TypeCast(target) => {
+            let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;
+            let target = result_collation(builtin.sql_type(), values.iter())?;
+            let value = values.into_iter().next().ok_or_else(sql_error::unsupported)?;
+            return coerce(catalog, value, &target, Coercion::Explicit).map(BoundCall::Scalar);
+        }
+        FunctionMatch::Routine(selected) => selected,
+    };
+    let routine = selected.routine;
+    if routine.kind == ProcedureKind::Procedure {
+        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());
     }
+    let arguments = bind_arguments(catalog, selected.conversions, values)?;
+    Ok(match routine.kind {
+        ProcedureKind::Aggregate => BoundCall::Aggregate(routine, arguments),
+        ProcedureKind::Window => BoundCall::Window(routine, arguments),
+        ProcedureKind::Function => BoundCall::Scalar(scalar_call(routine, arguments)?),
+        ProcedureKind::Procedure => unreachable!(),
+    })
+}
 
-    /// Both call syntaxes use the same overload selection and materialize
-    /// only the winning signature's conversions.
-    fn resolve(
-        &self,
-        name: CallName<'_>,
-        values: Vec<Expr>,
-        allow_type_name: bool,
-    ) -> error::Result<ResolvedCall> {
-        let catalog = self.0;
-        let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
-        let candidates = catalog.candidates(name, &inputs)?;
-        // An exact pg_proc signature precedes the type-name form of a cast.
-        if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
-            let exact = candidates.iter().any(|candidate| candidate.args.first().copied() == *input);
-            if allow_type_name && !exact {
-                if let Some(target) = catalog.lookup_type(name)?.filter(|target| !target.pseudo()) {
-                    let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;
-                    let target = result_collation(builtin.sql_type(), values.iter())?;
-                    return coerce(catalog, values.into_iter().next().unwrap(), &target, Coercion::Explicit)
-                        .map(ResolvedCall::Scalar);
-                }
-            }
-        }
-        let selected = select(catalog, name, &inputs, candidates)?;
-        let routine = selected.routine;
-        if routine.kind == ProcedureKind::Procedure {
-            let CallName::Function(name) = name else { return Err(sql_error::unsupported()) };
-            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());
-        }
-        crate::type_rules::explicit_collation(&values)?;
-        let arguments = selected.arguments(catalog, values)?;
-        Ok(match routine.kind {
-            ProcedureKind::Aggregate => ResolvedCall::Aggregate(routine, arguments),
-            ProcedureKind::Window => ResolvedCall::Window(routine, arguments),
-            ProcedureKind::Function => {
-                let result = routine.result.sql_type();
-                let return_type = match routine.collation {
-                    ResultCollation::FromArguments => result_collation(result, arguments.iter())?,
-                    ResultCollation::Default => result,
-                };
-                ResolvedCall::Scalar(Expr::Call {
-                    function: routine.into(),
-                    nullable: nullable(routine, &arguments),
-                    operands: arguments.into(),
-                    return_type,
-                })
-            }
-            ProcedureKind::Procedure => unreachable!(),
-        })
-    }
+fn bind_arguments(
+    catalog: &dyn Builtins,
+    conversions: Vec<ArgumentConversion>,
+    values: Vec<Expr>,
+) -> error::Result<Vec<Expr>> {
+    crate::type_rules::explicit_collation(&values)?;
+    debug_assert_eq!(conversions.len(), values.len());
+    conversions.into_iter().zip(values)
+        .map(|(conversion, value)| apply_conversion(catalog, conversion, value))
+        .collect()
+}
+
+fn scalar_call(routine: Routine, arguments: Vec<Expr>) -> error::Result<Expr> {
+    let result = routine.result.sql_type();
+    let return_type = match routine.collation {
+        ResultCollation::FromArguments => result_collation(result, arguments.iter())?,
+        ResultCollation::Default => result,
+    };
+    Ok(Expr::Call {
+        function: routine.into(),
+        nullable: nullable(routine, &arguments),
+        operands: arguments.into(),
+        return_type,
+    })
 }
 
 pub(super) fn nullable(routine: Routine, arguments: &[Expr]) -> bool {

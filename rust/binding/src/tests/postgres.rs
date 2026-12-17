@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::catalog::Builtins;
+use sql_function::resolve::FunctionCatalog;
 use ::sql_types::postgres::{
     builtins::{procedure, CASTS, OPERATORS, PROCEDURES},
     routines::{routine, CallName, Cast, ProcedureKind, Routine},
@@ -75,6 +76,10 @@ impl Builtins for Catalog {
     fn procedure_oids(&self, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
+}
+
+impl FunctionCatalog for Catalog {
+    type Error = error::Error;
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
@@ -373,6 +378,23 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
             Oid::NUMERIC.sql_type()
         ]
     );
+}
+
+#[test]
+fn an_exact_procedure_precedes_a_type_name_cast_only_for_a_matching_signature() {
+    let sql = "SELECT pg_catalog.int4(1::int8), pg_catalog.int4('4'), pg_catalog.int4('5'::text)";
+    inspect_query(sql, |query| {
+        let function = |index: usize| match &query.projection[index].expression {
+            Expr::Call { function, .. } => function,
+            _ => panic!("expected a bound call"),
+        };
+        assert!(matches!(function(0), query::Function::Procedure(reference)
+            if reference.oid == procedure::INT4_FROM_INT8));
+        assert!(matches!(function(1), query::Function::Cast));
+        assert!(matches!(function(2), query::Function::Cast));
+    }).unwrap();
+    let error = declarations("SELECT pg_catalog.int4(DISTINCT '4')").unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION);
 }
 
 #[test]

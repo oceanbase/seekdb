@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! OID-selected built-in implementations. The manager prepares immutable
-//! call sites once; execution only borrows arguments and statement services.
+//! Resolve signatures against a catalog snapshot, then prepare OID-selected
+//! implementations for execution. Resolution never builds expressions.
 
 mod builtins;
 mod call;
@@ -22,6 +22,7 @@ mod error;
 mod info;
 mod manager;
 mod registry;
+pub mod resolve;
 
 use call::FunctionCall;
 use info::ScalarFunction;

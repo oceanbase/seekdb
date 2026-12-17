@@ -90,6 +90,7 @@ dependencies = [
  "parser",
  "query",
  "sql-error",
+ "sql-function",
  "sql-types",
  "thiserror",
 ]

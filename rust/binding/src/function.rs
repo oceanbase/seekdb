@@ -15,7 +15,7 @@
 //! Bind PostgreSQL calls by their visible signature. The same name can refer
 //! to different kinds of procedures at different argument types.
 
-use crate::overload::{self, ResolvedCall};
+use crate::overload::{self, BoundCall};
 use crate::scalar::{ExpressionScope, OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::window::WindowSpecInput;
 use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
@@ -136,8 +136,8 @@ impl<'sql> CallInput<'sql> {
             arguments.push(value);
         }
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
-        match overload::FunctionResolver(builtins).function(self, arguments)? {
-            ResolvedCall::Scalar(value) => {
+        match overload::bind_function(builtins, self, arguments)? {
+            BoundCall::Scalar(value) => {
                 if self.star || self.distinct || self.window.is_some() {
                     return Err(wrong_kind(format!(
                         "{} is not an aggregate or window function",
@@ -147,7 +147,7 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(value))
             }
-            ResolvedCall::Aggregate(function, arguments) => {
+            BoundCall::Aggregate(function, arguments) => {
                 if arguments.is_empty() && !self.star {
                     return Err(wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function",
@@ -186,7 +186,7 @@ impl<'sql> CallInput<'sql> {
                     display_width: ColumnWidth::Default,
                 }))))
             }
-            ResolvedCall::Window(function, arguments) => {
+            BoundCall::Window(function, arguments) => {
                 let Some(window) = &self.window else {
                     return Err(wrong_kind(format!(
                         "window function {} requires an OVER clause",
