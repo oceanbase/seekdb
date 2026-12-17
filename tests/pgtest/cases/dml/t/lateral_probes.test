@@ -6,5 +6,6 @@ INSERT INTO sessions VALUES(1,3),(2,4),(3,7);
 SELECT a.unit,d.* FROM meters a CROSS JOIN LATERAL (SELECT b.val FROM sessions b WHERE b.id=a.k AND EXISTS (SELECT 1 FROM meters c WHERE c.k=b.id)) d ORDER BY 1,2;
 SELECT a.id,d.* FROM meters a LEFT JOIN LATERAL (SELECT b.val FROM sessions b WHERE EXISTS (SELECT 1 FROM meters c WHERE c.unit=a.unit AND c.k=b.id)) d ON true ORDER BY 1,2;
 WITH refs AS (SELECT unit,k FROM meters), units AS (SELECT DISTINCT unit FROM refs) SELECT a.unit,d.* FROM units a CROSS JOIN LATERAL (SELECT sum(b.val) AS total FROM sessions b WHERE EXISTS (SELECT 1 FROM refs c WHERE c.unit=a.unit AND c.k=b.id)) d ORDER BY 1;
+WITH refs AS (SELECT unit,k FROM meters), units AS (SELECT DISTINCT unit FROM refs), totals AS (SELECT a.unit,d.* FROM units a CROSS JOIN LATERAL (SELECT sum(b.val) AS total FROM sessions b WHERE EXISTS (SELECT 1 FROM refs c WHERE c.unit=a.unit AND c.k=b.id)) d) SELECT unit,total FROM totals ORDER BY 1;
 SELECT a.id,(SELECT (SELECT c.id FROM meters c WHERE c.unit=a.unit AND c.k=b.id) FROM sessions b WHERE b.id=a.k) AS ref FROM meters a ORDER BY 1;
 DROP TABLE meters,sessions;

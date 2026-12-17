@@ -13,6 +13,10 @@ unit	total
 10	7
 20	4
 30	NULL
+unit	total
+10	7
+20	4
+30	NULL
 id	ref
 1	1
 2	2

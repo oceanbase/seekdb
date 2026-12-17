@@ -255,7 +255,7 @@ impl Node {
     // Inline planning gives subqueries separate namespaces. Share the
     // result once for sibling reads or a lateral child referencing an
     // outer WITH definition across the join boundary.
-    fn shared_subquery_input(&self, clause: &Self) -> bool {
+    fn shared_subquery_input(&self, visible: &[Self]) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause)
             .map(|n| (n, false)).collect();
@@ -270,7 +270,7 @@ impl Node {
                 if relation.schema.is_some() { continue; }
                 let name = relation.name.as_text();
                 if query.with_clause().definitions().any(|cte| cte.name.as_text() == name) { continue; }
-                if clause.children.iter().any(|cte| cte_name(cte).as_text() == name)
+                if visible.iter().any(|cte| cte_name(cte).as_text() == name)
                     && (lateral || !seen.insert(name))
                 {
                     return true;
@@ -287,9 +287,13 @@ impl Node {
         // definitions. They must be accessible below that query boundary.
         matches!(self.kind, Kind::Update | Kind::Delete)
             && self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
-            || self.kind == Kind::Select && self.shared_subquery_input(clause)
-            || clause.children.iter().any(|cte| cte.value != 0
-                || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update))
+            || self.kind == Kind::Select && self.shared_subquery_input(&clause.children)
+            || clause.children.iter().enumerate().any(|(i, cte)| {
+                let body = cte_query(cte);
+                // A nonrecursive definition can only read earlier siblings.
+                cte.value != 0 || matches!(body.kind, Kind::Insert | Kind::Delete | Kind::Update)
+                    || i > 0 && body.shared_subquery_input(&clause.children[..i])
+            })
     }
 
     pub fn without_with_clause(&self) -> Self {
