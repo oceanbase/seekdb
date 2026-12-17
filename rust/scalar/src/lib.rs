@@ -37,7 +37,7 @@ pub use diagnostics::overflow_details;
 
 mod filter_constants;
 pub use filter_constants::bind_filter_constants;
-pub use sql_function::{interval, NamedTimeZone, regexp_replace, make_interval};
+pub use sql_function::{interval, regexp_replace, make_interval};
 
 /// Use the same key comparison when sorting and when eliminating adjacent
 /// duplicates. The serialized bytes of jsonb do not have its SQL ordering.

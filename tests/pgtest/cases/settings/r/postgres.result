@@ -1,5 +1,5 @@
 TimeZone
-UTC
++08:00
 DateStyle
 ISO, MDY
 IntervalStyle
@@ -25,7 +25,7 @@ enumvals
 current_setting
 UTC
 TimeZone
-Asia/Shanghai
+-05:00
 DateStyle
 SQL, DMY
 d

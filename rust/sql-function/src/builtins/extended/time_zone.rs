@@ -15,93 +15,41 @@
 use super::Error;
 use values::{ScalarValue, TimestampTimeZone};
 
-pub struct NamedTimeZone {
-    zone: chrono_tz::Tz,
-}
-
-impl NamedTimeZone {
-    pub fn new(zone: chrono_tz::Tz) -> Self {
-        Self { zone }
-    }
-}
-
-impl values::TimestampTimeZone for NamedTimeZone {
-    fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::Offset;
-        let time =
-            chrono::DateTime::from_timestamp(seconds, 0).ok_or(values::Error::InvalidTemporal)?;
-        Ok(time
-            .with_timezone(&self.zone)
-            .offset()
-            .fix()
-            .local_minus_utc())
-    }
-
-    fn offset_at_local(&self, seconds: i64) -> Result<i32, values::Error> {
-        use chrono::{Offset, TimeZone};
-        let local = chrono::DateTime::from_timestamp(seconds, 0)
-            .ok_or(values::Error::InvalidTemporal)?
-            .naive_utc();
-        let offset = self
-            .zone
-            .offset_from_local_datetime(&local)
-            .latest()
-            .ok_or(values::Error::UnexpectedTimeZoneTransition)?;
-        Ok(offset.fix().local_minus_utc())
-    }
-}
-
 pub(super) fn convert(
     zone: &ScalarValue,
     time: &ScalarValue,
     to_local: bool,
 ) -> Result<ScalarValue, Error> {
-    use chrono::Offset;
+    use jiff::{tz::TimeZone, Timestamp};
+
+    // Only an explicit AT TIME ZONE needs regional rules. The session
+    // clock uses a fixed offset even when zoneinfo is unavailable.
     let name = std::str::from_utf8(zone.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
-    let zone = name
-        .parse::<chrono_tz::Tz>()
-        .ok()
-        .or_else(|| {
-            chrono_tz::TZ_VARIANTS
-                .iter()
-                .find(|z| z.name().eq_ignore_ascii_case(name))
-                .copied()
-        })
-        .ok_or_else(|| {
-            Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                format!("time zone \"{name}\" not recognized"),
-            )))
-        })?;
-    let clock = NamedTimeZone::new(zone);
+    let zone = TimeZone::get(name).map_err(|_| {
+        Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!("time zone \"{name}\" not recognized"),
+        )))
+    })?;
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
     }
-    let seconds = micros.div_euclid(1_000_000);
-    let offset = if to_local {
-        clock.offset_at_utc(seconds)?
+    let instant = Timestamp::from_microsecond(micros).map_err(|_| Error::TemporalFieldOverflow)?;
+    let shifted = if to_local {
+        micros
+            .checked_add(i64::from(zone.to_offset(instant).seconds()) * 1_000_000)
+            .ok_or(Error::TemporalFieldOverflow)?
     } else {
-        // PostgreSQL chooses the later instant on a fold and the offset
-        // immediately before the transition for a nonexistent local time.
-        let local = match clock.offset_at_local(seconds) {
-            Err(values::Error::UnexpectedTimeZoneTransition) => {
-                let wall = chrono::DateTime::from_timestamp(seconds, 0)
-                    .ok_or(Error::TemporalFieldOverflow)?
-                    .naive_utc();
-                let (_, before) = chrono_tz::GapInfo::new(&wall, &zone)
-                    .and_then(|gap| gap.begin)
-                    .ok_or(Error::InvalidTemporal)?;
-                before.fix().local_minus_utc()
-            }
-            offset => offset?,
-        };
-        -local
+        // A timestamp without time zone encodes wall fields on the UTC
+        // timeline. PostgreSQL picks the later instant for both DST gaps
+        // (pre-transition offset) and folds (post-transition offset).
+        zone.to_ambiguous_timestamp(TimeZone::UTC.to_datetime(instant))
+            .later()
+            .map_err(|_| Error::TemporalFieldOverflow)?
+            .as_microsecond()
     };
-    let shifted = micros
-        .checked_add(i64::from(offset) * 1_000_000)
-        .ok_or(Error::TemporalFieldOverflow)?;
     values::CalendarDateTime::from_epoch(Some(shifted)).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }

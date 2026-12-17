@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
+use chrono::Offset;
 use pgwire::api::portal::Format;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
@@ -37,7 +38,7 @@ pub(super) struct Rows<'a> {
     pending: BytesMut,
     count: usize,
     temporal_formats: Option<pgwire::types::format::FormatOptions>,
-    zone: chrono_tz::Tz,
+    zone: chrono::FixedOffset,
 }
 
 impl<'a> Rows<'a> {
@@ -54,7 +55,7 @@ impl<'a> Rows<'a> {
             pending: BytesMut::new(),
             count: 0,
             temporal_formats: None,
-            zone: chrono_tz::UTC,
+            zone: chrono::Utc.fix(),
         }
     }
 
@@ -66,7 +67,7 @@ impl<'a> Rows<'a> {
         self.send(&pgwire::messages::response::NoticeResponse::from(info))
     }
 
-    pub(super) fn set_temporal_format(&mut self, style: &str, interval: &str, zone: chrono_tz::Tz) {
+    pub(super) fn set_temporal_format(&mut self, style: &str, interval: &str, zone: chrono::FixedOffset) {
         self.temporal_formats = (style != "ISO, MDY" || interval != "postgres").then(|| {
             let mut options = pgwire::types::format::FormatOptions::default();
             options.date_style = style.to_owned();

@@ -1,0 +1,32 @@
+setting	boot_val	reset_val
++08:00	+08:00	+08:00
+same_local	same_instant
+t	t
+default_zone
+2025-01-01 12:00:00+08
+TimeZone
++08:00
+west
+2025-01-01 12:00:00-05
+quarter_hour
+2025-07-01 12:00:00+05:45
+half_hour
+2025-07-01 12:00:00-00:30
+roundtrip
+-00:30
+TimeZone
+GMT
+local_zone
+2025-01-01 12:00:00+13
+TimeZone
+GMT
+TimeZone
+-12:59
+TimeZone
+-12:59
+TimeZone
++08:00
+TimeZone
+-03:30
+TimeZone
++08:00

@@ -1,4 +1,5 @@
 --disable_query_log
+SET TIME ZONE 'UTC';
 --delimiter //
 CREATE FUNCTION add_defaults(a int,b int DEFAULT 5,c int = 3) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT a + b + c $$//
 CREATE FUNCTION by_position(int DEFAULT 9) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$//
@@ -19,3 +20,4 @@ SELECT by_position() AS changed;
 DROP FUNCTION earlier(interval);
 DROP FUNCTION by_position(int);
 DROP FUNCTION add_defaults(int,int,int);
+RESET TIME ZONE;

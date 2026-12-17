@@ -9,8 +9,7 @@ sql-error = { workspace = true }
 base64 = "0.22.1"
 md5 = "0.8.1"
 sha2 = "0.11.3"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-chrono-tz = "0.10"
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 uuid-generator = { path = "../uuid-generator" }
 pg_interval = { version = "0.6", default-features = false }
 fastrand = "2.5"

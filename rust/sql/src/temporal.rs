@@ -92,3 +92,15 @@ impl TemporalConverter for DateOrder {
         Ok(TemporalValue::Valid { value, scale })
     }
 }
+
+pub(super) struct StatementClock(pub(super) chrono::FixedOffset);
+
+impl values::TimestampTimeZone for StatementClock {
+    fn offset_at_utc(&self, _seconds: i64) -> Result<i32, values::Error> {
+        Ok(self.0.local_minus_utc())
+    }
+
+    fn offset_at_local(&self, _seconds: i64) -> Result<i32, values::Error> {
+        Ok(self.0.local_minus_utc())
+    }
+}

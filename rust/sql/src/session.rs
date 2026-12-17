@@ -318,12 +318,12 @@ impl Session {
     }
 
     pub fn statement_clock(&self) -> impl values::TimestampTimeZone {
-        scalar::NamedTimeZone::new(self.time_zone())
+        crate::temporal::StatementClock(self.time_zone())
     }
 
-    pub fn time_zone(&self) -> chrono_tz::Tz {
-        let Some(Setting::Text(zone)) = self.settings.get(Key::TimeZone) else { unreachable!() };
-        zone.parse().expect("validated time zone")
+    pub fn time_zone(&self) -> chrono::FixedOffset {
+        let Some(Setting::TimeZone(zone)) = self.settings.get(Key::TimeZone) else { unreachable!() };
+        zone.offset()
     }
 
     pub fn interval_style(&self) -> &str {

@@ -313,8 +313,9 @@ impl<'a> Lowering<'a> {
             }
         }
         let node = match expression {
-            Expr::StatementTimestamp { utc, precision, .. } => {
-                PhysicalExprKind::StatementTimestamp { utc: *utc, precision: *precision }
+            Expr::StatementTimestamp { utc, with_zone, precision } => {
+                // A timestamptz holds an instant. Only a local timestamp includes the session offset.
+                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::TimeZone;
 use charset::{CharacterSet, TextCollation};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -141,7 +142,7 @@ settings! {
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
-    TimeZone => timezone: SessionDefault, Text(Cow::Borrowed("UTC")), "session time zone", report = true;
+    TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "fixed session time zone (UTC, GMT, or signed HH:MM)", report = true;
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";
@@ -221,7 +222,7 @@ impl Key {
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation | Kind::Charset | Kind::Collation => "enum",
             Kind::Text if self.choices().is_some() => "enum",
-            Kind::Text => "string",
+            Kind::Text | Kind::TimeZone => "string",
         }
     }
 
@@ -334,19 +335,6 @@ impl Key {
                 _ => Err(invalid()),
             };
         }
-        if self == Self::TimeZone {
-            let zone = text
-                .parse::<chrono_tz::Tz>()
-                .ok()
-                .or_else(|| {
-                    chrono_tz::TZ_VARIANTS
-                        .iter()
-                        .find(|z| z.name().eq_ignore_ascii_case(text))
-                        .copied()
-                })
-                .ok_or_else(invalid)?;
-            return Ok(Value::Text(Cow::Borrowed(zone.name())));
-        }
         if self == Self::DateStyle {
             let mut format = None;
             let mut order = None;
@@ -439,6 +427,7 @@ pub enum Value {
     Charset(Option<CharacterSet>),
     Collation(TextCollation),
     Isolation(Isolation),
+    TimeZone(TimeZone),
     Text(Cow<'static, str>),
 }
 
@@ -452,6 +441,7 @@ impl fmt::Display for Value {
             Self::Charset(Some(charset)) => formatter.write_str(charset.sql_name()),
             Self::Collation(rule) => formatter.write_str(rule.sql_name()),
             Self::Isolation(value) => formatter.write_str(value.name()),
+            Self::TimeZone(zone) => zone.fmt(formatter),
             Self::Text(value) => formatter.write_str(value),
         }
     }
@@ -530,6 +520,7 @@ enum Kind {
     Charset,
     Collation,
     Isolation,
+    TimeZone,
     Text,
 }
 
@@ -559,6 +550,7 @@ impl Kind {
                     _ => return None,
                 })
             }
+            Self::TimeZone => Value::TimeZone(TimeZone::parse(text)?),
             Self::Text => {
                 if text.len() > 65535 || text.chars().any(char::is_control) {
                     return None;
