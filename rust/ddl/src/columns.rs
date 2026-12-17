@@ -38,6 +38,8 @@ pub struct Alteration<'a> {
     unique: Vec<catalog::InlineIndex>,
     adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
     removed: BTreeSet<Vec<u8>>,
+    // A later primary key can require the column again in the same ALTER.
+    dropped_requirements: BTreeSet<u64>,
     rebind: Option<Box<Rebind<'a>>>,
     type_changes: std::collections::BTreeMap<u64, changes::Conversion>,
     transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
@@ -95,6 +97,7 @@ impl<'a> Alteration<'a> {
             unique: Vec::new(),
             adopted: Vec::new(),
             removed: BTreeSet::new(),
+            dropped_requirements: BTreeSet::new(),
             rebind: None,
             type_changes: Default::default(),
             transforms: Default::default(),
@@ -178,6 +181,7 @@ impl<'a> Alteration<'a> {
         if !table.target.ordinary() && table.has_descendants {
             self.relation.retained_requirements.push(name.to_vec());
         }
+        self.dropped_requirements.insert(slot.definition.storage.id);
         slot.definition.nullable = true;
         self.layout_changed = true;
         Ok(())
@@ -189,7 +193,7 @@ impl<'a> Alteration<'a> {
             .ok_or_else(|| catalog::Error::UnknownAttribute(
                 String::from_utf8_lossy(&spec.column).into_owned(), table.target.name().into(),
             ))?;
-        if !slot.definition.nullable {
+        if !slot.definition.nullable && !self.dropped_requirements.contains(&slot.definition.storage.id) {
             table.catalog.check_not_null_inheritance(table.target, &spec)?;
         } else {
             slot.definition.not_null_enabled = true;
@@ -256,6 +260,7 @@ impl<'a> Alteration<'a> {
                     .iter_mut()
                     .find(|c| c.lifetime.dropped.is_none() && c.definition.name == column)
                     .ok_or(catalog::Error::InvalidCatalog)?;
+                self.dropped_requirements.insert(slot.definition.storage.id);
                 slot.definition.nullable = true;
                 self.layout_changed = true;
             }
@@ -549,6 +554,7 @@ impl LockedTable<'_> {
                 self.target,
                 &plan.schema,
                 &plan.cascade,
+                &plan.dropped_requirements,
                 |id| plan.transforms.contains_key(&id) || plan.regenerated.contains(&id),
             )?;
             plan.deletions.append(&mut plan.dependencies.deletions);

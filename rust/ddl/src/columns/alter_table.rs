@@ -134,6 +134,9 @@ impl<'a> Alteration<'a> {
     pub(super) fn existing_not_null(
         &mut self, table: &LockedTable<'_>, name: &[u8], only: bool,
     ) -> error::Result<bool> {
+        if self.column(name).is_some_and(|c| self.dropped_requirements.contains(&c.storage.id)) {
+            return Ok(false);
+        }
         let Some(id) = table.catalog.existing_not_null(table.root, table.target, name, only)? else {
             return Ok(false);
         };

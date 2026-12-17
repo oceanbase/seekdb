@@ -26,3 +26,7 @@ ALTER TABLE sample ADD CONSTRAINT a_first CHECK (a > 5);
 INSERT INTO sample VALUES (-1);
 --echo first [$pg_error_constraint]
 DROP TABLE sample;
+CREATE TABLE replacement (a int NOT NULL);
+ALTER TABLE replacement ALTER a DROP NOT NULL, ADD PRIMARY KEY (a), ADD CONSTRAINT named NOT NULL a;
+SELECT conname, convalidated FROM pg_constraint WHERE conrelid='replacement'::regclass AND contype='n';
+DROP TABLE replacement;

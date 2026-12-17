@@ -50,6 +50,7 @@ impl CatalogEdit<'_> {
         edit: ColumnTarget<'_>,
         schema: &VersionedColumns,
         cascade: &std::collections::BTreeSet<u64>,
+        dropped_requirements: &BTreeSet<u64>,
         changes_value: impl Fn(u64) -> bool,
     ) -> Result<RevisionDependencies, Error> {
         let read = self.writer().read;
@@ -109,9 +110,9 @@ impl CatalogEdit<'_> {
                     DropBehavior::Restrict,
                 ));
             }
-            if !old.definition.nullable && new.definition.nullable {
+            if !old.definition.nullable && (new.definition.nullable || (!edit.inherited() && dropped_requirements.contains(&old.definition.storage.id))) {
                 for index in read.children::<IndexEntry>(Oid(2678), oid)? {
-                    if index.indisreplident != 0 && super::adopt_index::attributes(&index)?
+                    if new.definition.nullable && index.indisreplident != 0 && super::adopt_index::attributes(&index)?
                         .into_iter().take(index.indnkeyatts as usize).any(|key| i64::from(key) == num)
                     {
                         return Err(Error::ReplicaColumnRequired(
@@ -248,6 +249,14 @@ impl CatalogEdit<'_> {
         } else {
             writer.read.attributes(class.oid)?
         };
+        // Deletions are already visible here. A replacement may leave
+        // attnotnull unchanged even though its old pg_constraint row is gone.
+        let retained: BTreeSet<_> = if previous.iter().any(|a| a.attnotnull != 0) {
+            writer.read.children::<Constraint>(Oid(2665), class.oid)?.into_iter()
+                .filter(|c| c.contype == "n").map(|c| c.conkey).collect()
+        } else {
+            BTreeSet::new()
+        };
         for (i, column) in schema
             .columns
             .iter()
@@ -299,7 +308,8 @@ impl CatalogEdit<'_> {
             if a.attisdropped != 0 {
                 continue;
             }
-            let was_required = old.is_some_and(|o| o.attisdropped == 0 && o.attnotnull != 0);
+            let was_required = old.is_some_and(|o| o.attisdropped == 0 && o.attnotnull != 0
+                && retained.contains(&format!("{{{}}}", o.attnum)));
             let required = a.attnotnull != 0 && a.attisdropped == 0;
             if required && !was_required {
                 let local = names.iter().find(|n| n.column == a.attname.as_bytes());

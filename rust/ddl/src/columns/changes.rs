@@ -337,6 +337,9 @@ impl Alteration<'_> {
                     return Err(catalog::Error::RequiredByPrimaryKey.into());
                 }
                 column.nullable = !enabled;
+                if !enabled {
+                    self.dropped_requirements.insert(id);
+                }
             }
             Identity {
                 definition,
