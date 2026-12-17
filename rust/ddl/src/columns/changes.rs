@@ -1,0 +1,166 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Column layout transitions. Bind USING against the locked source layout,
+//! then validate the target default independently of the conversion.
+
+use super::Alteration;
+use catalog_types::column_history::ColumnDefinition;
+use catalog_types::native_table::{VersionedColumn, VersionedColumns};
+use sql_types::SqlType;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Conversion {
+    Preserve,
+    Pending,
+    Bound,
+}
+
+/// Composite attributes use the same representation as table columns.
+pub fn retype_column(column: &mut VersionedColumn, next: ColumnDefinition) -> bool {
+    apply_type(column, next, false)
+}
+
+fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bool) -> bool {
+    let old = &mut column.definition;
+    if old.data_type == next.data_type && old.sql_type == next.sql_type && old.size == next.size {
+        return false;
+    }
+    if !preserve {
+        column.lifetime.added = 0;
+        old.storage.original_default.clear();
+        old.storage.has_original_default = false;
+    }
+    old.identity = next.identity;
+    old.storage_strategy = None;
+    old.compression = None;
+    old.data_type = next.data_type;
+    old.sql_type = next.sql_type;
+    old.size = next.size;
+    old.storage.scale = next.storage.scale;
+    old.storage.precision = next.storage.precision;
+    true
+}
+
+impl<'a> Alteration<'a> {
+    pub fn column(&self, name: &[u8]) -> Option<&ColumnDefinition> {
+        self.schema
+            .columns
+            .iter()
+            .find(|c| {
+                c.definition.visible
+                    && c.lifetime.contains(self.schema.generation)
+                    && c.definition.name == name
+            })
+            .map(|c| &c.definition)
+    }
+
+    pub fn changes_type(&self, id: u64) -> bool {
+        self.type_changes.contains_key(&id)
+    }
+
+    pub(super) fn preserves_storage(&self, id: u64) -> bool {
+        self.type_changes.get(&id) == Some(&Conversion::Preserve)
+    }
+
+    pub fn alter_type(
+        &mut self,
+        id: u64,
+        next: ColumnDefinition,
+        explicit: bool,
+    ) -> error::Result<bool> {
+        let column = self
+            .schema
+            .columns
+            .iter_mut()
+            .find(|c| c.definition.storage.id == id && c.lifetime.contains(self.schema.generation))
+            .ok_or(catalog::Error::InvalidCatalog)?;
+        let old = &column.definition;
+        let preserve = !explicit
+            && !old.generated
+            && next
+                .sql_type
+                .as_ref()
+                .zip(old.sql_type.as_ref())
+                .is_some_and(|(new, old)| new.widens_varchar(old));
+        let conversion = if preserve {
+            Conversion::Preserve
+        } else {
+            Conversion::Pending
+        };
+        if self.type_changes.insert(id, conversion).is_some() {
+            return Err(catalog::Error::InvalidCatalog.into());
+        }
+        Ok(apply_type(column, next, preserve))
+    }
+
+    pub fn bind_conversion(
+        &mut self,
+        source: &VersionedColumns,
+        id: u64,
+        generation: impl FnOnce(&ColumnDefinition, SqlType) -> error::Result<Vec<u8>>,
+        bind: impl FnOnce(&ColumnDefinition, &SqlType) -> error::Result<query::Expr>,
+        default: impl FnOnce(&ColumnDefinition, SqlType) -> error::Result<Vec<u8>>,
+        compile: impl FnOnce(
+            query::Expr,
+            &ColumnDefinition,
+        ) -> error::Result<row_store::RowTransform<'a>>,
+    ) -> error::Result<()> {
+        let state = self
+            .type_changes
+            .get_mut(&id)
+            .ok_or(catalog::Error::InvalidCatalog)?;
+        match state {
+            Conversion::Preserve => return Ok(()),
+            Conversion::Bound => return Err(catalog::Error::InvalidCatalog.into()),
+            Conversion::Pending => {}
+        }
+        let old = &source
+            .columns
+            .iter()
+            .find(|c| c.definition.storage.id == id)
+            .ok_or(catalog::Error::InvalidCatalog)?
+            .definition;
+        let new = &mut self
+            .schema
+            .columns
+            .iter_mut()
+            .find(|c| c.definition.storage.id == id && c.lifetime.contains(self.schema.generation))
+            .ok_or(catalog::Error::InvalidCatalog)?
+            .definition;
+        let ty = new.sql_type.clone().ok_or(catalog::Error::InvalidCatalog)?;
+        let changed = old.sql_type != new.sql_type;
+        if new.generated && changed {
+            new.storage.current_default = generation(new, ty.clone())?;
+            self.regenerated.insert(id);
+        }
+        if !new.generated || !new.storage.virtual_only {
+            let expr = bind(new, &ty)?;
+            if !new.generated
+                && new.storage.has_current_default
+                && changed
+                && old.storage.current_default == new.storage.current_default
+            {
+                new.storage.current_default = default(old, ty.clone())?;
+            }
+            if !matches!(&expr, query::Expr::Column(query::ColumnRef::Column(v))
+                if v.identity == query::ColumnIdentity::Catalog(query::CatalogColumnId(id)) && v.column_type.sql_type == ty)
+            {
+                self.transforms.insert(id, compile(expr, new)?);
+            }
+        }
+        *state = Conversion::Bound;
+        Ok(())
+    }
+}

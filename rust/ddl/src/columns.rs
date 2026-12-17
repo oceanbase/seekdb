@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod alter_table;
+mod changes;
+pub use changes::retype_column;
 
 use super::{rewrite::RowWork, Ddl, DropBehavior};
 use catalog::{
@@ -42,6 +44,7 @@ pub struct Alteration<'a> {
     adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
     removed: BTreeSet<Vec<u8>>,
     pub rebind: Option<Box<Rebind<'a>>>,
+    type_changes: std::collections::BTreeMap<u64, changes::Conversion>,
     pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
     pub expressions: super::TableExpressions<'a>,
     pub regenerated: BTreeSet<u64>,
@@ -67,6 +70,10 @@ pub(super) enum StorageAction {
 }
 
 impl Alteration<'_> {
+    pub fn needs_rebind(&self) -> bool {
+        !self.type_changes.is_empty() || !self.regenerated.is_empty()
+    }
+
     fn new(edit: catalog::ColumnTarget<'_>) -> error::Result<Self> {
         let mut schema = edit.schema().clone();
         schema.generation = schema
@@ -80,6 +87,7 @@ impl Alteration<'_> {
             adopted: Vec::new(),
             removed: BTreeSet::new(),
             rebind: None,
+            type_changes: Default::default(),
             transforms: Default::default(),
             expressions: Default::default(),
             regenerated: BTreeSet::new(),
@@ -348,9 +356,7 @@ impl Alteration<'_> {
             }
             if prior.is_some_and(|p| {
                 let old = &p.definition;
-                let widening = def.sql_type.as_ref().zip(old.sql_type.as_ref())
-                    .is_some_and(|(new, old)| new.widens_varchar(old));
-                !widening && (old.data_type != def.data_type || old.sql_type != def.sql_type)
+                !self.preserves_storage(def.storage.id) && (old.data_type != def.data_type || old.sql_type != def.sql_type)
             }) {
                 if !def.storage.virtual_only {
                     return StorageAction::Rewrite;
@@ -460,6 +466,9 @@ impl LockedTable<'_> {
     ) -> error::Result<Option<Alteration<'bind>>> {
         let mut plan = Alteration::new(self.target)?;
         let mut columns = prepare(self, &mut plan)?;
+        if plan.type_changes.values().any(|c| *c == changes::Conversion::Pending) {
+            return Err(catalog::Error::InvalidCatalog.into());
+        }
         for key in primary {
             let column = plan.schema.columns.iter_mut().find(|c| c.definition.visible
                 && c.lifetime.contains(plan.schema.generation) && c.definition.name == *key)

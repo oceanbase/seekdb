@@ -14,7 +14,7 @@
 
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
-use super::column_changes::{append_column, change_type};
+use super::column_changes::{append_column, bind_type};
 use super::{Ddl, Notices, Session};
 use crate::ddl::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};
@@ -140,7 +140,8 @@ impl Session {
                         }
                         ColumnChange::Type { data_type, collation, .. } => {
                             changes.retyped.insert(schema.columns[index].definition.storage.id);
-                            change_type(resolver, &mut schema.columns[index], data_type, collation)?;
+                            let next = bind_type(resolver, &schema.columns[index].definition, data_type, collation)?;
+                            ddl::retype_column(&mut schema.columns[index], next);
                         }
                         _ => return Err(sql_error::syntax()),
                     }

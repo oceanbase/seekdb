@@ -15,7 +15,6 @@
 use crate::ColumnChange;
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 use ddl::Alteration;
-use std::collections::BTreeSet;
 
 use super::{Ddl, Session};
 
@@ -44,7 +43,6 @@ impl Session {
                 let context = self.compile_settings().binding(owner.schema.as_bytes(), false);
                 let mut changed = false;
                 let mut edits = ColumnEdits::default();
-                let mut conversions = Vec::new();
                 let mut local_notices = super::Notices::default();
                 for command in &actions.commands {
                     match *command {
@@ -270,7 +268,6 @@ impl Session {
                                             return Err(report.into());
                                         }
                                     }
-                                    conversions.push((name, value, explicit));
                                 }
                                 _ => {}
                             }
@@ -280,11 +277,11 @@ impl Session {
                         }
                     }
                 }
-                if !conversions.is_empty() {
-                    self.prepare_conversions(relation.name(), resolver, locked.target, plan, conversions, eval)?;
+                if !edits.conversions.is_empty() {
+                    self.prepare_conversions(relation.name(), resolver, locked.target, plan, edits.conversions, eval)?;
                     changed |= !plan.transforms.is_empty();
                 }
-                if !edits.typed.is_empty() || !plan.regenerated.is_empty() {
+                if plan.needs_rebind() {
                     plan.rebind = Some(Box::new(move |table, sql, usage| {
                         let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
                         let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
@@ -323,7 +320,7 @@ impl Session {
         resolver: catalog::Resolver<'_, '_>,
         source_layout: catalog::ColumnTarget<'_>,
         plan: &mut Alteration<'eval>,
-        conversions: Vec<(&[u8], &parser::Node, bool)>,
+        conversions: Vec<(u64, &parser::Node, bool)>,
         eval: scalar::EvalContext<'eval>,
     ) -> error::Result<()> {
         let source = source_layout.binding_metadata(name.schema)?;
@@ -335,82 +332,29 @@ impl Session {
             .filter(|c| c.lifetime.contains(original.generation))
             .map(|c| c.definition.storage.id)
             .collect();
-        for (column, node, explicit) in conversions {
-            let target = plan
-                .schema
-                .columns
-                .iter_mut()
-                .find(|c| {
-                    c.lifetime.contains(plan.schema.generation) && c.definition.name == column
-                })
-                .ok_or_else(crate::diagnostic::unknown_column)?;
-            let ty = target
-                .definition
-                .sql_type.clone()
-                .ok_or_else(sql_error::unsupported)?;
-            let id = target.definition.storage.id;
-            let old = original.columns.iter().find(|c| c.definition.storage.id == id)
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            if !explicit && !target.definition.generated
-                && old.definition.sql_type.as_ref().is_some_and(|prior| ty.widens_varchar(prior))
-            {
-                // A column added after existing rows may still need its
-                // original missing value until the next physical rewrite.
-                target.lifetime.added = old.lifetime.added;
-                target.definition.storage.has_original_default = old.definition.storage.has_original_default;
-                target.definition.storage.original_default.clone_from(&old.definition.storage.original_default);
-                continue;
-            }
-            if target.definition.generated {
-                if old.definition.sql_type != Some(ty.clone()) {
-                    convert_generation(resolver, source_layout.oid(), &mut target.definition, ty.clone())?;
-                    plan.regenerated.insert(id);
-                }
-                // Virtual columns have no source value to rewrite. Recheck
-                // their constraints against the converted expression below.
-                if target.definition.storage.virtual_only {
-                    continue;
-                }
-            }
-            let mut expr = self
-                .bind_row_expression(
-                    name,
-                    resolver,
-                    source.clone(),
-                    node,
-                    ddl::ExpressionUse::Assignment(ty.clone()),
-                )
-                .map_err(|error| {
-                    if error
-                            .downcast_ref::<sql_error::Diagnostic>()
-                            .is_some_and(|d| d.state == sql_error::SqlState::DATATYPE_MISMATCH)
+        for (id, node, explicit) in conversions {
+            plan.bind_conversion(
+                original,
+                id,
+                |target, ty| convert_generation(resolver, source_layout.oid(), target, ty),
+                |target, ty| self.bind_row_expression(
+                    name, resolver, source.clone(), node, ddl::ExpressionUse::Assignment(ty.clone()),
+                ).map_err(|error| {
+                    if error.downcast_ref::<sql_error::Diagnostic>()
+                        .is_some_and(|d| d.state == sql_error::SqlState::DATATYPE_MISMATCH)
                     {
-                        cast_error(column, ty.clone(), if explicit { CastSource::Using } else { CastSource::Column })
+                        cast_error(&target.name, ty.clone(), if explicit { CastSource::Using } else { CastSource::Column })
                     } else {
                         error
                     }
-                })?;
-            // USING binds against the original row. Only after checking its
-            // result can we validate the independent default for future rows.
-            let new = &mut target.definition;
-            if !new.generated && new.storage.has_current_default
-                && old.definition.sql_type != Some(ty.clone())
-                && old.definition.storage.current_default == new.storage.current_default
-            {
-                convert_default(resolver, &old.definition, new, ty.clone())?;
-            }
-            if matches!(&expr, query::Expr::Column(query::ColumnRef::Column(v))
-                        if v.identity == query::ColumnIdentity::Catalog(query::CatalogColumnId(id))
-                        && v.column_type.sql_type == ty)
-            {
-                continue;
-            }
-            virtuals.expand_row(&mut expr);
-            let program = crate::ddl::compile_assignment(&expr, &ids, &target.definition)?;
-            plan.transforms.insert(
-                id,
-                crate::row_transform(program, eval),
-            );
+                }),
+                |old, ty| convert_default(resolver, old, ty),
+                |mut expr, target| {
+                    virtuals.expand_row(&mut expr);
+                    let program = crate::ddl::compile_assignment(&expr, &ids, target)?;
+                    Ok(crate::row_transform(program, eval))
+                },
+            )?;
         }
         Ok(())
     }
@@ -419,7 +363,7 @@ impl Session {
 #[derive(Default)]
 struct ColumnEdits<'a> {
     foreign_keys: Vec<crate::ddl::definition::ForeignKey<'a>>,
-    typed: BTreeSet<u64>,
+    conversions: Vec<(u64, &'a parser::Node, bool)>,
     checks: Vec<parser::CheckConstraintSyntax<'a>>,
     generated: Vec<(&'a [u8], &'a parser::Node)>,
 }
@@ -470,6 +414,34 @@ fn apply_column<'a, 'eval>(
             locked.check_identity_requirement(name)?;
         }
         _ => {}
+    }
+    if let ColumnChange::Type { name: column_name, column, data_type, collation, using } = change {
+        let old = plan.column(column_name).ok_or_else(|| catalog::Error::UnknownAttribute(
+            String::from_utf8_lossy(column_name).into_owned(), relname.into(),
+        ))?;
+        if using.is_some() && old.generated {
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_COLUMN_DEFINITION,
+                "cannot specify USING when altering type of generated column",
+            );
+            report.detail = Some(format!(
+                r#"Column "{}" is a generated column."#,
+                String::from_utf8_lossy(column_name)
+            ));
+            return Err(report.into());
+        }
+        if plan.changes_type(old.storage.id) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "cannot alter type of a column twice",
+            )
+            .into());
+        }
+        check_type(data_type)?;
+        let next = bind_type(resolver, old, data_type, collation)?;
+        let id = old.storage.id;
+        edits.conversions.push((id, using.unwrap_or(column), using.is_some()));
+        return plan.alter_type(id, next, using.is_some());
     }
     let schema = &mut plan.schema;
     let generation = schema.generation;
@@ -610,33 +582,7 @@ fn apply_column<'a, 'eval>(
             column.definition.nullable = false;
             column.lifetime.added = 0;
         }
-        ColumnChange::Type {
-            data_type,
-            collation,
-            using,
-            ..
-        } => {
-            if using.is_some() && column.definition.generated {
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_COLUMN_DEFINITION,
-                    "cannot specify USING when altering type of generated column",
-                );
-                report.detail = Some(format!(
-                    r#"Column "{}" is a generated column."#,
-                    String::from_utf8_lossy(column_name)
-                ));
-                return Err(report.into());
-            }
-            if !edits.typed.insert(column.definition.storage.id) {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    "cannot alter type of a column twice",
-                )
-                .into());
-            }
-            check_type(data_type)?;
-            return change_type(resolver, column, data_type, collation);
-        }
+        ColumnChange::Type { .. } => unreachable!(),
         ColumnChange::Compression { method, .. } => {
             crate::ddl::set_column_compression(&mut column.definition, method)?;
         }
@@ -833,12 +779,12 @@ fn alter_identity(
 fn convert_generation(
     resolver: catalog::Resolver<'_, '_>,
     owner: catalog::Oid,
-    column: &mut catalog_types::column_history::ColumnDefinition,
+    column: &catalog_types::column_history::ColumnDefinition,
     target: sql_types::SqlType,
-) -> error::Result<()> {
+) -> error::Result<Vec<u8>> {
     let lookup =
         binding::state::Binder::simple(resolver);
-    let storage = &mut column.storage;
+    let storage = &column.storage;
     let expression = resolver.generation_expression(owner, &storage.current_default)?;
     let assigned = binding::assignment_expression(&lookup, expression, target.clone()).map_err(|error| {
             if !error
@@ -854,10 +800,10 @@ fn convert_generation(
             };
             cast_error(&column.name, target, source)
         })?;
-    (storage.current_default, _) =
+    let (bytes, _) =
         query::codec::encode_expressions(owner, vec![assigned], &resolver)
             .map_err(|_| sql_error::unsupported())?;
-    Ok(())
+    Ok(bytes)
 }
 
 pub(super) fn check_generation(
@@ -947,26 +893,23 @@ pub(super) fn check_bound_merge(
     Ok(())
 }
 
-pub(super) fn change_type(
+pub(super) fn bind_type(
     resolver: catalog::Resolver<'_, '_>,
-    column: &mut VersionedColumn,
+    old: &catalog_types::column_history::ColumnDefinition,
     data_type: &parser::Node,
     collation: Option<&parser::Node>,
-) -> error::Result<bool> {
-    let old = &mut column.definition;
+) -> error::Result<catalog_types::column_history::ColumnDefinition> {
     let mut next = binding::ddl::bind_column_type(old.id, &old.name, data_type, true, true)
         .map_err(crate::ddl::column_error)?;
     next.storage.virtual_only = old.storage.virtual_only;
     crate::ddl::resolve_column_declaration(
         resolver, data_type, collation.map_or(&[], std::slice::from_ref), &mut next,
     )?;
-    if old.data_type == next.data_type
-        && old.sql_type == next.sql_type
-        && old.size == next.size
-    {
-        return Ok(false);
+    next.identity = old.identity.clone();
+    if old.data_type == next.data_type && old.sql_type == next.sql_type && old.size == next.size {
+        return Ok(next);
     }
-    if let Some(identity) = old.identity.as_mut() {
+    if let Some(identity) = next.identity.as_mut() {
         use binding::ddl::ColumnError;
         if catalog_types::column_history::SequenceOptions::bounds(next.data_type).is_none() {
             return Err(crate::ddl::column_error(ColumnError::IdentityType));
@@ -975,25 +918,14 @@ pub(super) fn change_type(
             .apply(next.data_type, Some((old.data_type, identity.options)))
             .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
     }
-    column.lifetime.added = 0;
-    old.storage.original_default.clear();
-    old.storage.has_original_default = false;
-    old.storage_strategy = None;
-    old.compression = None;
-    old.data_type = next.data_type;
-    old.sql_type = next.sql_type;
-    old.size = next.size;
-    old.storage.scale = next.storage.scale;
-    old.storage.precision = next.storage.precision;
-    Ok(true)
+    Ok(next)
 }
 
 fn convert_default(
     resolver: catalog::Resolver<'_, '_>,
     old: &catalog_types::column_history::ColumnDefinition,
-    new: &mut catalog_types::column_history::ColumnDefinition,
     target: sql_types::SqlType,
-) -> error::Result<()> {
+) -> error::Result<Vec<u8>> {
     let source = old.sql_type.as_ref().and_then(|ty| ty.builtin()).ok_or_else(sql_error::unsupported)?;
     let dest = target.builtin().ok_or_else(sql_error::unsupported)?;
     let lookup = binding::state::Binder::simple(resolver);
@@ -1003,9 +935,8 @@ fn convert_default(
     let value = query::codec::decode_default(&old.storage.current_default, &resolver)
         .map_err(|_| catalog::Error::InvalidCatalog)?;
     let assigned = binding::assignment_expression(&lookup, value, target)?;
-    new.storage.current_default = query::codec::encode_default(assigned, &resolver)
-        .map_err(|_| sql_error::unsupported())?;
-    Ok(())
+    query::codec::encode_default(assigned, &resolver)
+        .map_err(|_| sql_error::unsupported())
 }
 
 enum CastSource {
