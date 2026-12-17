@@ -1094,7 +1094,8 @@ impl Writer<'_> {
                 self.remove(&rule)?;
                 if matches!(rule.ev_type.as_str(), "2" | "3") {
                     if let Some(owner) = self.read.get::<Class>(rule.ev_class)? {
-                        if owner.relkind != "v" {
+                        if owner.relkind != "v" && !self.read.children::<Rewrite>(Oid(2693), owner.oid)?
+                            .iter().any(|r| r.oid != rule.oid) {
                             let mut next = owner.clone();
                             next.relhasrules = 0;
                             self.change(Some(&owner), Some(&next))?;

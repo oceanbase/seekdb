@@ -146,3 +146,76 @@ impl Reader<'_> {
             .map(Some).map_err(|_| Error::InvalidCatalog)
     }
 }
+
+/// Attribute numbers and image selectors are kept separately from the typed
+/// expressions so that the row-expression codec can track column dependencies.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredRowRule {
+    pub target: Option<Oid>,
+    pub attributes: Vec<i64>,
+    pub old: Vec<bool>,
+    pub values: Option<String>,
+}
+
+pub struct RuleTarget {
+    pub oid: Oid,
+    pub owner: Oid,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<u64>,
+}
+
+pub struct RowRule {
+    pub target: Option<RuleTarget>,
+    pub fields: Vec<(bool, query::Expr)>,
+}
+
+impl StoredRowRule {
+    pub(crate) fn encode(&self) -> Result<String> {
+        Ok(format!("ROW {}", serde_json::to_string(self).map_err(|_| Error::InvalidCatalog)?))
+    }
+
+    pub(crate) fn load(
+        reader: Reader<'_>, rule: &Rewrite,
+    ) -> Result<(RowRule, Vec<DependencyEdge>)> {
+        let data = rule.ev_action.strip_prefix("ROW ").ok_or(Error::InvalidCatalog)?;
+        let stored: Self = serde_json::from_str(data).map_err(|_| Error::InvalidCatalog)?;
+        let source = reader.require::<Class>(rule.ev_class)?;
+        let code = stored.values.as_deref().unwrap_or(&rule.ev_qual);
+        let (values, refs) = crate::expression::load_expressions(&reader.resolver(), source.oid, code)?;
+        if values.is_empty() || values.len() != stored.old.len()
+            || !matches!(rule.ev_type.as_str(), "2" | "3")
+            || (rule.ev_type == "3" && stored.old.contains(&true))
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        let target = if let Some(oid) = stored.target {
+            if stored.attributes.len() != values.len() || rule.is_instead != 0 || rule.ev_qual != "<>" {
+                return Err(Error::InvalidCatalog);
+            }
+            let dest = reader.require::<Class>(oid)?;
+            let mut columns = Vec::new();
+            for &num in &stored.attributes {
+                let column = reader.require::<Attribute>((i64::from(oid) << 16) | num)?;
+                if column.attisdropped != 0 || !column.attgenerated.is_empty() {
+                    return Err(Error::InvalidCatalog);
+                }
+                columns.push(column._id.try_into()?);
+            }
+            Some(RuleTarget {
+                oid, owner: source.relowner, columns, table: dest.relname,
+                schema: reader.require::<Namespace>(dest.relnamespace)?.nspname,
+            })
+        } else {
+            if rule.is_instead == 0 || !stored.attributes.is_empty() || values.len() != 1
+                || values[0].sql_type() != Some(Oid::BOOL.sql_type()) {
+                return Err(Error::InvalidCatalog);
+            }
+            None
+        };
+        let deps = InsertAction {
+            target: stored.target.unwrap_or(source.oid), attributes: stored.attributes, values: None,
+        }.dependencies(rule, &refs)?;
+        Ok((RowRule { target, fields: stored.old.into_iter().zip(values).collect() }, deps))
+    }
+}

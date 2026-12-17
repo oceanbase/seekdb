@@ -570,8 +570,14 @@ impl Reader<'_> {
         let mut inserts = BTreeSet::new();
         let rules = self.all::<Rewrite>()?;
         for rule in rules.iter().filter(|r| r.ev_type != "1") {
-            ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.ev_type)))?;
+            ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.rulename)))?;
             let owner = self.require::<Class>(rule.ev_class)?;
+            if rule.ev_action.starts_with("ROW ") {
+                ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
+                let (_, deps) = crate::rule::StoredRowRule::load(self, rule)?;
+                for dep in deps { ensure(edges.remove(&dep))?; }
+                continue;
+            }
             let action = crate::rule::InsertAction::decode(rule)?;
             let mut refs = query::codec::References::default();
             if owner.relkind == "v" {

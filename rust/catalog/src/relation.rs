@@ -48,6 +48,7 @@ pub struct Index {
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
     virtuals: query::VirtualColumns,
+    pub has_rules: bool,
     pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
     pub(crate) family: Option<Arc<[Relation]>>,
     pub(crate) mapping: Option<Arc<crate::partition::AttributeMap>>,
@@ -282,6 +283,7 @@ impl Table {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
+            has_rules: false,
             triggers: None,
             mapping: None,
             family: None,
@@ -457,6 +459,7 @@ impl Relation {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
+            has_rules: false,
             triggers: None,
             mapping: None,
             family: None,

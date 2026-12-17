@@ -154,6 +154,31 @@ impl Session {
     ) -> error::Result<()> {
         use crate::rows::{InsertInput, RowInsert};
         let mut inserts_to_run = Vec::new();
+        writer.suppress.clear();
+        if source.has_rules && matches!(event, catalog::TriggerEvent::Update | catalog::TriggerEvent::Insert) {
+            let ids = source.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            let update = matches!(event, catalog::TriggerEvent::Update);
+            for rule in access.resolver()?.row_rules(source.oid(), update)? {
+                let mut fields = Vec::new();
+                for (old, mut expr) in rule.fields {
+                    source.virtual_columns().expand_row(&mut expr);
+                    let program = crate::compile_row_expression(&expr, &ids)?;
+                    fields.push((old, program));
+                }
+                if let Some(dest) = rule.target {
+                    let target = access.rule_target(&dest)?;
+                    let mut projection = Vec::new();
+                    for (id, (old, program)) in dest.columns.into_iter().zip(fields) {
+                        let slot = target.codec().columns().iter().position(|c| c.id == id)
+                            .ok_or(catalog::Error::InvalidCatalog)?;
+                        projection.push((slot, old, program));
+                    }
+                    inserts_to_run.push((false, Vec::new(), target, InsertInput::Rule(projection)));
+                } else {
+                    writer.suppress.extend(fields);
+                }
+            }
+        }
         for trigger in source.row_triggers(event) {
             if matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates) {
                 if matches!(event, catalog::TriggerEvent::Truncate) {

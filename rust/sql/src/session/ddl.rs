@@ -723,33 +723,54 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
             }
-            Rule { update, view, name, target, if_exists, values } => {
+            Rule { update, view, name, target, if_exists, values, row_rule } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
-                    let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
-                    let mut expressions = Vec::new();
-                    if !values.is_empty() {
-                        let table = self.read_access()?.table(view)?;
-                        let metadata = table.metadata();
-                        let new = catalog::TableName { schema: owner.schema, table: "new" };
+                    if row_rule {
+                        let source = self.read_access()?.table(view)?;
+                        let dest = target.map(|t| self.read_access()?.table(t)).transpose()?;
+                        let columns = dest.as_ref().map(|relation| relation.metadata());
+                        let mut fields = Vec::new();
                         for (idx, expr) in values.iter().enumerate() {
-                            let column = metadata.columns.get(idx).ok_or_else(sql_error::unsupported)?;
-                            expressions.push(self.bind_row_expression(
-                                new, resolver, metadata.clone(), expr,
-                                ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone()),
-                            )?);
+                            let old = update && expr.find_row_reference(b"old", |_| true).is_some();
+                            let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
+                            let usage = if let Some(columns) = &columns {
+                                let column = columns.columns.get(idx).ok_or_else(sql_error::unsupported)?;
+                                ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone())
+                            } else {
+                                ::ddl::ExpressionUse::Check
+                            };
+                            let value = self.bind_row_expression(image, resolver, source.metadata(), expr, usage)?;
+                            fields.push((old, value));
                         }
-                    }
-                    if let Err(error) = ddl.change_insert_rule(owner, name, target, update, expressions) {
-                        if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
-                            notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
-                        } else {
-                            return Err(error);
+                        let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
+                        ddl.create_row_rule(owner, name, dest, update, fields)?;
+                    } else {
+                        let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                        let mut expressions = Vec::new();
+                        if !values.is_empty() {
+                            let table = self.read_access()?.table(view)?;
+                            let metadata = table.metadata();
+                            let new = catalog::TableName { schema: owner.schema, table: "new" };
+                            for (idx, expr) in values.iter().enumerate() {
+                                let column = metadata.columns.get(idx).ok_or_else(sql_error::unsupported)?;
+                                expressions.push(self.bind_row_expression(
+                                    new, resolver, metadata.clone(), expr,
+                                    ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone()),
+                                )?);
+                            }
+                        }
+                        if let Err(error) = ddl.change_insert_rule(owner, name, target, update, expressions) {
+                            if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
+                                notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
+                            } else {
+                                return Err(error);
+                            }
                         }
                     }
                 }
-                if target.is_some() { "CREATE RULE" } else { "DROP RULE" }
+                if row_rule || target.is_some() { "CREATE RULE" } else { "DROP RULE" }
             }
             Maintenance { table, vacuum, analyze, full, columns } => {
                 let name = self.lookup_name(tx, table)?;

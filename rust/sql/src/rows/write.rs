@@ -41,6 +41,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<AfterRow>,
+    pub(crate) suppress: Vec<(bool, row_store::RowExpression)>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) return_images: bool,
@@ -59,6 +60,7 @@ pub(crate) struct RowInsert<'a> {
 pub(crate) enum InsertInput {
     Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
     Projection(Vec<(usize, usize)>),
+    Rule(Vec<(usize, bool, row_store::RowExpression)>),
 }
 
 /// Project a transition row as soon as it is available. For a loop whose
@@ -134,6 +136,7 @@ impl Writer<'_> {
             tx: self.tx,
             statement: self.statement,
             references: Default::default(),
+            suppress: Vec::new(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
             transitions: Vec::new(),
@@ -181,7 +184,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn fire_update(
+    fn fire_actions(
         &mut self,
         storage: &Relation,
         before: bool,
@@ -194,6 +197,14 @@ impl Writer<'_> {
                 continue;
             }
             let (row, plan) = match &action.input {
+                InsertInput::Rule(fields) => {
+                    let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
+                    for (dest, prior, program) in fields {
+                        row[*dest] = program.evaluate(if *prior { old } else { new })?;
+                    }
+                    action.writer.direct().insert(&action.target, &row, false)?;
+                    continue;
+                }
                 InsertInput::Projection(slots) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
                     for &(src, dest) in slots {
@@ -318,6 +329,9 @@ impl StatementRows<'_, '_> {
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
         self.writer.references.record(None, Some(&image))?;
+        if !self.writer.row_actions.is_empty() {
+            self.writer.fire_actions(target, false, &[], &[], &image)?;
+        }
         self.writer.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.into_owned();
@@ -450,7 +464,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let after = candidate.as_ref();
-        self.writer.fire_update(storage, true, assigned, before, after)?;
+        self.writer.fire_actions(storage, true, assigned, before, after)?;
         let target_columns = assigned;
         let old = before;
         let source = storage.route(before)?;
@@ -469,6 +483,12 @@ impl StatementWriter for StatementRows<'_, '_> {
         let assigned = ids.as_ref();
         let normalized = self.writer.normalize(values, dest, Some(assigned))?;
         let after = normalized.as_ref();
+        for (prior, condition) in &self.writer.suppress {
+            let new = dest.parent_values(after)?;
+            if condition.evaluate(if *prior { old } else { &new })? == ScalarValue::boolean(true) {
+                return Ok(false);
+            }
+        }
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         // A key-share holder allows non-key changes. Use final values
@@ -512,7 +532,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         if self.writer.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;
-            self.writer.fire_update(storage, false, target_columns, old, &new)?;
+            self.writer.fire_actions(storage, false, target_columns, old, &new)?;
         }
         Ok(true)
     }

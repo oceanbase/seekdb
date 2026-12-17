@@ -331,6 +331,21 @@ impl Access<'_> {
             .flatten())
     }
 
+    pub(crate) fn rule_target(&self, target: &catalog::RuleTarget) -> error::Result<Relation> {
+        let name = catalog::TableName { schema: &target.schema, table: &target.table };
+        self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {
+            if relation.oid() != target.oid {
+                return Err(catalog::Error::InvalidCatalog.into());
+            }
+            relation.authorize(target.owner, None, Privileges::INSERT)?;
+            let table = relation.open_for_write(self.path)?;
+            if table.has_triggers() || table.has_rules {
+                return Err(sql_error::unsupported());
+            }
+            Ok(table)
+        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
+    }
+
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
         self.read_relation(table_name(source)?, |r| {
             r.authorize(self.actor()?, None, Privileges::SELECT)?;

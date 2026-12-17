@@ -2325,13 +2325,21 @@ impl Node {
     }
 
     pub fn rule_values(&self) -> &[Node] {
-        self.children.get(2..).unwrap_or_default()
+        if self.value & 8 != 0 {
+            &self.children[1..]
+        } else {
+            self.children.get(2..).unwrap_or_default()
+        }
+    }
+
+    pub fn row_rule(&self) -> bool {
+        self.kind == Kind::PgRule && self.value & 4 != 0
     }
 
     pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
         (self.kind == Kind::PgRule).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
-            self.children.get(1).map(TableNameSyntax::from_relation),
+            self.children.get(1).filter(|_| self.value & 8 == 0).map(TableNameSyntax::from_relation),
             self.value & 1 != 0, self.value & 2 != 0,
         ))
     }

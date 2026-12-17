@@ -3246,6 +3246,11 @@ peg::parser! {
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") kw("update") kw("to") view:relation_name() kw("where") condition:expr(0)
+              kw("do") kw("instead") kw("nothing") {?
+                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, condition]).text(name.text).value(13))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")
               kw("insert") kw("into") target:relation_name()
               row:(rule_new_row() { vec![] } / kw("values") "(" _ items:expr_list(0) ")" _ { items }) {?
@@ -3257,6 +3262,14 @@ peg::parser! {
               kw("on") kw("update") kw("to") view:relation_name() kw("do") kw("also")?
               kw("insert") kw("into") target:relation_name() rule_new_row() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?]).text(name.text).value(1))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") update:(kw("update") {true} / kw("insert") {false}) kw("to") view:relation_name()
+              kw("do") kw("also")? kw("insert") kw("into") target:relation_name()
+              kw("values") "(" _ items:expr_list(0) ")" _ {?
+                let mut parts = vec![Node::relation(view)?, Node::relation(target)?];
+                parts.extend(items);
+                Ok(Node::new(Kind::PgRule, parts).text(name.text).value(4 | u64::from(update)))
             }
             / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text).value(u64::from(optional.is_some()) << 1))

@@ -572,7 +572,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub fn recursive_insert_rule(&self) -> Result<bool> {
         if self.class.relhasrules != 0 && !self.is_view() {
             for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-                if rule.ev_type == "3" && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
+                if rule.ev_type == "3" && rule.is_instead != 0 && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
                     return Ok(true);
                 }
             }
@@ -699,6 +699,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
         let mut table = self.open()?;
+        table.has_rules = self.class.relhasrules != 0;
         if self.class.relhastriggers != 0 {
             let resolver = self.reader.resolver().with_search_path(path);
             let mut triggers = Vec::new();
@@ -795,5 +796,18 @@ impl ResolvedRelation<'_, '_> {
 impl Relation {
     pub fn is_system(&self) -> bool {
         self.oid() < Oid(crate::FIRST) && self.schema_name.as_ref() == SYSTEM
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn row_rules(self, oid: Oid, update: bool) -> Result<Vec<crate::RowRule>> {
+        let mut actions = Vec::new();
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == (if update { "2" } else { "3" }) && rule.ev_enabled == "O"
+                && rule.ev_action.starts_with("ROW ") {
+                actions.push(crate::rule::StoredRowRule::load(self.reader, &rule)?.0);
+            }
+        }
+        Ok(actions)
     }
 }
