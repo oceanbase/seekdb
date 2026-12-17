@@ -229,7 +229,10 @@ mod tests {
         assert_eq!(membership.admin_option, 0);
 
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        catalog.edit(&engine.catalog_transaction(&tx), &snapshot).drop_role("alice").unwrap();
+        catalog
+            .edit(&engine.catalog_transaction(&tx), &snapshot)
+            .drop_role("alice")
+            .unwrap();
         engine.commit(&tx).unwrap();
         let snapshot = engine.snapshot(None).unwrap();
         let reader = catalog.shared(&snapshot);
