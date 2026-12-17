@@ -217,6 +217,34 @@ fn instantiate<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let Some(metrics) = control.metrics else {
+        return instantiate_node(node, inputs, reader, control, eval, memory, run);
+    };
+    instantiate_node(node, inputs, reader, control, eval, memory, &mut |pull| {
+        let mut rows = 0;
+        let mut started = false;
+        run(&mut |max| {
+            started = true;
+            let batch = pull(max)?;
+            rows += batch.as_ref().map_or(0, |rows| rows.len() as u64);
+            Ok(batch)
+        })?;
+        if started {
+            metrics.record(node, rows);
+        }
+        Ok(())
+    })
+}
+
+fn instantiate_node<R: StatementReader>(
+    node: &PhysicalNode<R::Table, R::Index>,
+    inputs: Inputs<'_>,
+    reader: &R,
+    control: ExecContext<'_>,
+    eval: EvalContext<'_>,
+    memory: &MemoryBudget,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
     let (applied, projection) = match node {

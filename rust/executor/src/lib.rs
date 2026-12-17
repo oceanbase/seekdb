@@ -29,6 +29,7 @@ pub use access::ScanBounds;
 
 mod reader;
 pub use reader::{
+    NodeStats, PlanMetrics,
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };

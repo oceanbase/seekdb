@@ -25,6 +25,7 @@ pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError,
 };
+pub use storage::io::thread_block_reads;
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 use kv_api as kv;

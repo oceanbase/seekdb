@@ -869,10 +869,12 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     };
     drop(engine);
     let engine = open(dir.path(), false);
+    let reads = engine::thread_block_reads();
     assert_eq!(latest(&engine, tablet), Some(image));
     let snapshot = engine.snapshot(None).unwrap();
     let rows = engine.read(tablet, &snapshot, None).unwrap().get_many(&[b"old"]).unwrap();
     assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), original);
+    assert!(engine::thread_block_reads() > reads);
     let stale = begin(&engine);
     let old_target = engine::WriteTarget {
         tablet,

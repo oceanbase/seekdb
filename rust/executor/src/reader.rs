@@ -33,9 +33,38 @@ pub struct ExecContext<'a> {
     memory_budget_bytes: Option<usize>,
     pub(crate) sort_target: Option<usize>,
     spill_limit: Option<u64>,
+    pub(crate) metrics: Option<&'a PlanMetrics>,
+}
+
+/// Measurements are scoped to one physical plan, which stays borrowed from
+/// execution through rendering. Node addresses are keys, never dereferenced.
+#[derive(Default)]
+pub struct PlanMetrics(std::sync::Mutex<std::collections::HashMap<usize, NodeStats>>);
+
+#[derive(Clone, Copy, Default)]
+pub struct NodeStats {
+    pub loops: u64,
+    pub rows: u64,
+}
+
+impl PlanMetrics {
+    pub(crate) fn record<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, rows: u64) {
+        let mut nodes = self.0.lock().unwrap();
+        let stats = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
+        stats.loops += 1;
+        stats.rows += rows;
+    }
+
+    pub fn get<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>) -> Option<NodeStats> {
+        self.0.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+    }
 }
 
 impl<'a> ExecContext<'a> {
+    pub fn with_metrics(self, metrics: &'a PlanMetrics) -> Self {
+        Self { metrics: Some(metrics), ..self }
+    }
+
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
         Self { execution: scalar::ExecControl::new(deadline, false, cancelled), ..Self::default() }
     }
