@@ -120,10 +120,15 @@ enum CheckTarget {
     Domain { slot: usize, name: String },
 }
 
+enum CheckProgram {
+    Expression(RowExpression),
+    DomainNotNull { schema: String },
+}
+
 pub struct Check {
     target: CheckTarget,
     pub(crate) name: String,
-    program: RowExpression,
+    program: CheckProgram,
     pub(crate) calls: Box<[Oid]>,
 }
 
@@ -152,7 +157,7 @@ impl Check {
         Ok(Self {
             target: CheckTarget::Row(owner),
             name,
-            program: compiler(&specialize_tableoid(expression, owner), &slots)?,
+            program: CheckProgram::Expression(compiler(&specialize_tableoid(expression, owner), &slots)?),
             calls: expression.called_functions().into_iter().collect(),
         })
     }
@@ -182,7 +187,17 @@ impl Check {
     }
 
     fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>) -> error::Result<bool> {
-        match self.program.evaluate_for_relation(input, notice, relation)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+        let program = match &self.program {
+            CheckProgram::Expression(expr) => expr,
+            CheckProgram::DomainNotNull { schema } => {
+                let CheckTarget::Domain { name, .. } = &self.target else { return Err(Error::InvalidCatalog.into()) };
+                if input.first().ok_or(Error::InvalidCatalog)?.is_null() {
+                    return Err(Error::DomainNull { domain: name.clone(), schema: schema.clone() }.into());
+                }
+                return Ok(true);
+            }
+        };
+        match program.evaluate_for_relation(input, notice, relation)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
             Some(1) | None => Ok(true),
             Some(0) => Ok(false),
             _ => Err(Error::InvalidCatalog.into()),
@@ -224,7 +239,10 @@ impl Check {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        std::mem::size_of_val(&*self.calls) + self.name.capacity() + self.program.heap_bytes() + match &self.target {
+        std::mem::size_of_val(&*self.calls) + self.name.capacity() + match &self.program {
+            CheckProgram::Expression(expr) => expr.heap_bytes(),
+            CheckProgram::DomainNotNull { schema } => schema.capacity(),
+        } + match &self.target {
             CheckTarget::Row(_) => 0,
             CheckTarget::Domain { name, .. } => name.capacity(),
         }
@@ -260,7 +278,7 @@ impl crate::storage::Reader<'_> {
         Ok(Check {
             target: CheckTarget::Domain { slot, name: name.into() },
             name: c.conname.clone(),
-            program: compile(&expr, &[1])?,
+            program: CheckProgram::Expression(compile(&expr, &[1])?),
             calls: expr.called_functions().into_iter().collect(),
         })
     }
@@ -268,10 +286,20 @@ impl crate::storage::Reader<'_> {
     pub(crate) fn append_domain_checks(self, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
         let domain = self.require::<crate::records::TypeDefinition>(oid)?;
         let name = domain.typname.clone();
-        for parent in self.domain_chain(domain)?.into_iter().rev() {
+        let ns = domain.typnamespace;
+        let chain = self.domain_chain(domain)?;
+        if chain.iter().any(|d| d.typnotnull != 0) {
+            checks.push(Check {
+                target: CheckTarget::Domain { slot, name: name.clone() },
+                name: String::new(),
+                program: CheckProgram::DomainNotNull { schema: self.require::<crate::records::Namespace>(ns)?.nspname },
+                calls: Box::default(),
+            });
+        }
+        for parent in chain.into_iter().rev() {
             let mut constraints = self.children::<crate::records::Constraint>(Oid(2666), parent.oid)?;
             constraints.sort_by(|a, b| a.conname.cmp(&b.conname));
-            for c in constraints {
+            for c in constraints.into_iter().filter(|c| c.contype == "c") {
                 checks.push(self.compile_domain_check(&c, slot, &name)?);
             }
         }

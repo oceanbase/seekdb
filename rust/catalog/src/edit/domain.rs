@@ -153,6 +153,7 @@ impl CatalogEdit<'_> {
         }
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
         domain.typowner = self.actor;
+        domain.typnotnull = checks.iter().any(|c| c.expression.is_none()).into();
         let mut refs = query::codec::References::default();
         let default = match default {
             None if base.is_domain() => w.read.resolver().domain_default(base.oid())?,

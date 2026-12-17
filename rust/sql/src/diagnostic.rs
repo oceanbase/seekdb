@@ -263,6 +263,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.constraint = Some(constraint.clone());
                 return Ok(report);
             }
+            Catalog::DomainNull { domain, schema } => {
+                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.datatype = Some(domain.clone());
+                return Ok(report);
+            }
             Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());

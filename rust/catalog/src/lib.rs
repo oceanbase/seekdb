@@ -462,6 +462,8 @@ pub enum Error {
     ConstraintNotFound,
     #[error("row for relation \"{table}\" violates check constraint \"{constraint}\"")]
     CheckViolation { table: String, constraint: String },
+    #[error("domain {domain} does not allow null values")]
+    DomainNull { domain: String, schema: String },
     #[error(r#"value for domain {domain} violates check constraint "{constraint}""#)]
     DomainCheckViolation { domain: String, constraint: String },
     #[error(r#"check constraint "{constraint}" of relation "{table}" is violated by some row"#)]

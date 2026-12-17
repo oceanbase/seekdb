@@ -709,6 +709,7 @@ impl Resolver<'_, '_> {
                 }
                 text
             }
+            "n" if c.contypid != Oid::INVALID => "NOT NULL".into(),
             "c" if c.contypid != Oid::INVALID => {
                 let expr = self.reader.domain_check(&c)?;
                 let suffix = if c.convalidated == 0 { " NOT VALID" } else { "" };

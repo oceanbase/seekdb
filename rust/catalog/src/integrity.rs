@@ -714,6 +714,8 @@ impl Reader<'_> {
                 let base = self.require::<TypeDefinition>(ty.typbasetype)?;
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = base.domain(ty.oid, &ty.typname, ty.typnamespace, ty.typtypmod);
+                expected.typnotnull = self.children::<Constraint>(Oid(2666), ty.oid)?
+                    .iter().any(|c| c.contype == "n").into();
                 self.verify_owner(&ty)?;
                 self.verify_acl(&ty)?;
                 expected.typacl.clone_from(&ty.typacl);
@@ -793,9 +795,13 @@ impl Reader<'_> {
             let address = Address::constraint(c.oid);
             if c.contypid != Oid::INVALID {
                 let ty = self.require::<TypeDefinition>(c.contypid)?;
-                ensure(c.conrelid == Oid::INVALID && c.contype == "c" && ty.typtype == "d"
+                ensure(c.conrelid == Oid::INVALID && matches!(c.contype.as_str(), "c" | "n") && ty.typtype == "d"
                     && c.connamespace == ty.typnamespace && matches!(c.convalidated, 0 | 1) && c.conenforced == 1
                     && edges.remove(&edge(address, Address::row_type(c.contypid), Auto)))?;
+                if c.contype == "n" {
+                    ensure(ty.typnotnull == 1 && c.conbin.is_none() && c.convalidated == 1)?;
+                    continue;
+                }
                 let (_, refs) = self.domain_check_definition(&c)?;
                 for dep in DependencyEdge::references(address, &refs, None)? {
                     ensure(edges.remove(&dep))?;

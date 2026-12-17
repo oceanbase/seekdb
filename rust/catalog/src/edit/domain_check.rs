@@ -20,7 +20,8 @@ use std::collections::BTreeSet;
 
 pub struct DomainCheck {
     pub name: Option<String>,
-    pub expression: query::Expr,
+    /// None denotes a domain NOT NULL constraint, which has no conbin.
+    pub expression: Option<query::Expr>,
     pub validated: bool,
 }
 
@@ -37,7 +38,8 @@ impl CatalogEdit<'_> {
         check: DomainCheck,
     ) -> Result<Constraint, Error> {
         let w = self.writer();
-        let generated = format!("{}_check", domain.typname);
+        let suffix = if check.expression.is_some() { "check" } else { "not_null" };
+        let generated = format!("{}_{suffix}", domain.typname);
         let conname = w.available_name(
             domain.typnamespace,
             domain.oid,
@@ -47,16 +49,20 @@ impl CatalogEdit<'_> {
             None,
         )?;
         let oid = w.oid()?;
-        let (bytes, refs) =
-            query::codec::encode_domain_check(check.expression, base.clone(), &w.read.resolver())
+        let (conbin, refs) = if let Some(expr) = check.expression {
+            let (bytes, refs) = query::codec::encode_domain_check(expr, base.clone(), &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
-        self.lock_references(&refs)?;
+            self.lock_references(&refs)?;
+            (Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?), refs)
+        } else {
+            (None, query::codec::References::default())
+        };
         check_name(&conname)?;
         let row = Constraint {
             oid,
             conname,
             connamespace: domain.typnamespace,
-            contype: "c".into(),
+            contype: if conbin.is_some() { "c" } else { "n" }.into(),
             contypid: domain.oid,
             conrelid: Oid::INVALID,
             conindid: Oid::INVALID,
@@ -76,7 +82,7 @@ impl CatalogEdit<'_> {
             coninhcount: 0,
             conenforced: 1,
             convalidated: check.validated.into(),
-            conbin: Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?),
+            conbin,
         };
         w.insert(&row)?;
         let owner = ObjectAddress::constraint(oid);
@@ -109,7 +115,16 @@ impl CatalogEdit<'_> {
     ) -> Result<Option<ObjectAddress>, Error> {
         let domain = self.owned_scalar_type(oid, true)?;
         match self.domain_constraint(&domain, name) {
-            Ok(row) => Ok(Some(ObjectAddress::constraint(row.oid))),
+            Ok(row) => {
+                let w = self.writer();
+                if row.contype == "n" {
+                    let mut next = domain.clone();
+                    next.typnotnull = 0;
+                    w.change(Some(&domain), Some(&next))?;
+                }
+                w.invalidate_domain_users(oid)?;
+                Ok(Some(ObjectAddress::constraint(row.oid)))
+            }
             Err(Error::DomainConstraintNotFound(..)) if if_exists => Ok(None),
             Err(e) => Err(e),
         }

@@ -84,6 +84,9 @@ impl Session {
         let checks = checks
             .iter()
             .map(|node| {
+                if node.kind() == parser::NodeKind::NotNull {
+                    return Ok(catalog::DomainCheck { name: None, expression: None, validated: true });
+                }
                 let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
                 self.bind_domain_check(name, resolver, &ty, check)
             })
@@ -170,7 +173,7 @@ impl Session {
                 .map(std::str::from_utf8)
                 .transpose()?
                 .map(str::to_owned),
-            expression,
+            expression: Some(expression),
             validated: !check.not_valid,
         })
     }

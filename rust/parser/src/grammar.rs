@@ -3410,7 +3410,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")? base:data_type()
                 default:(kw("default") value:expr(0) { value })?
-                checks:check_constraint()* {?
+                checks:(check_constraint() / kw("not") kw("null") { Node::new(Kind::NotNull, vec![]) })* {?
                 let mut children = vec![Node::relation(name)?, base, Node::optional(default)];
                 children.extend(checks);
                 Ok(Node::new(Kind::CreateDomain, children))
