@@ -25,8 +25,10 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = codegen::row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice| {
-        scalar::with_standalone_context(|context| {
+    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation| {
+        sql_function::with_relation_context(relation, |functions| {
+            let state = scalar::ExpressionState::default();
+            let context = scalar::EvalContext::new(functions, &state, Default::default());
             Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..context })?)
         })
     }))

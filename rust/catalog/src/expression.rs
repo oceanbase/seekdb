@@ -19,6 +19,26 @@ use values::ScalarValue;
 
 pub type RowExpressionCompiler = fn(&query::Expr, &[u64]) -> Result<RowExpression>;
 
+/// Keep the catalog Var in stored definitions so LIKE and inheritance can
+/// rebind it. Only the executable scalar knows the actual owning relation.
+pub(crate) fn specialize_tableoid(expr: &Expr, owner: Oid) -> std::borrow::Cow<'_, Expr> {
+    let id = query::CatalogColumnId(crate::TABLE_OID_COLUMN);
+    if !expr.references_column(id) {
+        return std::borrow::Cow::Borrowed(expr);
+    }
+    let mut value = expr.clone();
+    value.substitute_columns(&mut |var, level| {
+        (level == 0 && var.catalog_id() == Some(id)).then(|| Expr::Call {
+            sql: None,
+            function: query::Function::Cast,
+            operands: vec![Expr::SignedInteger { value: owner.into(), length: 10, precision: 10 }].into(),
+            return_type: sql_types::Oid::OID.sql_type(),
+            nullable: false,
+        })
+    });
+    std::borrow::Cow::Owned(value)
+}
+
 // Index keys, partition bounds and statistics retain the result type even
 // when it is only implied by a function signature. Restore exactly the same edges on load.
 fn reference_results(refs: &mut codec::References, values: &[Expr]) {
@@ -96,7 +116,7 @@ impl CheckState {
 }
 
 enum CheckTarget {
-    Row,
+    Row(Oid),
     Domain { slot: usize, name: String },
 }
 
@@ -114,6 +134,7 @@ impl Check {
 
     pub(crate) fn compile(
         compiler: RowExpressionCompiler,
+        owner: Oid,
         codec: &RowCodec,
         virtuals: &query::VirtualColumns,
         name: String,
@@ -129,9 +150,9 @@ impl Check {
             &expanded
         };
         Ok(Self {
-            target: CheckTarget::Row,
+            target: CheckTarget::Row(owner),
             name,
-            program: compiler(expression, &slots)?,
+            program: compiler(&specialize_tableoid(expression, owner), &slots)?,
             calls: expression.called_functions().into_iter().collect(),
         })
     }
@@ -157,11 +178,11 @@ impl Check {
     pub fn accepts_domain_value(
         &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
     ) -> error::Result<bool> {
-        self.accepts(std::slice::from_ref(value), notice)
+        self.accepts(std::slice::from_ref(value), notice, None)
     }
 
-    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>) -> error::Result<bool> {
-        match self.program.evaluate_with_notice(input, notice)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>) -> error::Result<bool> {
+        match self.program.evaluate_for_relation(input, notice, relation)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
             Some(1) | None => Ok(true),
             Some(0) => Ok(false),
             _ => Err(Error::InvalidCatalog.into()),
@@ -175,13 +196,13 @@ impl Check {
         notice: Option<&dyn Fn(String)>,
         existing_schema: Option<&str>,
     ) -> error::Result<()> {
-        let input = match &self.target {
-            CheckTarget::Row => row,
+        let (input, relation) = match &self.target {
+            CheckTarget::Row(owner) => (row, Some((*owner, table))),
             CheckTarget::Domain { slot, .. } => {
-                std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?)
+                (std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?), None)
             }
         };
-        match self.accepts(input, notice)? {
+        match self.accepts(input, notice, relation)? {
             true => Ok(()),
             false if let CheckTarget::Domain { name, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {
@@ -204,7 +225,7 @@ impl Check {
 
     pub(crate) fn heap_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.calls) + self.name.capacity() + self.program.heap_bytes() + match &self.target {
-            CheckTarget::Row => 0,
+            CheckTarget::Row(_) => 0,
             CheckTarget::Domain { name, .. } => name.capacity(),
         }
     }

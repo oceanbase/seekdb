@@ -113,7 +113,7 @@ impl CatalogEdit<'_> {
                     return Err(Error::UnsupportedConstraint);
                 }
             }
-            let program = w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &ids)?;
+            let program = w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&crate::expression::specialize_tableoid(&expr, rel), &ids)?;
             let (bytes, refs) = codec::encode_expressions(rel, vec![expr], &w.read.resolver())
                 .map_err(|_| Error::UnsupportedConstraint)?;
             let mut attr = target.clone();

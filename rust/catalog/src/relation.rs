@@ -126,7 +126,7 @@ impl Defaults {
                     &virtuals[&storage.id]
                 } else { &expr };
                 let slots = ids.get_or_insert_with(|| live.clone().map(|c| c.definition.storage.id).collect::<Vec<_>>());
-                let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, slots)?;
+                let program = reader.compiler.ok_or(Error::UnsupportedConstraint)?(&crate::expression::specialize_tableoid(expr, owner), slots)?;
                 result.bytes += program.heap_bytes();
                 result.generated_calls.extend(expr.called_functions());
                 result.generated.push((slot, program));
@@ -215,6 +215,7 @@ impl Table {
             for (name, expr) in resolver.checks(self.oid)? {
                 checks.push(Check::compile(
                     self.compiler.ok_or(Error::UnsupportedConstraint)?,
+                    self.oid,
                     &codec,
                     &virtuals,
                     name,

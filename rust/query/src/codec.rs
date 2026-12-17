@@ -240,6 +240,9 @@ impl<'a, C: Catalog> Context<'a, C> {
         let num = match (self.direction, var.identity) {
             (Direction::Store, ColumnIdentity::Catalog(id)) => {
                 let id = match self.column_map {
+                    // System attributes keep their negative attribute numbers
+                    // when a row expression is projected onto another table.
+                    Some(_) if self.attribute_numbers.get(&(*oid, id.0)).is_some_and(|n| *n < 0) => id.0,
                     Some(map) => *map.get(&id.0).ok_or(Error::InvalidDefinition)?,
                     None => id.0,
                 };

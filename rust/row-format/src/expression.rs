@@ -17,14 +17,14 @@ use values::ScalarValue;
 /// An executable scalar bound to the column slots of one physical layout.
 pub struct RowExpression {
     evaluate:
-        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>) -> error::Result<ScalarValue> + Send + Sync>,
+        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
 }
 
 impl RowExpression {
     pub fn new(
         heap_bytes: usize,
-        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>) -> error::Result<ScalarValue>
+        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>) -> error::Result<ScalarValue>
             + Send
             + Sync
             + 'static,
@@ -44,7 +44,16 @@ impl RowExpression {
         values: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice)
+        self.evaluate_for_relation(values, notice, None)
+    }
+
+    pub fn evaluate_for_relation(
+        &self,
+        values: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        relation: Option<(sql_types::Oid, &str)>,
+    ) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, notice, relation)
     }
 
     pub fn heap_bytes(&self) -> usize {

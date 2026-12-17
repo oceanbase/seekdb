@@ -119,6 +119,19 @@ pub fn bind_row_expression(
     if (generated || matches!(usage, Check)) && !node.contains_subquery() {
         check_row_references(node, &table, name, generated)?;
     }
+    let mut table = table;
+    if generated || matches!(usage, Check) {
+        table.columns.push(catalog_types::Column {
+            id: ::catalog::TABLE_OID_COLUMN,
+            name: ::catalog::TABLE_OID_NAME.as_bytes().to_vec(),
+            visibility: catalog_types::ColumnVisibility::Hidden,
+            width: catalog_types::ColumnWidth::Default,
+            not_null_for_read: true,
+            auto_increment: false,
+            generated: false,
+            column_type: crate::column_type(sql_types::Oid::OID.sql_type(), false)?,
+        });
+    }
     if matches!(usage, PartitionKey) && node.contains_subquery() {
         return Err(Diagnostic::error(
             SqlState::FEATURE_NOT_SUPPORTED,

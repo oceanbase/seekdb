@@ -134,6 +134,7 @@ impl<'s> Resolver<'s, '_> {
             outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
         } else {
             let mut fields = BTreeMap::new();
+            fields.insert(crate::TABLE_OID_COLUMN, format!("{range}.{}", crate::TABLE_OID_NAME));
             for attr in self.reader.attributes(relation)? {
                 if attr.attisdropped == 0 {
                     let name = super::identifier::quote(attr.attname);
@@ -436,6 +437,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         if let Some(fields) = self.fields {
             let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
             let ColumnIdentity::Catalog(id) = var.identity else { return Err(Error::InvalidCatalog) };
+            if id.0 == crate::TABLE_OID_COLUMN && !fields.contains_key(&id.0) {
+                return Ok(crate::TABLE_OID_NAME.into());
+            }
             return fields.get(&id.0).cloned().ok_or(Error::InvalidCatalog);
         }
         let q = self.scope(levels)?;

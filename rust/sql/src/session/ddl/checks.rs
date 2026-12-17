@@ -113,6 +113,17 @@ impl Session {
         expression: &parser::Node,
         usage: ddl::ExpressionUse,
     ) -> error::Result<query::Expr> {
+        // Self-referencing regclass literals must see the class just staged
+        // by CREATE TABLE, including its namespace and search path.
+        let snapshot;
+        let resolver = if let (Some(tx), ddl::ExpressionUse::Generated { .. } | ddl::ExpressionUse::Check)
+            = (&self.active, &usage)
+        {
+            snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path())
+        } else {
+            resolver
+        };
         let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()

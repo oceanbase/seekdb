@@ -88,9 +88,20 @@ pub trait ExecutionControl {
     fn check(&self) -> Result<(), FunctionError>;
 }
 
-struct Standalone;
+struct Standalone<'a> {
+    relation: Option<(Oid, &'a str)>,
+}
 
-impl ExecutionServices for Standalone {
+impl ExecutionServices for Standalone<'_> {
+    fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
+        let (id, name) = self.relation.ok_or(FunctionError::MissingInput)?;
+        if value.as_i64().ok().flatten() != Some(id.into()) {
+            return Err(FunctionError::MissingInput);
+        }
+        let label = sql_types::postgres::identifier::quote(name.to_owned());
+        Ok(ScalarValue::binary(label.into_bytes().into()))
+    }
+
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
         Err(FunctionError::MissingInput)
     }
@@ -102,7 +113,7 @@ impl ExecutionServices for Standalone {
     }
 }
 
-impl ExecutionControl for Standalone {
+impl ExecutionControl for Standalone<'_> {
     fn check(&self) -> Result<(), FunctionError> {
         Ok(())
     }
@@ -110,11 +121,18 @@ impl ExecutionControl for Standalone {
 
 /// Session-independent expressions, such as stored row checks.
 pub fn with_standalone_context<T>(run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
+    with_relation_context(None, run)
+}
+
+pub fn with_relation_context<T>(
+    relation: Option<(Oid, &str)>, run: impl FnOnce(FunctionContext<'_>) -> T,
+) -> T {
+    let services = Standalone { relation };
     let state = sql_session::SessionState::new(0);
     let session = state.begin_statement();
     run(FunctionContext {
         session: &session,
-        services: &Standalone,
-        control: &Standalone,
+        services: &services,
+        control: &services,
     })
 }
