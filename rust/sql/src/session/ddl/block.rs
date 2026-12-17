@@ -1155,6 +1155,7 @@ impl Session {
                     frame.row_count = match parsed.classify()? {
                         crate::Statement::Ddl(command @ (super::DdlStatement::CreateExtension { .. }
                             | super::DdlStatement::DropExtension { .. }
+                            | super::DdlStatement::Function(..)
                             | super::DdlStatement::CreateIndex(_))) => {
                             if matches!(&command, super::DdlStatement::CreateIndex(index) if index.concurrently) {
                                 return Err(sql_error::Diagnostic::error(
