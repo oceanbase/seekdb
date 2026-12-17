@@ -123,6 +123,10 @@ macro_rules! builtin_procedures {
             JSONB_EACH = 3208: jsonb_each(JSONB) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbEach);
             JSONB_EACH_TEXT = 3932: jsonb_each_text(JSONB) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbEachText);
             JSONB_ARRAY_ELEMENTS = 3219: jsonb_array_elements(JSONB) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbArrayElements);
+            BOOL_ACCUM = 3496: bool_accum(INTERNAL, BOOL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            BOOL_ACCUM_INV = 3497: bool_accum_inv(INTERNAL, BOOL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            BOOL_ALLTRUE = 3498: bool_alltrue(INTERNAL) -> BOOL, null Strict, Immutable, Always, support;
+            BOOL_ANYTRUE = 3499: bool_anytrue(INTERNAL) -> BOOL, null Strict, Immutable, Always, support;
             BOOLAND_STATEFUNC = 2515: booland_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
             BOOLOR_STATEFUNC = 2516: boolor_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
             JSONB_AGG_TRANSFN = 3265: jsonb_agg_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
@@ -138,9 +142,9 @@ macro_rules! builtin_procedures {
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE_INT4 = 3278: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE, INT4) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             JSON_TYPEOF = 3968: json_typeof(JSON) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
-            PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Immutable, Propagate, scalar(column_size);
+            PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
             JSONB_SET = 3305: jsonb_set(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSet);
-            JSONB_STRIP_NULLS = 3262: jsonb_strip_nulls(JSONB) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_strip_nulls);
+            JSONB_STRIP_NULLS = 3262: jsonb_strip_nulls(JSONB, BOOL) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_strip_nulls);
             JSONB_BUILD_ARRAY_ANY = 3271: jsonb_build_array(ANY) -> JSONB, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonBuildArray);
             JSONB_BUILD_ARRAY_EMPTY = 3272: jsonb_build_array() -> JSONB, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonBuildArray);
             JSONB_BUILD_OBJECT_ANY = 3273: jsonb_build_object(ANY) -> JSONB, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonBuildObject);
@@ -226,8 +230,8 @@ macro_rules! builtin_procedures {
             INT2SHL = 1896: int2shl(INT2, INT4) -> INT2, null Strict, Immutable, Propagate, scalar(int2shl), operator 1878 "<<";
             INT4SHL = 1902: int4shl(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(int4shl), operator 1884 "<<";
             INT8SHL = 1908: int8shl(INT8, INT4) -> INT8, null Strict, Immutable, Propagate, scalar(int8shl), operator 1890 "<<";
-            JSONB_EXTRACT_PATH = 3217: jsonb_extract_path(JSONB, TEXT_ARRAY) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_extract_path), operator 3213 "#>";
-            JSONB_EXTRACT_PATH_TEXT = 3940: jsonb_extract_path_text(JSONB, TEXT_ARRAY) -> TEXT, null Strict, Immutable, Always, scalar(jsonb_extract_path_text), operator 3206 "#>>";
+            JSONB_EXTRACT_PATH = 3217: jsonb_extract_path(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_extract_path), operator 3213 "#>";
+            JSONB_EXTRACT_PATH_TEXT = 3940: jsonb_extract_path_text(JSONB, TEXT_ARRAY) -> TEXT, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_extract_path_text), operator 3206 "#>>";
             JSON_OBJECT_FIELD = 3947: json_object_field(JSON, TEXT) -> JSON, null Strict, Immutable, Always, scalar(json_object_field), operator 3962 "->";
             JSON_OBJECT_FIELD_TEXT = 3948: json_object_field_text(JSON, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(json_object_field_text), operator 3963 "->>";
             JSON_ARRAY_ELEMENT = 3949: json_array_element(JSON, INT4) -> JSON, null Strict, Immutable, Always, scalar(json_array_element), operator 3964 "->";

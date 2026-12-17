@@ -30,7 +30,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v29";
+const FORMAT: &[u8] = b"pg-catalog-v30";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -446,14 +446,14 @@ trait Seed: Copy {
                 casttarget: cast.target,
                 castfunc: cast.function,
                 castcontext: cast.context,
-                castmethod: if cast.function == Oid::INVALID {
-                    CastMethod::Binary
-                } else {
-                    CastMethod::Function
-                },
+                castmethod: CastMethod::builtin(cast),
             })?;
         }
-        for function in builtin_procedures() {
+        for mut function in builtin_procedures() {
+            if let Some(value) = sql_types::postgres::routines::trailing_boolean_default(function.oid) {
+                function.pronargdefaults = 1;
+                function.proargdefaults = Some(query::codec::encode_boolean_default(value));
+            }
             self.accept_procedure(function)?;
         }
         for operator in OPERATORS {

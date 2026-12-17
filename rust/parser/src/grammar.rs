@@ -643,7 +643,9 @@ peg::parser! {
                 let end=names[1].end;Node::column(names,false,start,end)
             }
             / depth(level) start:position!() !([b'x'|b'X'] "'") parts:expression_name() tail:("." _ "*" end:position!() _ { (None, end) }
-                / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && parts[0].text == "substring")
+                / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && matches!(parts[0].text.as_str(),
+                    "substring" | "numeric" | "decimal" | "dec" | "varchar" | "bit" | "float" |
+                    "int" | "integer" | "smallint" | "bigint" | "boolean" | "real" | "time" | "timestamp" | "interval"))
                     && (mode.postgres || !["array_agg","group_concat","listagg"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
                     && !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map",
                     "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",

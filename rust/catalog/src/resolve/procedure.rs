@@ -42,7 +42,7 @@ impl Resolver<'_, '_> {
             .into_iter()
             .filter(|row| {
                 row.pronamespace == PG_CATALOG
-                    && (row.pronargs == args.len() as i64
+                    && ((row.pronargs - row.pronargdefaults..=row.pronargs).contains(&(args.len() as i64))
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
                     && procedure::signature(row.oid).is_none_or(|entry| !entry.support_only)
             })
@@ -85,6 +85,7 @@ impl Resolver<'_, '_> {
             variadic,
             ..
         } = *signature;
+        let default = sql_types::postgres::routines::trailing_boolean_default(row.oid);
         if row.prokind != kind
             || row.provariadic != variadic
             || row.proisstrict != i64::from(signature.null_behavior.is_strict())
@@ -92,8 +93,8 @@ impl Resolver<'_, '_> {
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
-            || row.pronargdefaults != 0
-            || row.proargdefaults.is_some()
+            || row.pronargdefaults != i64::from(default.is_some())
+            || row.proargdefaults != default.map(query::codec::encode_boolean_default)
             || row.prosqlbody.is_some()
             || row.prolang != Oid(12)
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))

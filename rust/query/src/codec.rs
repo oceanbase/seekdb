@@ -370,6 +370,13 @@ fn argument_defaults<C: Catalog>(
     Ok(refs)
 }
 
+/// Bootstrap has no resolver yet. A Boolean literal has no object references.
+pub fn encode_boolean_default(value: bool) -> String {
+    let mut bytes = ARGUMENT_DEFAULTS.to_vec();
+    format::write(&mut bytes, &[Expr::Boolean(value)]).expect("a boolean literal has bounded depth");
+    String::from_utf8(bytes).expect("JSON and the argument-defaults header are UTF-8")
+}
+
 pub fn encode_argument_defaults<C: Catalog>(
     mut values: Vec<Expr>, catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {

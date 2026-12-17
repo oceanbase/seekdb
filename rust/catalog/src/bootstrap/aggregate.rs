@@ -44,6 +44,18 @@ fn ordinary(function: Oid, transition: Oid, combine: Oid, state: Oid) -> Aggrega
     }
 }
 
+fn boolean(function: Oid, transition: Oid, finalize: Oid, sort: Oid) -> Aggregate {
+    Aggregate {
+        aggmtransfn: BOOL_ACCUM,
+        aggminvtransfn: BOOL_ACCUM_INV,
+        aggmfinalfn: finalize,
+        aggmtranstype: Oid::INTERNAL,
+        aggmtransspace: 16,
+        aggsortop: sort,
+        ..ordinary(function, transition, transition, Oid::BOOL)
+    }
+}
+
 fn count(function: Oid, transition: Oid, inverse: Oid) -> Aggregate {
     Aggregate {
         aggmtransfn: transition,
@@ -126,9 +138,9 @@ fn numeric_aggregate(function: Oid, finalize: Oid) -> Aggregate {
 
 pub(super) fn entries() -> [Aggregate; 56] {
     [
-        ordinary(BOOL_AND, BOOLAND_STATEFUNC, BOOLAND_STATEFUNC, Oid::BOOL),
-        ordinary(BOOL_OR, BOOLOR_STATEFUNC, BOOLOR_STATEFUNC, Oid::BOOL),
-        ordinary(EVERY, BOOLAND_STATEFUNC, BOOLAND_STATEFUNC, Oid::BOOL),
+        boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
+        boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
+        boolean(EVERY, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         Aggregate {
             aggfinalfn: JSONB_AGG_FINALFN,
             ..ordinary(JSONB_AGG, JSONB_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)

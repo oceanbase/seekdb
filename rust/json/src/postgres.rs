@@ -185,7 +185,7 @@ pub fn validate(input: &str) -> Result<(), Error> {
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {
-    render(input, false)
+    render(input, StripNulls::None)
 }
 
 /// Concatenation merges only the top level. Keep the raw numeric tokens
@@ -208,11 +208,18 @@ pub fn concat(left: &str, right: &str) -> Result<String, Error> {
     normalize(&joined)
 }
 
-pub fn strip_nulls(input: &str) -> Result<String, Error> {
-    render(input, true)
+#[derive(Clone, Copy, PartialEq)]
+enum StripNulls {
+    None,
+    Objects,
+    ObjectsAndArrays,
 }
 
-fn render(input: &str, strip_nulls: bool) -> Result<String, Error> {
+pub fn strip_nulls(input: &str, arrays: bool) -> Result<String, Error> {
+    render(input, if arrays { StripNulls::ObjectsAndArrays } else { StripNulls::Objects })
+}
+
+fn render(input: &str, strip_nulls: StripNulls) -> Result<String, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let mut output = String::new();
     write_value(raw, &mut output, 0, strip_nulls)?;
@@ -247,7 +254,7 @@ impl<'de> Visitor<'de> for ObjectFields {
     }
 }
 
-fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: bool) -> Result<(), Error> {
+fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: StripNulls) -> Result<(), Error> {
     if depth > super::DEFAULT_MAX_DEPTH {
         return Err(Error::Depth);
     }
@@ -263,7 +270,7 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: bool
                 write_value(child, &mut value, depth + 1, strip_nulls)?;
                 normalized.insert((key.len(), key), value);
             }
-            if strip_nulls {
+            if strip_nulls != StripNulls::None {
                 normalized.retain(|_, value| value != "null");
             }
             out.push('{');
@@ -280,7 +287,10 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: bool
         b'[' => {
             let items: Vec<&RawValue> = serde_json::from_str(raw)?;
             out.push('[');
-            for (i, child) in items.into_iter().enumerate() {
+            let items = items.into_iter().filter(|item| {
+                strip_nulls != StripNulls::ObjectsAndArrays || item.get() != "null"
+            });
+            for (i, child) in items.enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }

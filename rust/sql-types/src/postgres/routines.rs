@@ -355,6 +355,15 @@ pub struct Routine {
     pub comparison: Option<Comparison>,
 }
 
+/// Built-in defaults are attached to the selected procedure, not its SQL name.
+pub fn trailing_boolean_default(oid: Oid) -> Option<bool> {
+    match oid {
+        procedure::JSONB_SET => Some(true),
+        procedure::JSONB_STRIP_NULLS => Some(false),
+        _ => None,
+    }
+}
+
 impl Routine {
     pub fn returns_set(self) -> bool {
         matches!(self.implementation, Implementation::Session(f) if f.returns_set())
@@ -362,6 +371,8 @@ impl Routine {
 
     pub fn accepts_arity(self, count: usize) -> bool {
         count == self.args.len() || (self.expands_variadic() && count > self.args.len())
+            || (self.operator.is_none() && count.checked_add(1) == Some(self.args.len())
+                && trailing_boolean_default(self.oid).is_some())
     }
 
     /// An operator always takes the arguments declared by pg_operator, even
@@ -422,7 +433,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     };
     // Some names have additional PostgreSQL overloads outside the local seed.
     if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
-        | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
+        | "pow" | "power" | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
         || procedure::PROCEDURES.iter().filter(|p| p.name == name).nth(1).is_some()
     {
         Owned(format!("pg_catalog.{label}"))

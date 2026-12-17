@@ -518,6 +518,11 @@ pub(crate) fn explicit(
         let target = SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;
         return coerce(catalog, value, target, Coercion::Explicit);
     };
+    // A polymorphic scalar cast preserves the concrete input type. Never
+    // manufacture a physical value whose type is the pseudo-type itself.
+    if modifiers.is_empty() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
+        return Ok(value);
+    }
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
     }
@@ -971,10 +976,6 @@ pub(super) fn bind_function(
         if syntax.source.iter().any(|node| node.named_argument().is_some()) {
             return Err(sql_error::unsupported());
         }
-        let mut values = values;
-        if matches!(syntax.schema, None | Some("pg_catalog")) && name == "jsonb_set" && values.len() == 3 {
-            values.push(Expr::Boolean(true));
-        }
         values
     };
     let inputs = values.iter().map(|value| {
@@ -1075,7 +1076,7 @@ fn apply_signature(
             ResultCollation::Default => result.sql_type(),
         }
     };
-    let arguments: Vec<_> = values.into_iter().enumerate()
+    let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
             let target = &proc.argument_type(i);
             if *target == Oid::ANYCOMPATIBLE {
@@ -1126,6 +1127,11 @@ fn apply_signature(
             }
         })
         .collect::<error::Result<_>>()?;
+    if arguments.len() < proc.args.len() {
+        let value = sql_types::postgres::routines::trailing_boolean_default(proc.oid)
+            .ok_or_else(sql_error::unsupported)?;
+        arguments.push(Expr::Boolean(value));
+    }
     Ok(match proc.kind {
         ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
         ProcedureKind::Window => BoundCall::Window(proc, arguments),

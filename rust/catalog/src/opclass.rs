@@ -19,7 +19,7 @@ use super::*;
 pub(crate) const BTREE: Oid = Oid(403);
 const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);
-pub(crate) const JSONB_PATH_OPS: Oid = Oid(10091);
+pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 const GIST: Oid = Oid(783);
 const SPGIST: Oid = Oid(4000);
@@ -109,7 +109,7 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (3122, BTREE, "date_ops", 434, Oid::DATE, true),
     (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
     (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
-    (10065, BTREE, "uuid_ops", 2968, Oid::UUID, true),
+    (10067, BTREE, "uuid_ops", 2968, Oid::UUID, true),
     (10015, BTREE, "inet_ops", 1974, Oid::INET, true),
     (10009, BTREE, "cidr_ops", 1974, Oid::INET, false),
     (3126, BTREE, "text_ops", 1994, Oid::TEXT, true),

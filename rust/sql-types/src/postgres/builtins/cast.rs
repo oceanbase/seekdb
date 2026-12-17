@@ -140,13 +140,13 @@ casts! {
     10160: BYTEA => INT8, Explicit, procedure::INT8_FROM_BYTEA;
     10163: CHAR => INT4, Explicit, procedure::INT4_FROM_CHAR;
     10164: INT4 => CHAR, Explicit, procedure::CHAR_FROM_INT4;
-    10174: DATE => TIMESTAMP, Implicit, procedure::TIMESTAMP_DATE;
-    10175: DATE => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_DATE;
+    10172: DATE => TIMESTAMP, Implicit, procedure::TIMESTAMP_DATE;
+    10173: DATE => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_DATE;
     10176: TIMESTAMP => DATE, Assignment, procedure::DATE_TIMESTAMP;
     10178: TIMESTAMP => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_TIMESTAMP;
     10179: TIMESTAMPTZ => DATE, Assignment, procedure::DATE_TIMESTAMPTZ;
-    10214: JSON => JSONB, Assignment, Oid::INVALID;
-    10215: JSONB => JSON, Assignment, Oid::INVALID;
+    10234: JSON => JSONB, Assignment, Oid::INVALID;
+    10235: JSONB => JSON, Assignment, Oid::INVALID;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, procedure::TIMESTAMP_TIMESTAMPTZ;
     10211: BOOL => TEXT, Assignment, procedure::TEXT_FROM_BOOL;
     10216: BOOL => VARCHAR, Assignment, procedure::TEXT_FROM_BOOL;

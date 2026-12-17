@@ -38,6 +38,17 @@ pub(crate) enum CastMethod {
     InputOutput,
 }
 
+impl CastMethod {
+    pub(crate) fn builtin(cast: &sql_types::postgres::routines::Cast) -> Self {
+        use sql_types::Oid;
+        match (cast.source, cast.target) {
+            (Oid::JSON, Oid::JSONB) | (Oid::JSONB, Oid::JSON) => Self::InputOutput,
+            _ if cast.function == Oid::INVALID => Self::Binary,
+            _ => Self::Function,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccessMethodKind {
     Index,

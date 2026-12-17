@@ -631,7 +631,7 @@ pub(crate) fn jsonb_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, 
     let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
     Ok(text(
-        json::postgres::strip_nulls(input).map_err(|_| Error::InvalidText)?,
+        json::postgres::strip_nulls(input, call.value(1)?.as_i64()? == Some(1)).map_err(|_| Error::InvalidText)?,
     ))
 }
 
@@ -777,24 +777,27 @@ pub(crate) fn int8shl(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     ))
 }
 
+fn jsonb_path(call: &FunctionCall<'_>, as_text: bool) -> Result<ScalarValue, Error> {
+    // Operators pass a single text[] key. A named variadic call supplies
+    // the already coerced text arguments individually.
+    if call.argument_type(1)?.oid() == Oid::TEXT_ARRAY {
+        return json_field(call.value(0)?, call.value(1)?, Oid::TEXT_ARRAY, as_text, true);
+    }
+    let document = call.text(0)?;
+    let path = (1..call.arguments().len())
+        .map(|i| call.text(i).map(|key| Some(key.into_owned())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json::postgres::extract_path(&document, &path, as_text)
+        .map_err(|_| Error::InvalidText)?
+        .map_or(ScalarValue::NULL, text))
+}
+
 pub(crate) fn jsonb_extract_path(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    json_field(
-        call.value(0)?,
-        call.value(1)?,
-        call.argument_type(1)?.oid(),
-        false,
-        true,
-    )
+    jsonb_path(call, false)
 }
 
 pub(crate) fn jsonb_extract_path_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    json_field(
-        call.value(0)?,
-        call.value(1)?,
-        call.argument_type(1)?.oid(),
-        true,
-        true,
-    )
+    jsonb_path(call, true)
 }
 
 pub(crate) fn json_object_field(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
