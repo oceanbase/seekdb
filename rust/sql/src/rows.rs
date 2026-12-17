@@ -321,6 +321,7 @@ impl Access<'_> {
         let insert = required == Some(Privileges::INSERT);
         let mut access = None;
         let mut actions = Vec::new();
+        let mut insert_views = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
             if let Some(required) = required {
                 access = relation.column_access(self.actor()?, None, required, true)?;
@@ -337,12 +338,16 @@ impl Access<'_> {
                             .filter(|r| r.oid() == rule.target).ok_or(
                                 engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
                             )?;
-                        return Ok((dest, Some((schema, rule.columns, true))));
+                        return Ok((dest, Some((schema, rule.columns))));
                     }
                 }
                 let route = self.writable_view(relation, insert, 0)?;
+                if insert {
+                    insert_views = route.inserts;
+                    return Ok((route.base, None));
+                }
                 actions = route.actions;
-                return Ok((route.base, Some((schema, route.columns, false))));
+                return Ok((route.base, Some((schema, route.columns))));
             }
             if !insert && relation.has_ordinary_children() {
                 if let Some(children) = descendants {
@@ -383,8 +388,8 @@ impl Access<'_> {
             })
             .collect();
         let mut catalog = table.metadata();
-        let via_view = projection.is_some();
-        if let Some((schema, fields, explicit_rule)) = projection {
+        let via_view = projection.is_some() || !insert_views.is_empty();
+        if let Some((schema, fields)) = projection {
             catalog.schema = schema;
             let mut visible = Vec::with_capacity(fields.len());
             for field in fields {
@@ -395,13 +400,12 @@ impl Access<'_> {
                 if insert {
                     let dest = columns.iter_mut().find(|c| c.id == field.target_id)
                         .ok_or(catalog::Error::InvalidCatalog)?;
-                    // Automatic views inherit defaults and identity from the
-                    // underlying table. NEW in an explicit rule starts at NULL.
+                    // NEW in an explicit rule starts at NULL.
                     if let Some(value) = field.default {
                         dest.default = ColumnDefault::Expression {
                             value: value.into(), program: Default::default(),
                         };
-                    } else if explicit_rule {
+                    } else {
                         dest.default = ColumnDefault::Constant(values::ScalarValue::NULL);
                     }
                 }
@@ -413,6 +417,7 @@ impl Access<'_> {
         }
         Ok(WriteTable {
             via_view,
+            insert_views,
             access,
             virtuals: table.virtual_columns().clone(),
             catalog,
@@ -421,6 +426,29 @@ impl Access<'_> {
             columns,
         })
     }
+}
+
+fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+    let mut columns = Vec::new();
+    for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
+        columns.push(catalog_types::Column {
+            width: catalog_types::ColumnWidth::Default,
+            id: slot as u64 + 1,
+            name: name.into_bytes(),
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            column_type: binding::column_type(logical, true)?,
+        });
+    }
+    Ok(catalog_types::Table {
+        id: r.oid(),
+        schema: r.name().schema.as_bytes().to_vec(),
+        version: r.revision()?,
+        has_triggers: false,
+        columns,
+    })
 }
 
 pub(crate) enum Source {
@@ -447,26 +475,7 @@ impl ReadCatalog for &Access<'_> {
             if !r.is_view() {
                 return Ok(ReadSource::Base(base_table(r.open_for_scan()?)?));
             }
-            let mut columns = Vec::new();
-            for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
-                columns.push(catalog_types::Column {
-                    width:catalog_types::ColumnWidth::Default,
-                    id: slot as u64 + 1,
-                    name: name.into_bytes(),
-                    visibility: catalog_types::ColumnVisibility::Visible,
-                    not_null_for_read: false,
-                    auto_increment: false,
-                    generated: false,
-                    column_type: binding::column_type(logical, true)?,
-                });
-            }
-            Ok(ReadSource::View(catalog_types::Table {
-                id: r.oid(),
-                schema: r.name().schema.as_bytes().to_vec(),
-                version: r.revision()?,
-                has_triggers: false,
-                columns,
-            }))
+            Ok(ReadSource::View(view_metadata(&r)?))
         })
     }
 

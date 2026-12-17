@@ -22,6 +22,7 @@ pub(super) struct ViewWrite {
     pub base: Relation,
     pub columns: Vec<catalog::InsertField>,
     pub actions: Vec<UpdateAction>,
+    pub inserts: Vec<crate::write::InsertView>,
 }
 
 #[derive(Clone)]
@@ -57,7 +58,7 @@ impl Access<'_> {
             schema: std::str::from_utf8(&source.schema)?,
             table: std::str::from_utf8(&source.name)?,
         };
-        let (base, inner, mut actions) = self
+        let (base, inner, mut actions, mut inserts) = self
             .locked_relation(name, RowExclusive, false, |relation| {
                 let required = if insert { Privileges::INSERT } else { Privileges::UPDATE };
                 relation.authorize(self.actor()?, Some(view.oid()), required)?;
@@ -73,37 +74,49 @@ impl Access<'_> {
                         return Err(sql_error::unsupported());
                     }
                     let view = self.writable_view(relation, insert, depth + 1)?;
-                    Ok((view.base, Some(view.columns), view.actions))
+                    Ok((view.base, Some(view.columns), view.actions, view.inserts))
                 } else if relation.has_ordinary_children() {
                     Err(sql_error::unsupported())
                 } else {
-                    Ok((relation.open_for_write(self.path)?, None, Vec::new()))
+                    Ok((relation.open_for_write(self.path)?, None, Vec::new(), Vec::new()))
                 }
             })?
             .ok_or(catalog::Error::TableNotFound)?;
 
         let mut columns = Vec::new();
-        let mut assigned = std::collections::BTreeSet::new();
-        for ((name, default), target) in view.view_write_columns(insert)?.into_iter().zip(query.projection) {
+        if insert {
+            let metadata = super::view_metadata(&view)?;
+            let defaults = view.view_defaults()?;
+            let mut targets = Vec::with_capacity(query.projection.len());
+            for entry in query.projection {
+                if entry.expression.contains_aggregate() || entry.expression.contains_window() {
+                    return Err(sql_error::unsupported());
+                }
+                targets.push(match entry.expression {
+                    query::Expr::Column(query::ColumnRef::Column(var)) => var.catalog_id()
+                        .map(|id| id.0).filter(|&id| id != catalog::TABLE_OID_COLUMN),
+                    _ => None,
+                });
+            }
+            inserts.push(crate::write::InsertView::new(
+                view.name().table, name.table, metadata, defaults, targets,
+            )?);
+            return Ok(ViewWrite { base, columns, actions, inserts });
+        }
+        for ((name, _), target) in view.view_columns()?.into_iter().zip(query.projection) {
             let query::Expr::Column(query::ColumnRef::Column(var)) = target.expression else {
                 return Err(sql_error::unsupported());
             };
             let id = var.catalog_id().ok_or(catalog::Error::InvalidCatalog)?.0;
-            let (target_id, default) = match &inner {
-                None => (id, default),
-                Some(fields) => {
-                    let field = fields
-                        .get(id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize)
-                        .ok_or(catalog::Error::InvalidCatalog)?;
-                    (field.target_id, default.or_else(|| field.default.clone()))
-                }
+            let target_id = match &inner {
+                None => id,
+                Some(fields) => fields
+                    .get(id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize)
+                    .ok_or(catalog::Error::InvalidCatalog)?.target_id,
             };
-            if insert && !assigned.insert(target_id) {
-                return Err(sql_error::unsupported());
-            }
-            columns.push(catalog::InsertField { name, target_id, default });
+            columns.push(catalog::InsertField { name, target_id, default: None });
         }
-        let rule = if insert { None } else { view.update_projection()? };
+        let rule = view.update_projection()?;
         if let Some(rule) = rule {
             let name = catalog::TableName {
                 schema: &rule.schema,
@@ -148,6 +161,7 @@ impl Access<'_> {
             base,
             columns,
             actions,
+            inserts,
         })
     }
 }

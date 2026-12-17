@@ -1,0 +1,12 @@
+--disable_query_log
+create table mgen(k int generated always as identity, b int, c int generated always as (b+1) stored);
+create view mgv as select c as x,k as i,b as y,b+1 as z from mgen;
+--error 428C9
+insert into mgv(x,y) values(3,2);
+--error 428C9
+insert into mgv(i,y) values(4,5);
+insert into mgv(y) values(9);
+insert into mgv(x,y) values(default,13);
+select * from mgv order by i;
+drop view mgv;
+drop table mgen;

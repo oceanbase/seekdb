@@ -20,11 +20,15 @@ use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
 
+mod view;
+pub(crate) use view::InsertView;
+
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
 
 pub(crate) struct WriteTable<T> {
     pub via_view: bool,
+    pub insert_views: Vec<InsertView>,
     pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
     pub handle: T,
@@ -60,15 +64,16 @@ pub fn prepare_write<T>(
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
+    let input = table.insert_views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
-        query: settings.binding(&table.catalog.schema, false),
+        query: settings.binding(&input.schema, false),
         safe_updates: false,
     };
     let snapshot = Snapshot::new(|name: &catalog_types::TableName<'_>| {
-        let matches = catalog_types::name_matches(true, &table.catalog.schema, name.schema)
+        let matches = catalog_types::name_matches(true, &input.schema, name.schema)
             && catalog_types::name_matches(true, &table.name, name.name);
         Ok::<_, error::Error>(if matches {
-            catalog_types::RelationLookup::Table(table.catalog.clone())
+            catalog_types::RelationLookup::Table(input.clone())
         } else {
             catalog_types::RelationLookup::Missing
         })
@@ -76,6 +81,12 @@ pub fn prepare_write<T>(
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
+    }
+    if let query::BoundWrite::Insert(rows) = &mut bound {
+        for (i, view) in table.insert_views.iter().enumerate().rev() {
+            let destination = if i == 0 { &table.catalog } else { &table.insert_views[i - 1].metadata };
+            view.project(resolver, destination, rows)?;
+        }
     }
     let details = table.row_details(|| {
         let assignments = match &bound {
@@ -96,13 +107,7 @@ pub fn prepare_write<T>(
         for assignment in assignments {
             let id = assignment.column.0;
             if !seen.insert(id) {
-                let column = table.catalog.columns.iter().find(|c| c.id == id)
-                    .ok_or_else(sql_error::invalid_row)?;
-                let name = String::from_utf8_lossy(&column.name);
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::SYNTAX_ERROR,
-                    format!("multiple assignments to same column \"{name}\""),
-                ).into());
+                return Err(duplicate_assignment(&table.catalog, id));
             }
         }
     }
@@ -125,6 +130,17 @@ pub fn prepare_write<T>(
         operation,
         parameter_types,
     })
+}
+
+fn duplicate_assignment(table: &Table, id: u64) -> error::Error {
+    let Some(column) = table.columns.iter().find(|c| c.id == id) else {
+        return sql_error::invalid_row();
+    };
+    let name = String::from_utf8_lossy(&column.name);
+    sql_error::Diagnostic::error(
+        sql_error::SqlState::SYNTAX_ERROR,
+        format!(r#"multiple assignments to same column "{name}""#),
+    ).into()
 }
 
 /// Check the statement's own references before expanding generated

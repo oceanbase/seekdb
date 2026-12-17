@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE m(k int, v text);
+CREATE VIEW mx AS SELECT k, upper(v) AS label, v, k AS again FROM m;
+INSERT INTO mx(k,v) VALUES(1,'x');
+INSERT INTO mx VALUES(2);
+--error 0A000
+INSERT INTO mx(k,label) VALUES(3,DEFAULT);
+--error 42601
+INSERT INTO mx(k,again) VALUES(4,5);
+CREATE VIEW onlyexpr AS SELECT upper(v) AS z FROM m;
+--error 55000
+INSERT INTO onlyexpr DEFAULT VALUES;
+--error 0A000
+INSERT INTO mx(label) VALUES('x');
+--error 0A000
+INSERT INTO mx(k,label,v) VALUES(6,'hi','hi');
+CREATE VIEW m2 AS SELECT label AS z,again AS id FROM mx;
+INSERT INTO m2(id) SELECT 7;
+--error 0A000
+INSERT INTO m2(z) VALUES ('x');
+--error 42809
+COPY mx FROM STDIN;
+CREATE ROLE alias_writer;
+GRANT INSERT(again) ON mx TO alias_writer;
+SET ROLE alias_writer;
+INSERT INTO mx(again) VALUES(8);
+--error 42501
+INSERT INTO mx(k) VALUES(9);
+RESET ROLE;
+ALTER VIEW mx ALTER k SET DEFAULT 10;
+INSERT INTO mx(v) VALUES('a'),('b');
+--error 42601
+INSERT INTO mx(again) VALUES(11);
+SELECT * FROM m ORDER BY k,v;
+DROP VIEW m2,mx,onlyexpr;
+DROP TABLE m;
+DROP ROLE alias_writer;

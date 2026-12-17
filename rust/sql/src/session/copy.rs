@@ -151,6 +151,14 @@ impl Session {
                     return Err(error::transaction::Failure::ReadOnly.into());
                 }
                 let write = access.write_target(source, &crate::WriteKind::Insert, None)?;
+                if write.via_view {
+                    let mut report = Diagnostic::error(
+                        SqlState::WRONG_OBJECT_TYPE,
+                        format!("cannot copy to view \"{}\"", std::str::from_utf8(source.name)?),
+                    );
+                    report.hint = Some("To enable copying to a view, provide an INSTEAD OF INSERT trigger.".into());
+                    return Err(report.into());
+                }
                 (access.resolve(&write.handle)?, Some(write), None)
             }
         };

@@ -1065,6 +1065,10 @@ operands!(any_operand, expressions, iter, as_deref);
 operands!(any_operand_mut, expressions_mut, iter_mut, as_deref_mut, mut);
 
 impl Expr {
+    pub fn contains_window(&self) -> bool {
+        matches!(self, Self::Window(_)) || self.any_operand(Self::contains_window)
+    }
+
     pub fn contains_aggregate(&self) -> bool {
         matches!(self, Self::Aggregate(_)) || self.any_operand(Self::contains_aggregate)
     }
