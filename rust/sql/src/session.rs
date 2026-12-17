@@ -21,7 +21,7 @@ use std::time::Instant;
 use std::{num::NonZeroUsize, sync::Arc};
 
 use catalog::ClusterCatalog;
-use crate::catalog::Parameters;
+use binding::state::Parameters;
 use sql_types::{SqlType, Oid};
 use crate::{PointRead, RowStore};
 use crate::{

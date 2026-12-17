@@ -37,7 +37,7 @@ fn prepare_select<C: ReadCatalog>(
     schema: &[u8], query: crate::QuerySource<'_>, parameters: bool,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<crate::CompiledQuery<C::Table, C::Index>> {
-    use crate::catalog::Parameters;
+    use binding::state::Parameters;
     let types = if parameters { Parameters::Prepared(&[]) } else { Parameters::Simple };
     crate::prepare_select(None, schema, query, types, catalog)
 }

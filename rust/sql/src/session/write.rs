@@ -37,7 +37,7 @@ impl WritePlan {
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
-        types: crate::catalog::Parameters<'_>,
+        types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -84,7 +84,7 @@ impl WritePlan {
         }
         let node = write.node.insert_parameter_row(columns.len()).ok_or_else(sql_error::unsupported)?;
         let target = compile_write(access, crate::WriteSource { node: &node, ..write },
-            crate::catalog::Parameters::Prepared(&types))?;
+            binding::state::Parameters::Prepared(&types))?;
         Ok(Self {target, source: Some(source), children: Vec::new()})
     }
 
@@ -177,7 +177,7 @@ impl Session {
         access: &Access<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
-        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
+        params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<()> {
         let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
@@ -213,7 +213,7 @@ impl Session {
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
-        (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
+        (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);

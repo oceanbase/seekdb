@@ -143,7 +143,7 @@ impl Session {
                     return Err(sql_error::unsupported());
                 };
                 let types = [Some(row_type.clone())];
-                let plan = super::super::compile_write(access, write, crate::catalog::Parameters::Prepared(&types))?;
+                let plan = super::super::compile_write(access, write, binding::state::Parameters::Prepared(&types))?;
                 let target = access.resolve(&plan.table)?;
                 if target.has_triggers() || source.oid() == target.oid() {
                     return Err(sql_error::unsupported());

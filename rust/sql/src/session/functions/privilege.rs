@@ -66,9 +66,9 @@ impl Calls<'_> {
         let id = if relation.as_i64().is_ok() {
             oid_arg(relation)?
         } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
-            let snapshot = crate::catalog::Snapshot::new(
+            let snapshot = binding::state::Snapshot::new(
                 (),
-                crate::catalog::Parameters::Simple,
+                binding::state::Parameters::Simple,
                 Some(resolver),
             );
             let raw = text_arg(relation)?;

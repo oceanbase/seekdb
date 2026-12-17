@@ -17,7 +17,8 @@ use catalog_types::Table;
 use executor::plan::write::WriteOperation;
 use sql_types::SqlType;
 
-use crate::{catalog::Snapshot, TableReference, WriteSource};
+use binding::state::Snapshot;
+use crate::{TableReference, WriteSource};
 
 mod view;
 pub(crate) use view::{WriteView, ViewCheck};
@@ -63,7 +64,7 @@ pub(crate) struct CompiledWrite<T> {
 
 pub fn prepare_write<T>(
     resolver: ::catalog::Resolver<'_, '_>,
-    statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
+    statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;

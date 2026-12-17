@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::Session;
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::{Parameters, Snapshot};
 use catalog::{Resolver, TableName};
 use ddl::CheckChange;
 

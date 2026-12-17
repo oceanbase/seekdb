@@ -24,7 +24,8 @@ use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::{catalog::Snapshot, QuerySource, TableReference};
+use binding::state::Snapshot;
+use crate::{QuerySource, TableReference};
 
 pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
     if expr.depends_on_row() || expr.uses_parameter()
@@ -335,7 +336,7 @@ fn describe_node<'a, T, I>(
 }
 
 pub(crate) enum SelectPurpose<'a> {
-    Execute(crate::catalog::Parameters<'a>),
+    Execute(binding::state::Parameters<'a>),
     View,
 }
 
@@ -369,7 +370,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         SelectPurpose::Execute(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
-            crate::catalog::Parameters::Simple
+            binding::state::Parameters::Simple
         }
     };
     let mut catalog = catalog()?;
@@ -426,7 +427,7 @@ pub fn prepare_select<C: ReadCatalog>(
     resolver: Option<::catalog::Resolver<'_, '_>>,
     schema: &[u8],
     query: QuerySource<'_>,
-    parameters: crate::catalog::Parameters<'_>,
+    parameters: binding::state::Parameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     plan_select(analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?)

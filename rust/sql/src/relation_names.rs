@@ -15,47 +15,18 @@
 //! Input and output of relation references share the executing statement's
 //! snapshot and search path. Names never enter the reusable query plan.
 use crate::rows::Access;
-use sql_error::{Diagnostic, SqlState};
+use binding::catalog::{regclass_input as input, lookup_regclass as lookup};
 use sql_types::{Oid, SqlType};
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
 use values::ScalarValue;
 
-/// Input of a regclass literal or protocol parameter accepts raw OIDs.
-/// The SQL cast from a typed text expression only accepts relation names.
-pub(super) fn input(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
-    let text = text.trim();
-    if text == "-" {
-        return Ok(Oid::INVALID);
-    }
-    if let Ok(number) = text.parse::<u32>() {
-        return Ok(Oid(number));
-    }
-    lookup(resolver, text)?.ok_or_else(|| {
-        Diagnostic::error(
-            SqlState::UNDEFINED_TABLE,
-            format!(r#"relation "{text}" does not exist"#),
-        )
-        .into()
-    })
-}
-
-fn lookup(resolver: catalog::Resolver<'_, '_>, text: &str) -> error::Result<Option<Oid>> {
-    let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
-    Ok(resolver
-        .relation(catalog::TableName {
-            schema: schema.as_deref().unwrap_or_default(),
-            table: &table,
-        })?
-        .map(|relation| relation.oid()))
-}
-
 pub(super) fn bind<'a>(
     access: &Access<'_>,
-    types: crate::catalog::Parameters<'_>,
+    types: binding::state::Parameters<'_>,
     values: &'a [ScalarValue],
 ) -> error::Result<Cow<'a, [ScalarValue]>> {
     let mut bound = Cow::Borrowed(values);
-    if let crate::catalog::Parameters::Prepared(types) = types {
+    if let binding::state::Parameters::Prepared(types) = types {
         for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
             let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
                 continue;

@@ -19,6 +19,7 @@ mod aggregate;
 mod arithmetic;
 mod case;
 pub mod catalog;
+pub mod state;
 mod comparison;
 mod constraint;
 mod cte;

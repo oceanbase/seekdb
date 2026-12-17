@@ -14,6 +14,7 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
+use sql_error::{Diagnostic, SqlState};
 use ::sql_types::postgres::{Oid, routines::{CallName, CastRule, Routine}};
 
 /// Parse external array syntax before resolving each non-null element
@@ -121,4 +122,33 @@ pub trait CatalogSnapshot {
     fn read_partition_ids(&self, _table: catalog_types::Oid, _name: &[u8]) -> Option<Vec<u64>> {
         None
     }
+}
+
+/// Input of a regclass literal or protocol parameter accepts raw OIDs.
+/// The SQL cast from a typed text expression only accepts relation names.
+pub fn regclass_input(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
+    let text = text.trim();
+    if text == "-" {
+        return Ok(Oid::INVALID);
+    }
+    if let Ok(number) = text.parse::<u32>() {
+        return Ok(Oid(number));
+    }
+    lookup_regclass(resolver, text)?.ok_or_else(|| {
+        Diagnostic::error(
+            SqlState::UNDEFINED_TABLE,
+            format!(r#"relation "{text}" does not exist"#),
+        )
+        .into()
+    })
+}
+
+pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Option<Oid>> {
+    let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
+    Ok(resolver
+        .relation(::catalog::TableName {
+            schema: schema.as_deref().unwrap_or_default(),
+            table: &table,
+        })?
+        .map(|relation| relation.oid()))
 }

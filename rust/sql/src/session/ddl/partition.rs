@@ -15,7 +15,7 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::{Parameters, Snapshot};
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,

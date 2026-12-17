@@ -15,7 +15,8 @@
 //! CREATE TABLE AS streams a normal read plan into a new heap in the
 //! caller's transaction. The read snapshot predates target publication.
 use super::{Ddl, Session};
-use crate::{catalog::Parameters, QuerySource, TableReference};
+use binding::state::Parameters;
+use crate::{QuerySource, TableReference};
 use catalog_types::{
     change::FIRST_USER_COLUMN_ID,
     column_history::{ColumnDefinition, ColumnKind},

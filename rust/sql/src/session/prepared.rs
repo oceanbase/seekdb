@@ -103,9 +103,9 @@ impl Session {
         }
         let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let catalog = crate::catalog::Snapshot::new(
+        let catalog = binding::state::Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            crate::catalog::Parameters::Simple,
+            binding::state::Parameters::Simple,
             Some(resolver),
         );
         let context = self.compile_settings().binding(b"", false);

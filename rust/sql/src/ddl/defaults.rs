@@ -14,7 +14,7 @@
 
 //! A column default belongs to future writes. Only ADD COLUMN also needs
 //! a value for tuples written before the column existed.
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::{Parameters, Snapshot};
 use binding::BindingContext;
 use catalog::Resolver;
 use catalog_types::column_history::ColumnDefinition;

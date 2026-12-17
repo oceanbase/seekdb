@@ -118,7 +118,7 @@ fn compile_template(
     else {
         return None;
     };
-    let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&[])).ok()?;
+    let plan = compile_read(access, query, binding::state::Parameters::Prepared(&[])).ok()?;
     // The relation version covers a direct column read. A computed value
     // such as current_schema also depends on namespaces with no such table.
     if !matches!(plan.columns(), [column] if !column.computed) {
@@ -152,7 +152,7 @@ fn compile_literal(
     query: Option<QuerySource<'_>>,
     settings: CompileSettings,
 ) -> error::Result<ReadExecution> {
-    let bind = |query| compile_read(access, query, crate::catalog::Parameters::Simple);
+    let bind = |query| compile_read(access, query, binding::state::Parameters::Simple);
     let plan = if let Some(query) = query {
         bind(query)?
     } else {

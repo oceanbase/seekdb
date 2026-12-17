@@ -14,7 +14,7 @@
 
 //! Exercise the internal catalog representation before a SQL view exists.
 use super::{database, query, Config, Instance, Session};
-use crate::catalog::{Parameters, Snapshot};
+use binding::state::{Parameters, Snapshot};
 use ::query::{codec, ColumnRef, Expr, Function, Query};
 use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;

@@ -84,6 +84,7 @@ dependencies = [
 name = "binding"
 version = "0.1.0"
 dependencies = [
+ "catalog",
  "catalog-types",
  "charset",
  "error",
