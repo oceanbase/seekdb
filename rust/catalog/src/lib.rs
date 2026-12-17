@@ -67,7 +67,7 @@ pub use index_keys::{IndexExpression, IndexPart, compile_index_predicate, compil
 mod rule;
 pub use rule::{InsertField, InsertProjection};
 mod view;
-pub use view::SystemView;
+pub use view::{SystemView, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
 pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TriggerEvent, TriggerProgram};
 mod expression;

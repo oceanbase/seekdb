@@ -279,6 +279,8 @@ impl Resolver<'_, '_> {
             }
             return Ok(rows);
         }
+        let mut writes = crate::view::WriteCapabilities::default();
+        let yes_no = |yes| text(if yes { "YES" } else { "NO" });
         for c in reader.all::<Class>()? {
             let kind = c.relkind.as_str();
             let schema = schemas
@@ -339,19 +341,25 @@ impl Resolver<'_, '_> {
                         .ok_or(Error::InvalidCatalog)?;
                     rows.push(vec![ns, text(base.relname), name, ScalarValue::NULL, text(sql)]);
                 }
-                (InfoTables, "r" | "p" | "v") => rows.push(vec![
-                    database.clone(),
-                    ns,
-                    name,
-                    text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
-                ]),
-                (InfoViews, "v") => rows.push(vec![
-                    database.clone(),
-                    ns,
-                    name,
-                    self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
-                ]),
+                (InfoTables, "r" | "p" | "v") => {
+                    let columns = writes.columns(reader, &c)?;
+                    rows.push(vec![
+                        database.clone(), ns, name,
+                        text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
+                        yes_no(columns.is_none_or(|cols| cols.iter().any(|col| col.insert))),
+                    ]);
+                }
+                (InfoViews, "v") => {
+                    let columns = writes.columns(reader, &c)?.unwrap_or_default();
+                    rows.push(vec![
+                        database.clone(), ns, name,
+                        self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                        yes_no(columns.iter().any(|col| col.update)),
+                        yes_no(columns.iter().any(|col| col.insert)),
+                    ]);
+                }
                 (InfoColumns, "r" | "p" | "v") => {
+                    let columns = writes.columns(reader, &c)?;
                     for a in reader.attributes(c.oid)? {
                         if a.attisdropped != 0 {
                             continue;
@@ -426,6 +434,7 @@ impl Resolver<'_, '_> {
                             text(if identity.is_some_and(|id| id.options.cycle) { "YES" } else { "NO" }),
                             text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),
                             generation,
+                            yes_no(columns.is_none_or(|cols| cols.get((a.attnum - 1) as usize).is_some_and(|col| col.update))),
                         ]);
                     }
                 }

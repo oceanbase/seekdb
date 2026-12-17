@@ -19,6 +19,10 @@ use query::{codec, Query, TargetEntry};
 
 use sql_types::SqlType;
 
+mod update;
+pub use update::{ViewColumn, ViewMapping};
+pub(crate) use update::WriteCapabilities;
+
 macro_rules! system_views {
     ($($view:ident $oid:literal $name:literal $row_type:literal $namespace:literal $fields:expr;)+) => {
         /// Built-in views have ordinary catalog identities. The session
@@ -164,12 +168,15 @@ system_views! {
         ("table_schema", Oid::NAME, false),
         ("table_name", Oid::NAME, false),
         ("table_type", Oid::TEXT, false),
+        ("is_insertable_into", Oid::TEXT, false),
     ];
     InfoViews 13732 "views" 13734 13207 [
         ("table_catalog", Oid::NAME, false),
         ("table_schema", Oid::NAME, false),
         ("table_name", Oid::NAME, false),
         ("view_definition", Oid::TEXT, true),
+        ("is_updatable", Oid::TEXT, false),
+        ("is_insertable_into", Oid::TEXT, false),
     ];
     InfoColumns 13545 "columns" 13547 13207 [
         ("table_catalog", Oid::NAME, false),
@@ -195,6 +202,7 @@ system_views! {
         ("identity_cycle", Oid::TEXT, false),
         ("is_generated", Oid::TEXT, false),
         ("generation_expression", Oid::TEXT, true),
+        ("is_updatable", Oid::TEXT, false),
     ];
 }
 
