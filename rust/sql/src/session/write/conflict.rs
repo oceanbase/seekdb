@@ -21,6 +21,7 @@ use values::ScalarValue;
 pub(super) struct Conflict {
     arbiters: Vec<engine::TabletId>,
     keys: Vec<usize>,
+    expressions: Vec<row_store::RowExpression>,
     partial: bool,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
@@ -54,6 +55,8 @@ impl Conflict {
         let columns = leaf.codec.columns();
         use parser::query::ConflictTarget;
         let mut keys = Vec::new();
+        let mut syntax = Vec::new();
+        let mut expressions = Vec::new();
         let mut arbiters = Vec::new();
         let mut partial = false;
         match target {
@@ -83,7 +86,28 @@ impl Conflict {
                 arbiters.push(tablet);
             }
             ConflictTarget::Columns(names) => {
+                let resolver = access.resolver()?;
+                let lookup = crate::catalog::Snapshot::new(
+                    |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
+                    crate::catalog::Parameters::Simple, Some(resolver),
+                );
+                let bind = |node: &parser::Node| binding::bind_row_expression(
+                    node, table.metadata(), table.name.as_bytes(),
+                    write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
+                );
                 for name in names {
+                    let name = if name.kind() == parser::NodeKind::Ident {
+                        name
+                    } else if let Some([field]) = name.column_path() {
+                        field
+                    } else {
+                        let expr = bind(name)?;
+                        if !expressions.contains(&expr) {
+                            expressions.push(expr);
+                            syntax.push(name);
+                        }
+                        continue;
+                    };
                     let slot = columns
                         .iter()
                         .position(|c| {
@@ -106,49 +130,41 @@ impl Conflict {
                 // A full unique index is always eligible, even when the
                 // inference clause has a predicate. For partial indexes
                 // require the same bound expression, not SQL text equality.
-                let resolver = access.resolver()?;
                 let inference = write.node.conflict_predicate().map(|node| {
-                    let lookup = crate::catalog::Snapshot::new(
-                        |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                        crate::catalog::Parameters::Simple, Some(resolver),
-                    );
-                    let predicate = binding::bind_row_expression(node, table.metadata(), table.name.as_bytes(),
-                        write.settings.binding(table.schema_name.as_bytes(), false), &lookup)?;
+                    let predicate = bind(node)?;
                     if predicate.sql_type() != Some(sql_types::Oid::BOOL.sql_type()) {
                         return Err(error::Error::from(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                             "argument of WHERE must be type boolean")));
                     }
                     Ok(predicate)
                 }).transpose()?;
-                arbiters.extend(
-                    std::iter::once(leaf.base.tablet)
-                        .chain(
-                            leaf.indexes
-                                .iter()
-                                .filter(|i| i.unique && i.predicate.is_none())
-                                .map(|i| i.tablet),
-                        )
-                        .filter(|&tablet| {
-                            table.unique_key(tablet).is_some_and(|(_, parts)| {
-                                parts.is_some_and(|mut slots| {
-                                    slots.sort_unstable();
-                                    slots == keys
-                                })
-                            })
-                        }),
-                );
-                if let Some(inference) = inference {
-                    partial = arbiters.is_empty();
-                    for index in leaf.indexes.iter().filter(|i| i.unique && i.predicate.is_some()) {
+                if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
+                    arbiters.push(leaf.base.tablet);
+                }
+                let fields: Vec<_> = if expressions.is_empty() { Vec::new() }
+                    else { keys.iter().map(|&i| columns[i].id).collect() };
+                let mut full = !arbiters.is_empty();
+                for index in leaf.indexes.iter().filter(|index| index.unique) {
+                    let descriptor = table.index_for_tablet(index.tablet).ok_or_else(sql_error::invalid_row)?;
+                    if expressions.is_empty() {
                         let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
                         slots.sort_unstable();
+                        slots.dedup();
                         if slots != keys { continue; }
-                        let descriptor = table.index_for_tablet(index.tablet).ok_or_else(sql_error::invalid_row)?;
-                        if resolver.index_predicate(descriptor.oid)?.as_ref() == Some(&inference) {
-                            arbiters.push(index.tablet);
-                        }
+                    } else if !index.parts.iter().any(|part| matches!(part, row_store::KeyPart::Expression(..)))
+                        || !resolver.index_keys_match(descriptor.oid, &fields, &expressions)? {
+                        continue;
                     }
+                    if index.predicate.is_some() {
+                        if inference.is_none() || resolver.index_predicate(descriptor.oid)? != inference {
+                            continue;
+                        }
+                    } else {
+                        full = true;
+                    }
+                    arbiters.push(index.tablet);
                 }
+                partial = !full;
             }
         }
         if arbiters.is_empty() {
@@ -168,8 +184,9 @@ impl Conflict {
             .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet));
         let action = write
             .node
-            .conflict_action(&names, &keys, nulls_not_distinct, partial)
+            .conflict_action(&names, &keys, &syntax, nulls_not_distinct, partial)
             .ok_or_else(sql_error::unsupported)?;
+        let mut programs = Vec::new();
         let mut parameters = Vec::new();
         let mut guard = Vec::new();
         let update = action
@@ -178,6 +195,14 @@ impl Conflict {
                     .iter()
                     .map(|c| Some(c.column_type.sql_type.clone()))
                     .collect::<Vec<_>>();
+                if !expressions.is_empty() {
+                    let ids: Vec<_> = columns.iter().map(|c| c.id).collect();
+                    for expr in &expressions {
+                        programs.push(crate::compile_row_expression(expr, &ids)?);
+                        params.push(Some(expr.sql_type().ok_or_else(sql_error::unsupported)?));
+                    }
+                }
+                let internal = params.len();
                 if count > 0 {
                     let crate::catalog::Parameters::Prepared(hints) = types else {
                         return Err(sql_error::unsupported());
@@ -197,14 +222,14 @@ impl Conflict {
                     crate::catalog::Parameters::Prepared(&params),
                 )?;
                 if count > 0 {
-                    parameters = update.parameter_types(params.len()).split_off(columns.len());
+                    parameters = update.parameter_types(params.len()).split_off(internal);
                 }
                 if let Some(condition) = condition {
                     let plan = compile_write(access, crate::WriteSource { node: &condition, ..write },
                         crate::catalog::Parameters::Prepared(&params))?;
                     if count > 0 {
                         for (slot, inferred) in parameters.iter_mut().zip(
-                            plan.parameter_types(params.len()).into_iter().skip(columns.len())) {
+                            plan.parameter_types(params.len()).into_iter().skip(internal)) {
                             if slot.is_none() { *slot = inferred; }
                         }
                     }
@@ -219,6 +244,7 @@ impl Conflict {
         Ok(Self {
             arbiters,
             keys,
+            expressions: programs,
             partial,
             guard,
             nulls_not_distinct,
@@ -251,11 +277,10 @@ impl Conflict {
                 return Ok(true);
             }
         }
-        let values = self
-            .keys
-            .iter()
-            .map(|&slot| row[slot].clone())
-            .collect::<Vec<_>>();
+        let mut values: Vec<_> = self.keys.iter().map(|&slot| row[slot].clone()).collect();
+        for expression in &self.expressions {
+            values.push(expression.evaluate(row)?);
+        }
         let mut new_key = None;
         if self.nulls_not_distinct || values.iter().all(|value| !value.is_null()) {
             let key = row_store::not_distinct_key(&values)?;
@@ -270,11 +295,11 @@ impl Conflict {
         }
         if !inserted {
             let combined;
-            let values = if self.parameters.is_empty() {
+            let values = if self.parameters.is_empty() && self.expressions.is_empty() {
                 row
             } else {
                 let args = external.get(..self.parameters.len()).ok_or_else(sql_error::unsupported)?;
-                combined = [row, args].concat();
+                combined = [row, &values[self.keys.len()..], args].concat();
                 &combined
             };
             let mut skipped = false;

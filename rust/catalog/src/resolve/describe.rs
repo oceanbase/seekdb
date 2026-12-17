@@ -521,6 +521,26 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    /// ON CONFLICT infers an index by the set of key attributes and bound
+    /// expressions. Sort directions, repetitions and included columns do not
+    /// identify a different set of uniqueness keys.
+    pub fn index_keys_match(self, oid: Oid, fields: &[u64], expressions: &[query::Expr]) -> Result<bool> {
+        use crate::IndexPart;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = self.reader.index_parts(&index)?.parts;
+        for part in &parts {
+            match part {
+                IndexPart::Column(id, _) if !fields.contains(id) => return Ok(false),
+                IndexPart::Expression(expr, _) if !expressions.contains(expr) => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(fields.iter().all(|field| parts.iter().any(|part|
+            matches!(part, IndexPart::Column(id, _) if id == field)))
+            && expressions.iter().all(|expr| parts.iter().any(|part|
+                matches!(part, IndexPart::Expression(value, _) if value.as_ref() == expr))))
+    }
+
     pub fn index_predicate(self, oid: Oid) -> Result<Option<query::Expr>> {
         let index = self.reader.require::<IndexEntry>(oid)?;
         index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()

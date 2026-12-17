@@ -1815,8 +1815,8 @@ peg::parser! {
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
             conflict:(enabled(mode.postgres && !replace) kw("on") kw("conflict")
-                keys:("(" _ keys:(ident() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
-                    (Node::new(Kind::InsertColumns,keys.into_iter().map(Node::name).collect()),pred)
+                keys:("(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
+                    (Node::new(Kind::InsertColumns,keys),pred)
                 } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
                 action:(kw("nothing") { None } / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
                     guard:(kw("where") value:expr(0) { value })? { Some((list,guard)) }) {
@@ -2457,6 +2457,10 @@ peg::parser! {
             / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
             / read_access()
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
+        rule conflict_key() -> Node
+            = &(ident() "(" _) value:atom(0) { value }
+            / "(" _ value:expr(0) ")" _ { value }
+            / name:ident() { Node::name(name) }
         rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(&(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
                 / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
                 / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })

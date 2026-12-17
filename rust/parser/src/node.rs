@@ -595,7 +595,7 @@ impl Node {
 
     /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
     /// The target row keeps its regular UPDATE namespace.
-    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], nulls_not_distinct: bool, partial: bool) -> Option<Option<(Self, usize, Option<Self>)>> {
+    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], expressions: &[&Self], nulls_not_distinct: bool, partial: bool) -> Option<Option<(Self, usize, Option<Self>)>> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
             return Some(None);
@@ -603,8 +603,9 @@ impl Node {
         let mut assignments = list.copy_subtree();
         let parameter = |slot: usize| Self::new(Kind::Parameter, vec![])
             .text(format!("${}", slot + 1)).value(slot as u64);
-        // The generated UPDATE binds EXCLUDED first. Keep the original
+        // Bind EXCLUDED, then the incoming expression keys. Keep the
         // command parameters in a disjoint suffix in their original order.
+        let internal = columns.len() + expressions.len();
         let mut external = 0;
         let mut guard = clause.children.iter().find(|n| n.kind == Kind::Where).map(Self::copy_subtree);
         let mut todo = vec![&mut assignments];
@@ -614,7 +615,7 @@ impl Node {
             if node.kind == Kind::Parameter {
                 let slot = node.value as usize;
                 external = external.max(slot + 1);
-                *node = parameter(columns.len() + slot);
+                *node = parameter(internal + slot);
                 continue;
             }
             if let Some([qualifier, field]) = node.column_path() {
@@ -627,9 +628,13 @@ impl Node {
         }
         let table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.aliased_target();
         let mut predicate = None;
+        let mut terms = Vec::with_capacity(keys.len() + expressions.len());
         for &slot in keys {
             let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(columns[slot]).ok()?.to_owned()).value(1);
-            let column = Self::new(Kind::Column, vec![name]);
+            terms.push((Self::new(Kind::Column, vec![name]), slot));
+        }
+        terms.extend(expressions.iter().enumerate().map(|(i, expr)| (expr.copy_subtree(), columns.len() + i)));
+        for (column, slot) in terms {
             let op = if nulls_not_distinct { "<=>" } else { "=" };
             let test = Self::binary(op.into(), column, parameter(slot)).ok()?;
             predicate = Some(match predicate {
