@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::scalar::ExpressionScope;
-use std::{cell::RefCell, collections::HashSet};
+use std::collections::HashSet;
 
 use parser::{
     JoinKind, Node, SetOperator,
@@ -134,13 +134,11 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             None
         };
         let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
-            let subqueries = RefCell::new(Vec::new());
-            let fulltext = std::cell::Cell::default();
+            let state = crate::ParseState::default();
             let frame = QueryScope {
                 depth: frame.depth + 1,
                 ctes,
-                subqueries: &subqueries,
-                fulltext: &fulltext,
+                state: &state,
                 ..frame
             };
             bind_recursive_table(table, &column_aliases, frame, context, catalog, output)?

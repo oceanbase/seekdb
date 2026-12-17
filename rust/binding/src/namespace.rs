@@ -14,7 +14,7 @@
 
 use crate::scalar::ExpressionScope;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     ops::Range,
 };
 
@@ -100,10 +100,9 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) depth: usize,
     pub(crate) deferred_child_checks: &'scope Cell<bool>,
     pub(crate) deferred_fulltext_checks: &'scope Cell<bool>,
-    pub(crate) fulltext: &'scope Cell<FulltextMatches>,
+    pub(crate) state: &'scope crate::ParseState<'sql>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
-    pub(crate) subqueries: &'scope RefCell<Vec<Query<'sql>>>,
     pub(crate) view: crate::ViewScope<'scope, 'sql>,
 }
 
@@ -117,9 +116,9 @@ pub(crate) enum FulltextMatches {
 
 impl QueryScope<'_, '_> {
     pub(crate) fn register_fulltext(self, kind: FulltextMatches) -> bool {
-        match (self.fulltext.get(), kind) {
+        match (self.state.fulltext.get(), kind) {
             (FulltextMatches::None, _) | (FulltextMatches::Against, FulltextMatches::Against) => {
-                self.fulltext.set(kind);
+                self.state.fulltext.set(kind);
                 // The physical index lookup may fail before later clauses report diagnostics.
                 self.deferred_fulltext_checks.set(true);
                 true
@@ -278,7 +277,7 @@ pub(crate) fn bind_subquery<'sql>(
         projected.and_then(|column| column.sql_type.clone().or_else(|| column.expression.sql_type()))
     };
     let display_width = projected.map_or(catalog_types::ColumnWidth::Default, |c| c.expression.width());
-    let mut children = frame.subqueries.borrow_mut();
+    let mut children = frame.state.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);
     Ok(Some(Expr::Subquery {

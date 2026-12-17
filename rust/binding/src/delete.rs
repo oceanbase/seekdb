@@ -19,7 +19,7 @@ use crate::{
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
     RangeTableEntry, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
-    ParameterFacts, Predicate, BindingContext, RelationIndex, Scope, StatementContext, WriteScope,
+    ParameterFacts, Predicate, BindingContext, RelationIndex, Scope, StatementContext, ParseState,
 };
 
 pub struct BoundDelete<'sql> {
@@ -53,8 +53,8 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     if !explicit_targets && (filter.is_none() || tail.is_none()) {
         return Ok(None);
     }
-    let scope = WriteScope::default();
-    let mut frame = scope.frame(original_sql, context.query);
+    let scope = ParseState::default();
+    let mut frame = scope.frame(original_sql, crate::ViewScope::root(context.query.view_definitions));
     let Some(common_tables) = scope.common_tables(syntax, frame, context.query, catalog)? else {
         return Ok(None);
     };
@@ -76,7 +76,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Err(crate::diagnostic::unsupported_relation(relation.visible_name(), "cannot delete from this relation"));
         }
     }
-    let namespace = from.write_namespace(frame);
+    let namespace = from.source_namespace(frame);
     let has_column_filter = filter.as_ref().is_some_and(Conditions::references_column);
     let mut filter = filter.map_or(Ok(None), |filter| {
         filter.bind(&namespace, context.query, ColumnScope::Where, catalog)
@@ -90,7 +90,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     }
     if !explicit_targets {
-        let [target] = from.scope.as_slice() else {
+        let [target] = &from.scope[..] else {
             return Ok(None);
         };
         if !bound_write_target(&target.relation, WriteTargetMode::DeleteRows) {

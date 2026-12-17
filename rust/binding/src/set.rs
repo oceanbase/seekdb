@@ -306,7 +306,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         warnings: Vec::new(),
         order: tail.order,
         limit: tail.limit,
-        subqueries: frame.subqueries.take(),
+        subqueries: frame.state.subqueries.take(),
         common_tables,
         set: Some(Box::new(set)),
     }))

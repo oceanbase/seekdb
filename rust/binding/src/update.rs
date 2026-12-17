@@ -19,7 +19,7 @@ use crate::subscript::Subscript;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BoundWriteFrom, CatalogSnapshot, Var, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, WriteScope,
+    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, ParseState,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -133,8 +133,8 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    let state = WriteScope::default();
-    let mut frame = state.frame(original_sql, context);
+    let state = ParseState::default();
+    let mut frame = state.frame(original_sql, crate::ViewScope::root(context.view_definitions));
     let Some(common_tables) = state.common_tables(syntax, frame, context, catalog)? else {
         return Ok(None);
     };
@@ -146,12 +146,12 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(from) = bind_write_from(update.sources(), frame, context, mode, catalog)? else {
         return Ok(None);
     };
-    if let [table] = from.scope.as_slice() {
+    if let [table] = &from.scope[..] {
         if matches!(table.relation, crate::RangeTableEntry::CommonTable { .. }) {
             return Err(crate::diagnostic::unsupported_relation(table.relation.visible_name(), "cannot update this relation"));
         }
     }
-    let scope = from.write_namespace(frame);
+    let scope = from.source_namespace(frame);
     let mut assignments: Vec<BoundAssignment> = Vec::with_capacity(inputs.len());
     let mut records = Vec::<(Var, Vec<query::Expr>, Vec<bool>)>::new();
     for input in inputs {
