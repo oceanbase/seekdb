@@ -33,6 +33,7 @@ oid	typname	typlen
 1005	_int2	-1
 1007	_int4	-1
 1009	_text	-1
+1010	_tid	-1
 1016	_int8	-1
 1021	_float4	-1
 1022	_float8	-1
