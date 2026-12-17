@@ -27,3 +27,9 @@ n	tag
 bucket	n	tag
 5	2	7
 7	1	7
+contacted	n
+f	2
+t	1
+contacted	n	tag
+f	1	2
+t	2	2

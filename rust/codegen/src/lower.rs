@@ -54,13 +54,27 @@ pub(super) struct ProjectionSpec<'sql> {
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
-impl ProjectionSpec<'_> {
+impl<'sql> ProjectionSpec<'sql> {
+    // Resolve GROUP BY ordinals before deciding which subqueries form
+    // grouping keys. Those probes must still see each individual input row.
+    fn group_target(&self, key: &Expr) -> Result<Option<&TargetEntry<'sql>>, LoweringError> {
+        match key {
+            Expr::OutputRef { index, .. } =>
+                self.projection.get(index.0).map(Some).ok_or(LoweringError::Unsupported),
+            expression => Ok(self.projection.iter().find(|entry| entry.expression == *expression)),
+        }
+    }
+
     /// A scalar subquery outside an aggregate reads one result per group,
     /// including the single group produced by COUNT over an empty input.
-    pub(super) fn group_probe_ids(&self) -> std::collections::BTreeSet<usize> {
+    pub(super) fn group_probe_ids(&self) -> Result<std::collections::BTreeSet<usize>, LoweringError> {
         let mut ids = std::collections::BTreeSet::new();
         if self.projection.iter().any(|t| t.expression.contains_aggregate()) {
-            let keys = self.group_keys.iter().map(|k| k.expression.clone()).collect::<Vec<_>>();
+            let mut keys = Vec::with_capacity(self.group_keys.len());
+            for key in &self.group_keys {
+                let target = self.group_target(&key.expression)?;
+                keys.push(target.map_or(&key.expression, |t| &t.expression).clone());
+            }
             let targets = self.projection.iter().map(|t| &t.expression);
             visit_group_inputs(&keys, targets, &self.having, |expr| {
                 if let Expr::Subquery { index, .. } = expr {
@@ -70,7 +84,7 @@ impl ProjectionSpec<'_> {
                 }
             });
         }
-        ids
+        Ok(ids)
     }
 }
 
@@ -195,12 +209,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     for key in &query.group_keys {
         // AggregateExpr::GroupKey forwards this value to the result. A key
         // written as an expression needs the same declaration as an alias.
-        let target = match &key.expression {
-            Expr::OutputRef { index, .. } => {
-                Some(query.projection.get(index.0).ok_or(LoweringError::Unsupported)?)
-            }
-            expression => query.projection.iter().find(|entry| entry.expression == *expression),
-        };
+        let target = query.group_target(&key.expression)?;
         let (expression, column) = match target {
             Some(entry) => (&entry.expression, target_column(entry)?),
             None => (&key.expression, output_column(&key.expression)?),

@@ -631,7 +631,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
             }
-            let after = spec.group_probe_ids();
+            let after = spec.group_probe_ids()?;
             let (post, pre): (Vec<_>, Vec<_>) = probes.into_iter()
                 .partition(|(id, _)| after.contains(id));
             let (post_ids, post): (Vec<_>, Vec<_>) = post.into_iter().unzip();

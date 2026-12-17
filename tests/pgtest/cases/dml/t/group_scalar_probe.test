@@ -28,3 +28,10 @@ SELECT bucket, count(*) AS n, (SELECT bucket FROM measurements WHERE id=3) AS ta
 --error 21000
 SELECT count(*) AS n,(SELECT bucket FROM measurements) AS many FROM measurements;
 DROP TABLE measurements;
+CREATE TABLE accounts(id int PRIMARY KEY, active bool);
+CREATE TABLE messages(id int PRIMARY KEY, owner_id int);
+INSERT INTO accounts VALUES (1,true),(2,true),(3,false);
+INSERT INTO messages VALUES (1,1),(2,3);
+SELECT a.active AND EXISTS(SELECT 1 FROM messages m WHERE m.owner_id=a.id) AS contacted, count(*)::int AS n FROM accounts a GROUP BY 1 ORDER BY 1;
+SELECT EXISTS(SELECT 1 FROM messages m WHERE m.owner_id=a.id) AS contacted, count(*) AS n, (SELECT id FROM messages WHERE id=2) AS tag FROM accounts a GROUP BY 1 ORDER BY 1;
+DROP TABLE accounts,messages;
