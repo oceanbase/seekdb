@@ -1,0 +1,19 @@
+work_mem
+4MB
+work_mem
+1536kB
+local_limit
+64kB
+id	bytes
+1199	54
+1200	54
+work_mem
+1536kB
+work_mem
+128MB
+work_mem
+1536kB
+work_mem
+1MB
+work_mem
+4MB

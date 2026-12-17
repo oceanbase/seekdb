@@ -814,6 +814,11 @@ impl Session {
         })
     }
 
+    fn sort_target(&self) -> usize {
+        let Some(Setting::Integer(kb)) = self.settings.get(Key::WorkMem) else { unreachable!() };
+        usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
     fn execute_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
@@ -821,8 +826,10 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none() && self.autocommit();
-        let probe = self.cancellation_probe();
-        let control = self.read_control(&probe);
+        let control = self.timeout(Key::QueryTimeout)
+            .and_then(|duration| Instant::now().checked_add(duration))
+            .map(|deadline| executor::ExecContext::new(deadline, None)).unwrap_or_default()
+            .with_sort_target(self.sort_target());
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);

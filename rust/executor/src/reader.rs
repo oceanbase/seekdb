@@ -31,6 +31,7 @@ pub use scalar::ExecutionInterruption as ReadInterruption;
 pub struct ExecContext<'a> {
     execution: scalar::ExecControl<'a>,
     memory_budget_bytes: Option<usize>,
+    pub(crate) sort_target: Option<usize>,
     spill_limit: Option<u64>,
 }
 
@@ -57,6 +58,12 @@ impl<'a> ExecContext<'a> {
 
     pub fn with_memory_budget_bytes(self, bytes: usize) -> Self {
         Self { memory_budget_bytes: Some(bytes), ..self }
+    }
+
+    /// Each sort has its own soft target. The statement memory limit
+    /// remains in force for in-memory keys and other operators.
+    pub fn with_sort_target(self, bytes: usize) -> Self {
+        Self { sort_target: Some(bytes), spill_limit: self.spill_limit.or(Some(u64::MAX)), ..self }
     }
 
     pub fn with_spill_limit(self, bytes: u64) -> Self {

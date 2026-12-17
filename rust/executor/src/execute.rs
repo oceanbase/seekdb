@@ -160,9 +160,9 @@ pub fn execute<R: StatementReader>(
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    let execution = control.execution();
-    let eval = eval.with_control(&execution);
+    let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+    memory.sort_target = control.sort_target;
+    let eval = EvalContext { control: control.execution(), ..eval };
     let ordered = crate::projection::needs_row_order(&plan.root);
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(

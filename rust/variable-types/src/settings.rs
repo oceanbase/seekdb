@@ -141,6 +141,7 @@ settings! {
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";
     VersionComment => version_comment: ReadOnly, Text(Cow::Borrowed("SeekDB")), "server version description";
+    WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, bytes: false }, "memory target per sort before spilling row data", unit = "kB";
 }
 
 impl Key {
@@ -259,6 +260,14 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
+            Value::Integer(n) if self == Self::WorkMem => {
+                for (scale, suffix) in [(1 << 30, "TB"), (1 << 20, "GB"), (1 << 10, "MB")] {
+                    if n % scale == 0 {
+                        return format!("{}{suffix}", n / scale);
+                    }
+                }
+                format!("{n}kB")
+            }
             Value::Integer(n) if self.unit() == Some("ms") && *n != 0 => {
                 for (scale, suffix) in
                     [(86400000, "d"), (3600000, "h"), (60000, "min"), (1000, "s")]
@@ -287,6 +296,9 @@ impl Key {
                 format!("invalid value for {}", self.name()),
             )
         };
+        if self == Self::WorkMem {
+            return parse_kilobytes(text).map(Value::Integer).ok_or_else(invalid);
+        }
         if self.unit() == Some("ms") {
             return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
         }
@@ -428,6 +440,23 @@ impl fmt::Display for Value {
             Self::Text(value) => formatter.write_str(value),
         }
     }
+}
+
+fn parse_kilobytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
+    let amount = text[..end].parse::<f64>().ok()?;
+    let scale = match text[end..].trim() {
+        "B" => 1. / 1024.,
+        "" | "kB" => 1.,
+        "MB" => 1024.,
+        "GB" => 1024. * 1024.,
+        "TB" => 1024. * 1024. * 1024.,
+        _ => return None,
+    };
+    let kb = (amount * scale).round_ties_even();
+    (64.0..=i32::MAX as f64).contains(&kb).then_some(kb as u64)
 }
 
 fn parse_millis(text: &str) -> Option<u64> {

@@ -345,7 +345,7 @@ impl Session {
             Some((deadline, WriteTimeout::Transaction)) => ExecContext::transaction_deadline(deadline, None),
             Some((deadline, _)) => ExecContext::new(deadline, None),
             None => ExecContext::default(),
-        })
+        }.with_sort_target(self.sort_target()))
     }
 
     pub(super) fn block_write(

@@ -164,11 +164,10 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if let Some(spill) = &mut self.spill {
             row.spill(spill, &self.keys)?;
         }
-        if self
-            .memory
-            .grow(added_slots.saturating_add(row.retained_bytes()))
-            .is_err()
-        {
+        let additional = added_slots.saturating_add(row.retained_bytes());
+        let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
+            && row.can_spill(&self.keys);
+        if start_spill || self.memory.grow(additional).is_err() {
             let budget = self
                 .spill_budget
                 .filter(|_| self.spill.is_none())
