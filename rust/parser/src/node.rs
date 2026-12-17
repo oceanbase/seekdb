@@ -564,6 +564,9 @@ impl Node {
         } else {
             target.children.iter().map(Self::copy_subtree).collect()
         };
+        if let Some(sources) = self.children.iter().find(|n| n.kind == Kind::WriteSources) {
+            read.from.extend(sources.children.iter().map(Self::copy_subtree));
+        }
         read.projection = items.children.iter().map(Self::copy_subtree).collect();
         let mut write = self.copy_subtree();
         write.children.retain(|n| n.kind != Kind::Returning);

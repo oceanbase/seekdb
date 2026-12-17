@@ -286,7 +286,8 @@ impl Node {
         // A subquery in the write body can refer back to the outer WITH
         // definitions. They must be accessible below that query boundary.
         matches!(self.kind, Kind::Update | Kind::Delete)
-            && self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
+            && (self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
+                || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some())
             || self.kind == Kind::Select && self.shared_subquery_input(&clause.children)
             || clause.children.iter().enumerate().any(|(i, cte)| {
                 let body = cte_query(cte);

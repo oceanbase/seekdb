@@ -41,6 +41,7 @@ pub(super) struct WritePlan {
 }
 
 struct Returning {
+    source_width: usize,
     columns: Vec<crate::SelectColumn>,
     projection: ReturningProjection,
 }
@@ -56,6 +57,68 @@ struct WriteResult {
     returned: Option<super::QueryRows>,
 }
 
+impl Returning {
+    fn bind(
+        access: &Access<'_>, query: crate::QuerySource<'_>, types: crate::catalog::Parameters<'_>,
+        table: &catalog::Relation, kind: &crate::WriteKind, inputs: &mut Vec<query::TargetEntry<'_>>,
+    ) -> error::Result<Self> {
+        let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let purpose = if matches!(kind, crate::WriteKind::Insert) {
+            slots.push(catalog::XMAX_COLUMN);
+            crate::select::SelectPurpose::InsertReturning(types)
+        } else {
+            crate::select::SelectPurpose::Execute(types)
+        };
+        let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
+        let target_width = slots.len();
+        let mut captured = Vec::new();
+        let mut expressions = Vec::new();
+        let mut needs_query = false;
+        let mut read = crate::select::plan_observing_rewrite(analyzed, |query| {
+            if query.grouping.is_some() || query.relations.is_empty() {
+                return Err(sql_error::unsupported());
+            }
+            needs_query = !query.subqueries.is_empty();
+            if needs_query { return Ok(()); }
+            for item in &query.projection {
+                let mut expression = item.expression.clone();
+                expression.substitute_columns(&mut |mut var, level| {
+                    if level != 0 || var.relation.0 == 0 { return None; }
+                    // Keep just the referenced source values from the exact
+                    // join row chosen for this mutation. Target variables
+                    // still read the final image after BEFORE triggers.
+                    let pos = captured.iter().position(|v| v == &var).unwrap_or_else(|| {
+                        let index = captured.len();
+                        captured.push(var.clone());
+                        inputs.push(query::TargetEntry {
+                            sql_type: Some(var.column_type.sql_type.clone()),
+                            expression: query::Expr::Column(query::ColumnRef::Column(var.clone())),
+                            source_name: Default::default(), original_name: None,
+                            display_name: Default::default(), from_star: false,
+                            explicit_alias: false, parameter_template: None,
+                        });
+                        slots.push(0); // Addressed by ordinal, never by catalog ID.
+                        index
+                    });
+                    var.relation = query::RelationIndex(0);
+                    var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(target_width + pos));
+                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
+                });
+                expressions.push(codegen::row_expression(&expression, &slots)?);
+            }
+            Ok(())
+        })?;
+        let columns = read.columns().to_vec();
+        let projection = if needs_query {
+            read.returning_input()?;
+            ReturningProjection::Query(Box::new(read))
+        } else {
+            ReturningProjection::Row(expressions)
+        };
+        Ok(Self { columns, projection, source_width: captured.len() })
+    }
+}
+
 impl WritePlan {
     pub(super) fn columns(&self) -> &[crate::SelectColumn] {
         self.returning.as_ref().map_or(&[], |output| &output.columns)
@@ -67,39 +130,15 @@ impl WritePlan {
         types: crate::catalog::Parameters<'_>,
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
-            let mut plan = Self::compile(access, crate::WriteSource { node: &mutation, ..write }, types)?;
-            let table = access.resolve(&plan.target.table)?;
-            if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
+            let mutation = crate::WriteSource { node: &mutation, ..write };
             let query = crate::QuerySource { node: &projection, source: write.source, settings: write.settings };
-            let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
-            let purpose = if matches!(plan.target.kind, crate::WriteKind::Insert) {
-                slots.push(catalog::XMAX_COLUMN);
-                crate::select::SelectPurpose::InsertReturning(types)
-            } else {
-                crate::select::SelectPurpose::Execute(types)
-            };
-            let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
-            let mut expressions = Vec::new();
-            let mut needs_query = false;
-            let mut read = crate::select::plan_observing_rewrite(analyzed, |query| {
-                if query.grouping.is_some() || query.relations.len() != 1 {
-                    return Err(sql_error::unsupported());
-                }
-                needs_query = !query.subqueries.is_empty();
-                if needs_query { return Ok(()); }
-                for item in &query.projection {
-                    expressions.push(codegen::row_expression(&item.expression, &slots)?);
-                }
-                Ok(())
-            })?;
-            let columns = read.columns().to_vec();
-            let projection = if needs_query {
-                read.returning_input()?;
-                ReturningProjection::Query(Box::new(read))
-            } else {
-                ReturningProjection::Row(expressions)
-            };
-            plan.returning = Some(Returning { columns, projection });
+            if let Some(target) = mutation.node.joined_write_target() {
+                return Self::joined(access, mutation, types, target, Some(query));
+            }
+            let mut plan = Self::compile(access, mutation, types)?;
+            if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
+            let table = access.resolve(&plan.target.table)?;
+            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new())?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
@@ -109,25 +148,7 @@ impl WritePlan {
             return Ok(plan);
         }
         if let Some(target) = write.node.joined_write_target() {
-            let kind = match write.node.kind() {
-                parser::NodeKind::Delete => crate::WriteKind::Delete,
-                parser::NodeKind::Update => crate::WriteKind::Update,
-                _ => return Err(sql_error::unsupported()),
-            };
-            let mut table = access.write_target((&target).into(), &kind, None)?;
-            let relation = access.resolve(&table.handle)?;
-            let (key, nulls_not_distinct) = if let Some(locator) = crate::rows::heap_locator(&relation) {
-                table.catalog.columns.push(locator);
-                (vec![crate::rows::HEAP_LOCATOR], false)
-            } else {
-                write_key(&relation)?
-            };
-            let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
-            let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
-            return Self::projected(access, input, types, key.len(), |inputs| {
-                crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
-                    crate::catalog::Parameters::Prepared(inputs), |_, _| Ok(table))
-            });
+            return Self::joined(access, write, types, target, None);
         }
         let Some(query) = write.node.insert_select() else {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
@@ -159,10 +180,38 @@ impl WritePlan {
             return Ok(Self { target: root, conflict: None, returning: None, key_width: 0, source: None, children });
         };
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, 0, |inputs| {
+        Self::projected(access, input, types, 0, None, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             compile_write(access, crate::WriteSource { node: &node, ..write },
                 crate::catalog::Parameters::Prepared(inputs))
+        })
+    }
+
+    fn joined(
+        access: &Access<'_>,
+        write: crate::WriteSource<'_>,
+        types: crate::catalog::Parameters<'_>,
+        target: parser::query::NamedTable<'_>,
+        returning: Option<crate::QuerySource<'_>>,
+    ) -> error::Result<Self> {
+        let kind = match write.node.kind() {
+            parser::NodeKind::Delete => crate::WriteKind::Delete,
+            parser::NodeKind::Update => crate::WriteKind::Update,
+            _ => return Err(sql_error::unsupported()),
+        };
+        let mut table = access.write_target((&target).into(), &kind, None)?;
+        let relation = access.resolve(&table.handle)?;
+        let (key, nulls_not_distinct) = if let Some(locator) = crate::rows::heap_locator(&relation) {
+            table.catalog.columns.push(locator);
+            (vec![crate::rows::HEAP_LOCATOR], false)
+        } else {
+            write_key(&relation)?
+        };
+        let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
+        let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
+        Self::projected(access, input, types, key.len(), returning, |inputs| {
+            crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
+                crate::catalog::Parameters::Prepared(inputs), |_, _| Ok(table))
         })
     }
 
@@ -173,6 +222,7 @@ impl WritePlan {
         input: crate::QuerySource<'_>,
         types: crate::catalog::Parameters<'_>,
         key_width: usize,
+        returning: Option<crate::QuerySource<'_>>,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
@@ -195,8 +245,14 @@ impl WritePlan {
                 column.sql_type = Some(ty);
             }
         }
+        let returning = if let Some(query) = returning {
+            let table = access.resolve(&target.table)?;
+            Some(Returning::bind(access, query, types, &table, &target.kind, output)?)
+        } else {
+            None
+        };
         let source = crate::select::plan_select(analyzed)?;
-        Ok(Self {target, conflict: None, returning: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -236,7 +292,21 @@ impl WritePlan {
                 return executor::execute_insert(rows, parameters, writer, table, eval, control,
                     |writer, row| conflict.apply(writer, table, row, external, eval, control, &mut affected));
             }
-            self.target.execute(writer, table, parameters, eval, control)
+            let width = self.returning.as_ref().map_or(0, |output| output.source_width);
+            if width == 0 {
+                return self.target.execute(writer, table, parameters, eval, control);
+            }
+            let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
+            let (mutation, captured) = parameters.split_at(split);
+            let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
+            let result = self.target.execute(writer, table, mutation, eval, control)?;
+            let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
+            for (row, _) in &mut images[before..] {
+                let mut values = row.values().to_vec();
+                values.extend_from_slice(captured);
+                *row = values::Row::from_values(values);
+            }
+            Ok(result)
         };
         let Some(source) = &self.source else {
             return apply(parameters).map(|(_,n)|n);
