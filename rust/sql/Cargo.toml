@@ -25,11 +25,14 @@ rewrite = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }
 sql-error = { workspace = true }
+sql-function = { workspace = true }
+sql-session = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
 variables = { workspace = true }
 
 [dev-dependencies]
+scalar = { workspace = true, features = ["test-support"] }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"

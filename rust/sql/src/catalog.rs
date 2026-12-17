@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
-use catalog_types::{RelationLookup, TableName};
+use binding::catalog::{RelationLookup, TableName};
 use parser::Node;
 use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
@@ -32,7 +32,6 @@ pub(crate) struct Snapshot<'a, F> {
     resolver: ::catalog::Resolver<'a, 'a>,
     lookup: RefCell<F>,
     inference: ParameterInference,
-    pub(crate) needs_procedure_labels: std::cell::Cell<bool>,
     parameters: Parameters<'a>,
 }
 
@@ -47,7 +46,6 @@ impl<'a, F> Snapshot<'a, F> {
             lookup: RefCell::new(lookup),
             parameters,
             inference: ParameterInference::default(),
-            needs_procedure_labels: Default::default(),
         }
     }
 }
@@ -55,10 +53,6 @@ impl<'a, F> Snapshot<'a, F> {
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     fn parameter_inference(&self) -> &ParameterInference {
         &self.inference
-    }
-
-    fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(self.resolver.current_schema()?)
     }
 
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
@@ -71,10 +65,6 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
 
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.collation_oid(None, name)?)
-    }
-
-    fn require_procedure_labels(&self) {
-        self.needs_procedure_labels.set(true);
     }
 
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
@@ -148,13 +138,10 @@ impl ProcedureLabels {
         let mut labels = std::collections::BTreeMap::new();
         for (oid, name) in &names {
             let mut label = String::new();
-            // PostgreSQL also has overloads on types outside the local seed.
-            if counts[name.as_str()] > 1 || matches!(name.as_str(), "bool" | "lower" | "upper") {
+            if counts[name.as_str()] > 1 {
                 label.push_str("pg_catalog.");
             }
-            let simple = name.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
-                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-            if !simple || matches!(name.as_str(), "current_schema" | "char" | "varchar" | "numeric" | "substring") {
+            if parser::postgres_identifier_requires_quotes(name.as_bytes()) {
                 label.push('"');
                 label.push_str(&name.replace('"', "\"\""));
                 label.push('"');
@@ -165,10 +152,8 @@ impl ProcedureLabels {
         }
         Ok(Self(labels))
     }
-}
 
-impl scalar::ProcedureLabels for ProcedureLabels {
-    fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
         if oid == Oid::INVALID {
             return "-".into();
         }

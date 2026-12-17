@@ -119,6 +119,7 @@ types! {
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;
     INTERNAL = 2281, "internal", size_of::<usize>() as i16, catalog_only;
+    ANY_ELEMENT = 2283, "anyelement", 4, catalog_only;
     PG_LSN = 3220, "pg_lsn", 8, catalog_only;
     JSONB = 3802, "jsonb", -1, catalog_only;
     ANY_RANGE = 3831, "anyrange", -1, catalog_only;
@@ -140,7 +141,7 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 
 impl Oid {
     pub const fn pseudo(self) -> bool {
-        matches!(self, Self::UNKNOWN | Self::ANY | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE)
+        matches!(self, Self::UNKNOWN | Self::ANY | Self::ANY_ELEMENT | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE)
     }
 
     pub const fn display_name(self) -> &'static str {
@@ -169,7 +170,7 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::ANY | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE => "P",
+            Self::ANY | Self::ANY_ELEMENT | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE => "P",
             Self::UNKNOWN => "X",
             Self::BOOL => "B",
             Self::BYTEA | Self::PG_LSN | Self::JSONB | Self::ACLITEM => "U",

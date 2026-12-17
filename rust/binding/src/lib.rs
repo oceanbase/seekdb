@@ -299,8 +299,20 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
 pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
+    context: BindingContext<'sql>,
+    catalog: &C,
+) -> error::Result<Option<Query<'sql>>> {
+    bind_read_with_targets(node, source, context, catalog, &[])
+}
+
+/// The INSERT target supplies a type only for bare unknown outputs. Bind
+/// calls and subqueries in the SELECT's own namespace before this step.
+pub fn bind_read_with_targets<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql parser::Node,
+    source: &'sql [u8],
     mut context: BindingContext<'sql>,
     catalog: &C,
+    targets: &[WriteColumn],
 ) -> error::Result<Option<Query<'sql>>> {
     context.set_catalog_mode(catalog.builtins().is_some());
     context.defer_predicate_rewrite = true;
@@ -313,6 +325,19 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
         && matches!(bound.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
     {
         return Ok(None);
+    }
+    for (column, target) in bound.projection.iter_mut().zip(targets) {
+        if matches!(&column.expression, Expr::Literal(value) if value.form == LiteralForm::Text)
+            || matches!(column.expression, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. }))
+        {
+            let target_type = target.column_type.sql_type.without_typmod();
+            column.expression = overload::coerce(
+                catalog.builtins().ok_or_else(sql_error::unsupported)?,
+                std::mem::replace(&mut column.expression, Expr::Null),
+                &target_type, sql_types::postgres::routines::Coercion::Assignment,
+            )?;
+            column.sql_type = Some(target_type);
+        }
     }
     for column in &mut bound.projection {
         if let Expr::Parameter(BoundParameter::Prepare { index, sql_type }) = &mut column.expression {
@@ -1049,7 +1074,7 @@ fn append_relation<'sql>(
     let table = match lookup? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(LookupError::MissingTable(name).into()),
-        RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
+        RelationLookup::View(_) | RelationLookup::StoredView(_) | RelationLookup::Unsupported => return Ok(None),
     };
     let schema = if table.schema.is_empty() { schema } else { table.schema };
     if schema.is_empty() {

@@ -12,19 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
+pub use catalog_types::{Column, ColumnVisibility, Table, TableName, View};
+
+pub enum RelationLookup {
+    Table(Table),
+    View(View),
+    /// An already decoded, catalog-validated SELECT. Never parse a stored rule as SQL.
+    StoredView(Box<query::Query<'static>>),
+    Missing,
+    Unsupported,
+}
 
 use ::sql_types::postgres::{Oid, routines::{CallName, Cast, Routine}};
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
     fn parameter_inference(&self) -> &crate::ParameterInference;
-    fn current_schema(&self) -> error::Result<Option<&str>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
-    /// Record output dependencies so the plan can resolve them before evaluation.
-    fn require_procedure_labels(&self) {}
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>>;

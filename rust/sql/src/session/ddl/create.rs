@@ -26,7 +26,7 @@ impl Session {
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot)
-            .with_search_path(self.instance.environment.search_path());
+            .with_search_path(crate::session::environment::search_path(&self.state));
         let name = resolver.creation_target(crate::rows::table_name(table.target)?)?;
         // Only the creation namespace matters. Concurrent creators arbitrate
         // through unique catalog keys.

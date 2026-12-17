@@ -14,13 +14,7 @@
 
 //! Resolved calls and the contracts between binding, planning and execution.
 
-use super::{
-    builtins::procedure,
-    Oid,
-};
-
-mod registry;
-pub use registry::{aggregate_support, implementation, AggregateSupport};
+use super::{builtins::procedure, Comparison, Oid};
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -31,22 +25,14 @@ pub enum Coercion {
     Explicit,
 }
 
-/// A compatible transition and final kernel selected before execution.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AggregateImplementation {
-    IncrementRows,
-    IncrementNonNull,
-    DecrementRows,
-    DecrementNonNull,
-    IntegerSum,
-    BigintSum,
-}
-
 /// Rebuilt from visible pg_aggregate and pg_proc entries during planning.
-/// A valid declaration with no compatible kernel remains non-executable.
+/// State layout and executable support are checked by sql-function.
 #[derive(Debug)]
 pub struct AggregateDefinition {
-    pub implementation: Option<AggregateImplementation>,
+    pub transition: Oid,
+    pub transition_strict: bool,
+    pub final_function: Oid,
+    pub state_type: Oid,
     pub result_type: Oid,
     pub initial_value: Option<i64>,
 }
@@ -82,36 +68,39 @@ impl Arithmetic {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NullBehavior {
+    Strict,
+    CalledOnNullInput,
+}
+
+impl NullBehavior {
+    pub fn is_strict(self) -> bool {
+        self == Self::Strict
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Volatility {
+    Immutable,
+    Stable,
+    Volatile,
+}
+
+/// A result guarantee is independent of whether SQL NULL arguments cause
+/// the function body to be skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Implementation {
-    Aggregate,
-    RowNumber,
-    NullIf(super::Comparison),
-    Concat,
-    ConcatValues,
-    CurrentSchema,
-    Session(SessionFunction),
-    TypeOf,
-    TypeOfValue(Oid),
-    Charset,
-    CollationName,
-    Identity,
-    Negate,
-    Compare(super::Comparison),
-    Arithmetic(Arithmetic),
-    Round,
-    Trunc,
-    Ceil,
-    Floor,
-    SquareRoot,
-    Sign,
-    Abs,
-    Length,
-    Octets,
-    Substring,
-    Lower,
-    Upper,
-    Convert,
+pub enum ResultNullability {
+    Never,
+    Propagate,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultCollation {
+    FromArguments,
+    Default,
 }
 
 /// PostgreSQL routine categories. Only expression-callable kinds have kernels.
@@ -135,7 +124,12 @@ pub struct Routine {
     pub args: &'static [Oid],
     pub result: Oid,
     /// Declarations without a kernel still participate in overload resolution.
-    pub implementation: Option<Implementation>,
+    pub executable: bool,
+    pub null_behavior: NullBehavior,
+    pub volatility: Volatility,
+    pub nullability: ResultNullability,
+    pub collation: ResultCollation,
+    pub comparison: Option<Comparison>,
 }
 
 impl Routine {
@@ -159,18 +153,11 @@ impl Routine {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionFunction {
-    BackendPid,
-    CurrentSetting,
-    SetConfig,
-    IsBlocked,
-}
-
+/// SQL-callable declarations, including unimplemented overloads. Internal
+/// support signatures are reached through pg_aggregate instead.
 pub fn routine(oid: Oid) -> Option<Routine> {
     let signature = procedure::signature(oid)?;
-    let implementation = implementation(oid);
-    if implementation.is_none() && aggregate_support(oid).is_some() {
+    if signature.support_only {
         return None;
     }
     Some(Routine {
@@ -180,7 +167,12 @@ pub fn routine(oid: Oid) -> Option<Routine> {
         operator: None,
         args: signature.args,
         result: signature.result,
-        implementation,
+        executable: signature.executable,
+        null_behavior: signature.null_behavior,
+        volatility: signature.volatility,
+        nullability: signature.nullability,
+        collation: signature.collation,
+        comparison: signature.comparison,
     })
 }
 

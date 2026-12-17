@@ -106,8 +106,11 @@ pub(super) fn search_keys(filter: &[Predicate]) -> Vec<SearchKey<'_>> {
                 subject: Expr::Column(ColumnRef::Column(column)), lower, upper,
                 operators, negated: false, ..
             } => {
-                for (operator, value) in operators.iter().zip([lower, upper]) {
-                    if let Some(strategy) = key_comparison(*operator) {
+                for (comparison, value) in operators.iter().zip([lower, upper]) {
+                    if comparison.cast.is_some() {
+                        continue;
+                    }
+                    if let Some(strategy) = key_comparison(comparison.operator) {
                         keys.push(SearchKey { column, strategy, value });
                     }
                 }

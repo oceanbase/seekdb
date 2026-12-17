@@ -137,6 +137,9 @@ def check_function_calls(native, reference):
     for expression in (
             "+NULL, 1 + NULL, NULL * 1, 1.0 / NULL",
             "'text[]'::regtype, 'time with time zone'::regtype, 'timestamp without time zone'::regtype",
+            "lower(substr('ABCDE', 2, 3)), substr('ABC', 2), int4pl(1, 1)",
+            "lower(NULL::text), concat('a', NULL, 'b'), 'a' || NULL::text",
+            "pg_typeof(NULL::int4), pg_typeof('x'::text), pg_typeof(sqrt(9))",
             "current_schema()", "row_number(*) OVER ()",
             "sqrt(9), pg_catalog.sqrt('9'), sqrt(0.25::numeric), sqrt(0::numeric)",
             "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
@@ -147,6 +150,7 @@ def check_function_calls(native, reference):
             "substring('界abc', 2)", "pg_catalog.upper('abc')", "abs(ALL -2)"):
         compare_expression(native, reference, expression)
     for expression in (
+            "int4pl(1::int8, 2)", "pg_typeof(1 / 0)", "int4pl(NULL::int4, 1 / 0)",
             'current_schema(*)', 'count()', 'sum(*)', 'count(ALL *)', 'row_number()', 'abs(1) OVER ()',
             'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
             "sqrt(-1::float8)", "sqrt(-1::numeric)", "sqrt('1'::text)",
@@ -174,9 +178,9 @@ def check_seed(native, reference):
     # Check the two local (any) -> text declarations and every PG signature.
     procedures = compare_catalog(
         native, reference, "pg_proc",
-        "proname,proargtypes,prorettype,pronargs,oid::regproc,provariadic,prokind",
+        "proname,proargtypes,prorettype,pronargs,oid::regproc,provariadic,proisstrict,provolatile,prokind",
         local_rows=[
-            (oid, name, b"2276", b"25", b"1", name, b"0", b"f")
+            (oid, name, b"2276", b"25", b"1", name, b"0", b"f", b"i", b"f")
             for oid, name in ((b"16382", b"charset"), (b"16383", b"collation"))
         ])
     check_aggregate_catalog(native, reference, procedures, names)

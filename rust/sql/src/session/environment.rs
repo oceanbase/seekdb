@@ -12,155 +12,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{system_view, QueryRows, SavepointCommand, Session};
+use super::{system_view, QueryRows, Session};
 use crate::{rows::table_name, TableReference};
-use std::sync::Arc;
+use sql_session::{SessionState, SettingScope};
 
-#[derive(Clone)]
-struct Setting {
-    application: Arc<str>,
-    local_application: Option<Arc<str>>,
-    session: Arc<[String]>,
-    local: Option<Arc<[String]>>,
+pub(crate) fn search_path(state: &SessionState) -> catalog::SearchPath<'_> {
+    catalog::SearchPath::new(state.path_names(), "root")
 }
 
-impl Default for Setting {
-    fn default() -> Self {
-        Self {
-            application: Arc::from(""),
-            local_application: None,
-            session: Arc::new(["$user".into(), "public".into()]),
-            local: None,
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct SessionEnvironment {
-    value: Setting,
-    before: Option<Setting>,
-    savepoints: Vec<(Vec<u8>, Setting)>,
-}
-
-impl SessionEnvironment {
-    pub(crate) fn names(&self) -> &Arc<[String]> {
-        self.value.local.as_ref().unwrap_or(&self.value.session)
-    }
-
-    pub(crate) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.names(), "root")
-    }
-
-    pub(super) fn path_setting(&self) -> String {
-        self
-            .names()
-            .iter()
-            .map(|s| {
-                if s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                    && s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    s.clone()
-                } else {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    pub(super) fn show(&self) -> QueryRows {
-        let value = system_view::text(self.path_setting());
+impl Session {
+    pub(super) fn show_search_path(&self) -> QueryRows {
+        let value = system_view::text(self.state.path_setting());
         (
             vec![system_view::column(b"search_path", sql_types::Oid::TEXT)],
             vec![vec![value]],
         )
     }
 
-    pub(super) fn set(
+    pub(super) fn set_search_path(
         &mut self,
         names: &[parser::Node],
         local: bool,
-        transaction: bool,
     ) -> error::Result<()> {
-        let path = if names.is_empty() {
-            Setting::default().session
-        } else {
-            let mut path = Vec::new();
-            for node in names {
-                let value = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
-                if value.contains('\0') {
-                    return Err(sql_error::syntax());
-                }
-                path.push(value.to_owned());
+        let mut path = Vec::with_capacity(names.len());
+        for node in names {
+            let value = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
+            if value.contains('\0') {
+                return Err(sql_error::syntax());
             }
-            path.into()
-        };
-        if transaction {
-            self.before.get_or_insert_with(|| self.value.clone());
+            path.push(value.to_owned());
         }
-        if local {
-            self.value.local = Some(path);
+        let scope = if local {
+            SettingScope::Local
         } else {
-            self.value.session = path;
-            self.value.local = None;
-        }
+            SettingScope::Session
+        };
+        self.state
+            .set_search_path(path, scope, self.active.is_some());
         Ok(())
     }
 
-    pub(super) fn application(&self) -> &str {
-        self.value.local_application.as_deref().unwrap_or(&self.value.application)
-    }
-
-    pub(super) fn set_application(&mut self, value: &str, local: bool, transaction: bool) {
-        if transaction {
-            self.before.get_or_insert_with(|| self.value.clone());
-        }
-        if local {
-            if transaction {
-                self.value.local_application = Some(value.into());
-            }
-        } else {
-            self.value.application = value.into();
-            self.value.local_application = None;
-        }
-    }
-
-    pub(super) fn last_savepoint(&self) -> Option<&[u8]> {
-        self.savepoints.last().map(|(name, _)| name.as_slice())
-    }
-
-    pub(super) fn savepoint(&mut self, cmd: SavepointCommand<'_>) {
-        let name = match cmd {
-            SavepointCommand::Create(name) => {
-                self.savepoints.push((name.to_vec(), self.value.clone()));
-                return;
-            }
-            SavepointCommand::Rollback(name) | SavepointCommand::Release(name) => name,
-        };
-        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
-            if matches!(cmd, SavepointCommand::Rollback(_)) {
-                self.value = self.savepoints[i].1.clone();
-                self.savepoints.truncate(i + 1);
-            } else {
-                self.savepoints.truncate(i);
-            }
-        }
-    }
-
-    pub(super) fn finish(&mut self, commit: bool) {
-        if let Some(old) = self.before.take() {
-            if !commit {
-                self.value = old;
-            }
-        }
-        self.value.local = None;
-        self.value.local_application = None;
-        self.savepoints.clear();
-    }
-}
-
-impl Session {
     pub(super) fn existing_name<'a>(
         &'a self,
         source: TableReference<'a>,
@@ -169,7 +60,11 @@ impl Session {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let relation = resolver.with_search_path(self.instance.environment.search_path()).relation(name)?;
-        relation.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
+        let relation = resolver
+            .with_search_path(search_path(&self.state))
+            .relation(name)?;
+        relation
+            .map(|r| r.name())
+            .ok_or_else(|| catalog::Error::TableNotFound.into())
     }
 }

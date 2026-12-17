@@ -34,7 +34,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
             let table = db
                 .find_table(&snapshot, std::str::from_utf8(name.name).unwrap())?
                 .ok_or(catalog::Error::TableNotFound)?;
-            Ok(catalog_types::RelationLookup::Table(
+            Ok(binding::catalog::RelationLookup::Table(
                 table.into_descriptor()?.metadata(),
             ))
         },
@@ -131,7 +131,7 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
 
 #[test]
 fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
-    use ::query::{ComparisonOperator, Predicate, ProcedureRef};
+    use ::query::{ComparisonOperator, Predicate};
 
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -143,7 +143,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     rewrite::query(&mut query_tree);
     let [Predicate::Compare { operator: ComparisonOperator::Catalog(procedure), .. }] =
         query_tree.filter.as_slice() else { panic!("missing comparison") };
-    assert_eq!(*procedure, ProcedureRef { oid: procedure::INT84EQ, operator: Some(Oid(416)) });
+    assert_eq!((procedure.oid, procedure.operator), (procedure::INT84EQ, Some(Oid(416))));
 
     let encoded = std::str::from_utf8(&bytes).unwrap();
     let original = format!("[{},416]", procedure::INT84EQ);
@@ -165,6 +165,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     // invalidate all of them, even when the operator row itself keeps its OID.
     let definitions = [
         "SELECT 1=2", "SELECT NULLIF(1,2)", "SELECT 1 IN (2,3)",
+        "SELECT CASE 2 WHEN 0::bigint THEN 1 WHEN 2 THEN 3 END",
         "SELECT id FROM t WHERE 1=2", "SELECT id FROM t WHERE 1 IN (2)",
     ].map(|source| store(&instance, source.as_bytes()).unwrap());
     query(&mut session, "BEGIN").unwrap();
@@ -185,6 +186,33 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     query(&mut session, "ROLLBACK").unwrap();
     for definition in &definitions {
         load(&instance, definition).unwrap();
+    }
+}
+
+#[test]
+fn simple_case_keeps_comparison_casts_local_to_each_arm() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    // A float8 comparison may round the selector. The int8 comparison must
+    // still see the original value, regardless of the order of the arms.
+    for sql in [
+        "SELECT CASE 9007199254740993 WHEN 0::float8 THEN 1 WHEN 9007199254740992 THEN 2 ELSE 3 END",
+        "SELECT CASE 9007199254740993 WHEN 9007199254740992 THEN 2 WHEN 0::float8 THEN 1 ELSE 3 END",
+    ] {
+        assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(3)]]);
+        let bytes = store(&instance, sql.as_bytes()).unwrap();
+        let mut restored = load(&instance, &bytes).unwrap();
+        let Expr::Case(case) = &mut restored.projection[0].expression else { panic!() };
+        assert_eq!(case.comparisons.len(), 2);
+        case.comparisons.pop();
+        let db = database(instance.main.engine());
+        let snapshot = instance.main.engine().snapshot(None).unwrap();
+        assert!(matches!(
+            codec::encode(restored, &db.resolver(&snapshot)),
+            Err(codec::Error::InvalidDefinition)
+        ));
     }
 }
 
@@ -582,7 +610,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q7\n"));
+    assert!(encoded.starts_with("Q8\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.
@@ -601,7 +629,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
             "{invalid}"
         );
     }
-    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}", b"Q5\n{}", b"Q6\n{}"] {
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}", b"Q5\n{}", b"Q6\n{}", b"Q7\n{}"] {
         assert!(matches!(
             load(&instance, old),
             Err(codec::Error::UnknownFormat)
@@ -610,7 +638,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
 }
 
 #[test]
-fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input() {
+fn stored_calls_outlive_sql_buffers_and_reject_damaged_input() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let bytes = store(&instance, &b"SELECT abs(-1) AS n".to_vec()).unwrap();
@@ -656,10 +684,14 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input
         load(&instance, &bytes[..bytes.len() - 1]),
         Err(codec::Error::InvalidEncoding(_))
     ));
-    assert!(matches!(
-        store(&instance, b"SELECT current_schema()"),
-        Err(codec::Error::Unsupported)
-    ));
+    let bytes = store(&instance, b"SELECT current_schema(), pg_typeof(1)").unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    for (column, expected) in tree.projection.iter().zip([procedure::CURRENT_SCHEMA, procedure::PG_TYPEOF]) {
+        let Expr::Call { function: Function::Procedure(function), .. } = &column.expression else {
+            panic!("missing procedure identity");
+        };
+        assert_eq!(function.oid, expected);
+    }
 }
 
 #[test]

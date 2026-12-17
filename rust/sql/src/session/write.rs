@@ -67,23 +67,32 @@ impl Session {
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
-        let client_id = self.client_id;
+        let implicit = self.autocommit() && self.active.is_none();
         let (reply, changes) = self.with_statement(|access, writer, control| {
-            let functions = super::Functions::new(access, client_id);
             let (types, parameters) = super::execution_parameters(prepared);
-            let plan = compile_write(access, write, types)?;
+            let plan = compile_write(access, write, types);
+            // Keep the read snapshot and the statement's write view together.
+            // Retry before invoking any function or producing any rows.
+            if (implicit || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted))
+                && access.needs_rebind(&plan)?
+            {
+                return Err(TxFailure::StaleWrite.into());
+            }
+            let plan = plan?;
             if access.owner.is_some_and(|tx| tx.is_read_only()) {
                 return Err(TxFailure::ReadOnly.into());
             }
             let table = access.resolve(&plan.table)?;
-            let (_, changed) = plan
+            let functions = super::Functions::new(access);
+            let changed = plan
                 .execute(
-                    writer,
+                    access, writer,
                     &table,
                     parameters,
                     functions.context(),
                     control,
                 )
+                .map_err(|error| functions.execution_error(error))
                 .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
@@ -120,17 +129,19 @@ impl Session {
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
         let result = (|| loop {
+            let probe = self.cancellation_probe();
             let control = match self.check_write(&deadlines)? {
                 Some((deadline, WriteTimeout::Transaction)) => {
                     ExecContext::transaction_deadline(deadline, None)
                 }
                 Some((deadline, _)) => ExecContext::new(deadline, None),
                 None => ExecContext::default(),
-            };
+            }.with_cancellation_probe(&probe);
             let statement = engine.begin_statement(&txn)?;
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    state: &self.state,
                     bindings: Default::default(),
                     reads: None,
                     owner: Some(&txn),
@@ -141,7 +152,9 @@ impl Session {
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     access: &access,
                 };
-                operation(&access, &mut writer, control)
+                let value = operation(&access, &mut writer, control)?;
+                control.check()?;
+                Ok::<_, error::Error>(value)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
@@ -237,6 +250,9 @@ impl Session {
                     self.active = Some(txn);
                 }
                 return Err(error.into());
+            }
+            if !implicit {
+                self.state.finish(false);
             }
         } else {
             self.active = Some(txn);

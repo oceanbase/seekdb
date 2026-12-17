@@ -27,15 +27,14 @@ impl From<Eval> for error::Error {
     }
 }
 
-impl ExecutionInterruption {
-    pub fn diagnostic(self) -> Diagnostic {
-        let message = match self {
-            Self::TransactionTimedOut => "transaction timeout",
-            Self::TimedOut => "statement timeout",
-            Self::Cancelled | Self::Disconnected => "query canceled",
-        };
-        Diagnostic::error(SqlState::QUERY_CANCELED, message)
-    }
+pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
+    use ExecutionInterruption::*;
+    let message = match reason {
+        TransactionTimedOut => "transaction timeout",
+        TimedOut => "statement timeout",
+        Cancelled | Disconnected => "query canceled",
+    };
+    Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
 
 impl AssignmentDiagnostic {
@@ -99,7 +98,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::PROGRAM_LIMIT_EXCEEDED,
             "query resource limit exceeded",
         ),
-        Eval::Interrupted(reason) => return reason.diagnostic(),
+        Eval::Interrupted(reason) => return interruption_diagnostic(reason),
         Eval::InvalidProgram
         | Eval::MissingInput
         | Eval::InvalidRow

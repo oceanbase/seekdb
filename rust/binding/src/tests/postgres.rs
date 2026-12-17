@@ -25,6 +25,7 @@ use ::sql_types::SqlType;
 pub(super) struct Catalog {
     inference: ParameterInference,
     executable_operators_only: bool,
+    cast_lookups: std::cell::RefCell<Vec<(Oid, Oid)>>,
 }
 
 impl ParameterFacts for Catalog {
@@ -50,10 +51,6 @@ impl CatalogSnapshot for Catalog {
 impl Builtins for Catalog {
     fn parameter_inference(&self) -> &ParameterInference {
         &self.inference
-    }
-
-    fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(Some("public"))
     }
 
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
@@ -84,6 +81,7 @@ impl Builtins for Catalog {
     }
 
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
+        self.cast_lookups.borrow_mut().push((from, to));
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
@@ -122,7 +120,7 @@ impl Builtins for Catalog {
                         operator: Some(entry.oid),
                         ..routine(entry.procedure.oid).unwrap()
                     })
-                    .filter(|proc| !self.executable_operators_only || proc.implementation.is_some())
+                    .filter(|proc| !self.executable_operators_only || proc.executable)
                     .collect();
                 // Match the catalog's exact lookup for a single unknown operand.
                 if let [Some(known), None] | [None, Some(known)] = args {
@@ -375,6 +373,77 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
             Oid::NUMERIC.sql_type()
         ]
     );
+}
+
+#[test]
+fn materializing_the_winning_overload_does_not_probe_casts_again() {
+    let catalog = Catalog::default();
+    let sql = "SELECT sqrt(9)";
+    let parsed = parse_postgres(sql);
+    let bound = bind_native_read(
+        parsed.root(),
+        sql.as_bytes(),
+        BindingContext::default(),
+        &catalog,
+    ).unwrap().unwrap();
+    // Both numeric candidates are viable. Only float8's conversion survives.
+    let mut lookups = catalog.cast_lookups.take();
+    lookups.sort_unstable();
+    assert_eq!(lookups, [(Oid::INT4, Oid::FLOAT8), (Oid::INT4, Oid::NUMERIC)]);
+    let Expr::Call { function: query::Function::Procedure(reference), operands, .. } =
+        &bound.projection[0].expression else { panic!("expected procedure") };
+    assert_eq!(reference.oid, procedure::SQRT_FLOAT8);
+    let [Expr::Call { function: query::Function::CatalogCast(cast), operands, .. }] =
+        &**operands else { panic!("expected one conversion") };
+    assert_eq!(cast.function, procedure::FLOAT8_FROM_INT4);
+    assert!(matches!(&**operands, [Expr::SignedInteger { value: 9, .. }]));
+}
+
+#[test]
+fn ordinary_calls_retain_actual_types_and_catalog_properties() {
+    use ::sql_types::postgres::routines::{NullBehavior, Volatility};
+    let sql = "SELECT current_schema, current_schema(), pg_typeof(NULL::int4), pg_typeof('x'),
+                      lower(NULL), concat(NULL, 'x'::varchar(4), 7), current_setting('missing',true)";
+    let calls = projection(sql, |target| {
+        let Expr::Call { function: query::Function::Procedure(reference), operands, nullable, .. } =
+            target.expression else { panic!("expected ordinary procedure") };
+        (reference, reference.argument_types(&operands), nullable)
+    }).unwrap();
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].0.oid, procedure::CURRENT_SCHEMA);
+    assert_eq!(calls[0].0.volatility, Volatility::Stable);
+    assert!(calls[0].1.is_empty() && calls[0].2);
+    assert_eq!(calls[2].0.oid, procedure::PG_TYPEOF);
+    assert_eq!(calls[2].0.null_behavior, NullBehavior::CalledOnNullInput);
+    assert_eq!(calls[2].1.as_ref(), [Oid::INT4.sql_type()]);
+    assert!(!calls[2].2);
+    assert_eq!(calls[3].1.as_ref(), [Oid::UNKNOWN.sql_type()]);
+    assert_eq!(calls[4].0.null_behavior, NullBehavior::Strict);
+    assert_eq!(calls[4].1.as_ref(), [Oid::TEXT.sql_type()]);
+    assert!(calls[4].2);
+    assert_eq!(calls[5].1.as_ref(), [
+        Oid::UNKNOWN.sql_type(), Oid::VARCHAR.declared(4).unwrap(), Oid::INT4.sql_type(),
+    ]);
+    assert!(!calls[5].2);
+    assert_eq!(calls[6].0.oid, procedure::CURRENT_SETTING_MISSING_OK);
+    assert!(calls[6].2);
+}
+
+#[test]
+fn volatility_and_collation_follow_arguments_through_nested_calls() {
+    let sql = r#"SELECT lower('x' COLLATE "C"), current_schema(),
+        upper(set_config('application_name', 'abc', false)),
+        CASE WHEN true THEN 'x' ELSE current_setting('application_name') END,
+        (65::regproc)::text, charset('x' COLLATE "C")"#;
+    let expressions = projection(sql, |target| target.expression).unwrap();
+    assert!(expressions[0].is_immutable());
+    assert!(expressions[1..5].iter().all(|value| !value.is_immutable()));
+    for index in [0, 5] {
+        let Expr::Call { operands, .. } = &expressions[index] else { panic!("expected call") };
+        assert_eq!(query::input_collation(operands), Some(Oid::C_COLLATION));
+    }
+    assert_eq!(expressions[0].return_type().collation_oid(), Oid::C_COLLATION);
+    assert_eq!(expressions[5].return_type().collation_oid(), Oid::DEFAULT_COLLATION);
 }
 
 #[test]

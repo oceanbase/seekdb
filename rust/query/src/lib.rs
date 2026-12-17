@@ -186,7 +186,7 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{ComparisonOperator, Function, ProcedureRef};
+pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison};
 
 mod expression;
 mod traversal;

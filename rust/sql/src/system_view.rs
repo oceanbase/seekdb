@@ -180,21 +180,19 @@ pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec
 }
 
 pub(crate) fn select(
-    access: &Access<'_>,
-    query: QuerySource<'_>,
+    plan: crate::CompiledQuery<Relation, ()>,
     relation: Relation,
     rows: Vec<Vec<ScalarValue>>,
-    types: crate::catalog::Parameters<'_>,
     parameters: &[ScalarValue],
     functions: &crate::session::Functions<'_>,
+    control: executor::ExecContext<'_>,
 ) -> error::Result<QueryRows> {
-    let plan = select_plan(access, query, relation, types)?;
     let view = View { relation, rows };
     let mut rows = Vec::new();
     plan.execute(
         parameters,
         &view,
-        Default::default(),
+        control,
         functions.context(),
         |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
@@ -203,7 +201,8 @@ pub(crate) fn select(
             Ok(())
         },
     )?;
-    Ok((plan.columns().to_vec(), rows))
+    let columns = functions.output_columns(plan.columns(), &rows)?.into_owned();
+    Ok((columns, rows))
 }
 
 struct View {
@@ -216,10 +215,10 @@ impl ReadCatalog for View {
     type Table = Relation;
     type Index = ();
 
-    fn lookup_table(
+    fn lookup_source(
         &mut self,
         source: TableReference<'_>,
-    ) -> error::Result<ReadTable<Relation>> {
+    ) -> error::Result<crate::select::ReadSource<Relation>> {
         if resolve(source) != Some(self.relation) {
             return Err(crate::diagnostic::unknown_table());
         }
@@ -241,7 +240,7 @@ impl ReadCatalog for View {
                 }
             })
             .collect();
-        Ok(ReadTable {
+        Ok(crate::select::ReadSource::Table(ReadTable {
             handle: self.relation,
             name: self.relation.name().to_vec(),
             columns: Table {
@@ -255,7 +254,7 @@ impl ReadCatalog for View {
             primary_key: None,
             ordinary_columns: true,
             fulltext_columns: false,
-        })
+        }))
     }
 
     fn authorize_select(&mut self, relation: Relation) -> error::Result<Relation> {

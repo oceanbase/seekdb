@@ -98,13 +98,13 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
             columns,
         }
-    } else if columns
-        .iter()
-        .any(|c| matches!(c.expression, Expr::Window(_)))
-    {
-        LogicalPlan::Window { input, columns }
     } else {
-        LogicalPlan::Project { input, columns }
+        let final_outputs = final_outputs(&columns, &query.order, distinct);
+        if columns.iter().any(|column| matches!(column.expression, Expr::Window(_))) {
+            LogicalPlan::Window { input, columns, final_outputs }
+        } else {
+            LogicalPlan::Project { input, columns, final_outputs }
+        }
     };
     if distinct {
         root = LogicalPlan::Distinct {
@@ -132,6 +132,52 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         };
     }
     Ok(root)
+}
+
+/// An alias or ordinal names a specific output, even for a volatile call.
+/// Independently written expressions must not share session reads or writes.
+pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
+    match expression {
+        Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
+        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
+        _ => None,
+    }
+}
+
+/// Mark whole expression trees for the final projection. Unordered LIMIT is
+/// already demand driven. Group and DISTINCT inputs stay before their consumer.
+fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
+    if distinct {
+        return Vec::new();
+    }
+    let mut required = vec![false; columns.len()];
+    let mut blocking = !order.is_empty();
+    let mut require = |key: &Expr| {
+        if let Some(index) = key_output(columns, key) {
+            required[index] = true;
+        }
+    };
+    for key in order {
+        require(&key.expression);
+    }
+    for column in columns {
+        if let Expr::Window(window) = &column.expression {
+            blocking = true;
+            for key in &window.specification.partition {
+                require(key);
+            }
+            for key in &window.specification.order {
+                require(&key.expression);
+            }
+        }
+    }
+    if !blocking {
+        return Vec::new();
+    }
+    columns.iter().enumerate().filter_map(|(index, column)| {
+        (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_)))
+            .then_some(index)
+    }).collect()
 }
 
 // A set predicate in WHERE only needs to know whether the outer row

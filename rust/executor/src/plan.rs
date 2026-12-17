@@ -91,6 +91,20 @@ impl SortKey {
 mod aggregate;
 pub use aggregate::AggregateCall;
 
+/// The window operator manages partitions and supplies the one-based position.
+#[derive(Clone, Copy)]
+pub struct WindowCall(sql_function::Window);
+
+impl WindowCall {
+    pub fn prepare(oid: sql_types::Oid) -> Option<Self> {
+        sql_function::FunctionRegistry::window(oid).map(Self)
+    }
+
+    pub(crate) fn evaluate(self, position: i64) -> Result<ScalarValue, scalar::Error> {
+        Ok((self.0)(position)?)
+    }
+}
+
 #[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
@@ -265,6 +279,7 @@ pub enum PhysicalNode<T, I> {
         expressions: Vec<AggregateExpr>,
     },
     RowNumber {
+        function: WindowCall,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,

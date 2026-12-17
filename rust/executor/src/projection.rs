@@ -14,7 +14,7 @@
 
 use crate::plan::{validate_projection_result, Projection, ProjectionItem};
 use values::{ScalarValue, Truth};
-use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
+use scalar::{Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
 mod tests;
@@ -111,7 +111,7 @@ pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
     let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
     match expr.kind() {
         Input(_) | Constant(_) => true,
-        Binary(BinaryOp::Compare(_), l, r) => operand(l) && operand(r),
+        NativeCompare(_, _, l, r) => operand(l) && operand(r),
         IsNull(e) | IsNotNull(e) => operand(e),
         Truth(e) | Not(e) => simple_predicate(e),
         And(args) | Or(args) => args.iter().all(|arg| simple_predicate(arg)),

@@ -119,7 +119,8 @@ pub fn generate<'sql, C: PlanCatalog>(
             spec.projection = columns;
             node = *input;
         }
-        LogicalPlan::Project { input, columns } | LogicalPlan::Window { input, columns } => {
+        LogicalPlan::Project { input, columns, final_outputs } | LogicalPlan::Window { input, columns, final_outputs } => {
+            spec.final_outputs = final_outputs;
             spec.projection = columns;
             node = *input;
         }

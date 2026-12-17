@@ -38,6 +38,7 @@ members = [
     "rust/spatial-covering",
     "rust/sql",
     "rust/sql-error",
+    "rust/sql-function",
     "rust/sql-session",
     "rust/storage",
     "rust/storage-row",
@@ -85,6 +86,7 @@ rewrite = { path = "rust/rewrite" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
 sql-error = { path = "rust/sql-error" }
+sql-function = { path = "rust/sql-function" }
 sql-session = { path = "rust/sql-session" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }

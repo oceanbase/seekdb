@@ -380,26 +380,56 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
             }
-            Self::Between([subject, lower, upper], negated) => {
-                if let Some(catalog) = parameters.builtins() {
-                    // PostgreSQL binds two comparisons in order. A parameter inferred
-                    // by the first is visible to the second, but its casts are local.
-                    let (operator, first, second) = if *negated {
-                        (LogicalOperator::Or, Comparison::Lt, Comparison::Gt)
+            Self::Between([subject, lower, upper_input], negated) => {
+                let mut subject = bind!(subject);
+                let mut lower = bind!(lower);
+                let [first, second] = if *negated {
+                    [Comparison::Lt, Comparison::Gt]
+                } else {
+                    [Comparison::Ge, Comparison::Le]
+                };
+                let (upper, operators, comparison_types) = if let Some(catalog) = parameters.builtins() {
+                    // Bare literals have no type until placed in a comparison.
+                    // Each occurrence receives the type chosen for its bound.
+                    if matches!(subject, Expr::Null)
+                        || matches!(&subject, Expr::Literal(literal) if literal.form == query::LiteralForm::Text)
+                    {
+                        let left = catalog_comparison(catalog, first, subject.clone(), lower)?;
+                        let right = catalog_comparison(catalog, second, subject, bind!(upper_input))?;
+                        return Ok(Some(Predicate::Logical {
+                            operator: if *negated { LogicalOperator::Or } else { LogicalOperator::And },
+                            operands: vec![Expr::Predicate(Box::new(left)), Expr::Predicate(Box::new(right))],
+                        }));
+                    }
+                    let lower_operator = if matches!(&subject, Expr::Parameter(
+                        query::BoundParameter::Prepare { sql_type: None, .. }
+                    )) {
+                        // Parameter inference by the first comparison is visible
+                        // when binding the upper bound.
+                        crate::overload::comparison(catalog, first, &mut subject, &mut lower)?.into()
                     } else {
-                        (LogicalOperator::And, Comparison::Ge, Comparison::Le)
+                        crate::overload::subject_comparison(catalog, first, &subject, &mut lower)?
                     };
-                    let lower = catalog_comparison(catalog, first, bind!(subject), bind!(lower))?;
-                    let upper = catalog_comparison(catalog, second, bind!(subject), bind!(upper))?;
-                    return Ok(Some(Predicate::Logical {
-                        operator,
-                        operands: vec![Expr::Predicate(Box::new(lower)), Expr::Predicate(Box::new(upper))],
-                    }));
-                }
-                let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
-                crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
-                let Some(comparison_types) = bind_range(&mut subject, &mut lower, &mut upper) else { return Ok(None) };
-                let operators = crate::comparison::bounds(parameters, &subject, &lower, &upper)?;
+                    let mut upper = bind!(upper_input);
+                    let operators = [
+                        lower_operator,
+                        crate::overload::subject_comparison(catalog, second, &subject, &mut upper)?,
+                    ];
+                    let types = [
+                        crate::type_rules::comparison_type(&subject, &lower),
+                        crate::type_rules::comparison_type(&subject, &upper),
+                    ];
+                    (upper, operators, types)
+                } else {
+                    let mut upper = bind!(upper_input);
+                    crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
+                    let Some(types) = bind_range(&mut subject, &mut lower, &mut upper) else { return Ok(None) };
+                    let operators = [
+                        query::ComparisonOperator::Native(first).into(),
+                        query::ComparisonOperator::Native(second).into(),
+                    ];
+                    (upper, operators, types)
+                };
                 if context.defer_predicate_rewrite {
                     Predicate::Between { subject, lower, upper, comparison_types, operators, negated: *negated }
                 } else {

@@ -28,10 +28,27 @@ use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as Rank
 use executor::plan::{AnnSearch, FulltextSearch};
 use sql_types::{Oid, ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
-use sql_types::SqlType;
+use sql_types::{SqlType, postgres::builtins::procedure};
 
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
+
+mod function_calls;
+
+impl crate::CompiledQuery<(), ()> {
+    fn execute_test(
+        &self,
+        parameters: &[ScalarValue],
+        reader: &PointReader,
+        control: ExecContext<'_>,
+        warning: Option<&dyn Fn(scalar::Warning<'_>)>,
+        consume: impl FnMut(executor::QueryBatches<'_, StorageError>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        scalar::with_test_context(|evaluation| {
+            self.execute(parameters, reader, control, scalar::EvalContext { warning, ..evaluation }, consume)
+        })
+    }
+}
 
 fn postgres_select(source: &[u8], parameter_count: u16) -> crate::CompiledQuery<(), ()> {
     plan_postgres_select(source, parameter_count)
@@ -97,9 +114,9 @@ impl ReadCatalog for LocalCatalog {
     type Table = ();
     type Index = ();
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
+    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<crate::select::ReadSource<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
-        Ok(ReadTable {
+        Ok(crate::select::ReadSource::Table(ReadTable {
             handle: source.name == b"sample",
             name: source.name.to_vec(),
             columns: Table {
@@ -122,7 +139,7 @@ impl ReadCatalog for LocalCatalog {
             primary_key: Some(16),
             ordinary_columns: true,
             fulltext_columns: false,
-        })
+        }))
     }
 
     fn authorize_select(&mut self, allowed: bool) -> error::Result<()> {
@@ -263,7 +280,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let source = b"SELECT id + 1 AS n FROM sample WHERE id = 7";
     let plan = postgres_select(source, 0);
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         assert_eq!(plan.columns()[0].name, b"n");
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
@@ -284,7 +301,7 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
     }
     let sql = b"WITH unused AS (SELECT 9 AS id), protected AS (SELECT 7 AS id) SELECT id FROM protected";
     let plan = postgres_select(sql, 0);
-    plan.execute(&[], &PointReader::default(), Default::default(), Default::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), Default::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(7)]]));
         Ok(())
     }).unwrap();
@@ -310,7 +327,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
     let plan = postgres_select(source, 0);
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
         }
@@ -332,7 +349,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let compile = |source: Vec<u8>| postgres_select(&source, 2);
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [ScalarValue; 2]| {
         let mut values = Vec::new();
-        plan.execute(&bounds, &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute_test(&bounds, &PointReader::default(), ExecContext::default(), None, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 values.extend(batch);
             }
@@ -408,7 +425,7 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     };
     let run = |plan: &crate::CompiledQuery<(), ()>| {
         let mut result = None;
-        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
             result = batches.next_batch(NonZeroUsize::MIN)?;
             Ok(())
         }).unwrap();
@@ -474,9 +491,10 @@ fn extended_explain_describes_the_physical_operators() {
     assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
     let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
     let lines = description.lines().collect::<Vec<_>>();
+    let addition = format!("function_oid: {:?}", procedure::INT4PL);
     assert!(matches!(lines.as_slice(), [projection, filter, scan]
-        if projection.starts_with("Projection") && projection.contains("AddSigned")
-            && filter.starts_with("  Filter") && filter.contains("AddSigned")
+        if projection.starts_with("Projection") && projection.contains(&addition)
+            && filter.starts_with("  Filter") && filter.contains(&addition)
             && *scan == "    PRIMARY KEY LOOKUP on sample using PRIMARY"), "{description}");
 }
 
@@ -516,7 +534,7 @@ fn temporal_functions_are_rejected_during_planning() {
 fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
     let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE C ELSE 'A' END = 'A', CONCAT('a' COLLATE C,'A') = 'Aa'";
     let plan = postgres_select(sql, 0);
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             ScalarValue::boolean(false), ScalarValue::boolean(false),
         ]]));
@@ -535,11 +553,11 @@ fn membership_uses_three_valued_logic_for_lists() {
     let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A'), 'a' IN ('b','a')";
     let plan = postgres_select(sql, 0);
     assert!(plan.columns().iter().all(|column| column.descriptor.sql_type.oid() == Oid::BOOL));
-    plan.execute(
+    plan.execute_test(
         &[],
         &PointReader::default(),
         ExecContext::default(),
-        scalar::EvalContext::default(),
+        None,
         |mut batches| {
             assert_eq!(
                 batches.next_batch(NonZeroUsize::MIN)?,
@@ -565,11 +583,11 @@ fn searched_case_converts_only_the_selected_result() {
     let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
     assert_eq!(plan.columns()[0].descriptor.sql_type, Oid::INT8.sql_type());
     assert_eq!(plan.columns()[1].descriptor.sql_type, Oid::INT4.sql_type());
-    plan.execute(
+    plan.execute_test(
         &[],
         &PointReader::default(),
         ExecContext::default(),
-        scalar::EvalContext::default(),
+        None,
         |mut batches| {
             assert_eq!(
                 batches.next_batch(NonZeroUsize::MIN)?.unwrap(),
@@ -584,11 +602,11 @@ fn searched_case_converts_only_the_selected_result() {
     .unwrap();
     let overflow = compile(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END");
     assert!(overflow
-        .execute(
+        .execute_test(
             &[],
             &PointReader::default(),
             ExecContext::default(),
-            scalar::EvalContext::default(),
+            None,
             |mut batches| { batches.next_batch(NonZeroUsize::MIN).map(|_| ()) }
         )
         .is_err());
@@ -601,8 +619,7 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
     let plan = compile(b"SELECT textcat('abcdefgh', 'ijklmnop'), \
         CASE WHEN 1=0 THEN textcat('bad','bad') ELSE textcat('abcdefgh', 'ijklmnop') END")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let context = scalar::EvalContext::default();
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [left, right] = batch[0].as_slice() else {
             panic!("expected two strings");
@@ -615,7 +632,7 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
     }).unwrap();
     let unreachable = compile(b"SELECT CASE WHEN 1=1 THEN 7 ELSE 9223372036854775807+1 END, \
         1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
-    unreachable.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
+    unreachable.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![
             vec![ScalarValue::bigint(7), ScalarValue::boolean(false), ScalarValue::boolean(true)],
         ]));
@@ -639,8 +656,7 @@ fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
         }
         scalar::Warning::Assignment(diagnostic) => panic!("unexpected assignment diagnostic: {diagnostic:?}"),
     };
-    let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), Some(&warn), |mut batches| {
         let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         assert_eq!(rows[0].len(), 6);
         assert!(rows[0][1..].iter().all(ScalarValue::is_null));
@@ -655,9 +671,8 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 10 ORDER BY id + 1 DESC";
     let plan = postgres_select(sql, 0);
     let reader = PointReader::default();
-    let eval = scalar::EvalContext::default();
     let tiny_budget = ExecContext::default().with_memory_budget_bytes(1);
-    let result = plan.execute(&[], &reader, tiny_budget, eval, |mut batches| {
+    let result = plan.execute_test(&[], &reader, tiny_budget, None, |mut batches| {
         batches.next_batch(NonZeroUsize::MIN).map(|_| ())
     });
     assert_eq!(result, Err(StorageError::MemoryLimit));
@@ -665,7 +680,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
 
     let cancelled = AtomicBool::new(false);
     let control = ExecContext::new(Instant::now() + Duration::from_secs(1), Some(&cancelled));
-    let result = plan.execute(&[], &reader, control, eval, |mut batches| {
+    let result = plan.execute_test(&[], &reader, control, None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(10)]]);
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN).map(|_| ())
@@ -680,7 +695,7 @@ fn row_number_uses_window_order_and_retains_partition_state() {
         FROM sample WHERE id BETWEEN 1 AND 4 ORDER BY id";
     let plan = postgres_select(sql, 0);
     assert!(!plan.columns()[1].descriptor.nullable);
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(id), ScalarValue::bigint(number)]]);
         }
@@ -696,11 +711,11 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
         assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
         assert_eq!(plan.columns()[0].descriptor.sql_type, Oid::INT4.sql_type());
         let mut output = None;
-        plan.execute(
+        plan.execute_test(
             &[],
             &PointReader::default(),
             ExecContext::default(),
-            scalar::EvalContext::default(),
+            None,
             |mut batches| {
                 output = batches.next_batch(NonZeroUsize::MIN)?;
                 assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
@@ -728,7 +743,7 @@ fn inline_queries_read_bound_output_ordinals() {
     let run = |sql: &[u8]| {
         let plan = postgres_select(sql, 0);
         let mut output = Vec::new();
-        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 output.extend(batch);
             }
@@ -745,11 +760,11 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
     let run = |sql: &[u8]| {
         let plan = postgres_select(sql, 0);
         let mut rows = Vec::new();
-        plan.execute(
+        plan.execute_test(
             &[],
             &PointReader::default(),
             ExecContext::default(),
-            scalar::EvalContext::default(),
+            None,
             |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                     rows.extend(batch);
@@ -783,7 +798,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
 fn grouped_counts_pull_across_multiple_output_batches() {
     let sql = b"SELECT id, COUNT(*), COUNT(id) FROM sample WHERE id BETWEEN 1 AND 4 GROUP BY id ORDER BY id DESC";
     let plan = postgres_select(sql, 0);
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         for id in (1..=4).rev() {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
                 ScalarValue::integer(id), ScalarValue::bigint(1), ScalarValue::bigint(1),
@@ -799,7 +814,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 5 ORDER BY id + 1 DESC";
     let plan = postgres_select(sql, 0);
     let two = NonZeroUsize::new(2).unwrap();
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         let first = batches.next_batch(two)?.unwrap();
         assert_eq!(batches.next_batch(two)?.unwrap(), [vec![ScalarValue::integer(3)], vec![ScalarValue::integer(2)]]);
         assert_eq!(batches.next_batch(two)?.unwrap(), [vec![ScalarValue::integer(1)]]);
@@ -812,7 +827,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
 #[test]
 fn composed_projections_evaluate_the_child_output() {
     use executor::plan::{PhysicalNode, Projection};
-    use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
+    use scalar::{InputSlot, PhysicalExpr};
 
     let layout = RowLayout::new(vec![ColumnDesc {
         sql_type: Oid::INT8.sql_type(),
@@ -824,19 +839,18 @@ fn composed_projections_evaluate_the_child_output() {
     };
     let int8 = Oid::INT8.sql_type();
     let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19), int8.clone()));
-    let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
-        BinaryOp::AddSigned,
+    let second = project(first, PhysicalExpr::try_new(scalar::test_call(procedure::INT8PL, [
         PhysicalExpr::input(InputSlot(0), int8.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(23), int8.clone()),
-    ), int8).unwrap());
+    ]), int8).unwrap());
 
     let plan = executor::plan::PhysicalPlan { root: second, output: layout.clone() };
-    executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    scalar::with_test_context(|evaluation| executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), evaluation, |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
-    }).unwrap();
+    })).unwrap();
 }
 
 #[test]
@@ -846,7 +860,7 @@ fn select_preserves_forwarded_and_computed_values_at_both_pull_sizes() {
     assert_eq!(plan.columns().iter().map(|c| c.name.as_slice()).collect::<Vec<_>>(), [b"x".as_slice(), b"total", b"y"]);
     for requested in [1, 8] {
         let mut results = Vec::new();
-        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::new(requested).unwrap())? {
                 assert!(batch.len() <= requested);
                 for row in batch {
@@ -863,7 +877,7 @@ fn select_preserves_forwarded_and_computed_values_at_both_pull_sizes() {
 #[test]
 fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
-    use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
+    use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
     let text = TextCollation::C;
     let int = ColumnDesc {
         sql_type: Oid::INT8.sql_type(),
@@ -886,12 +900,10 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         input: Box::new(PhysicalNode::Values { rows }),
         expressions: Projection::bind(vec![convert], &[string], 0).unwrap(),
     };
-    let overflow = PhysicalExpr::try_new(Kind::Binary(
-        BinaryOp::MulSigned,
+    let overflow = PhysicalExpr::try_new(scalar::test_call(procedure::INT8MUL, [
         PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.sql_type.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(2), int.sql_type.clone()),
-    ), int.sql_type.clone())
-    .unwrap();
+    ]), int.sql_type.clone()).unwrap();
     let plan = PhysicalPlan {
         root: PhysicalNode::Projection {
             input: Box::new(warn),
@@ -901,12 +913,13 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
-    let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
-    let result = executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
+    let result = scalar::with_test_context(|evaluation| executor::execute(
+        &plan, &[], &PointReader::default(), ExecContext::default(),
+        scalar::EvalContext { warning: Some(&warning), ..evaluation }, |mut batches| {
         let error = batches.next_batch(NonZeroUsize::new(8).unwrap()).unwrap_err();
         assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
         Err(error)
-    });
+    }));
     assert!(result.is_err());
     assert_eq!(*seen.borrow(), [vec![0xff]]);
 }
@@ -916,7 +929,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| postgres_select(sql, 0);
     let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
     let reader = PointReader::default();
-    limited.execute(&[], &reader, ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    limited.execute_test(&[], &reader, ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
             vec![ScalarValue::integer(4)], vec![ScalarValue::integer(5)],
         ]));
@@ -929,7 +942,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let reader = PointReader::default();
     let cancelled = AtomicBool::new(false);
     let control = ExecContext::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
-    let result = limited.execute(&[], &reader, control, scalar::EvalContext::default(), |mut batches| {
+    let result = limited.execute_test(&[], &reader, control, None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(4)]]));
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN)?;
@@ -947,7 +960,7 @@ fn native_abs_and_round_execute_exact_values() {
         0,
     );
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -969,11 +982,11 @@ fn native_string_functions_use_character_positions_and_type_output() {
         CONCAT('é' COLLATE C, '好'), textcat('a', NULL)";
     let plan = postgres_select(sql.as_bytes(), 0);
     let mut values = Vec::new();
-    plan.execute(
+    plan.execute_test(
         &[],
         &PointReader::default(),
         ExecContext::default(),
-        scalar::EvalContext::default(),
+        None,
         |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 values.extend(batch);
@@ -1010,7 +1023,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     let run = |sql: &str| {
         let plan = postgres_select(sql.as_bytes(), 0);
         let mut rows = Vec::new();
-        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? { rows.extend(batch); }
             Ok(())
         }).map(|()| (plan.columns().to_vec(), rows))
@@ -1030,7 +1043,8 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     {
         assert!(
             matches!(label.view(&column.descriptor.sql_type).unwrap(), ScalarValueView::Text { bytes, collation: text_type, .. }
-            if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT)
+            if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT),
+            "expected {expected}, got {label:?}"
         );
     }
     assert!(row[4..7].iter().all(ScalarValue::is_null));
@@ -1046,11 +1060,11 @@ fn length_functions_distinguish_text_bytes_and_numeric_output() {
         CHAR_LENGTH((-12.30)::text), LENGTH(0.00::text), LENGTH(NULL), CHAR_LENGTH(NULL)";
     let plan = postgres_select(sql.as_bytes(), 0);
     let mut values = Vec::new();
-    plan.execute(
+    plan.execute_test(
         &[],
         &PointReader::default(),
         ExecContext::default(),
-        scalar::EvalContext::default(),
+        None,
         |mut batches| {
             for column in &plan.columns()[8..=9] {
                 assert_eq!(column.descriptor, ColumnDesc::new(Oid::INT4.sql_type(), true));
@@ -1097,11 +1111,11 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         nullable,
     });
     let mut values = Vec::new();
-    plan.execute(
+    plan.execute_test(
         &[],
         &PointReader::default(),
         ExecContext::default(),
-        scalar::EvalContext::default(),
+        None,
         |mut batches| {
             assert!((0..batches.layout().len())
                 .map(|slot| batches.layout().column(slot).unwrap())

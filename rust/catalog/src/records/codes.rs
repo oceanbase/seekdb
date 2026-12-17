@@ -15,7 +15,7 @@
 //! PostgreSQL internal "char" fields with a closed set of valid codes.
 //! The row and index codecs retain the original single-byte payload.
 
-use super::{Coercion, ColumnKind, Field, KeyPart, ProcedureKind};
+use super::{Coercion, ColumnKind, Field, KeyPart, ProcedureKind, Volatility};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AggregateKind {
@@ -71,6 +71,7 @@ macro_rules! catalog_code {
     };
 }
 
+catalog_code!(Volatility { Immutable => b'i', Stable => b's', Volatile => b'v' });
 catalog_code!(ProcedureKind {
     Function => b'f', Aggregate => b'a', Window => b'w', Procedure => b'p',
 });
@@ -104,6 +105,21 @@ impl KeyPart for OperatorPurpose {
         if !last {
             out.push(0);
         }
+    }
+}
+
+#[test]
+fn volatility_is_a_single_catalog_byte() {
+    for (attribute, code) in [
+        (Volatility::Immutable, b"i"),
+        (Volatility::Stable, b"s"),
+        (Volatility::Volatile, b"v"),
+    ] {
+        assert_eq!(attribute.field_bytes().as_deref(), Some(code.as_slice()));
+        assert_eq!(Volatility::parse(Some(code)), Some(attribute));
+    }
+    for code in [b"".as_slice(), b"ii", b"?", b"stable"] {
+        assert_eq!(Volatility::parse(Some(code)), None);
     }
 }
 

@@ -14,6 +14,7 @@
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 use sql_types::RowLayout;
+use sql_function::AggregateState;
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
@@ -80,6 +81,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     output: InputSlot,
+    function: crate::plan::WindowCall,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
@@ -107,7 +109,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? = ScalarValue::bigint(number);
+            *row.get_mut(output.0).ok_or(Error::MissingInput)? = function.evaluate(number)?;
         }
         Ok(Some(rows))
     })
@@ -115,7 +117,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
 
 struct Group {
     key: Vec<ScalarValue>,
-    states: Vec<Option<i128>>,
+    states: Vec<AggregateState>,
 }
 
 impl Group {
@@ -128,7 +130,7 @@ impl Group {
         Ok(Self {
             key,
             states: expressions.iter().map(|expr| match expr {
-                AggregateExpr::GroupKey(_) => None,
+                AggregateExpr::GroupKey(_) => AggregateState::default(),
                 AggregateExpr::Call(call) => call.initial(),
             }).collect(),
         })
@@ -138,7 +140,7 @@ impl Group {
         row_bytes(&self.key).saturating_add(
             self.states
                 .capacity()
-                .saturating_mul(size_of::<Option<i128>>()),
+                .saturating_mul(size_of::<AggregateState>()),
         )
     }
 
@@ -240,14 +242,14 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ];
     use crate::plan::AggregateCall;
-    use sql_types::{postgres::routines::AggregateImplementation, Oid};
+    use sql_types::Oid;
     let numeric = Oid::NUMERIC.sql_type();
-    let call = |slot, implementation| {
-        AggregateExpr::Call(AggregateCall::new(implementation, Some(InputSlot(slot)), None).unwrap())
+    let call = |slot, transition| {
+        AggregateExpr::Call(AggregateCall::fixture(transition, Some(InputSlot(slot)), None).unwrap())
     };
     let expressions = [
-        call(0, AggregateImplementation::IntegerSum),
-        call(1, AggregateImplementation::BigintSum),
+        call(0, sql_types::postgres::builtins::procedure::INT4_SUM),
+        call(1, sql_types::postgres::builtins::procedure::INT8_AVG_ACCUM),
     ];
     let mut all_null = Group::new(&[], &[], &expressions).unwrap();
     all_null
@@ -274,18 +276,18 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
 #[test]
 fn each_group_applies_its_own_seed_and_skips_null_inputs() {
     use crate::plan::AggregateCall;
-    use sql_types::postgres::routines::AggregateImplementation::*;
+    use sql_types::postgres::builtins::procedure::*;
 
     let slot = Some(InputSlot(0));
-    let call = |implementation, input| {
-        AggregateExpr::Call(AggregateCall::new(implementation, input, Some(10)).unwrap())
+    let call = |transition, input| {
+        AggregateExpr::Call(AggregateCall::fixture(transition, input, Some(10)).unwrap())
     };
     let expressions = [
-        call(IncrementRows, None),
-        call(IncrementNonNull, slot),
-        call(DecrementRows, None),
-        call(DecrementNonNull, slot),
-        call(IntegerSum, slot),
+        call(INT8INC, None),
+        call(INT8INC_ANY, slot),
+        call(INT8DEC, None),
+        call(INT8DEC_ANY, slot),
+        call(INT4_SUM, slot),
     ];
     let mut group = Group::new(&[], &[], &expressions).unwrap();
     group.accumulate(&[ScalarValue::NULL], &expressions).unwrap();

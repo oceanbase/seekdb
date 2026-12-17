@@ -253,7 +253,7 @@ fn find_output_column(
         for (_, column) in matches {
             let left = &first.expression;
             let right = &column.expression;
-            if left == right {
+            if left == right && left.is_immutable() {
                 continue;
             }
             // Shared expressions with equal bound operands can carry plan cache constraints.

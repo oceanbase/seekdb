@@ -147,6 +147,40 @@ macro_rules! child_helpers {
 child_helpers!(Expr);
 child_helpers!(Predicate);
 
+impl Expr {
+    /// An immutable wrapper cannot make a nested call safe to reuse. This
+    /// check covers volatility only, not errors or short-circuit evaluation.
+    pub fn is_immutable(&self) -> bool {
+        use ::sql_types::postgres::{routines::Volatility, Oid};
+        let immutable = match self {
+            Self::Call { function, operands, return_type, .. } => {
+                // Formatting a regproc through I/O consults the current catalog.
+                function.is_immutable()
+                    && !(return_type.is_text() && matches!(function, crate::Function::Cast)
+                        && operands.first().and_then(Self::sql_type).is_some_and(|input| input.oid() == Oid::REGPROC))
+            }
+            Self::Case(case) => case.comparisons.iter().all(|operator| operator.is_immutable()),
+            Self::Aggregate(aggregate) => aggregate.function.volatility == Volatility::Immutable,
+            Self::Window(window) => window.function.volatility == Volatility::Immutable,
+            Self::Predicate(predicate) => return predicate.is_immutable(),
+            Self::UserVariable(_) | Self::Subquery { .. } => false,
+            _ => true,
+        };
+        immutable && !self.any_child(|child| !child.is_immutable())
+    }
+}
+
+impl Predicate {
+    pub fn is_immutable(&self) -> bool {
+        let immutable = match self {
+            Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.is_immutable(),
+            Self::Between { operators, .. } => operators.iter().all(|operator| operator.is_immutable()),
+            _ => true,
+        };
+        immutable && !self.any_child(|child| !child.is_immutable())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

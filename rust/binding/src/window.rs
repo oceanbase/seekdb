@@ -71,8 +71,8 @@ impl<'sql> WindowSpecInput<'sql> {
         };
         Ok(Some(Expr::Window(Box::new(Window {
             function: routine.into(),
+            nullable: crate::overload::nullable(routine, &arguments),
             arguments,
-            nullable: false,
             display_width: ColumnWidth::Default,
             return_type: Some(routine.result.sql_type()),
             specification: specification.keys,

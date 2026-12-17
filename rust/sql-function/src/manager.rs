@@ -1,0 +1,110 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{registry::ScalarEntry, CallDescription, FunctionInfo, FunctionRegistry};
+use sql_types::{postgres::builtins::CASTS, Oid, SqlType};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrepareError {
+    NoScalarEntry(Oid),
+    ArgumentCount,
+    ArgumentType(usize),
+    ReturnType,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "invalid function call: {self:?}")
+    }
+}
+
+impl std::error::Error for PrepareError {}
+
+pub struct FunctionManager;
+
+impl FunctionManager {
+    pub fn prepare(description: CallDescription) -> Result<FunctionInfo, PrepareError> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::testing::record(|counts| counts.prepare += 1);
+        let entry = FunctionRegistry::scalar(description.function_oid)?;
+        entry.validate_layout(&description)?;
+        Ok(FunctionInfo {
+            description,
+            entry: entry.function,
+        })
+    }
+}
+
+impl ScalarEntry {
+    fn validate_layout(&self, description: &CallDescription) -> Result<(), PrepareError> {
+        let signature = self.signature;
+        let arguments = &description.argument_types;
+        let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
+        if arguments.len() < signature.args.len()
+            || (!variadic && arguments.len() != signature.args.len())
+        {
+            return Err(PrepareError::ArgumentCount);
+        }
+        let result = description.return_type.oid();
+        // Multiple pg_cast edges can intentionally share a procedure. A
+        // different source or result must match an entire approved pair.
+        let shared_cast = arguments.first().is_some_and(|source| {
+            signature.args[0] != Oid::ANY
+                && (result != signature.result || source.oid() != signature.args[0])
+                && CASTS.iter().any(|cast| {
+                    cast.function == signature.oid
+                        && cast.source == source.oid()
+                        && cast.target == result
+                })
+        });
+        if !shared_cast && result != signature.result {
+            return Err(PrepareError::ReturnType);
+        }
+        for (index, argument) in arguments.iter().enumerate() {
+            if shared_cast && index == 0 {
+                continue;
+            }
+            let expected = if variadic && index + 1 >= signature.args.len() {
+                signature.variadic
+            } else {
+                signature.args[index]
+            };
+            if expected != Oid::ANY
+                && argument.oid() != expected
+                && !(signature.comparison.is_some() && comparison_layout(argument, expected))
+            {
+                return Err(PrepareError::ArgumentType(index));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The predicate binder has already checked literal ranges, byte lengths and
+/// column provenance. These are only the payload representations it may keep.
+fn comparison_layout(source: &SqlType, target: Oid) -> bool {
+    match (source.oid(), target) {
+        (Oid::VARCHAR, Oid::TEXT | Oid::BPCHAR)
+        | (Oid::REGPROC | Oid::INT4, Oid::OID)
+        | (Oid::UNKNOWN | Oid::TEXT, Oid::CHAR | Oid::NAME) => true,
+        // The physical representation of a string literal is a bounded
+        // varchar, even when its logical declaration is text. The binder
+        // has already checked the actual byte length of the literal.
+        (Oid::VARCHAR, Oid::CHAR) => source.max_chars() == Some(1),
+        (Oid::VARCHAR, Oid::NAME) => source
+            .max_chars()
+            .is_some_and(|width| width < target.len_bytes() as u32),
+        _ => false,
+    }
+}

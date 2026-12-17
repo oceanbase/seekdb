@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use executor::plan::Projection;
 use charset::TextCollation;
-use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use scalar::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
@@ -68,7 +68,8 @@ enum Key {
     Null,
     Signed(i64),
     Bytes(Arc<[u8]>),
-    Binary(BinaryOp, usize, usize),
+    Call(Arc<sql_function::FunctionInfo>, usize, usize),
+    NativeCompare(query::Comparison, Option<TextCollation>, usize, usize),
     ConvertCharset(usize, TextCollation),
     ToBinary(usize),
 }
@@ -88,7 +89,13 @@ impl Key {
                 }
                 _ => return None,
             },
-            Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
+            // Only share immutable calls with eligible inputs. Materialization
+            // remains lazy, so an unreachable branch never computes a value.
+            Call { function, arguments, volatility: sql_types::postgres::routines::Volatility::Immutable, .. } => {
+                let [left, right] = arguments.as_ref() else { return None };
+                Self::Call(function.clone(), identity(left), identity(right))
+            }
+            NativeCompare(operation, collation, left, right) => Self::NativeCompare(*operation, *collation, identity(left), identity(right)),
             // C++ shares the conversion and its warning across equal consumers of one row.
             ConvertCharset { input, target } => Self::ConvertCharset(identity(input), *target),
             ToBinary(input) => Self::ToBinary(identity(input)),
@@ -177,40 +184,42 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[C
 
 #[test]
 fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
-    use executor::plan::ProjectionItem;
-    use sql_types::{Oid, ColumnDesc};
-    use values::{ScalarValue, Truth};
+    scalar::with_test_context(|context| {
+        use executor::plan::ProjectionItem;
+        use sql_types::{Oid, ColumnDesc};
+        use values::{ScalarValue, Truth};
 
-    let literal = |kind: Oid, bytes: &[u8]| {
-        let ty = kind.declared(4).unwrap();
-        PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap(), ty)
-    };
-    let comparisons = [Oid::BPCHAR, Oid::VARCHAR]
-        .into_iter()
-        .map(|kind| {
-            PhysicalExpr::try_new(
-                PhysicalExprKind::Binary(
-                    BinaryOp::Compare(query::Comparison::Eq),
-                    literal(Oid::BPCHAR, b"a"),
-                    literal(kind, b"a "),
-                ),
-                Oid::BOOL.sql_type(),
-            )
-            .unwrap()
-        })
-        .collect();
-    let columns = vec![ColumnDesc::new(Oid::BOOL.sql_type(), false); 2];
-    let Projection::Expressions { items, .. } = share_projection(comparisons, &columns).unwrap()
-    else {
-        panic!("expected scalar expressions")
-    };
-    let results = items
-        .iter()
-        .map(|item| match item {
-            ProjectionItem::Compute { expr, .. } => expr.evaluate(&[]).unwrap().truth().unwrap(),
-            ProjectionItem::Constant(value) => value.truth().unwrap(),
-            _ => panic!("comparison cannot reference an input slot"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(results, [Truth::True, Truth::False]);
+        let literal = |kind: Oid, bytes: &[u8]| {
+            let ty = kind.declared(4).unwrap();
+            PhysicalExpr::constant(ScalarValue::from_bytes(&ty, bytes).unwrap(), ty)
+        };
+        let comparisons = [Oid::BPCHAR, Oid::VARCHAR]
+            .into_iter()
+            .map(|kind| {
+                PhysicalExpr::try_new(
+                    PhysicalExprKind::NativeCompare(
+                        query::Comparison::Eq, None,
+                        literal(Oid::BPCHAR, b"a"),
+                        literal(kind, b"a "),
+                    ),
+                    Oid::BOOL.sql_type(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let columns = vec![ColumnDesc::new(Oid::BOOL.sql_type(), false); 2];
+        let Projection::Expressions { items, .. } = share_projection(comparisons, &columns).unwrap()
+        else {
+            panic!("expected scalar expressions")
+        };
+        let results = items
+            .iter()
+            .map(|item| match item {
+                ProjectionItem::Compute { expr, .. } => expr.evaluate_with_context(&[], context).unwrap().truth().unwrap(),
+                ProjectionItem::Constant(value) => value.truth().unwrap(),
+                _ => panic!("comparison cannot reference an input slot"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results, [Truth::True, Truth::False]);
+    })
 }

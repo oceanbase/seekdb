@@ -33,7 +33,6 @@ pub struct RowStore {
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
-    environment: session::environment::SessionEnvironment,
 }
 mod instance;
 pub use instance::RowDirectory;

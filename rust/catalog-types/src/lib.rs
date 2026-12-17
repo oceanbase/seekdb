@@ -35,13 +35,6 @@ pub struct TableName<'a> {
     pub name: &'a [u8],
 }
 
-pub enum RelationLookup {
-    Table(Table),
-    View(View),
-    Missing,
-    Unsupported,
-}
-
 #[derive(Clone)]
 pub struct Table {
     pub schema: Vec<u8>,

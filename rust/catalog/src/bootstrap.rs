@@ -26,7 +26,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v15";
+const FORMAT: &[u8] = b"pg-catalog-v16";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -356,6 +356,8 @@ trait Seed: Copy {
                 pronamespace: PG_CATALOG,
                 prokind: procedure.kind,
                 provariadic: procedure.variadic,
+                proisstrict: i64::from(procedure.null_behavior.is_strict()),
+                provolatile: procedure.volatility,
                 prorettype: procedure.result,
                 pronargs: procedure.args.len() as i64,
                 proargtypes: argument_vector(procedure.args),

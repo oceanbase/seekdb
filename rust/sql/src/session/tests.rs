@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod simple_case;
 mod stored_query;
 
 pub(super) struct Instance {
@@ -248,7 +249,8 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let crate::Statement::Select { query: source, .. } =
             parsed.classify().ok().unwrap() else { panic!("expected select") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
         assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
         assert_eq!(query(&mut session, sql).unwrap(),
@@ -364,7 +366,8 @@ fn point_access_requires_the_original_operator_and_procedure_pair() {
         let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
             else { panic!("expected SELECT") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.primary_point_table().is_some(), point);
         drop(access);
         assert_eq!(query(session, sql).unwrap(), [vec![ScalarValue::bigint(expected)]]);
@@ -820,6 +823,16 @@ fn regproc_text_and_wire_labels_follow_the_execution_snapshot() {
     check(&mut session, "renamed_eq");
     assert_eq!(query(&mut session, "SELECT 'renamed_eq'::regproc::text").unwrap(),
         [vec![crate::system_view::text("renamed_eq")]]);
+    for (name, label) in [
+        ("abs", "pg_catalog.abs"),
+        ("select", "\"select\""),
+        ("MiXeD\"Name", "\"MiXeD\"\"Name\""),
+    ] {
+        let transaction = session.active.as_ref().unwrap();
+        database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+            .rename_procedure_for_test(procedure::INT4EQ, name).unwrap();
+        check(&mut session, label);
+    }
     query(&mut session, "ROLLBACK").unwrap();
     check(&mut session, "int4eq");
 }
@@ -858,4 +871,220 @@ fn session_calls_use_catalog_expressions_and_publish_only_after_success() {
     assert!(query(&mut session, sql).is_err());
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(query(&mut session, current).unwrap(), expected);
+}
+
+#[test]
+fn connection_settings_survive_only_successful_delivery_and_writes() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut first = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut second = Session::new(instance.main, config, || false, 2);
+    first.register_backend(21, "first");
+    second.register_backend(34, "second");
+    let sql = b"SELECT pg_backend_pid(), current_setting('application_name')";
+    let prepared = first.describe_prepared(sql, &[]).unwrap();
+    for (session, client, name) in [(&mut first, 21, "first"), (&mut second, 34, "second")] {
+        let mut rows = Vec::new();
+        session.query(sql, Some((&prepared, &[])), false, |_, batch| {
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        assert_eq!(rows, [vec![ScalarValue::integer(client), text(name)]]);
+    }
+
+    let current = "SELECT current_setting('application_name')";
+    let write = b"SELECT set_config('application_name', 'dropped', false)";
+    let error = first.query(write, None, false, |_, batch| {
+        if batch.is_empty() { Err(sql_error::invalid_row()) } else { Ok(()) }
+    });
+    assert!(error.is_err());
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("first")]]);
+    let system_view = "SELECT set_config('application_name','system',false), current_setting('application_name')
+        FROM pg_settings WHERE name='port'";
+    assert_eq!(query(&mut first, system_view).unwrap(), [vec![text("system"), text("system")]]);
+    query(&mut first, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
+    let insert = b"INSERT INTO apps VALUES (1, set_config('application_name', $1 || concat(65::regproc), false))";
+    let description = first.describe_prepared(insert, &[]).unwrap();
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("system")]]);
+    let insert = |session: &mut Session, value: &str| {
+        session.query(insert, Some((&description, &[text(value)])), false, |_, _| Ok(()))
+    };
+    insert(&mut first, "ok-").unwrap();
+    assert!(insert(&mut first, "duplicate-").is_err());
+    assert_eq!(query(&mut first, "SELECT application FROM apps").unwrap(), [vec![text("ok-int4eq")]]);
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("ok-int4eq")]]);
+    assert_eq!(query(&mut second, current).unwrap(), [vec![text("second")]]);
+
+    let copy = b"INSERT INTO apps SELECT id+$1::int4, set_config('application_name',lower($2::text),false) FROM apps WHERE id=1";
+    let prepared = first.describe_prepared(copy, &[]).unwrap();
+    let execute_copy = |session: &mut Session, name: &str| {
+        let arguments = [ScalarValue::integer(1), text(name)];
+        session.query(copy, Some((&prepared, &arguments)), false, |_, _| Ok(()))
+    };
+    assert!(matches!(execute_copy(&mut first, "COPIED"), Ok(super::Reply::Command("INSERT", Some(1)))));
+    assert!(execute_copy(&mut first, "FAILED").is_err());
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("copied")]]);
+    assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=2").unwrap(), [vec![text("copied")]]);
+
+    let from_parameters = b"INSERT INTO apps(application,id) SELECT lower($1), $2";
+    let metadata = first.describe_prepared(from_parameters, &[]).unwrap();
+    assert_eq!(metadata.parameters, [Oid::TEXT, Oid::INT4].map(|oid| Some(oid.sql_type())));
+    let arguments = [text("THIRD"), ScalarValue::integer(3)];
+    first.query(from_parameters, Some((&metadata, &arguments)), false, |_, _| Ok(())).unwrap();
+    assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=3").unwrap(), [vec![text("third")]]);
+    assert!(first.describe_prepared(from_parameters, &[None, Some(Oid::TEXT.sql_type())]).is_err());
+}
+
+#[test]
+fn session_dependent_views_reopen_with_the_callers_search_path() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let select = "SELECT * FROM public.session_values";
+    {
+        let instance = Instance::open(directory.path()).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        query(&mut session, "CREATE SCHEMA reporting").unwrap();
+        query(&mut session, "CREATE VIEW session_values AS SELECT current_schema() AS active_schema,
+            concat(65::regproc) AS label").unwrap();
+        assert_eq!(query(&mut session, select).unwrap(), [vec![text("public"), text("int4eq")]]);
+    }
+    let instance = Instance::open_existing(directory.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 2);
+    query(&mut session, "SET search_path TO missing, reporting, public").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![text("reporting"), text("int4eq")]]);
+    query(&mut session, "SET search_path TO missing").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![ScalarValue::NULL, text("int4eq")]]);
+}
+
+#[test]
+fn write_conflict_retries_without_observing_unpublished_settings() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "INSERT INTO apps VALUES (2, 'held')").unwrap();
+
+    // The first row stages a change. The second row conflicts, so the
+    // enclosing statement retries both writes from the published environment.
+    let task = std::thread::spawn(move || {
+        let insert = b"INSERT INTO apps VALUES
+            (1, set_config('application_name', current_setting('application_name') || $1, false)),
+            (2, current_setting('application_name'))";
+        let metadata = waiter.describe_prepared(insert, &[]).unwrap();
+        waiter.query(insert, Some((&metadata, &[text("x")])), false, |_, _| Ok(())).unwrap();
+        query(&mut waiter, "SELECT current_setting('application_name')").unwrap()
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "ROLLBACK").unwrap();
+    assert_eq!(task.join().unwrap(), [vec![text("x")]]);
+    assert!(blocked);
+    assert_eq!(query(&mut owner, "SELECT application FROM apps ORDER BY id").unwrap(),
+        [vec![text("x")], vec![text("x")]]);
+}
+
+#[test]
+fn cancellation_and_timeouts_discard_staged_settings() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use variables::{Key, Value};
+
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let signal = Arc::new(AtomicBool::new(false));
+    let cancelled = signal.clone();
+    let mut session = Session::new(instance.main, config, move || cancelled.load(Ordering::Acquire), 1);
+    session.register_backend(1, "reader");
+    let select = "SELECT set_config('application_name','cancelled',false)";
+    let result = session.query(select.as_bytes(), None, false, |_, rows| {
+        if !rows.is_empty() {
+            signal.store(true, Ordering::Release);
+        }
+        Ok(())
+    });
+    let error = result.err().expect("cancel after the first output");
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::Cancelled));
+    let system_view = "SELECT set_config('application_name','system', false) FROM pg_settings WHERE name='port'";
+    let error = query(&mut session, system_view).unwrap_err();
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::Cancelled));
+    signal.store(false, Ordering::Release);
+    session.settings.set(Key::QueryTimeout, Value::Integer(1));
+    let error = query(&mut session, select).unwrap_err();
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::TimedOut));
+    session.settings.set(Key::QueryTimeout, Value::Integer(10_000_000));
+    assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(),
+        [vec![crate::system_view::text("reader")]]);
+}
+
+fn wait_for_conflict<T>(instance: &Instance, task: &std::thread::JoinHandle<T>) -> bool {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !task.is_finished() && Instant::now() < deadline {
+        if instance.main.engine().client_is_blocked_by(2, &[1]) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn waiting_select_rebinds_functions_before_staging_settings() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE apps(id int PRIMARY KEY)").unwrap();
+    query(&mut owner, "INSERT INTO apps VALUES (1)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "LOCK TABLE apps IN ACCESS EXCLUSIVE MODE").unwrap();
+    let engine = instance.main.engine();
+    let transaction = owner.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+        .rename_procedure_for_test(procedure::LOWER, "visible_after_wait").unwrap();
+    let task = std::thread::spawn(move || {
+        query(&mut waiter, "SELECT set_config('application_name',
+            current_setting('application_name') || visible_after_wait('X'), false) FROM apps")
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "COMMIT").unwrap();
+    assert!(blocked);
+    assert_eq!(task.join().unwrap().unwrap(), [vec![text("x")]]);
+}
+
+#[test]
+fn insert_select_rebinds_after_a_source_lock_wait() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE src(id int PRIMARY KEY)").unwrap();
+    query(&mut owner, "CREATE TABLE dst(id int PRIMARY KEY, label text)").unwrap();
+    query(&mut owner, "INSERT INTO src VALUES (1)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "LOCK TABLE src IN ACCESS EXCLUSIVE MODE").unwrap();
+    query(&mut owner, "INSERT INTO src VALUES (2)").unwrap();
+    let engine = instance.main.engine();
+    let transaction = owner.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+        .rename_procedure_for_test(procedure::LOWER, "visible_after_wait").unwrap();
+    let task = std::thread::spawn(move || {
+        query(&mut waiter, "INSERT INTO dst SELECT id, visible_after_wait('X') FROM src")
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "COMMIT").unwrap();
+    assert!(blocked);
+    task.join().unwrap().unwrap();
+    assert_eq!(query(&mut owner, "SELECT label FROM dst ORDER BY id").unwrap(),
+        [vec![text("x")], vec![text("x")]]);
 }

@@ -43,15 +43,3 @@ pub(crate) fn membership(
     let first = values.first().ok_or_else(sql_error::unsupported)?;
     resolve(catalog, operator, subject, first)
 }
-
-pub(crate) fn bounds(
-    catalog: &impl BindingCatalog,
-    subject: &Expr,
-    lower: &Expr,
-    upper: &Expr,
-) -> error::Result<[ComparisonOperator; 2]> {
-    Ok([
-        resolve(catalog, Comparison::Ge, subject, lower)?,
-        resolve(catalog, Comparison::Le, subject, upper)?,
-    ])
-}

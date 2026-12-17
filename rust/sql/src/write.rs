@@ -15,7 +15,6 @@
 use binding::StatementContext;
 use catalog_types::Table;
 use executor::StatementWriter;
-use executor::plan::write::WriteOperation;
 use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
@@ -30,19 +29,26 @@ pub(crate) struct WriteTable<T> {
     pub columns: Vec<WriteColumn>,
 }
 
-pub(crate) struct CompiledWrite<T> {
+pub(crate) struct CompiledWrite<T, I> {
     pub table: T,
     pub kind: WriteKind,
-    operation: WriteOperation,
-    procedure_labels: Option<crate::catalog::ProcedureLabels>,
-    parameter_types: std::collections::BTreeMap<usize, SqlType>,
+    input: WriteInput<T, I>,
 }
 
-pub fn prepare_write<T>(
+enum WriteInput<T, I> {
+    Direct(codegen::LoweredWrite),
+    Query {
+        source: Box<crate::CompiledQuery<T, I>>,
+        assignments: Vec<executor::plan::write::Assignment>,
+    },
+}
+
+pub fn prepare_write<'sql, T, I>(
     resolver: ::catalog::Resolver<'_, '_>,
-    statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
+    statement: WriteSource<'sql>, parameters: crate::catalog::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
-) -> error::Result<CompiledWrite<T>> {
+    read: impl FnOnce(crate::QuerySource<'sql>, &[binding::WriteColumn]) -> error::Result<crate::CompiledQuery<T, I>>,
+) -> error::Result<CompiledWrite<T, I>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
@@ -54,11 +60,23 @@ pub fn prepare_write<T>(
         let matches = catalog_types::name_matches(true, &table.catalog.schema, name.schema)
             && catalog_types::name_matches(true, &table.name, name.name);
         Ok::<_, error::Error>(if matches {
-            catalog_types::RelationLookup::Table(table.catalog.clone())
+            binding::catalog::RelationLookup::Table(table.catalog.clone())
         } else {
-            catalog_types::RelationLookup::Missing
+            binding::catalog::RelationLookup::Missing
         })
     }, parameters, resolver);
+    if let Some(query) = node.insert_select() {
+        let insert = target.bind_insert_select(node, source, context, &snapshot)?;
+        let plan = read(crate::QuerySource { node: query, source, settings }, &insert.columns)?;
+        let outputs = plan.columns().iter().map(|column| column.descriptor.clone()).collect::<Vec<_>>();
+        let assignments = insert.bind_outputs(&snapshot, &outputs)?;
+        let assignments = codegen::plan_insert_select(assignments, &table.columns)?;
+        return Ok(CompiledWrite {
+            table: table.handle,
+            kind: target.kind,
+            input: WriteInput::Query { source: Box::new(plan), assignments },
+        });
+    }
     let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.
@@ -77,30 +95,37 @@ pub fn prepare_write<T>(
             }
         }
     }
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,
-        operation,
-        procedure_labels: snapshot.needs_procedure_labels.get()
-            .then(|| crate::catalog::ProcedureLabels::load(resolver)).transpose()?,
-        parameter_types,
+        input: WriteInput::Direct(codegen::plan_write(bound, &table.columns)?),
     })
 }
 
-impl<T> CompiledWrite<T> {
+impl<T, I> CompiledWrite<T, I> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
+        match &self.input {
+            WriteInput::Direct(plan) => (0..count).map(|slot| plan.parameter_types.get(&slot).cloned()).collect(),
+            WriteInput::Query { source, .. } => source.parameter_types(count),
+        }
     }
 
     pub fn execute<W: StatementWriter>(
-        &self, writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
+        &self, reader: &impl executor::StatementReader<Table = T, Index = I, Error = W::Error>,
+        writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
-    ) -> Result<(u64, u64), W::Error> {
-        let eval = scalar::EvalContext {
-            procedure_labels: self.procedure_labels.as_ref().map(|labels| labels as _),
-            ..eval
-        };
-        executor::execute_write(&self.operation, parameters, writer, storage, eval, control)
+    ) -> Result<u64, W::Error> {
+        match &self.input {
+            WriteInput::Direct(plan) => executor::execute_write(&plan.operation, parameters, writer, storage, eval, control)
+                .map(|(_, changed)| changed),
+            WriteInput::Query { source, assignments } => {
+                let mut count = 0;
+                source.execute(parameters, reader, control, eval, |batches| {
+                    count += executor::insert_from_query(writer, storage, assignments, batches, eval, control)?;
+                    Ok(())
+                })?;
+                Ok(count)
+            }
+        }
     }
 }

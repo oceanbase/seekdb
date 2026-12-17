@@ -1,0 +1,138 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{database, query, Config, Instance, Session};
+use crate::system_view::text;
+use sql_types::{
+    postgres::builtins::{procedure, OPERATORS},
+    Oid,
+};
+use std::sync::Arc;
+use values::ScalarValue;
+
+#[test]
+fn simple_case_reuses_the_selector_and_stops_at_the_first_match() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let mut run = |sql| query(&mut session, sql).unwrap();
+
+    assert_eq!(
+        run("SELECT CASE 1 WHEN 1 THEN 2 ELSE 3 END"),
+        [vec![ScalarValue::integer(2)]]
+    );
+    assert_eq!(
+        run(
+            "SELECT CASE 1 WHEN NULL THEN 1/0 WHEN 1 THEN 4 WHEN 1/0 THEN 1 ELSE 1/0 END,
+                    CASE NULL::int4 WHEN NULL THEN 1 END,
+                    CASE 'abc' WHEN 'abc' THEN 5 END"
+        ),
+        [vec![
+            ScalarValue::integer(4),
+            ScalarValue::NULL,
+            ScalarValue::integer(5)
+        ]]
+    );
+    assert_eq!(
+        run("SELECT CASE set_config('application_name', current_setting('application_name') || 'x', false)
+                    WHEN 'no' THEN 1/0 WHEN 'x' THEN 1 ELSE 1/0 END"),
+        [vec![ScalarValue::integer(1)]]
+    );
+    assert_eq!(
+        run("SELECT current_setting('application_name')"),
+        [vec![text("x")]]
+    );
+    let error = query(
+        &mut session,
+        "SELECT CASE NULL::int4 WHEN 1/0 THEN 1 ELSE 2 END",
+    )
+    .unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::DIVISION_BY_ZERO
+    );
+}
+
+#[test]
+fn simple_case_infers_one_selector_type_across_multiple_when_arms() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let sql = b"SELECT CASE $1 WHEN 1 THEN 10 WHEN 2::int8 THEN 20 ELSE 30 END";
+    let error = session.describe_prepared(sql, &[]).err().unwrap();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::UNDEFINED_FUNCTION
+    );
+    let inferred = session
+        .describe_prepared(
+            b"SELECT CASE $1 WHEN 'one' THEN 1 WHEN 'two' THEN 2 END",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(inferred.parameters, [Some(Oid::TEXT.sql_type())]);
+    let prepared = session
+        .describe_prepared(sql, &[Some(Oid::INT4.sql_type())])
+        .unwrap();
+    assert_eq!(prepared.parameters, [Some(Oid::INT4.sql_type())]);
+    for (input, expected) in [(1, 10), (2, 20), (3, 30)] {
+        let mut rows = Vec::new();
+        let parameters = [ScalarValue::integer(input)];
+        session
+            .query(sql, Some((&prepared, &parameters)), false, |_, batch| {
+                rows.extend(batch);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows, [vec![ScalarValue::integer(expected)]]);
+    }
+}
+
+#[test]
+fn simple_case_resolves_cross_type_equality_per_when_arm() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let sql = "SELECT CASE 2 WHEN 3::int8 THEN 1 WHEN 2 THEN 2 ELSE 3 END";
+    assert_eq!(
+        query(&mut session, sql).unwrap(),
+        [vec![ScalarValue::integer(2)]]
+    );
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let transaction = session.active.as_ref().unwrap();
+    let operator = OPERATORS
+        .iter()
+        .find(|operator| operator.procedure.oid == procedure::INT48EQ)
+        .unwrap();
+    database(engine)
+        .edit(
+            &engine.catalog_transaction(transaction),
+            &engine.catalog_snapshot(transaction).unwrap(),
+        )
+        .replace_operator_procedure_for_test(operator.oid, procedure::INT48LT)
+        .unwrap();
+    assert_eq!(
+        query(&mut session, sql).unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(
+        query(&mut session, sql).unwrap(),
+        [vec![ScalarValue::integer(2)]]
+    );
+}

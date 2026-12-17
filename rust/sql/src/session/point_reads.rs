@@ -237,7 +237,9 @@ mod tests {
                 &columns(b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))"),
             ))
             .unwrap();
+        let state = sql_session::SessionState::new(1);
         let access = || Access {
+            state: &state,
             bindings: Default::default(),
             reads: None,
             owner: None,

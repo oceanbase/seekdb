@@ -266,6 +266,7 @@ dependencies = [
  "query",
  "scalar",
  "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]
@@ -438,6 +439,7 @@ dependencies = [
  "fulltext",
  "scalar",
  "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]
@@ -1279,6 +1281,7 @@ dependencies = [
  "charset",
  "error",
  "sql-error",
+ "sql-function",
  "sql-types",
  "thiserror",
  "values",
@@ -1471,6 +1474,8 @@ dependencies = [
  "row-store",
  "scalar",
  "sql-error",
+ "sql-function",
+ "sql-session",
  "sql-types",
  "storage-row",
  "tempfile",
@@ -1486,6 +1491,16 @@ version = "0.1.0"
 dependencies = [
  "error",
  "thiserror",
+]
+
+[[package]]
+name = "sql-function"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "sql-session",
+ "sql-types",
+ "values",
 ]
 
 [[package]]

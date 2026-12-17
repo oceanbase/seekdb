@@ -15,7 +15,7 @@
 //! Immutable declarations shared by catalog bootstrap and signature checks.
 //! The database snapshot determines which names and definitions are visible.
 
-use super::{routines::ProcedureKind, Comparison, Oid};
+use super::{routines::{NullBehavior, ProcedureKind, ResultCollation, ResultNullability, Volatility}, Comparison, Oid};
 
 mod cast;
 pub mod procedure;
@@ -31,6 +31,13 @@ pub struct ProcedureSignature {
     pub result: Oid,
     pub kind: ProcedureKind,
     pub variadic: Oid,
+    pub null_behavior: NullBehavior,
+    pub volatility: Volatility,
+    pub nullability: ResultNullability,
+    pub collation: ResultCollation,
+    pub comparison: Option<Comparison>,
+    pub executable: bool,
+    pub support_only: bool,
 }
 
 pub struct OperatorSignature {

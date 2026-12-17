@@ -52,11 +52,13 @@ impl Expr {
                 && self.comparison_relabel(None, target, false))
     }
 
-    pub(crate) fn matches_type_of(&self, source: Oid) -> bool {
+    /// Unconstrained literals in an ANY argument retain their unknown input
+    /// identity, even though a string selected on its own defaults to text.
+    pub fn argument_type(&self) -> SqlType {
         if matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text) {
-            source == Oid::UNKNOWN
+            Oid::UNKNOWN.sql_type()
         } else {
-            self.sql_type().map_or(Oid::UNKNOWN, |ty| ty.oid()) == source
+            self.sql_type().unwrap_or_else(|| Oid::UNKNOWN.sql_type())
         }
     }
 

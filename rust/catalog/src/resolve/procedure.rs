@@ -17,7 +17,7 @@
 use super::*;
 use ::sql_types::postgres::{
     builtins::{procedure, ProcedureSignature},
-    routines::{aggregate_support, routine},
+    routines::{routine, NullBehavior},
 };
 
 impl Resolver<'_, '_> {
@@ -31,7 +31,7 @@ impl Resolver<'_, '_> {
                 .reader
                 .procedure_by_signature(name, &known, PG_CATALOG)?
             {
-                if aggregate_support(row.oid).is_some() {
+                if procedure::signature(row.oid).is_some_and(|entry| entry.support_only) {
                     return Ok(Vec::new());
                 }
                 return Ok(vec![self.validate_procedure(row)?]);
@@ -43,7 +43,7 @@ impl Resolver<'_, '_> {
             .filter(|row| {
                 (row.pronargs == args.len() as i64
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
-                    && aggregate_support(row.oid).is_none()
+                    && procedure::signature(row.oid).is_none_or(|entry| !entry.support_only)
             })
             .map(|row| self.validate_procedure(row))
             .collect()
@@ -79,6 +79,8 @@ impl Resolver<'_, '_> {
         } = *signature;
         if row.prokind != kind
             || row.provariadic != variadic
+            || row.proisstrict != i64::from(signature.null_behavior.is_strict())
+            || row.provolatile != signature.volatility
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
@@ -102,7 +104,15 @@ impl Resolver<'_, '_> {
             &row,
             procedure::signature(row.oid).ok_or(Error::InvalidCatalog)?,
         )?;
-        Ok(function)
+        Ok(Routine {
+            null_behavior: if row.proisstrict == 1 {
+                NullBehavior::Strict
+            } else {
+                NullBehavior::CalledOnNullInput
+            },
+            volatility: row.provolatile,
+            ..function
+        })
     }
 
     /// Always validate the visible declaration, even for a known implementation OID.
@@ -110,21 +120,15 @@ impl Resolver<'_, '_> {
         self.validate_procedure(self.reader.require::<Proc>(oid)?)
     }
 
-    pub(super) fn aggregate_support_signature(self, oid: Oid) -> Result<(&'static [Oid], Oid)> {
-        // Internal transition functions have signatures but no scalar kernel.
-        if aggregate_support(oid).is_some() {
-            let support = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
-            let row = self.reader.require::<Proc>(oid)?;
-            self.check_signature(&row, support)?;
-            return Ok((support.args, support.result));
-        }
-        let function = self.procedure_by_oid(oid)?;
-        if function.kind != ProcedureKind::Function
-            || function.implementation.is_none()
-            || function.variadic != Oid::INVALID
-        {
+    /// Internal support procedures and ordinary functions used as transitions
+    /// share the same signature checks, independent of the execution protocol.
+    pub(super) fn aggregate_support_signature(self, oid: Oid) -> Result<&'static ProcedureSignature> {
+        let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
+        let row = self.reader.require::<Proc>(oid)?;
+        self.check_signature(&row, signature)?;
+        if row.prokind != ProcedureKind::Function || row.provariadic != Oid::INVALID {
             return Err(Error::InvalidCatalog);
         }
-        Ok((function.args, function.result))
+        Ok(signature)
     }
 }

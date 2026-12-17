@@ -20,7 +20,9 @@ use query::{Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
-use ::sql_types::postgres::routines::{CallName, Coercion, Implementation, Routine};
+use ::sql_types::postgres::routines::{
+    CallName, Cast, Coercion, ProcedureKind, ResultCollation, ResultNullability, Routine,
+};
 use ::sql_types::postgres::Oid;
 
 fn input(expr: &Expr) -> error::Result<Option<Oid>> {
@@ -61,12 +63,52 @@ fn allowed(
     Ok(coercion(catalog, from, to, context)?.is_some())
 }
 
+/// A viable signature owns its implicit cast edges. Only the winning plan
+/// may infer parameters or build conversion nodes.
+struct Candidate {
+    routine: Routine,
+    conversions: Vec<ArgumentConversion>,
+}
+
+enum ArgumentConversion {
+    Any,
+    Exact,
+    Unknown,
+    Cast(Cast),
+}
+
+impl Candidate {
+    fn apply(&self, catalog: &dyn Builtins, index: usize, value: Expr) -> error::Result<Expr> {
+        let target = self.routine.argument_type(index);
+        match self.conversions[index] {
+            ArgumentConversion::Any => {
+                if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+                    catalog.parameter_inference().record_untyped(*index);
+                }
+                Ok(value)
+            }
+            ArgumentConversion::Exact => Ok(value),
+            ArgumentConversion::Unknown => coerce(catalog, value, &target.sql_type(), Coercion::Implicit),
+            ArgumentConversion::Cast(cast) => {
+                let result = result_collation(target.sql_type(), std::iter::once(&value))?;
+                Ok(call(Function::CatalogCast(cast), vec![value], result))
+            }
+        }
+    }
+
+    fn arguments(&self, catalog: &dyn Builtins, values: Vec<Expr>) -> error::Result<Vec<Expr>> {
+        values.into_iter().enumerate()
+            .map(|(index, value)| self.apply(catalog, index, value))
+            .collect()
+    }
+}
+
 /// PostgreSQL func_select_candidate evaluates all unknown positions against
 /// the same candidate set. A category conflict cancels the entire pass.
 fn prefer_unknown_arguments(
     catalog: &dyn Builtins,
     inputs: &[Option<Oid>],
-    candidates: &mut Vec<Routine>,
+    candidates: &mut Vec<Candidate>,
 ) -> error::Result<()> {
     let mut keep = vec![true; candidates.len()];
     for (index, input) in inputs.iter().enumerate() {
@@ -75,7 +117,7 @@ fn prefer_unknown_arguments(
         }
         let types = candidates
             .iter()
-            .map(|candidate| catalog.preference(candidate.argument_type(index)))
+            .map(|candidate| catalog.preference(candidate.routine.argument_type(index)))
             .collect::<error::Result<Vec<_>>>()?;
         let category = if types.iter().any(|t| t.0 == b'S') {
             b'S'
@@ -101,42 +143,49 @@ fn select(
     name: CallName<'_>,
     inputs: &[Option<Oid>],
     candidates: Vec<Routine>,
-) -> error::Result<Routine> {
+) -> error::Result<Candidate> {
     let mut best = (0, 0);
     let mut matches = Vec::new();
-    'candidate: for &proc in &candidates {
-        if !proc.accepts_arity(inputs.len()) {
+    'candidate: for &routine in &candidates {
+        if !routine.accepts_arity(inputs.len()) {
             return Err(sql_error::unsupported());
         }
         // A fixed signature in the same namespace hides an identical
         // expansion of a variadic function (e.g. jsonb_delete).
-        if proc.expands_variadic() && candidates.iter().any(|other| {
+        if routine.expands_variadic() && candidates.iter().any(|other| {
             !other.expands_variadic() && other.args.len() == inputs.len()
-                && other.args.iter().enumerate().all(|(i, &ty)| ty == proc.argument_type(i))
+                && other.args.iter().enumerate().all(|(i, &ty)| ty == routine.argument_type(i))
         }) {
             continue;
         }
         let mut score = (0, 0);
+        let mut conversions = Vec::with_capacity(inputs.len());
         for (index, &source) in inputs.iter().enumerate() {
-            let target = proc.argument_type(index);
-            let Some(source) = source else { continue };
-            if target == Oid::ANY {
-                continue;
-            }
-            if source == target {
-                score.0 += 1;
-            } else if !allowed(catalog, source, target, Coercion::Implicit)? {
-                continue 'candidate;
-            } else if catalog.preference(target)? == (catalog.preference(source)?.0, true) {
-                score.1 += 1;
-            }
+            let target = routine.argument_type(index);
+            conversions.push(match source {
+                _ if target == Oid::ANY => ArgumentConversion::Any,
+                None => ArgumentConversion::Unknown,
+                Some(from) if from == target => {
+                    score.0 += 1;
+                    ArgumentConversion::Exact
+                }
+                Some(from) => {
+                    let Some(Function::CatalogCast(cast)) = coercion(catalog, from, target, Coercion::Implicit)? else {
+                        continue 'candidate;
+                    };
+                    if catalog.preference(target)? == (catalog.preference(from)?.0, true) {
+                        score.1 += 1;
+                    }
+                    ArgumentConversion::Cast(cast)
+                }
+            });
         }
         if score > best {
             matches.clear();
             best = score;
         }
         if score == best {
-            matches.push(proc);
+            matches.push(Candidate { routine, conversions });
         }
     }
     if matches.len() > 1 && inputs.contains(&None) {
@@ -146,31 +195,36 @@ fn select(
         if let Some(known) = inputs.iter().flatten().copied().next() {
             if inputs.iter().flatten().all(|t| *t == known) {
                 let mut viable = Vec::new();
-                'outer: for p in &matches {
-                    for index in 0..inputs.len() {
-                        let arg = p.argument_type(index);
+                'outer: for (position, candidate) in matches.iter().enumerate() {
+                    for (index, source) in inputs.iter().enumerate() {
+                        if source.is_some() {
+                            continue; // already validated when building this candidate
+                        }
+                        let arg = candidate.routine.argument_type(index);
                         if arg != Oid::ANY && !allowed(catalog, known, arg, Coercion::Implicit)? {
                             continue 'outer;
                         }
                     }
-                    viable.push(*p);
+                    viable.push(position);
                 }
-                if viable.len() == 1 {
-                    matches = viable;
+                if let [winner] = viable.as_slice() {
+                    matches = vec![matches.swap_remove(*winner)];
                 }
             }
         }
     }
-    if let [only] = matches.as_slice() {
+    if matches.len() == 1 {
+        let selected = matches.pop().unwrap();
+        let only = selected.routine;
         // A declaration contributes to type resolution even without a kernel.
         // Only the winning signature must be executable.
-        if only.implementation.is_none()
+        if !only.executable
             || !only.result.supports_value()
             || only.args.iter().any(|argument| !argument.supports_value())
         {
             return Err(sql_error::unsupported());
         }
-        return Ok(*only);
+        return Ok(selected);
     }
     let (kind, name) = match name {
         CallName::Function(n) => ("function", n),
@@ -347,9 +401,6 @@ pub(crate) fn coerce(
         }
     }
     let source = input(&value)?;
-    if source == Some(Oid::REGPROC) && target.is_text() {
-        catalog.require_procedure_labels();
-    }
     let function = if let Some(from) = source {
         if from == to
             && ((context != Coercion::Explicit && target.typmod() == -1)
@@ -445,41 +496,85 @@ pub(crate) fn comparison_routine(
     operator: query::Comparison,
     signature: [Option<Oid>; 2],
 ) -> error::Result<Routine> {
-    let name = CallName::Operator(operator.symbol());
-    let procedure = select(catalog, name, &signature, catalog.candidates(name, &signature)?)?;
-    if procedure.operator.is_none() || !matches!(procedure.implementation, Some(Implementation::Compare(_))) {
-        return Err(sql_error::unsupported());
-    }
-    Ok(procedure)
+    Ok(comparison_candidate(catalog, operator, signature)?.routine)
 }
 
-fn bind_comparison(
+fn comparison_candidate(
     catalog: &dyn Builtins,
-    op: ::sql_types::postgres::Comparison,
-    left: &mut Expr,
-    right: &mut Expr,
+    operator: query::Comparison,
+    signature: [Option<Oid>; 2],
+) -> error::Result<Candidate> {
+    let name = CallName::Operator(operator.symbol());
+    let selected = select(catalog, name, &signature, catalog.candidates(name, &signature)?)?;
+    if selected.routine.operator.is_none() || selected.routine.comparison.is_none() {
+        return Err(sql_error::unsupported());
+    }
+    Ok(selected)
+}
+
+fn comparison_operands(
+    catalog: &dyn Builtins,
+    operator: query::Comparison,
+    left: &Expr,
+    right: &Expr,
     predicate: bool,
-) -> error::Result<query::ComparisonOperator> {
+) -> error::Result<Candidate> {
     let signature = [input(left)?, input(right)?];
-    let proc = comparison_routine(catalog, op, signature)?;
+    let mut selected = comparison_candidate(catalog, operator, signature)?;
     // The catalog represents VARCHAR BINARY as VARCHAR. Keep the original
     // bytes of direct column operands when comparing them with CHAR.
     let stored = |value: &Expr| matches!(value,
         Expr::Column(query::ColumnRef::Column(var)) if var.catalog_id().is_some()
     );
     let stored_pair = stored(left) && stored(right);
-    for ((value, source), &ty) in [left, right].into_iter().zip(signature).zip(proc.args) {
-        if predicate && value.comparison_relabel(source, ty, stored_pair) {
-            continue;
+    for (index, value) in [left, right].into_iter().enumerate() {
+        let target = selected.routine.argument_type(index);
+        if predicate && value.comparison_relabel(signature[index], target, stored_pair) {
+            selected.conversions[index] = ArgumentConversion::Exact;
         }
-        let expr = std::mem::replace(value, Expr::Null);
-        *value = coerce(catalog, expr, &ty.sql_type(), Coercion::Implicit)?;
     }
-    Ok(query::ComparisonOperator::Catalog(proc.into()))
+    Ok(selected)
+}
+
+fn bind_comparison(
+    catalog: &dyn Builtins,
+    operator: query::Comparison,
+    left: &mut Expr,
+    right: &mut Expr,
+    predicate: bool,
+) -> error::Result<query::ComparisonOperator> {
+    let selected = comparison_operands(catalog, operator, left, right, predicate)?;
+    for (index, value) in [left, right].into_iter().enumerate() {
+        let expr = std::mem::replace(value, Expr::Null);
+        *value = selected.apply(catalog, index, expr)?;
+    }
+    Ok(query::ComparisonOperator::Catalog(selected.routine.into()))
+}
+
+/// Select against the original typed subject, keeping only the conversion
+/// for this comparison. A later bound must not observe a widened first value.
+pub(super) fn subject_comparison(
+    catalog: &dyn Builtins,
+    operator: query::Comparison,
+    subject: &Expr,
+    other: &mut Expr,
+) -> error::Result<query::SubjectComparison> {
+    crate::type_rules::explicit_collation([subject, other])?;
+    let selected = comparison_operands(catalog, operator, subject, other, true)?;
+    let cast = match selected.conversions[0] {
+        ArgumentConversion::Exact => None,
+        ArgumentConversion::Cast(cast) => Some(cast),
+        _ => return Err(sql_error::unsupported()),
+    };
+    *other = selected.apply(catalog, 1, std::mem::replace(other, Expr::Null))?;
+    Ok(query::SubjectComparison {
+        operator: query::ComparisonOperator::Catalog(selected.routine.into()),
+        cast,
+    })
 }
 
 pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {
-    bind(catalog, CallName::Operator(symbol), vec![value])
+    FunctionResolver(catalog).operator(symbol, vec![value])
 }
 
 pub(crate) fn operator(
@@ -488,17 +583,7 @@ pub(crate) fn operator(
     left: Expr,
     right: Expr,
 ) -> error::Result<Expr> {
-    bind(catalog, CallName::Operator(name), vec![left, right])
-}
-
-fn bind(
-    catalog: &dyn Builtins,
-    name: CallName<'_>,
-    values: Vec<Expr>,
-) -> error::Result<Expr> {
-    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
-    let routine = select(catalog, name, &inputs, catalog.candidates(name, &inputs)?)?;
-    scalar(catalog, routine, values)
+    FunctionResolver(catalog).operator(name, vec![left, right])
 }
 
 pub(super) enum ResolvedCall {
@@ -507,97 +592,80 @@ pub(super) enum ResolvedCall {
     Window(Routine, Vec<Expr>),
 }
 
-/// One lookup for all named calls, before applying kind-specific syntax rules.
-pub(super) fn resolve_call(
-    catalog: &dyn Builtins,
-    syntax: &crate::function::CallInput<'_>,
-    values: Vec<Expr>,
-) -> error::Result<ResolvedCall> {
-    use ::sql_types::postgres::routines::ProcedureKind;
-    let name = syntax.name;
-    let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
-    let candidates = catalog.candidates(CallName::Function(name), &inputs)?;
-    // Exact pg_proc signatures precede the type-name form of a cast.
-    if let [input] = inputs.as_slice() {
-        let exact = candidates.iter().any(|p| p.args.first().copied() == *input);
-        if syntax.scalar_arguments().is_some() && !exact {
-            if let Some(ty) = catalog.lookup_type(name)?.filter(|ty| !ty.pseudo()) {
-                let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
-                let target = result_collation(ty.sql_type(), values.iter())?;
-                return coerce(catalog, values.into_iter().next().unwrap(), &target, Coercion::Explicit)
-                    .map(ResolvedCall::Scalar);
-            }
+pub(super) struct FunctionResolver<'catalog>(pub(super) &'catalog dyn Builtins);
+
+impl FunctionResolver<'_> {
+    fn operator(&self, symbol: &str, values: Vec<Expr>) -> error::Result<Expr> {
+        match self.resolve(CallName::Operator(symbol), values, false)? {
+            ResolvedCall::Scalar(value) => Ok(value),
+            _ => Err(sql_error::unsupported()),
         }
     }
-    let routine = select(catalog, CallName::Function(name), &inputs, candidates)?;
-    match routine.kind {
-        ProcedureKind::Procedure => Err(
-            Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into(),
-        ),
-        ProcedureKind::Function => scalar(catalog, routine, values).map(ResolvedCall::Scalar),
-        ProcedureKind::Aggregate => Ok(ResolvedCall::Aggregate(routine, arguments(catalog, routine, values)?)),
-        ProcedureKind::Window => Ok(ResolvedCall::Window(routine, arguments(catalog, routine, values)?)),
+
+    pub(super) fn function(
+        &self,
+        syntax: &crate::function::CallInput<'_>,
+        values: Vec<Expr>,
+    ) -> error::Result<ResolvedCall> {
+        self.resolve(CallName::Function(syntax.name), values, syntax.scalar_arguments().is_some())
+    }
+
+    /// Both call syntaxes use the same overload selection and materialize
+    /// only the winning signature's conversions.
+    fn resolve(
+        &self,
+        name: CallName<'_>,
+        values: Vec<Expr>,
+        allow_type_name: bool,
+    ) -> error::Result<ResolvedCall> {
+        let catalog = self.0;
+        let inputs = values.iter().map(input).collect::<error::Result<Vec<_>>>()?;
+        let candidates = catalog.candidates(name, &inputs)?;
+        // An exact pg_proc signature precedes the type-name form of a cast.
+        if let (CallName::Function(name), [input]) = (name, inputs.as_slice()) {
+            let exact = candidates.iter().any(|candidate| candidate.args.first().copied() == *input);
+            if allow_type_name && !exact {
+                if let Some(target) = catalog.lookup_type(name)?.filter(|target| !target.pseudo()) {
+                    let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;
+                    let target = result_collation(builtin.sql_type(), values.iter())?;
+                    return coerce(catalog, values.into_iter().next().unwrap(), &target, Coercion::Explicit)
+                        .map(ResolvedCall::Scalar);
+                }
+            }
+        }
+        let selected = select(catalog, name, &inputs, candidates)?;
+        let routine = selected.routine;
+        if routine.kind == ProcedureKind::Procedure {
+            let CallName::Function(name) = name else { return Err(sql_error::unsupported()) };
+            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());
+        }
+        crate::type_rules::explicit_collation(&values)?;
+        let arguments = selected.arguments(catalog, values)?;
+        Ok(match routine.kind {
+            ProcedureKind::Aggregate => ResolvedCall::Aggregate(routine, arguments),
+            ProcedureKind::Window => ResolvedCall::Window(routine, arguments),
+            ProcedureKind::Function => {
+                let result = routine.result.sql_type();
+                let return_type = match routine.collation {
+                    ResultCollation::FromArguments => result_collation(result, arguments.iter())?,
+                    ResultCollation::Default => result,
+                };
+                ResolvedCall::Scalar(Expr::Call {
+                    function: routine.into(),
+                    nullable: nullable(routine, &arguments),
+                    operands: arguments.into(),
+                    return_type,
+                })
+            }
+            ProcedureKind::Procedure => unreachable!(),
+        })
     }
 }
 
-fn arguments(
-    catalog: &dyn Builtins,
-    routine: Routine,
-    values: Vec<Expr>,
-) -> error::Result<Vec<Expr>> {
-    values.into_iter().enumerate().map(|(index, value)| {
-        let target = routine.argument_type(index);
-        if target == Oid::ANY {
-            if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
-                catalog.parameter_inference().record_untyped(*index);
-            }
-            Ok(value)
-        } else {
-            coerce(catalog, value, &target.sql_type(), Coercion::Implicit)
-        }
-    }).collect()
-}
-
-fn scalar(
-    catalog: &dyn Builtins,
-    proc: Routine,
-    values: Vec<Expr>,
-) -> error::Result<Expr> {
-    if proc.implementation == Some(Implementation::CurrentSchema) {
-        let value = match catalog.current_schema()? {
-            Some(schema) => Expr::Literal(Box::new(query::Literal {
-                bytes: schema.as_bytes().into(),
-                form: LiteralForm::Text,
-                return_type: Oid::TEXT.sql_type(),
-            })),
-            None => Expr::Null,
-        };
-        return Ok(call(Function::SessionSchema(proc.into()), vec![value], proc.result.sql_type()));
+pub(super) fn nullable(routine: Routine, arguments: &[Expr]) -> bool {
+    match routine.nullability {
+        ResultNullability::Never => false,
+        ResultNullability::Propagate => arguments.iter().any(Expr::nullable),
+        ResultNullability::Always => true,
     }
-    if let Some(implementation @ (
-        Implementation::TypeOf | Implementation::Charset | Implementation::CollationName
-    )) = proc.implementation {
-        let values = arguments(catalog, proc, values)?;
-        let [argument] = values.as_slice() else { return Err(sql_error::unsupported()) };
-        let source = input(argument)?.unwrap_or(Oid::UNKNOWN);
-        if implementation == Implementation::TypeOf {
-            return Ok(call(Function::TypeOf(proc.into(), source), values, proc.result.sql_type()));
-        }
-        // The result is a label in the database's default collation. A
-        // non-collatable input may yield NULL even if its value is non-null.
-        return Ok(Expr::Call {
-            function: proc.into(),
-            operands: values.into(),
-            return_type: proc.result.sql_type(),
-            nullable: true,
-        });
-    }
-    if proc.implementation == Some(Implementation::ConcatValues)
-        && values.iter().any(|arg| arg.sql_type().is_some_and(|ty| ty.oid() == Oid::REGPROC))
-    {
-        catalog.require_procedure_labels();
-    }
-    let result = result_collation(proc.result.sql_type(), values.iter())?;
-    let operands = arguments(catalog, proc, values)?;
-    Ok(call(Function::from(proc), operands, result))
 }

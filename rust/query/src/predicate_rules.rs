@@ -44,10 +44,15 @@ impl Predicate {
         lower: Expr,
         upper: Expr,
         comparison_types: [ComparisonType; 2],
-        operators: [ComparisonOperator; 2],
+        operators: [crate::SubjectComparison; 2],
         negated: bool,
     ) -> Self {
-        if matching_constant_types(&lower, &upper) {
+        // Splitting static ranges can expose two indexable comparisons.
+        // Keep computed subjects single-use and retain bound-local casts.
+        if matches!(subject, Expr::Column(_))
+            && operators.iter().all(|comparison| comparison.cast.is_none())
+            && matching_constant_types(&lower, &upper)
+        {
             let comparison = |operator, comparison_type, left, right| {
                 Expr::Predicate(Box::new(Predicate::Compare {
                     operator,
@@ -56,17 +61,12 @@ impl Predicate {
                     right,
                 }))
             };
-            let bounds = Predicate::Logical {
-                operator: LogicalOperator::And,
+            Predicate::Logical {
+                operator: if negated { LogicalOperator::Or } else { LogicalOperator::And },
                 operands: vec![
-                    comparison(operators[0], comparison_types[0], subject.clone(), lower),
-                    comparison(operators[1], comparison_types[1], subject, upper),
+                    comparison(operators[0].operator, comparison_types[0], subject.clone(), lower),
+                    comparison(operators[1].operator, comparison_types[1], subject, upper),
                 ],
-            };
-            if negated {
-                Predicate::Not(Expr::Predicate(Box::new(bounds)))
-            } else {
-                bounds
             }
         } else {
             Predicate::Between {

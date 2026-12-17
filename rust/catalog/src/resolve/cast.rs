@@ -45,7 +45,7 @@ impl Resolver<'_, '_> {
             (CastMethod::Function, function) if function != Oid::INVALID => {
                 let procedure = self.procedure_by_oid(function)?;
                 if procedure.kind != ProcedureKind::Function
-                    || procedure.implementation.is_none()
+                    || !procedure.executable
                     || ((procedure.args != [from] || procedure.result != to || from == to)
                         && !registered())
                 {

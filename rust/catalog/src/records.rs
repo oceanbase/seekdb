@@ -19,7 +19,7 @@ use catalog_types::{
 };
 use storage_row::{Encoder, Fields, Layout};
 use sql_types::IntegerWidth;
-use sql_types::postgres::routines::{Coercion, ProcedureKind};
+use sql_types::postgres::routines::{Coercion, ProcedureKind, Volatility};
 
 pub(crate) struct IndexDefinition {
     pub oid: Oid,
@@ -488,6 +488,7 @@ relations! {
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, prokind: CHAR(ProcedureKind), provariadic: OID,
+        proisstrict: BOOL, provolatile: CHAR(Volatility),
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;

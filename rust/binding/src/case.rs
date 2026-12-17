@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use parser::Node;
+use query::{Comparison, ComparisonOperator};
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
@@ -66,6 +67,7 @@ impl BindCase for CaseExpr {
         };
         Ok(Some(Self {
             operand,
+            comparisons: Vec::new(),
             arms: bound_arms,
             otherwise,
             return_type: None,
@@ -138,6 +140,18 @@ impl<'sql> CaseInput<'sql> {
         else {
             return Ok(None);
         };
+        if let Some(operand) = &mut bound.operand {
+            if let Some(builtins) = catalog.builtins() {
+                bound.comparisons = bind_selector(builtins, operand, &mut bound.arms)?;
+            } else {
+                for [condition, _] in &mut bound.arms {
+                    if crate::type_rules::bind_comparison(operand, condition).is_none() {
+                        return Ok(None);
+                    }
+                    bound.comparisons.push(ComparisonOperator::Native(Comparison::Eq).into());
+                }
+            }
+        }
         if let Some(builtins) = catalog.builtins() {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
@@ -165,6 +179,30 @@ impl<'sql> CaseInput<'sql> {
         }
         Ok(Some(Expr::Case(Box::new(bound))))
     }
+}
+
+/// The selector has one evaluation slot. Each WHEN resolves its own
+/// equality operator and any input conversion against that same value.
+fn bind_selector(
+    catalog: &dyn crate::catalog::Builtins,
+    operand: &mut Expr,
+    arms: &mut [[Expr; 2]],
+) -> error::Result<Vec<query::SubjectComparison>> {
+    // PostgreSQL fixes an unknown selector to text before resolving any
+    // WHEN, including an unsupplied prepared parameter.
+    if matches!(operand, Expr::Literal(literal) if literal.form == crate::LiteralForm::Text)
+        || matches!(operand, Expr::Null | Expr::Parameter(query::BoundParameter::Prepare { sql_type: None, .. }))
+    {
+        *operand = crate::overload::coerce(
+            catalog,
+            std::mem::replace(operand, Expr::Null),
+            &::sql_types::Oid::TEXT.sql_type(),
+            ::sql_types::postgres::routines::Coercion::Explicit,
+        )?;
+    }
+    arms.iter_mut().map(|[condition, _]| {
+        crate::overload::subject_comparison(catalog, Comparison::Eq, operand, condition)
+    }).collect()
 }
 
 pub(crate) fn result_type<'a>(

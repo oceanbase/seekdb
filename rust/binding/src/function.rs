@@ -136,7 +136,7 @@ impl<'sql> CallInput<'sql> {
             arguments.push(value);
         }
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
-        match overload::resolve_call(builtins, self, arguments)? {
+        match overload::FunctionResolver(builtins).function(self, arguments)? {
             ResolvedCall::Scalar(value) => {
                 if self.star || self.distinct || self.window.is_some() {
                     return Err(wrong_kind(format!(
@@ -178,12 +178,12 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
                     function: function.into(),
+                    nullable: overload::nullable(function, &arguments),
                     arguments,
                     distinct: self.distinct,
                     order: Vec::new(),
                     return_type: Some(function.result.sql_type()),
                     display_width: ColumnWidth::Default,
-                    nullable: true,
                 }))))
             }
             ResolvedCall::Window(function, arguments) => {

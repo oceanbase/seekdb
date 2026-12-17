@@ -29,7 +29,7 @@ impl Session {
     ) -> error::Result<()> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let path = self.instance.environment.search_path();
+        let path = crate::session::environment::search_path(&self.state);
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(path);
         let relation = resolver.relation(crate::rows::table_name(table)?)?
             .ok_or(catalog::Error::TableNotFound)?;

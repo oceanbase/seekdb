@@ -165,6 +165,9 @@ pub struct Aggregate {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CaseExpr {
     pub operand: Option<Expr>,
+    /// One resolved equality operator per WHEN in a simple CASE.
+    /// Searched CASE conditions are already predicates.
+    pub comparisons: Vec<crate::SubjectComparison>,
     pub arms: Vec<[Expr; 2]>,
     pub otherwise: Expr,
     pub return_type: Option<SqlType>,
@@ -247,7 +250,9 @@ pub enum Predicate {
         lower: Expr,
         upper: Expr,
         comparison_types: [ComparisonType; 2],
-        operators: [ComparisonOperator; 2],
+        /// Inclusive >= and <= form a conjunction. NOT BETWEEN selects
+        /// strict < and > separately and combines them with OR.
+        operators: [crate::SubjectComparison; 2],
         negated: bool,
     },
     Membership {

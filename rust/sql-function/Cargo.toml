@@ -1,0 +1,14 @@
+[package]
+name = "sql-function"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+charset = { workspace = true }
+sql-session = { workspace = true }
+sql-types = { workspace = true }
+values = { workspace = true }
+
+[features]
+test-support = []

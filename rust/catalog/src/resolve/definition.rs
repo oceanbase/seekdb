@@ -57,7 +57,7 @@ impl codec::Catalog for Resolver<'_, '_> {
             Some(operator) => self.operator_by_oid(operator)?,
             None => self.procedure_by_oid(procedure.oid)?,
         };
-        if function.oid != procedure.oid || function.implementation.is_none() {
+        if ProcedureRef::from(function) != procedure || !function.executable {
             return Err(Error::InvalidCatalog);
         }
         if function.kind == ProcedureKind::Aggregate {

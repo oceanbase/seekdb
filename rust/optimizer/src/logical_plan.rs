@@ -61,6 +61,7 @@ pub enum LogicalPlan<'sql> {
         predicates: Vec<Predicate>,
     },
     Project {
+        final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,
     },
@@ -70,6 +71,7 @@ pub enum LogicalPlan<'sql> {
         columns: Vec<TargetEntry<'sql>>,
     },
     Window {
+        final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,
     },

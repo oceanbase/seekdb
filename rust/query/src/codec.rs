@@ -60,8 +60,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q7 removes legacy scalar nodes and stores resolved collation targets directly.
-const FORMAT: &[u8] = b"Q7\n";
+/// Q8 stores all ordinary functions as OID references with their actual arguments.
+const FORMAT: &[u8] = b"Q8\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.

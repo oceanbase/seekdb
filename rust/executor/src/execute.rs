@@ -113,10 +113,8 @@ pub fn execute<R: StatementReader>(
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
     let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    let eval = EvalContext {
-        control: control.execution(),
-        ..eval
-    };
+    let execution = control.execution();
+    let eval = eval.with_control(&execution);
     let ordered = crate::projection::needs_row_order(&plan.root);
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(
@@ -327,12 +325,13 @@ fn instantiate<R: StatementReader>(
             crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
         }),
         PhysicalNode::RowNumber {
+            function,
             input,
             input_layout,
             partition,
             output,
         } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::row_number(child, partition, input_layout, *output, memory, run)
+            crate::groups::row_number(child, partition, input_layout, *output, *function, memory, run)
         }),
         PhysicalNode::Limit { input, count: 0 } => {
             validate_tables(input, reader)?;

@@ -136,6 +136,16 @@ pub(crate) fn reserved(word: &str, postgres: bool) -> bool {
     .any(|keyword| word.eq_ignore_ascii_case(keyword))
 }
 
+/// PostgreSQL display names must round-trip through unquoted identifier
+/// matching. SQL value functions and special function syntax need quoting too.
+pub fn postgres_identifier_requires_quotes(input: &[u8]) -> bool {
+    !input.first().is_some_and(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+        || !input.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+        || std::str::from_utf8(input).is_ok_and(|word| {
+            reserved(word, true) || matches!(word, "current_schema" | "substring" | "trim" | "position")
+        })
+}
+
 pub fn identifier_requires_quotes(input: &[u8]) -> bool {
     const SHOW_CREATE_KEYWORDS: &[&[u8]] = &[
         b"binlog",

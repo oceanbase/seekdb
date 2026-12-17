@@ -180,7 +180,8 @@ def check_actions(binary, root):
             "INSERT INTO events VALUES (1,33),(2,44)")
     drop_key = "ALTER TABLE events DROP CONSTRAINT events_pkey"
     add_unique = "ALTER TABLE events ADD CONSTRAINT uv UNIQUE(v)"
-    view = "CREATE VIEW readings AS SELECT id, v+1 AS amount FROM events WHERE v>0"
+    view = ("CREATE VIEW readings AS SELECT id, v+1 AS amount, current_schema() AS visible_schema, "
+            "pg_typeof(v) AS value_type FROM events WHERE v>0")
     view_cases = [
         (base, view),
         ((*base, view), "DROP VIEW readings"),

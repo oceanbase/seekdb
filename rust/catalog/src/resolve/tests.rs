@@ -119,12 +119,29 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
         Err(Error::InvalidCatalog)
     ));
 
+    // Malformed invocation attributes cannot be repaired by a static OID match.
+    let mut previous = wrong_kind;
+    for changed in [
+        Proc { proisstrict: 0, ..subtraction.clone() },
+        Proc { provolatile: ::sql_types::postgres::routines::Volatility::Stable, ..subtraction.clone() },
+    ] {
+        writer.change(Some(&previous), Some(&changed))?;
+        let current = engine.catalog_snapshot(&tx)?;
+        let invalid = db.resolver(&current);
+        assert!(matches!(invalid.candidates(plus, &inputs), Err(Error::InvalidCatalog)));
+        assert!(matches!(
+            invalid.resolve_procedure(stored(subtraction.oid)),
+            Err(Error::InvalidCatalog)
+        ));
+        previous = changed;
+    }
+
     // A valid Rust implementation cannot override a mismatched pg_proc signature.
     let damaged = Proc {
         prorettype: Oid::INT8,
         ..subtraction.clone()
     };
-    writer.change(Some(&wrong_kind), Some(&damaged))?;
+    writer.change(Some(&previous), Some(&damaged))?;
     let changed = engine.catalog_snapshot(&tx)?;
     let invalid = db.resolver(&changed);
     for name in [plus, CallName::Function("int4mi")] {
@@ -243,7 +260,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
         if let [selected] = actual.as_slice() {
             let supported = entry.result.supports_value()
                 && entry.args.iter().all(|argument| argument.supports_value());
-            assert_eq!(selected.implementation.is_some(), supported, "{entry:?}");
+            assert_eq!(selected.executable, supported, "{entry:?}");
         }
     }
     for operator in db.local(&view).all::<Operator>()? {
@@ -255,7 +272,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             ..function
         };
         assert_eq!(resolver.candidates(name, &inputs)?, [selected]);
-        if function.implementation.is_none() {
+        if !function.executable {
             use query::{codec::Catalog, ProcedureRef};
             let reference = ProcedureRef::from(selected);
             assert!(matches!(resolver.resolve_procedure(reference), Err(Error::InvalidCatalog)));

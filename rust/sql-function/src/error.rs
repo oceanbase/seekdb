@@ -1,0 +1,99 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{FloatingOperation, IntegerOperation};
+use sql_types::IntegerWidth;
+use values::DecimalError;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionInterruption {
+    Cancelled,
+    Disconnected,
+    TimedOut,
+    TransactionTimedOut,
+}
+
+impl std::fmt::Display for ExecutionInterruption {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "execution interrupted: {self:?}")
+    }
+}
+
+impl std::error::Error for ExecutionInterruption {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FunctionError {
+    // The execution service retains the original diagnostic.
+    Service,
+    InvalidProgram,
+    ProgramLimit,
+    MissingInput,
+    InvalidRow,
+    TypeMismatch,
+    InvalidText,
+    InvalidIntegerText,
+    UnknownSetting,
+    Overflow {
+        operation: IntegerOperation,
+        left: i64,
+        right: i64,
+    },
+    FloatingOverflow {
+        operation: FloatingOperation,
+        single_precision: bool,
+        left_bits: u64,
+        right_bits: u64,
+    },
+    DivisionByZero,
+    NegativeSquareRoot,
+    NegativeSubstringLength,
+    StringTooLong,
+    Interrupted(ExecutionInterruption),
+    NegationOverflow,
+    NumericFunctionOverflow,
+    FloatOutOfRange,
+    IntegerDomainOutOfRange,
+    Decimal(DecimalError),
+    SignedOutOfRange {
+        width: IntegerWidth,
+        value: i64,
+    },
+}
+
+impl From<values::Error> for FunctionError {
+    fn from(error: values::Error) -> Self {
+        match error {
+            values::Error::InvalidRow => Self::InvalidRow,
+            values::Error::MissingInput => Self::MissingInput,
+            values::Error::TypeMismatch => Self::TypeMismatch,
+            values::Error::FloatOutOfRange => Self::FloatOutOfRange,
+        }
+    }
+}
+
+impl From<sql_session::SessionError> for FunctionError {
+    fn from(error: sql_session::SessionError) -> Self {
+        match error {
+            sql_session::SessionError::UnknownSetting => Self::UnknownSetting,
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "function execution failed: {self:?}")
+    }
+}
+
+impl std::error::Error for FunctionError {}

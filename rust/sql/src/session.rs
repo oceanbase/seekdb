@@ -131,15 +131,20 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
-    -> error::Result<crate::CompiledWrite<crate::rows::RelationVersion>>
+    -> error::Result<crate::CompiledWrite<crate::rows::RelationVersion, catalog::Oid>>
 {
-    crate::prepare_write(access.resolver()?, source, parameters, |table, _| access.write_table(table))
+    let resolver = access.resolver()?;
+    crate::prepare_write(resolver, source, parameters, |table, _| access.write_table(table),
+        |query, targets| {
+            let purpose = crate::select::SelectPurpose::Insert(parameters, targets);
+            crate::select::analyze_select(resolver, b"", query, purpose, || Ok(access))?.plan(resolver)
+        })
 }
 
 pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
-    client_id: u32,
+    state: sql_session::SessionState,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     settings: SessionSettings,
@@ -171,7 +176,7 @@ impl Session {
         Self {
             instance,
             disconnected: Arc::new(disconnected),
-            client_id,
+            state: sql_session::SessionState::new(client_id),
             config,
             active: None,
             settings: SessionSettings::inherit(snapshot),
@@ -181,8 +186,7 @@ impl Session {
     }
 
     pub fn register_backend(&mut self, pid: i32, application: &str) {
-        self.client_id = pid as u32;
-        self.instance.environment.set_application(application, false, false);
+        self.state.register_backend(pid as u32, application);
     }
 
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
@@ -204,14 +208,16 @@ impl Session {
     /// transaction stays failed until COMMIT, ROLLBACK or ROLLBACK TO.
     pub fn abort_failed_scope(&mut self) -> error::Result<()> {
         if let Some(tx) = self.active.as_ref() {
-            if let Some(name) = self.instance.environment.last_savepoint() {
+            if let Some(name) = self.state.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
+                    let name = name.to_vec();
+                    self.state.rollback_to(&name);
                     return Ok(());
                 }
             }
             return self.transaction(TransactionCommand::Rollback);
         }
-        self.instance.environment.finish(false);
+        self.state.finish(false);
         Ok(())
     }
 
@@ -243,7 +249,7 @@ impl Session {
         let hints = Parameters::Prepared(supplied);
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::ShowSearchPath) => {
-                (Vec::new(), self.instance.environment.show().0)
+                (Vec::new(), self.show_search_path().0)
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) if count == 0 => {
                 let (columns, _) = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
@@ -287,6 +293,7 @@ impl Session {
         &'s self,
     ) -> error::Result<Access<'s>> {
         Ok(Access {
+            state: &self.state,
             bindings: Default::default(),
             instance: &self.instance,
             owner: self.active.as_ref(),
@@ -343,7 +350,7 @@ impl Session {
                 self.transaction(command).map(|()| Reply::Command(tag, None))
             },
             Statement::Session(SessionCommand::ShowSearchPath) => {
-                self.emit_rows(self.instance.environment.show(), &mut emit)
+                self.emit_rows(self.show_search_path(), &mut emit)
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
                 use engine::ObjectLockMode as Mode;
@@ -372,12 +379,12 @@ impl Session {
             }
             Statement::Session(SessionCommand::SetSearchPath { names, local }) => {
                 if !local || self.active.is_some() {
-                    self.instance.environment.set(names, local, self.active.is_some())?;
+                    self.set_search_path(names, local)?;
                 }
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::ResetSearchPath) => {
-                self.instance.environment.set(&[], false, self.active.is_some())?;
+                self.set_search_path(&[], false)?;
                 Ok(Reply::Command("RESET", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
@@ -452,10 +459,14 @@ impl Session {
                 system_view::Relation::FileSettings => system_view::file_settings(self.config.as_ref())?,
             };
             let access = self.read_access()?;
-            let functions = Functions::new(&access, self.client_id);
-            let rows = system_view::select(&access, query, relation, rows, types, parameters, &functions)?;
+            let probe = self.cancellation_probe();
+            let control = self.read_control(&probe);
+            let plan = system_view::select_plan(&access, query, relation, types)?;
+            let functions = Functions::new(&access);
+            let rows = system_view::select(plan, relation, rows, parameters, &functions, control)
+                .map_err(|error| functions.execution_error(error))?;
             let reply = self.emit_rows(rows, emit)?;
-            self.publish_settings(functions.changes());
+            self.publish_read(functions.changes(), control)?;
             return Ok(reply);
         }
         let settings = self.compile_settings();
@@ -478,23 +489,26 @@ impl Session {
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         let implicit = self.active.is_none() && self.autocommit();
-        let client_id = self.client_id;
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe);
         let mut run = |access: &Access<'_>, execution: ReadExecution| {
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
-            let functions = Functions::new(access, client_id);
+            let functions = Functions::new(access);
             let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), functions.context(), |mut batches| {
+            plan.execute(parameters, access, control, functions.context(), |mut batches| {
                 while let Some(batch) = batches.next_batch(limit)? {
-                    emit(columns, batch)?;
+                    let output = functions.output_columns(columns, &batch)?;
+                    emit(&output, batch)?;
                 }
                 Ok(())
-            })?;
+            }).map_err(|error| functions.execution_error(error))?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                state: &self.state,
                 bindings: Default::default(),
                 instance: &self.instance,
                 owner: None,
@@ -506,23 +520,32 @@ impl Session {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(&access, execution?)?;
                 emit(&columns, Vec::new())?;
-                self.publish_settings(changes);
+                self.publish_read(changes, control)?;
                 return Ok(Reply::Rows);
             }
         }
         // Rebind under a normal owner when a lock needs to wait. No rows
         // have been sent. The entire query uses one post-wait data view.
         let (columns, changes) = self.with_read_access(|access, cache| {
-            let execution = compile(access, cache)?;
+            let mut execution = compile(access, cache);
             if implicit || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
                 let owner = if implicit { None } else { access.owner };
-                access.snapshot = access.instance.engine().snapshot(owner)
-                    ?;
+                let latest = access.instance.engine().snapshot(owner)?;
+                // A relation lock can wait across a change to pg_proc or
+                // pg_operator. Drop stale bindings, including a lookup error
+                // from the pre-wait snapshot, before evaluating any function.
+                let rebind = latest.version() != access.snapshot.version() && access.needs_rebind(&execution)?;
+                access.snapshot = latest;
+                if rebind {
+                    control.check()?;
+                    access.bindings.get_mut().clear();
+                    execution = compile(access, cache);
+                }
             }
-            run(access, execution)
+            run(access, execution?)
         })?;
         emit(&columns, Vec::new())?;
-        self.publish_settings(changes);
+        self.publish_read(changes, control)?;
         Ok(Reply::Rows)
     }
 
@@ -536,6 +559,7 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                state: &self.state,
                 bindings: Default::default(),
                 owner: self.active.as_ref(),
                 reads: None,
@@ -744,7 +768,7 @@ impl Session {
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let mut tx = self.instance.engine().begin_client_transaction(
-            isolation, read_only, deadline, self.client_id, explicit,
+            isolation, read_only, deadline, self.state.client_id(), explicit,
         )?;
         tx.set_cancellation(self.disconnected.clone());
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
@@ -781,7 +805,11 @@ impl Session {
         };
         result?;
         if self.active.is_some() {
-            self.instance.environment.savepoint(command);
+            match command {
+                SavepointCommand::Create(name) => self.state.savepoint(name),
+                SavepointCommand::Rollback(name) => self.state.rollback_to(name),
+                SavepointCommand::Release(name) => self.state.release(name),
+            }
         }
         Ok(())
     }
@@ -797,7 +825,7 @@ impl Session {
             } else {
                 engine.commit(&tx).map(drop).map_err(error::Error::from)
             };
-            self.instance.environment.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
+            self.state.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
                 return Err(error);

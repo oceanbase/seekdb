@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use binding::catalog::RelationLookup;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -20,7 +21,6 @@ use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
-use scalar::ProcedureLabels as _;
 use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -33,7 +33,7 @@ pub(crate) trait ReadCatalog {
     type Table;
     type Index;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
+    fn lookup_source(&mut self, source: TableReference<'_>) -> error::Result<ReadSource<Self::Metadata>>;
     fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
@@ -42,6 +42,11 @@ pub(crate) trait ReadCatalog {
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
+}
+
+pub(crate) enum ReadSource<T> {
+    Table(ReadTable<T>),
+    View(Box<query::Query<'static>>),
 }
 
 /// Resolved table and the snapshot offered to the binder.
@@ -87,7 +92,6 @@ impl SelectColumn {
 
 pub(crate) struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    procedure_labels: Option<std::sync::Arc<crate::catalog::ProcedureLabels>>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
@@ -159,10 +163,6 @@ impl<T, I> CompiledQuery<T, I> {
     where
         R: StatementReader<Table = T, Index = I>,
     {
-        let eval = scalar::EvalContext {
-            procedure_labels: self.procedure_labels.as_deref().map(|labels| labels as _),
-            ..eval
-        };
         executor::execute(&self.plan, parameters, reader, control, eval, consume)
     }
 }
@@ -236,12 +236,12 @@ fn describe_node<'a, T, I>(
 
 pub(crate) enum SelectPurpose<'a> {
     Execute(crate::catalog::Parameters<'a>),
+    Insert(crate::catalog::Parameters<'a>, &'a [binding::WriteColumn]),
     View,
 }
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
-    needs_procedure_labels: bool,
     catalog: C,
     tables: Vec<ReadTable<C::Table>>,
     parallel: bool,
@@ -265,31 +265,39 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let (parallel, timeout_hint_us) =
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
-    let parameters = match purpose {
-        SelectPurpose::Execute(parameters) => parameters,
+    let (parameters, targets) = match purpose {
+        SelectPurpose::Execute(parameters) => (parameters, &[][..]),
+        SelectPurpose::Insert(parameters, targets) => (parameters, targets),
         SelectPurpose::View => {
             context.view_definition = true;
-            crate::catalog::Parameters::Simple
+            (crate::catalog::Parameters::Simple, &[][..])
         }
     };
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
-    let (bound, needs_procedure_labels) = {
+    let bound = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
-                let table = catalog.lookup_table(TableReference {
+                let source = catalog.lookup_source(TableReference {
                     schema: name.schema_explicit.then_some(name.schema),
                     name: name.name,
                 })?;
-                let schema = table.columns.clone();
-                tables.push(table);
-                Ok(catalog_types::RelationLookup::Table(schema))
+                match source {
+                    ReadSource::Table(table) => {
+                        let schema = table.columns.clone();
+                        tables.push(table);
+                        Ok(RelationLookup::Table(schema))
+                    }
+                    // Expanding a view while defining another one would lose
+                    // the dependency on the object owning the stored rule.
+                    ReadSource::View(_) if context.view_definition => Err(sql_error::unsupported()),
+                    ReadSource::View(query) => Ok(RelationLookup::StoredView(query)),
+                }
             },
             parameters,
             resolver,
         );
-        let bound = binding::bind_native_read(node, sql, context, &snapshot);
-        (bound, snapshot.needs_procedure_labels.get())
+        binding::bind_read_with_targets(node, sql, context, &snapshot, targets)
     };
     // Check privilege even when binding rejected a column on a table it resolved.
     let tables = tables
@@ -299,7 +307,6 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
     Ok(AnalyzedSelect {
         query: bound,
-        needs_procedure_labels,
         catalog,
         tables,
         parallel,
@@ -316,31 +323,27 @@ pub fn prepare_select<C: ReadCatalog>(
     parameters: crate::catalog::Parameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    let AnalyzedSelect {
-        query: mut bound,
-        needs_procedure_labels,
-        mut catalog,
-        tables,
-        parallel,
-        timeout_hint_us,
-    } = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
-    rewrite::query(&mut bound);
-    let logical = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
-    let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
-    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    let mut plan = make_plan(physical, origins)?;
-    if needs_procedure_labels || plan.columns.iter().any(|c| c.descriptor.sql_type.oid() == sql_types::Oid::REGPROC) {
-        let labels = std::sync::Arc::new(crate::catalog::ProcedureLabels::load(resolver)?);
-        for column in &mut plan.columns {
-            if column.descriptor.sql_type.oid() == sql_types::Oid::REGPROC {
-                column.procedure_labels = Some(labels.clone());
-            }
-        }
-        plan.procedure_labels = Some(labels);
+    analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?.plan(resolver)
+}
+
+impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
+    pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+        let AnalyzedSelect {
+            query: mut bound,
+            mut catalog,
+            tables,
+            parallel,
+            timeout_hint_us,
+        } = self;
+        rewrite::query(&mut bound);
+        let logical = optimizer::optimize(bound)?;
+        let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
+        let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
+        if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
+        let mut plan = make_plan(physical, origins)?;
+        plan.timeout_hint_us = timeout_hint_us;
+        Ok(plan)
     }
-    plan.timeout_hint_us = timeout_hint_us;
-    Ok(plan)
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
@@ -423,5 +426,5 @@ fn make_plan<T, I>(
             original_name,
         })
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None, procedure_labels: None })
+    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None })
 }
