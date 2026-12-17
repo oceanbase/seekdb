@@ -79,17 +79,23 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
 /// The default frame without ORDER BY contains the whole partition. Keep
 /// just that partition and the unread tail of the last input batch. The
 /// parent may request fewer rows than the frame (e.g. LIMIT 1).
-pub(super) fn window_counts<E: From<Error> + From<MemoryLimit>>(
+pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
-    expressions: &[crate::plan::WindowCount],
+    expressions: &[AggregateExpr],
+    outputs: &[InputSlot],
+    eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut totals = vec![0_i64; expressions.len()];
+    if expressions.len() != outputs.len() {
+        return Err(Error::InvalidProgram.into());
+    }
+    let mut totals = Vec::new();
+    let mut state_memory = budget.reserve();
     let mut pending = Vec::<Vec<ScalarValue>>::new().into_iter();
     let mut ready = Vec::<Vec<ScalarValue>>::new().into_iter();
     let mut end = false;
@@ -97,7 +103,9 @@ pub(super) fn window_counts<E: From<Error> + From<MemoryLimit>>(
     let bytes = |row: &Vec<ScalarValue>| row_bytes(row).saturating_add(size_of::<Vec<ScalarValue>>());
     run(&mut |max| {
         if ready.len() == 0 {
-            totals.fill(0);
+            totals.clear();
+            let mut group = Group::new(&[], &[], expressions)?;
+            state_memory.resize(group.bytes())?;
             let mut rows = Vec::new();
             let mut key: Option<Vec<ScalarValue>> = None;
             let mut key_memory = budget.reserve();
@@ -127,27 +135,22 @@ pub(super) fn window_counts<E: From<Error> + From<MemoryLimit>>(
                     key_memory.resize(row_bytes(&values))?;
                     key = Some(values);
                 }
-                for (count, expr) in totals.iter_mut().zip(expressions) {
-                    if let Some(slot) = expr.argument {
-                        if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
-                            continue;
-                        }
-                    }
-                    *count = count.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?;
-                }
+                group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
                 rows.push(pending.next().unwrap());
             }
             if rows.is_empty() {
                 return Ok(None);
             }
+            totals = group.emit(&[], expressions)?;
+            state_memory.resize(row_bytes(&totals))?;
             ready = rows.into_iter();
         }
         check()?;
         let mut result = Vec::with_capacity(max.get().min(ready.len()));
         for mut row in ready.by_ref().take(max.get()) {
             memory.release(bytes(&row));
-            for (count, expr) in totals.iter().zip(expressions) {
-                *row.get_mut(expr.output.0).ok_or(Error::MissingInput)? = ScalarValue::bigint(*count);
+            for (total, slot) in totals.iter().zip(outputs) {
+                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
             }
             result.push(row);
         }

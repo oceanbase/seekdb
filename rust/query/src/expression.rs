@@ -782,6 +782,23 @@ impl Expr {
         }
     }
 
+    pub fn contains_window(&self) -> bool {
+        matches!(self, Self::Window(_)) || self.any_operand(Self::contains_window)
+    }
+
+    /// A window reads ordinary row values. Scalar expressions around the
+    /// window run after the partition results have been filled in.
+    pub fn visit_window_inputs(&self, visit: &mut impl FnMut(&Expr)) {
+        if matches!(self, Self::Window(_)) || !self.contains_window() {
+            visit(self);
+        } else {
+            self.any_operand(|child| {
+                child.visit_window_inputs(visit);
+                false
+            });
+        }
+    }
+
     pub fn contains_aggregate(&self) -> bool {
         matches!(self, Self::Aggregate(_)) || self.any_child(Self::contains_aggregate)
     }

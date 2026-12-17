@@ -104,13 +104,6 @@ mod aggregate;
 pub use aggregate::AggregateCall;
 
 #[derive(Debug)]
-pub struct WindowCount {
-    /// None denotes COUNT(*). A filtered input yields NULL for rejected rows.
-    pub argument: Option<InputSlot>,
-    pub output: InputSlot,
-}
-
-#[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
     Call(AggregateCall),
@@ -401,11 +394,12 @@ pub enum PhysicalNode<T, I> {
         keys: Vec<SortKey>,
         expressions: Vec<AggregateExpr>,
     },
-    WindowCounts {
+    WindowAggregates {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
-        expressions: Vec<WindowCount>,
+        expressions: Vec<AggregateExpr>,
+        outputs: Vec<InputSlot>,
     },
     RowNumber {
         function: sql_function::WindowInfo,
@@ -441,7 +435,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Page { input, .. }
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }
-            | Self::WindowCounts { input, .. }
+            | Self::WindowAggregates { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::FunctionScan { input, .. } => input.as_deref(),
             Self::Append { .. }

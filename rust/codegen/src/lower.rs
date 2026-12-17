@@ -22,7 +22,7 @@ pub(super) use set::{except, finish_set, generate_set_values};
 
 use executor::plan::{
     AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
-    ScanAccess, WindowCount,
+    ScanAccess,
 };
 use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
@@ -170,13 +170,25 @@ fn filtered_value(
     }, ty)
 }
 
-/// Counts without ORDER BY are independent of order within each partition.
+fn sum_expression(
+    slot: scalar::InputSlot, input: &sql_types::SqlType, result: sql_types::SqlType,
+) -> Result<AggregateExpr, LoweringError> {
+    if result.is_dynamic_numeric() && input.is_decimal() {
+        Ok(AggregateExpr::NumericSum(slot))
+    } else if input.is_integer() && (result == Oid::INT8.sql_type() || result.is_decimal()) {
+        Ok(AggregateExpr::Sum { slot, result_type: result })
+    } else {
+        Err(LoweringError::Unsupported)
+    }
+}
+
+/// Aggregates without ORDER BY use the whole partition.
 /// They can use the same stream as ROW_NUMBER with the same partition keys.
 struct WindowGroup<'a> {
     partition: &'a [Expr],
     order: &'a [SortKey],
     number: Option<scalar::InputSlot>,
-    counts: Vec<(scalar::InputSlot, Option<&'a Expr>)>,
+    aggregates: Vec<(scalar::InputSlot, AggregateFunction, Option<&'a Expr>)>,
 }
 
 pub(super) fn project_query<'sql, T, I>(
@@ -226,18 +238,32 @@ pub(super) fn project_with_probes<'sql, T, I>(
     });
     // A grouped ORDER BY can reference an unselected group key. Forward it
     // through the aggregate, then discard it after sorting, like a plain sort.
+    let project_windows = query.projection.iter().any(|item| {
+        !matches!(item.expression, Expr::Window(_)) && item.expression.contains_window()
+    });
+    if project_windows && (has_aggregate || !group_keys.is_empty() || !query.having.is_empty() || query.lock.is_some()) {
+        return Err(LoweringError::Unsupported);
+    }
     let mut hidden_keys = Vec::new();
-    if !query.distinct && !group_keys.is_empty() {
+    if !query.distinct && (!group_keys.is_empty() || project_windows) {
         for order in &query.order {
             let key = &order.expression;
-            if slot_expressions.contains(&key) && !query.projection.iter().any(|t| &t.expression == key)
+            let window_key = project_windows && !matches!(key, Expr::OutputRef { .. });
+            if (window_key || slot_expressions.contains(&key)) && !query.projection.iter().any(|t| &t.expression == key)
                 && !hidden_keys.contains(&key)
             {
                 hidden_keys.push(key);
             }
         }
     }
-    let grouped = if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() {
+    let grouped = if project_windows {
+        let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
+        let mut keys = Vec::new();
+        for target in targets.clone() {
+            target.visit_window_inputs(&mut |expr| keys.push(expr.clone()));
+        }
+        Some(lowering.group_projection(keys, targets, &[], &[])?)
+    } else if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
@@ -276,7 +302,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let index = windows.iter().position(|group| group.partition == spec.partition)
                     .unwrap_or_else(|| {
                         windows.push(WindowGroup {
-                            partition: &spec.partition, order: &[], number: None, counts: Vec::new(),
+                            partition: &spec.partition, order: &[], number: None, aggregates: Vec::new(),
                         });
                         windows.len() - 1
                     });
@@ -286,9 +312,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         group.order = &spec.order;
                         group.number = Some(slot);
                     }
-                    WindowFunction::Aggregate(AggregateFunction::Count)
+                    WindowFunction::Aggregate(function @ (AggregateFunction::Count | AggregateFunction::Sum))
                         if spec.order.is_empty() && expression.arguments.len() <= 1 => {
-                        group.counts.push((slot, expression.arguments.first()));
+                        group.aggregates.push((slot, function, expression.arguments.first()));
                     }
                     _ => return Err(LoweringError::Unsupported),
                 }
@@ -396,22 +422,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         slot_expressions.push(first);
                         second
                     }
-                    (AggregateFunction::Sum, [argument])
-                        if descriptor.sql_type.is_dynamic_numeric()
-                            && output_column(argument)?.sql_type.is_decimal() =>
-                    {
-                        aggregates.push(AggregateExpr::NumericSum(slot));
-                        argument
-                    }
-                    (AggregateFunction::Sum, [argument])
-                        if output_column(argument)?.sql_type.is_integer()
-                            && (descriptor.sql_type == Oid::INT8.sql_type()
-                                || descriptor.sql_type.is_decimal()) =>
-                    {
-                        aggregates.push(AggregateExpr::Sum {
-                            slot,
-                            result_type: descriptor.sql_type,
-                        });
+                    (AggregateFunction::Sum, [argument]) => {
+                        aggregates.push(sum_expression(slot, &output_column(argument)?.sql_type, descriptor.sql_type)?);
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported.into()),
@@ -503,20 +515,30 @@ pub(super) fn project_with_probes<'sql, T, I>(
         for order in group.order {
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
-        let mut counts = Vec::with_capacity(group.counts.len());
-        for (output, argument) in group.counts {
-            let argument = if let Some(value) = argument {
+        let mut expressions = Vec::with_capacity(group.aggregates.len());
+        let mut outputs = Vec::with_capacity(group.aggregates.len());
+        for (output, function, argument) in group.aggregates {
+            let expr = if let Some(value) = argument {
                 let slot = scalar::InputSlot(slots.len());
+                let column = output_column(value)?;
+                let expr = match function {
+                    AggregateFunction::Count => AggregateExpr::Count(slot),
+                    AggregateFunction::Sum => sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?,
+                    _ => return Err(LoweringError::Unsupported),
+                };
                 slots.push(lowering.expression(value)?);
-                columns.push(output_column(value)?);
-                Some(slot)
+                columns.push(column);
+                expr
+            } else if function == AggregateFunction::Count {
+                AggregateExpr::CountAll
             } else {
-                None
+                return Err(LoweringError::Unsupported);
             };
-            counts.push(WindowCount { argument, output });
+            expressions.push(expr);
+            outputs.push(output);
         }
         has_hidden_columns |= slots.len() != columns_before;
-        window_plans.push((group.number, counts, partition, keys));
+        window_plans.push((group.number, expressions, outputs, partition, keys));
     }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
@@ -609,23 +631,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     probes: group_probes.into_iter().map(|(_, probe)| probe).collect(),
                 };
             }
-            if let Some((_, expressions, predicates)) = post_group {
-                if !predicates.is_empty() {
-                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
-                }
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns())?};
-            }
         }
-        for (number, counts, partition, keys) in window_plans {
+        for (number, expressions, outputs, partition, keys) in window_plans {
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
-            if !counts.is_empty() {
-                root = PhysicalNode::WindowCounts {
+            if !expressions.is_empty() {
+                root = PhysicalNode::WindowAggregates {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition: partition.clone(),
-                    expressions: counts,
+                    expressions, outputs,
                 };
             }
             if let Some(output) = number {
@@ -637,8 +653,16 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
+        if let Some((_, expressions, predicates)) = post_group {
+            if !predicates.is_empty() {
+                root = PhysicalNode::Filter { input: Box::new(root), predicates };
+            }
+            root = PhysicalNode::Projection {
+                input: Box::new(root), expressions: share_projection(expressions, output.columns())?,
+            };
+        }
         if let Some(keys) = ordering {
-            let input_layout = if grouped { Arc::new(output.clone()) } else { input_layout };
+            let input_layout = if grouped || project_windows { Arc::new(output.clone()) } else { input_layout };
             let distinct_keys = if query.distinct_on > 0 {
                 Some(keys.get(..query.distinct_on).ok_or(LoweringError::Unsupported)?.to_vec())
             } else {

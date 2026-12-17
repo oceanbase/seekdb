@@ -231,14 +231,14 @@ impl<'sql> WindowInput<'sql> {
             }
         }
         if let Some(test) = self.filter.as_deref() {
-            let WindowFunction::Aggregate(AggregateFunction::Count) = self.function else {
+            let WindowFunction::Aggregate(function @ (AggregateFunction::Count | AggregateFunction::Sum)) = self.function else {
                 return Ok(None);
             };
             let Some(condition) = test.bind(&inputs, context, location, catalog)? else {
                 return Ok(None);
             };
             let condition = aggregate::filter_condition(condition, catalog)?;
-            aggregate::filter_null_skipping_input(AggregateFunction::Count, &mut arguments, condition)?;
+            aggregate::filter_null_skipping_input(function, &mut arguments, condition)?;
         }
         if self.nonconstant_position {
             return Err(crate::diagnostic::window("window position must be constant"));

@@ -704,9 +704,9 @@ fn instantiate<R: StatementReader>(
                 crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
             })
         }
-        PhysicalNode::WindowCounts { input, input_layout, partition, expressions } => {
+        PhysicalNode::WindowAggregates { input, input_layout, partition, expressions, outputs } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_counts(child, partition, input_layout, expressions, &check, memory, run)
+                crate::groups::window_aggregates(child, partition, input_layout, expressions, outputs, eval, &check, memory, run)
             })
         }
         PhysicalNode::RowNumber { input, input_layout, partition, output } => {
