@@ -114,6 +114,7 @@ pub enum AggregateExpr {
     Count(InputSlot),
     /// Input is ordered by the group keys followed by this slot.
     CountDistinct(InputSlot),
+    NumericSum(InputSlot),
     Sum { slot: InputSlot, result_type: SqlType },
 }
 

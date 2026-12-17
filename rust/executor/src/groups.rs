@@ -125,6 +125,7 @@ enum State {
     Number(i128),
     DistinctCount { last: ScalarValue, count: i64 },
     Extremum(ScalarValue),
+    NumericSum(ScalarValue),
     Array { items: Vec<Option<String>>, last: Option<ScalarValue> },
     Jsonb(String),
     Text(Vec<u8>),
@@ -260,7 +261,34 @@ impl Group {
                     }
                     1
                 }
-            }
+                AggregateExpr::NumericSum(slot) => {
+                    let input = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    let Some(value) = input.as_decimal().map_err(Error::from)? else {
+                        continue;
+                    };
+                    let next = match state {
+                        State::Empty => input.clone(),
+                        State::NumericSum(prior) => {
+                            let sum = prior.as_decimal().map_err(Error::from)?.ok_or(Error::InvalidProgram)?;
+                            let next = sum.add(value, &Oid::NUMERIC.sql_type()).map_err(Error::Decimal)?;
+                            memory.release(prior.retained_payload_bytes());
+                            ScalarValue::decimal(next).map_err(Error::from)?
+                        }
+                        _ => return Err(Error::InvalidProgram.into()),
+                    };
+                    memory.grow(next.retained_payload_bytes())?;
+                    *state = State::NumericSum(next);
+                    continue;
+                }
+                AggregateExpr::Sum { slot, .. } => {
+                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? else {
+                        continue;
+                    };
+                    i128::from(value)
+                }
+            };
+            let sum=match *state {State::Empty=>0,State::Number(n)=>n,_=>return Err(Error::InvalidProgram.into())};
+            *state=State::Number(sum.checked_add(value).ok_or(Error::IntegerDomainOutOfRange)?);
         }
         Ok(())
     }
@@ -286,7 +314,7 @@ impl Group {
             let state=match state {
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
-                State::Extremum(value)=>{row.push(value);continue;},
+                State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
                 State::Jsonb(mut out) => {
                     out.push(']');
                     row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
@@ -296,7 +324,7 @@ impl Group {
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::JsonbAgg(_)|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::NumericSum(_) | AggregateExpr::JsonbAgg(_)|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     let index = keys

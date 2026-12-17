@@ -307,15 +307,22 @@ pub(super) fn project_query<'sql, T, I>(
                         slot_expressions.push(value);
                         delimiter
                     }
-                    (_, [] | [_]) => {
-                        if definition.result_type != descriptor.sql_type.oid() {
-                            return Err(LoweringError::Unsupported.into());
-                        }
-                        let argument = aggregate.arguments.first();
-                        let call = AggregateCall::new(definition, argument.map(|_| slot))
-                            .ok_or(LoweringError::Unsupported)?;
-                        aggregates.push(AggregateExpr::Call(call));
-                        let Some(argument) = argument else { continue };
+                    (AggregateFunction::Sum, [argument])
+                        if descriptor.sql_type.is_dynamic_numeric()
+                            && output_column(argument)?.sql_type.is_decimal() =>
+                    {
+                        aggregates.push(AggregateExpr::NumericSum(slot));
+                        argument
+                    }
+                    (AggregateFunction::Sum, [argument])
+                        if output_column(argument)?.sql_type.is_integer()
+                            && (descriptor.sql_type == Oid::INT8.sql_type()
+                                || descriptor.sql_type.is_decimal()) =>
+                    {
+                        aggregates.push(AggregateExpr::Sum {
+                            slot,
+                            result_type: descriptor.sql_type,
+                        });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported.into()),
