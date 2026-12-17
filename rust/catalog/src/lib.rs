@@ -119,6 +119,8 @@ pub enum Error {
     PendingTriggers(&'static str, String),
     #[error("operator class \"{0}\" for access method \"{1}\" already exists")]
     OperatorClassExists(String, &'static str),
+    #[error(r#"data type {0} has no default operator class for access method "{1}""#)]
+    NoOperatorClass(&'static str, &'static str),
     #[error("type \"{0}\" does not exist")]
     TypeNotFound(String),
     #[error(r#"enum label "{0}" used more than once"#)]

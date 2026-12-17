@@ -966,6 +966,9 @@ macro_rules! builtin_procedures {
             UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 
             // Additional overloads used during operator resolution
+            CIRCLE_CENTER = 1472: circle_center(CIRCLE) -> POINT, null Strict, Immutable, Propagate, scalar(circle_center);
+            CIRCLE_OVERLAP = 1459: circle_overlap(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_overlap), operator 1513 "&&";
+            POINT_NE = 988: point_ne(POINT, POINT) -> BOOL, null Strict, Immutable, Propagate, scalar(point_ne), operator 713 Ne;
             POINT_ADD = 1441: point_add(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 731 "+";
             POINT_SUB = 1442: point_sub(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 732 "-";
             POINT_MUL = 1443: point_mul(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 733 "*";

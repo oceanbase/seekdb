@@ -59,6 +59,48 @@ impl fmt::Display for Point {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Circle {
+    pub center: Point,
+    pub radius: f64,
+}
+
+impl Circle {
+    pub fn parse(raw: &str) -> Result<Self, PointError> {
+        let input = raw.trim();
+        let body = if let Some(rest) = input.strip_prefix('<') {
+            rest.strip_suffix('>').ok_or(PointError::Syntax)?
+        } else if let Some(rest) = input.strip_prefix('(').filter(|s| s.trim_start().starts_with('(')) {
+            rest.strip_suffix(')').ok_or(PointError::Syntax)?
+        } else {
+            input
+        }.trim();
+        let (point, radius) = if let Some((point, radius)) = body.split_once(')') {
+            let point = point.strip_prefix('(').ok_or(PointError::Syntax)?;
+            let radius = radius.trim_start();
+            (point, radius.strip_prefix(',').unwrap_or(radius))
+        } else {
+            body.rsplit_once(',').ok_or(PointError::Syntax)?
+        };
+        let center = Point::parse(point)?;
+        let radius = coordinate(radius.trim())?;
+        if radius < 0.0 { return Err(PointError::Syntax); }
+        Ok(Self { center, radius })
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        let distance = (self.center.0 - other.center.0).hypot(self.center.1 - other.center.1);
+        let limit = self.radius + other.radius;
+        distance <= limit || distance - limit <= 1e-6
+    }
+}
+
+impl fmt::Display for Circle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{},{}>", self.center, FloatText(self.radius))
+    }
+}
+
 #[derive(Debug)]
 pub enum Geometry {
     Segment([Point; 2]),

@@ -92,7 +92,7 @@ mod money;
 mod point;
 mod float;
 pub use float::FloatText;
-pub use point::{Geometry, Point, PointError};
+pub use point::{Circle, Geometry, Point, PointError};
 mod network;
 pub use network::Network;
 pub use money::Money;
@@ -191,7 +191,7 @@ types! {
     FLOAT4 = 700, "float4", 4;
     FLOAT8 = 701, "float8", 8;
     UNKNOWN = 705, "unknown", -2;
-    CIRCLE = 718, "circle", 24, catalog_only;
+    CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
     INET = 869, "inet", -1;
     CHAR_ARRAY = 1002, "_char", -1;

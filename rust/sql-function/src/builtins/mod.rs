@@ -15,6 +15,8 @@
 pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod comparison;
+mod geometry;
+pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;
 mod string;

@@ -90,6 +90,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (2745, GIN, "array_ops"),
     (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
+    (2595, GIST, "circle_ops"),
     (5000, SPGIST, "box_ops"),
     (4017, SPGIST, "text_ops"),
     (4056, BRIN, "text_minmax_ops"),
@@ -128,6 +129,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (ARRAY_OPS.0, GIN, "array_ops", 2745, Oid::ANYARRAY, true),
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
+    (10065, GIST, "circle_ops", 2595, Oid::CIRCLE, true),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
     (SPGIST_TEXT_OPS.0, SPGIST, "text_ops", 4017, Oid::TEXT, true),

@@ -88,6 +88,9 @@ impl IndexPart {
 
 impl crate::IndexAccess {
     pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute], parts: &[IndexPart]) -> Result<String> {
+        if self == Self::Btree && keys.iter().any(|a| a.atttypid == Oid::CIRCLE) {
+            return Err(Error::NoOperatorClass("circle", "btree"));
+        }
         if self == Self::Btree && parts.iter().any(|part| matches!(part, IndexPart::Column(_, k) if k.text_pattern)) {
             let mut classes = Vec::with_capacity(keys.len());
             for (attr, part) in keys.iter().zip(parts) {

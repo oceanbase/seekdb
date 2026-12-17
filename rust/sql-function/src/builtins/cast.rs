@@ -587,6 +587,14 @@ fn convert_representation(
                 .ok_or(FunctionError::InvalidText)?;
             Ok(text(snapshot.to_string()))
         }
+        Oid::CIRCLE => {
+            let circle = sql_types::postgres::Circle::parse(&render(context, view, source)?)
+                .map_err(|e| match e {
+                    sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
+                    sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
+                })?;
+            Ok(text(circle.to_string()))
+        }
         Oid::POINT => {
             let point = sql_types::postgres::Point::parse(&render(context, view, source)?)
                 .map_err(|e| match e {

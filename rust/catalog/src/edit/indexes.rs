@@ -316,6 +316,9 @@ impl Writer<'_> {
             }
             let attr =
                 Attribute::new(index.oid, slot + 1, column)?.into_index(index.oid, slot + 1)?;
+            if slot < key_count && attr.atttypid == Oid::CIRCLE {
+                return Err(Error::NoOperatorClass("circle", "btree"));
+            }
             self.insert(&attr)?;
             collations.push(attr.attcollation);
             types.push(attr.atttypid);
