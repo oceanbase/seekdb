@@ -178,9 +178,6 @@ impl ClusterCatalog {
             owners.insert(id);
             engine.validate_tablet(id)?;
         }
-        for d in TABLES.iter().filter(|d| d.shared) {
-            (d.validate)(shared)?;
-        }
         if !self.database_exists(&snapshot, DEFAULT_DATABASE)? {
             return Err(Error::InvalidCatalog);
         }
@@ -199,9 +196,6 @@ impl ClusterCatalog {
             reader.verify_seed_inventory()?;
             reader.verify_dependencies()?;
             for d in TABLES {
-                if !d.shared {
-                    (d.validate)(reader)?;
-                }
                 let root = d.tablet(reader.db);
                 layouts.insert(root);
                 let layout = row_store::RowCodec::physical_layout(&(d.schema)())

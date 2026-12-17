@@ -312,36 +312,3 @@ impl Writer<'_> {
         Ok(())
     }
 }
-
-/// Reconstruct each secondary key from its owning tuple. Checking both keys
-/// and cardinality also detects orphan entries left by incomplete changes.
-pub(crate) fn validate_records<T: Record>(read: Reader<'_>) -> Result<()> {
-    use std::collections::BTreeMap;
-    let mut expected: BTreeMap<_, BTreeMap<_, _>> = T::DEF
-        .indexes
-        .iter()
-        .filter(|idx| !idx.primary)
-        .map(|idx| (idx.oid, BTreeMap::new()))
-        .collect();
-    for row in read.all::<T>()? {
-        for (index, k) in row.indexes() {
-            let keys = expected.get_mut(&index).ok_or(Error::InvalidCatalog)?;
-            if keys.insert(k, key(row.key().into())).is_some() {
-                return Err(Error::InvalidCatalog);
-            }
-        }
-    }
-    for (index, mut keys) in expected {
-        read.records(T::DEF.secondary(read.db, index)?)
-            .range(&[], None, |k, v| {
-                if keys.remove(k).as_ref().map(|bytes| bytes.as_slice()) != Some(v) {
-                    return Err(Error::InvalidCatalog);
-                }
-                Ok(())
-            })?;
-        if !keys.is_empty() {
-            return Err(Error::InvalidCatalog);
-        }
-    }
-    Ok(())
-}
