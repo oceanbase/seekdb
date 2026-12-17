@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL diagnostics and positional array assignments.
-use super::{Error, ScalarValue};
+//! Built-in instructions selected at bind time. No catalog access on a row.
+
+pub(super) mod bytea;
+
+use super::{cast_integer, Error, OverflowPolicy, ScalarValue, ScalarValueView};
 use charset::TextCollation;
 use sql_types::{postgres::Array, Oid};
 

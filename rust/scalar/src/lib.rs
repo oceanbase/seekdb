@@ -378,6 +378,8 @@ pub enum BinaryOp {
     TimestampShift { zoned: bool, subtract: bool },
     ConvertTo,
     Encode,
+    Decode,
+    GetByte,
     HashTextExtended,
     JsonbConcat,
     JsonbExists,
@@ -554,7 +556,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | Extract(_) | DateShift { .. } | TimestampShift { .. } | Encode | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | Extract(_) | DateShift { .. } | TimestampShift { .. } | Encode | Decode | GetByte | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayPush(ty, prepend)=>postgres::array_push(ty,prepend,&left,&right),
@@ -573,6 +575,8 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                     DateShift { subtract } => postgres::shift_date(&left, &right, subtract),
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonbContains => postgres::jsonb_contains(&left, &right),
+                    Decode => postgres::bytea::decode(&left, &right),
+                    GetByte => postgres::bytea::get_byte(&left, &right),
                     Encode => postgres::encode(&left, &right),
                     HashTextExtended => {
                         let bytes = left.as_bytes()?.ok_or(Error::TypeMismatch)?;

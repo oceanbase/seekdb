@@ -451,6 +451,8 @@ pub enum Implementation {
     Sha384,
     Sha512,
     Encode,
+    Decode,
+    GetByte,
     Md5,
     HashText,
     HashTextExtended,
@@ -684,6 +686,8 @@ routines! {
     3420: sha256(BYTEA) -> BYTEA, Sha256;
     3421: sha384(BYTEA) -> BYTEA, Sha384;
     3422: sha512(BYTEA) -> BYTEA, Sha512;
+    721: get_byte(BYTEA,INT4) -> INT4, GetByte;
+    1947: decode(TEXT,TEXT) -> BYTEA, Decode;
     1946: encode(BYTEA,TEXT) -> TEXT, Encode;
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);
     1067: generate_series(INT4,INT4) -> INT4, Session(GenerateSeries);

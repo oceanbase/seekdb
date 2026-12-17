@@ -488,6 +488,10 @@ impl<'a> Lowering<'a> {
                         BinaryOp::JsonbContains, self.expression(document)?, self.expression(query)?),
                     (Implementation::ConvertTo, [data, encoding]) => PhysicalExprKind::Binary(
                         BinaryOp::ConvertTo, self.expression(data)?, self.expression(encoding)?),
+                    (Implementation::Decode, [data, format]) => PhysicalExprKind::Binary(
+                        BinaryOp::Decode, self.expression(data)?, self.expression(format)?),
+                    (Implementation::GetByte, [data, index]) => PhysicalExprKind::Binary(
+                        BinaryOp::GetByte, self.expression(data)?, self.expression(index)?),
                     (Implementation::Encode, [data, format]) => PhysicalExprKind::Binary(
                         BinaryOp::Encode, self.expression(data)?, self.expression(format)?),
                     (Implementation::Md5, [value]) => PhysicalExprKind::Md5(self.expression(value)?),
