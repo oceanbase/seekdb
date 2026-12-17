@@ -156,6 +156,7 @@ types! {
     TRIGGER = 2279, "trigger", 4;
     ANYELEMENT = 2283, "anyelement", 4;
     ANYNONARRAY = 2776, "anynonarray", 4;
+    ANYCOMPATIBLE = 5077, "anycompatible", 4;
     ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
     CSTRING = 2275, "cstring", -2;
     ANYARRAY = 2277, "anyarray", -1;
@@ -293,6 +294,7 @@ impl Oid {
                 | Self::TRIGGER
                 | Self::ANYELEMENT
                 | Self::ANYNONARRAY
+                | Self::ANYCOMPATIBLE
                 | Self::ANYCOMPATIBLEARRAY
         )
     }
@@ -329,7 +331,7 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLEARRAY => "P",
+            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLE | Self::ANYCOMPATIBLEARRAY => "P",
             Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",

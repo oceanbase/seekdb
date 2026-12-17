@@ -271,6 +271,7 @@ pub enum BinaryOp {
     LikePattern,
     ArrayElement(sql_types::Oid),
     ArrayConcat(sql_types::Oid),
+    ArrayRemove(sql_types::Oid),
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
     ArrayMember(sql_types::Oid),
     FormatInteger,
@@ -420,12 +421,12 @@ impl BinaryOp {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            ArrayConcat(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            ArrayConcat(_) | ArrayRemove(_) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayConcat(_) if left.is_null()=>Ok(right),
                     ArrayConcat(_) if right.is_null()=>Ok(left),
-                    ArrayMember(_) if !left.is_null()=>postgres::array(self.clone(),&left,&right),
+                    ArrayMember(_) | ArrayRemove(_) if !left.is_null()=>postgres::array(self.clone(),&left,&right),
                     _ if left.is_null() || right.is_null()=>Ok(ScalarValue::NULL),
                     RandomInteger=>match (left.as_i64()?,right.as_i64()?) {
                         (Some(min),Some(max)) if min<=max=>Ok(ScalarValue::bigint(fastrand::i64(min..=max))),

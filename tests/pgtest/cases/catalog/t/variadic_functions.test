@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT format('escaped %%') AS escaped,format('%s %s %I %L',42,'pg_class'::regclass,'MyTable','a''b') AS mixed;
+SELECT concat_ws(':','a',NULL,22,'b',NULL,'c') AS joined,concat_ws(NULL,'a','b') IS NULL AS null_separator;
+SELECT format('%s/%L',NULL,NULL) AS nulls,quote_literal(42) AS quoted,quote_literal('abc') AS literal;
+SELECT concat_ws(',',true,false) AS flags,format('%s',true) AS flag;
+--error 22004
+SELECT format('%I',NULL);
+CREATE TABLE formatted_data(n int, label text);
+INSERT INTO formatted_data VALUES(4,'a'),(7,NULL);
+CREATE VIEW formatted_v AS SELECT n,format('%s=%L',n,label) AS pair,concat_ws('-',n,label,'end') AS joined FROM formatted_data;
+--kill
+--start
+SELECT * FROM formatted_v ORDER BY n;
+DROP VIEW formatted_v;
+DROP TABLE formatted_data;

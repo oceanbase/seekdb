@@ -266,9 +266,27 @@ impl<C: Catalog> Context<'_, C> {
                 let routine = ::sql_types::postgres::routines::routine(proc.oid)
                     .ok_or(Error::InvalidDefinition)?;
                 let mut array_type = None;
-                if routine.args.len() != operands.len()
-                    || routine.result != result.oid()
-                    || operands.iter().zip(routine.args).any(|(v, ty)| {
+                use sql_types::postgres::Oid;
+                let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
+                    result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                    result.oid()
+                } else {
+                    routine.result
+                };
+                if !routine.accepts_arity(operands.len())
+                    || expected != result.oid()
+                    || operands.iter().enumerate().any(|(index, v)| {
+                        let ty = &routine.argument(index);
+                        let actual = || v.sql_type().and_then(|t| t.base_type().builtin());
+                        if *ty == Oid::ANY && routine.variadic().is_some() {
+                            return actual().is_none();
+                        }
+                        if *ty == Oid::ANYCOMPATIBLEARRAY {
+                            return actual() != Some(expected);
+                        }
+                        if *ty == Oid::ANYCOMPATIBLE {
+                            return actual() != expected.array_element();
+                        }
                         if *ty == sql_types::postgres::Oid::ANYNONARRAY {
                             // The binder inserts a text assignment cast on the
                             // polymorphic side of textanycat and anytextcat.

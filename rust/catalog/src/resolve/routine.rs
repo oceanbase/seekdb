@@ -20,6 +20,7 @@ use std::sync::Arc;
 impl Proc {
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = Oid(14534);
+    pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
@@ -203,7 +204,7 @@ impl Resolver<'_, '_> {
         } else {
             // Internal callback signatures are resolvable by catalog DDL but
             // cannot be called by SQL expressions.
-            if p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
+            if p.oid == Proc::PLPGSQL_HANDLER || p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
                 return Err(Error::WrongObjectType);
             }
             Ok(Candidate::Builtin(function_row(p)?))
@@ -302,7 +303,11 @@ impl Resolver<'_, '_> {
         // signature. Other overloads stay eligible for implicit coercion.
         let mut rows = self.reader.named::<Proc>(Oid(2691), name)?;
         rows.retain(|p| {
-            arity.is_none_or(|n| (p.pronargs - p.pronargdefaults..=p.pronargs).contains(&(n as i64)))
+            arity.is_none_or(|n| {
+                let count = n as i64;
+                count >= p.pronargs - p.pronargdefaults
+                    && (count <= p.pronargs || p.provariadic != Oid::INVALID)
+            })
                 && path.contains(&p.pronamespace)
         });
         rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));

@@ -384,6 +384,7 @@ pronamespace	0	0	26	4	0	-1	0
 prorettype	0	0	26	4	0	-1	0
 pronargs	0	0	21	2	0	-1	0
 proargtypes	0	0	30	-1	0	-1	0
+provariadic	0	0	26	4	0	-1	0
 proisstrict	0	0	16	1	0	-1	0
 proretset	0	0	16	1	0	-1	0
 provolatile	0	0	18	1	0	-1	0
@@ -399,7 +400,7 @@ proargnames	0	0	1009	-1	0	-1	0
 pronargdefaults	0	0	21	2	0	-1	0
 proargdefaults	0	0	194	-1	0	-1	0
 prosqlbody	0	0	194	-1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes	proisstrict	proretset	provolatile	prokind	proowner	proparallel	prosecdef	proleakproof	proacl	prolang	prosrc	proargnames	pronargdefaults	proargdefaults	prosqlbody
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	provariadic	proisstrict	proretset	provolatile	prokind	proowner	proparallel	prosecdef	proleakproof	proacl	prolang	prosrc	proargnames	pronargdefaults	proargdefaults	prosqlbody
 pg_publication
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

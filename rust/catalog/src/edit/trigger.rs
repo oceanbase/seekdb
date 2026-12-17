@@ -51,6 +51,7 @@ impl CatalogEdit<'_> {
             prolang: Proc::PLPGSQL,
             prorettype: Oid::TRIGGER,
             pronargs: 0,
+            provariadic: Oid::INVALID,
             proargtypes: String::new(),
             proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
             proisstrict: 0,

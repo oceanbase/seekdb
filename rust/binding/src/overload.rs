@@ -86,7 +86,7 @@ fn select(
                 continue;
             }
             if (target == Oid::RECORD && !source.is_builtin())
-                || matches!(target, Oid::ANY | Oid::ANYELEMENT)
+                || matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE)
                 || (target == Oid::ANYNONARRAY && source.category() != "A")
                 || (target == Oid::ANYCOMPATIBLEARRAY && source.category() == "A")
             {
@@ -751,7 +751,7 @@ pub(crate) fn bind_at(
                 let valid = match candidate {
                     Candidate::Sql(f) => f.omitted_arguments(values.len()).is_some(),
                     Candidate::Builtin(p) => {
-                        p.args.len() == values.len()
+                        p.accepts_arity(values.len())
                             && p.result.is_builtin()
                             && p.args.iter().all(|arg| arg.is_builtin())
                     }
@@ -770,7 +770,7 @@ pub(crate) fn bind_at(
                         Candidate::Builtin(p) => {
                             actual.is_none()
                                 || matches!(
-                                    p.args[i],
+                                    p.argument(i),
                                     Oid::ANY | Oid::ANYELEMENT | Oid::ANYNONARRAY | Oid::RECORD
                                 )
                         }
@@ -842,21 +842,45 @@ pub(crate) fn bind_at(
             .ok_or_else(sql_error::unsupported)?,
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => {
-            let ty = inputs.iter().copied().flatten().next().ok_or_else(sql_error::unsupported)?;
-            if inputs.iter().flatten().any(|&t| t != ty) {
-                return Err(sql_error::unsupported());
+            // Resolve the common element once. Untyped array inputs take
+            // their element type from a typed scalar, or text if all unknown.
+            let mut array = None;
+            let mut scalar = None;
+            for (declared, actual) in proc.args.iter().zip(&inputs) {
+                let Some(ty) = *actual else { continue };
+                if *declared == Oid::ANYCOMPATIBLEARRAY {
+                    if array.replace(ty).is_some_and(|old| old != ty) {
+                        return Err(sql_error::unsupported());
+                    }
+                } else if *declared == Oid::ANYCOMPATIBLE {
+                    scalar = Some(ty);
+                }
             }
-            ty
+            match array {
+                Some(array) => array,
+                None => scalar.unwrap_or(Oid::TEXT).array_type().ok_or_else(sql_error::unsupported)?,
+            }
         }
         ty => ty,
     };
     let result_type = result_collation(result.sql_type(), values.iter())?;
     let operands = values
         .into_iter()
-        .zip(proc.args)
         .enumerate()
-        .map(|(i, (value, target))| {
-            if *target == Oid::ANYCOMPATIBLEARRAY {
+        .map(|(i, value)| {
+            let target = &proc.argument(i);
+            if *target == Oid::ANY && proc.variadic().is_some() {
+                // Preserve the input type for its output function. In particular
+                // boolean output differs from an assignment cast to text.
+                if input(&value).is_some() {
+                    Ok(value)
+                } else {
+                    coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Assignment)
+                }
+            } else if *target == Oid::ANYCOMPATIBLE {
+                let element = result.array_element().ok_or_else(sql_error::unsupported)?;
+                coerce(catalog, value, element.sql_type(), Coercion::Implicit)
+            } else if *target == Oid::ANYCOMPATIBLEARRAY {
                 coerce(catalog, value, result.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
                 if value.sql_type().is_none()
@@ -867,6 +891,11 @@ pub(crate) fn bind_at(
                         "could not determine polymorphic type because input has type unknown",
                     )
                     .into());
+                }
+                if matches!(proc.implementation, Implementation::Session(
+                    sql_types::postgres::routines::SessionFunction::QuoteLiteralAny
+                )) {
+                    return coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Assignment);
                 }
                 Ok(value)
             } else if *target == Oid::ANYNONARRAY {

@@ -233,6 +233,9 @@ impl Resolver<'_, '_> {
                 None => ty,
             });
         }
+        if p.provariadic != Oid::INVALID {
+            args.last_mut().ok_or(Error::InvalidCatalog)?.insert_str(0, "VARIADIC ");
+        }
         let (defaults, _) = self.parameter_defaults(&p)?;
         for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
             arg.push_str(" DEFAULT ");
@@ -303,6 +306,16 @@ impl Resolver<'_, '_> {
 
     pub fn database_size(self, name: &str) -> Result<u64> {
         self.reader.database(name)?.resolver().stored_bytes(false)
+    }
+
+    pub fn database_size_by_oid(self, oid: Oid) -> Result<Option<u64>> {
+        self.reader.get::<Database>(oid)?.map(|db| self.database_size(&db.datname)).transpose()
+    }
+
+    pub fn tablespace_size_by_name(self, name: &str) -> Result<Option<u64>> {
+        let space = self.reader.lookup::<Tablespace>(Oid(2698), name.as_bytes())?
+            .ok_or_else(|| Error::MissingMember("tablespace", name.into()))?;
+        self.tablespace_size(space.oid)
     }
 
     pub fn tablespace_size(self, oid: Oid) -> Result<Option<u64>> {

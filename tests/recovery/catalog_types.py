@@ -81,7 +81,7 @@ def check_seed(native, reference):
     for oid, label in rows(native.exec_(labels)):
         assert label == expected[oid], (oid, label, expected[oid])
     compare_catalog(native, reference, "pg_proc",
-                    "proname,proargtypes,prorettype,pronargs,proisstrict,provolatile,oid::regproc")
+                    "proname,proargtypes,provariadic,prorettype,pronargs,proisstrict,provolatile,oid::regproc")
     operators = compare_catalog(native, reference, "pg_operator",
                                 "oprname,oprleft,oprright,oprresult,oprcode")
     casts = compare_catalog(native, reference, "pg_cast",

@@ -139,7 +139,7 @@ impl Candidate {
     /// Builtin categories are used for scoring after exact composite OID matching.
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
-            Self::Builtin(p) => p.args[i],
+            Self::Builtin(p) => p.argument(i),
             Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
         }
     }

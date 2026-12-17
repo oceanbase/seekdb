@@ -107,6 +107,7 @@ impl CatalogEdit<'_> {
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
+            provariadic: Oid::INVALID,
             proargtypes: signature,
             proargnames: def
                 .names

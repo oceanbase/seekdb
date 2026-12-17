@@ -465,6 +465,10 @@ pub(super) fn unary(
     }
     let view = value.view(source_type)?;
     let value = match function {
+        Implementation::BooleanOutput => {
+            let flag = value.as_i64()?.ok_or(Error::TypeMismatch)? != 0;
+            Ok(text(if flag { "t" } else { "f" }.to_owned()))
+        }
         Implementation::QuoteIdent => {
             Ok(text(sql_types::postgres::identifier::quote(render_view(view, source)?)))
         }
@@ -734,11 +738,23 @@ pub(super) fn array(
     let Some(bytes) = left.as_bytes()? else { return Err(Error::TypeMismatch) };
     let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let ty = match op {
-        ArrayElement(ty) | ArrayConcat(ty) | ArrayPredicate(ty, _) => ty,
+        ArrayElement(ty) | ArrayConcat(ty) | ArrayRemove(ty) | ArrayPredicate(ty, _) => ty,
         ArrayMember(ty) | ArrayLength(ty) | ArrayUpper(ty) | ArrayToString(ty) => ty,
         _ => return Err(Error::InvalidProgram),
     };
-    let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
+    let mut array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
+    if matches!(op, ArrayRemove(_)) {
+        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+        let needle = (!right.is_null()).then(|| render(right, element)).transpose()?;
+        // The array parser and scalar renderer normalize element values.
+        // Floating point equality additionally treats both zeros as equal.
+        array.elements.retain(|value| match (value, &needle) {
+            (Some(a), Some(b)) if matches!(element, Oid::FLOAT4 | Oid::FLOAT8) =>
+                a != b && a.parse::<f64>().ok() != b.parse::<f64>().ok(),
+            _ => *value != needle,
+        });
+        return Ok(text(array.to_string()));
+    }
     let values = array.elements;
     match (op, right.as_i64().ok().flatten(), right.as_bytes().ok().flatten()) {
         (ArrayElement(_), Some(index), _) => {

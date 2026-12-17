@@ -60,6 +60,9 @@ fn format_sql(pattern: &str, args: &[Option<String>]) -> error::Result<String> {
         ))?;
         match (kind, arg) {
             (Some('s'), value) => out.push_str(value.as_deref().unwrap_or("")),
+            (Some('I'), None) => return Err(Diagnostic::error(
+                SqlState::NULL_VALUE_NOT_ALLOWED, "null values cannot be formatted as an SQL identifier",
+            ).into()),
             (Some('I'), Some(name)) => out.push_str(&sql_types::postgres::identifier::quote(name.clone())),
             (Some('L'), Some(value)) => out.push_str(&quote_value(value)),
             (Some('L'), None) => out.push_str("NULL"),
@@ -295,7 +298,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
-            (QuoteLiteral, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (QuoteLiteral | QuoteLiteralAny, [value]) => Ok(text(quote_value(text_arg(value)?))),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {
                 let parts = values.iter().filter(|v| !v.is_null()).map(text_arg)
@@ -303,16 +306,9 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(text(parts.join(text_arg(separator)?)))
             }
             (Format, [pattern, values @ ..]) => {
-                let mut args = Vec::new();
-                for value in values {
-                    args.push(if value.is_null() {
-                        None
-                    } else if value.as_i64().is_ok() {
-                        Some(self.access.resolver()?.object_name(Oid::REGCLASS, oid_arg(value)?)?)
-                    } else {
-                        Some(text_arg(value)?.to_owned())
-                    });
-                }
+                let args = values.iter().map(|value| {
+                    (!value.is_null()).then(|| text_arg(value).map(str::to_owned)).transpose()
+                }).collect::<error::Result<Vec<_>>>()?;
                 Ok(text(format_sql(text_arg(pattern)?, &args)?))
             }
             (CatalogVisible(class), [id]) => {
@@ -325,6 +321,10 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 .tablespace_location(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
             (TablespaceSize, [id]) => Ok(self.access.resolver()?
                 .tablespace_size(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
+            (TablespaceSizeByName, [name]) => Ok(self.access.resolver()?
+                .tablespace_size_by_name(text_arg(name)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
+            (DatabaseSizeByOid, [id]) => Ok(self.access.resolver()?
+                .database_size_by_oid(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
             (DatabaseSize, [name]) =>
                 Ok(ScalarValue::bigint(self.access.resolver()?.database_size(text_arg(name)?)? as i64)),
             (HasRole, [actors @ .., role, privilege]) => {
@@ -348,14 +348,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             (EncodingId, [name]) => Ok(ScalarValue::bigint(match text_arg(name)?.to_ascii_uppercase().as_str() {
                 "SQL_ASCII" => 0, "UTF8" | "UTF-8" | "UNICODE" => 6, "LATIN1" => 8, _ => -1,
             })),
-            (RemoveTextElement, [array, _]) if array.is_null() => Ok(ScalarValue::NULL),
-            (RemoveTextElement, [array, item]) => {
-                let item = (!item.is_null()).then(|| text_arg(item)).transpose()?;
-                let mut values = sql_types::postgres::Array::parse(text_arg(array)?, Oid::TEXT_ARRAY)
-                    .ok_or_else(sql_error::invalid_row)?;
-                values.elements.retain(|v| v.as_deref() != item);
-                Ok(text(values.to_string()))
-            }
             (EncodingName, [code]) =>{let code=code.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(match code {
                 0 => "SQL_ASCII", 6 => "UTF8", _ => "",

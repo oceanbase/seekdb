@@ -1,0 +1,10 @@
+--disable_query_log
+SELECT array_remove('{1,NULL,2,1,NULL}'::int[],1) AS ints,array_remove('{1,NULL,2,1,NULL}'::int[],NULL) AS nonnull;
+SELECT array_remove('[0:3]={a,b,a,c}'::text[],'a') AS kept_lower,array_remove(NULL::int[],1) IS NULL AS absent;
+SELECT array_remove('{NULL,NULL}'::text[],NULL) AS emptied,array_remove('{-0,0,2}'::float8[],0::float8) AS floats;
+SELECT array_remove('{a,NULL,b}','a') AS inferred,array_remove('{1,2}',2) AS numeric_elements;
+CREATE VIEW removed_v AS SELECT array_remove('{3,5,NULL,3}'::int[],3) AS vals;
+--kill
+--start
+SELECT vals,pg_typeof(vals) AS typ FROM removed_v;
+DROP VIEW removed_v;

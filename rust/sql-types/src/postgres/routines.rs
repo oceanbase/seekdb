@@ -176,16 +176,16 @@ casts! {
     10163: CHAR => INT4, Explicit, 77;
     10164: INT4 => CHAR, Explicit, 78;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, 2027;
-    10208: REGPROC => REGPROCEDURE, Implicit, 0;
-    10209: REGPROCEDURE => REGPROC, Implicit, 0;
-    10200: OID => REGPROCEDURE, Implicit, 0;
-    10201: REGPROCEDURE => OID, Implicit, 0;
-    10202: INT4 => REGPROCEDURE, Implicit, 0;
-    10203: REGPROCEDURE => INT4, Assignment, 0;
-    10204: OID => REGOPERATOR, Implicit, 0;
-    10205: REGOPERATOR => OID, Implicit, 0;
-    10206: INT4 => REGOPERATOR, Implicit, 0;
-    10207: REGOPERATOR => INT4, Assignment, 0;
+    10049: REGPROC => REGPROCEDURE, Implicit, 0;
+    10050: REGPROCEDURE => REGPROC, Implicit, 0;
+    10051: OID => REGPROCEDURE, Implicit, 0;
+    10052: REGPROCEDURE => OID, Implicit, 0;
+    10055: INT4 => REGPROCEDURE, Implicit, 0;
+    10057: REGPROCEDURE => INT4, Assignment, 0;
+    10067: OID => REGOPERATOR, Implicit, 0;
+    10068: REGOPERATOR => OID, Implicit, 0;
+    10071: INT4 => REGOPERATOR, Implicit, 0;
+    10073: REGOPERATOR => INT4, Assignment, 0;
     10211: BOOL => TEXT, Assignment, 2971;
     10216: BOOL => VARCHAR, Assignment, 2971;
     10221: BOOL => BPCHAR, Assignment, 2971;
@@ -269,7 +269,9 @@ pub enum SessionFunction {
     EncodingId,
     TablespaceLocation,
     TablespaceSize,
+    TablespaceSizeByName,
     DatabaseSize,
+    DatabaseSizeByOid,
     DatabasePrivilege,
     SchemaPrivilege,
     FunctionPrivilege,
@@ -284,11 +286,11 @@ pub enum SessionFunction {
     CurrentWalLsn,
     SequenceLastValue,
     HasRole,
-    RemoveTextElement,
     ConcatWs,
     Format,
     FunctionDefinition,
     QuoteLiteral,
+    QuoteLiteralAny,
     OptionsToTable,
     FormatType,
     IndexDef,
@@ -312,7 +314,7 @@ pub enum SessionFunction {
 impl Implementation {
     pub fn strict(self) -> bool {
         match self {
-            Self::ArrayConcat | Self::ArrayAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
+            Self::ArrayConcat | Self::ArrayRemove | Self::ArrayAgg | Self::StringAgg | Self::TypeOf | Self::TypeOfValue(_) => false,
             Self::Session(function) => function.strict(),
             _ => true,
         }
@@ -329,6 +331,14 @@ impl Implementation {
 }
 
 impl SessionFunction {
+    /// Number of fixed arguments before the variadic values.
+    pub fn variadic_start(self) -> Option<usize> {
+        match self {
+            Self::Format | Self::ConcatWs => Some(1),
+            _ => None,
+        }
+    }
+
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
@@ -357,13 +367,15 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::DomainInput(_) | Self::RemoveTextElement | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
-            Self::SequenceData | Self::CurrentWalLsn | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            Self::QuoteLiteral | Self::GenerateSeries | Self::Unnest(_) | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Replace | Self::PartitionRoot | Self::SizePretty => Volatility::Immutable,
+            Self::SequenceData | Self::CurrentWalLsn | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize
+            | Self::PartitionTree | Self::DatabaseSize | Self::DatabaseSizeByOid
+            | Self::TablespaceSize | Self::TablespaceSizeByName => Volatility::Volatile,
             _ => Volatility::Stable,
         }
     }
@@ -380,6 +392,8 @@ pub enum ArrayPredicate {
 pub enum Implementation {
     ReferentialTrigger,
     ArrayConcat,
+    ArrayRemove,
+    BooleanOutput,
     ArrayPredicate(ArrayPredicate),
     ArrayToString,
     ArrayUpper,
@@ -451,6 +465,23 @@ pub struct Routine {
 }
 
 impl Routine {
+    /// PostgreSQL declares the final VARIADIC "any" parameter once in
+    /// pg_proc. Expansion belongs to call resolution, never the stored row.
+    pub fn variadic(self) -> Option<Oid> {
+        match self.implementation {
+            Implementation::Session(function) => self.args.get(function.variadic_start()?).copied(),
+            _ => None,
+        }
+    }
+
+    pub fn accepts_arity(self, count: usize) -> bool {
+        count == self.args.len() || (count > self.args.len() && self.variadic().is_some())
+    }
+
+    pub fn argument(self, index: usize) -> Oid {
+        self.args.get(index).copied().or_else(|| self.variadic()).unwrap_or(Oid::INVALID)
+    }
+
     pub fn volatility(self) -> Volatility {
         // Timestamp conversion depends on the session time zone.
         if self.implementation == Implementation::Convert && self.args == [Oid::TIMESTAMPTZ]
@@ -545,7 +576,9 @@ routines! {
     1264: pg_char_to_encoding(NAME) -> INT4, Session(EncodingId);
     3778: pg_tablespace_location(OID) -> TEXT, Session(TablespaceLocation);
     2322: pg_tablespace_size(OID) -> INT8, Session(TablespaceSize);
+    2323: pg_tablespace_size(NAME) -> INT8, Session(TablespaceSizeByName);
     2168: pg_database_size(NAME) -> INT8, Session(DatabaseSize);
+    2324: pg_database_size(OID) -> INT8, Session(DatabaseSizeByOid);
     3012: has_column_privilege(NAME,TEXT,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
     3013: has_column_privilege(NAME,TEXT,INT2,TEXT) -> BOOL, Session(ColumnPrivilege);
     3014: has_column_privilege(NAME,OID,TEXT,TEXT) -> BOOL, Session(ColumnPrivilege);
@@ -611,11 +644,11 @@ routines! {
     2708: pg_has_role(OID,OID,TEXT) -> BOOL, Session(HasRole);
     2709: pg_has_role(NAME,TEXT) -> BOOL, Session(HasRole);
     2710: pg_has_role(OID,TEXT) -> BOOL, Session(HasRole);
-    3167: array_remove(TEXT_ARRAY,TEXT) -> TEXT_ARRAY, Session(RemoveTextElement);
-    3059: concat_ws(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(ConcatWs);
-    3539: format(TEXT,TEXT) -> TEXT, Session(Format);
-    8101: format(TEXT,TEXT,TEXT) -> TEXT, Session(Format);
-    8102: format(TEXT,TEXT,REGCLASS) -> TEXT, Session(Format);
+    3167: array_remove(ANYCOMPATIBLEARRAY,ANYCOMPATIBLE) -> ANYCOMPATIBLEARRAY, ArrayRemove;
+    3059: concat_ws(TEXT,ANY) -> TEXT, Session(ConcatWs);
+    3539: format(TEXT,ANY) -> TEXT, Session(Format);
+    3540: format(TEXT) -> TEXT, Session(Format);
+    1285: quote_literal(ANYELEMENT) -> TEXT, Session(QuoteLiteralAny);
     1283: quote_literal(TEXT) -> TEXT, Session(QuoteLiteral);
     2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, Session(OptionsToTable);
     2098: pg_get_functiondef(OID) -> TEXT, Session(FunctionDefinition);
@@ -670,6 +703,7 @@ routines! {
     2078: set_config(TEXT,TEXT,BOOL) -> TEXT, Session(SetConfig);
     3378: pg_isolation_test_session_is_blocked(INT4,INT4_ARRAY) -> BOOL, Session(IsBlocked);
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
+    2024: timestamp(DATE) -> TIMESTAMP, Convert;
     2027: timestamp(TIMESTAMPTZ) -> TIMESTAMP, Convert;
     714: int2(INT8) -> INT2, Convert;
     480: int4(INT8) -> INT4, Convert;

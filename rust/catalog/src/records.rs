@@ -787,7 +787,7 @@ relations! {
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR, prokind: CHAR,
+        proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR, prokind: CHAR,
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, proargnames: OptionalArray, pronargdefaults: INT2,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,

@@ -380,6 +380,11 @@ impl<'a> Lowering<'a> {
                             self.expression(b)?,
                         )
                     }
+                    (Implementation::ArrayRemove, [array, element]) => PhysicalExprKind::Binary(
+                        BinaryOp::ArrayRemove(return_type.builtin().ok_or(LoweringError::Unsupported)?),
+                        self.expression(array)?,
+                        self.expression(element)?,
+                    ),
                     (Implementation::ArrayConcat, [a, b]) => PhysicalExprKind::Binary(
                         BinaryOp::ArrayConcat(return_type.builtin().ok_or(LoweringError::Unsupported)?),
                         self.expression(a)?,
@@ -402,10 +407,13 @@ impl<'a> Lowering<'a> {
                             }
                             _ => function,
                         },
-                        arguments: arguments
-                            .iter()
-                            .map(|arg| self.expression(arg))
-                            .collect::<Result<_, _>>()?,
+                        arguments: arguments.iter().enumerate().map(|(index, arg)| {
+                            if function.variadic_start().is_some_and(|start| index >= start) {
+                                self.variadic_output(arg)
+                            } else {
+                                self.expression(arg)
+                            }
+                        }).collect::<Result<_, _>>()?,
                     },
                     (Implementation::BitAnd, [left, right]) => PhysicalExprKind::Binary(
                         BinaryOp::BitAndSigned, self.expression(left)?, self.expression(right)?,
@@ -740,6 +748,29 @@ impl<'a> Lowering<'a> {
             }
         }
         Self::build(node, result_type)
+    }
+
+    fn variadic_output(&mut self, argument: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        use sql_types::postgres::routines::{Implementation, SessionFunction};
+        let source = argument.sql_type().and_then(|ty| ty.base_type().builtin())
+            .ok_or(LoweringError::Unsupported)?;
+        let input = self.expression(argument)?;
+        let result = Oid::TEXT.sql_type();
+        let node = match source {
+            Oid::TEXT => return Ok(input),
+            Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGPROCEDURE
+            | Oid::REGOPERATOR | Oid::REGTYPE => PhysicalExprKind::SessionCall {
+                function: SessionFunction::ObjectName(source),
+                arguments: vec![input],
+            },
+            _ => PhysicalExprKind::Unary {
+                input,
+                source,
+                function: if source == Oid::BOOL { Implementation::BooleanOutput } else { Implementation::Convert },
+                result: result.clone(),
+            },
+        };
+        Self::build(node, result)
     }
 
     fn integer_operand(&mut self, operand: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {

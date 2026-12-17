@@ -388,7 +388,7 @@ trait Seed: Copy {
             (Oid(12), "internal", false, 0),
             (Oid(13), "c", false, 0),
             (Proc::SQL, "sql", true, 0),
-            (Proc::PLPGSQL, "plpgsql", true, 14535),
+            (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
             self.accept(&Language {
                 oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
@@ -559,6 +559,7 @@ fn procedure(p: Routine) -> Proc {
         prorettype: p.result,
         pronargs: p.args.len() as i64,
         proargtypes: argument_vector(p.args),
+        provariadic: p.variadic().unwrap_or(Oid::INVALID),
         proisstrict: p.implementation.strict().into(),
         proretset:
             matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
@@ -573,7 +574,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
-        (14535, "plpgsql_call_handler", "", 2280, 13),
+        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
         (3719, "prsd_end", "2281", 2278, 12),
@@ -585,8 +586,10 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: Oid(11), prorettype: Oid(result),
-        pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(),
-        proisstrict: 1, proretset: 0, provolatile: "i".into(), prokind: "f".into(),
+        pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
+        proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
+        provolatile: if matches!(result, 269 | 325 | 2280) { "v" } else { "i" }.into(),
+        prokind: "f".into(),
     }))
 }
 
