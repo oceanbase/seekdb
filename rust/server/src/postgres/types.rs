@@ -242,7 +242,10 @@ fn encode_value(
             encoder.encode_field(&date)
         }
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
-                if oid == Oid::TIMESTAMPTZ && values::Temporal::timestamp_infinity(micros).is_none() {
+                if format == FieldFormat::Text
+                    && oid == Oid::TIMESTAMPTZ
+                    && values::Temporal::timestamp_infinity(micros).is_none()
+                {
                     let instant = chrono::DateTime::from_timestamp_micros(micros)
                         .ok_or_else(sql_error::invalid_row)?;
                     let offset = instant.with_timezone(&zone).fixed_offset().offset().local_minus_utc();
@@ -371,16 +374,20 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let Some(bytes) = portal.parameters[i].as_deref() else {
                 return Ok(ScalarValue::NULL);
             };
+            let format = portal.parameter_format.format_for(i);
+            let binary = format == FieldFormat::Binary;
             let value = match pg_type {
+                // Use the SQL input functions for text so range and syntax errors
+                // have the same SQLSTATE as casts and COPY.
+                Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
+                    Some(text_parameter(ty.oid(), bytes)?)
+                }
                 Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY
-                | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(
-                    Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
-                    portal.parameter_format.format_for(i),
-                )?),
+                | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(ty.oid(), bytes, format)?),
                 Type::JSON | Type::JSONB => {
-                    let mut raw = portal.parameters[i].as_deref().unwrap();
-                    if pg_type == Type::JSONB && portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    let mut raw = bytes;
+                    if pg_type == Type::JSONB && binary {
                         let (&version, data) = raw.split_first()
                             .ok_or_else(|| error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"))?;
                         if version != 1 {
@@ -388,35 +395,23 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         }
                         raw = data;
                     }
-                    let input = std::str::from_utf8(raw)
-                        .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in JSON"))?;
-                    Some(sql::postgres_input(input.to_owned(), Oid(pg_type.oid()), -1)
-                        .map_err(super::errors::query_error)?)
+                    Some(text_parameter(ty.oid(), raw)?)
                 }
                 Type::INTERVAL => {
-                    let raw = portal.parameters[i].as_deref().unwrap();
-                    if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        // The driver's decoder reads all three components without checking length.
-                        if raw.len() < 16 {
-                            return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
-                        }
-                        let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary interval");
-                        if raw.len() != 16 {
-                            return Err(invalid());
-                        }
-                        let interval: pg_interval::Interval = postgres_types::FromSql::from_sql(&pg_type, raw)
-                            .map_err(|_| invalid())?;
-                        Some(ScalarValue::binary(sql::interval::render(interval).into_bytes().into()))
-                    } else {
-                        let input = std::str::from_utf8(raw)
-                            .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in interval"))?;
-                        Some(sql::postgres_input(input.to_owned(), Oid::INTERVAL, -1)
-                            .map_err(|_| error(SqlState::INVALID_DATETIME_FORMAT, "invalid interval parameter"))?)
+                    // The driver's decoder reads all three components without checking length.
+                    if bytes.len() < 16 {
+                        return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
                     }
+                    let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary interval");
+                    if bytes.len() != 16 {
+                        return Err(invalid());
+                    }
+                    let interval: pg_interval::Interval = postgres_types::FromSql::from_sql(&pg_type, bytes)
+                        .map_err(|_| invalid())?;
+                    Some(ScalarValue::binary(sql::interval::render(interval).into_bytes().into()))
                 }
                 Type::UUID => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
-                    let id = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    let id = if binary {
                         if bytes.len() < 16 {
                             return Err(error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message"));
                         }
@@ -429,50 +424,31 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     Some(ScalarValue::binary(id.as_bytes().as_slice().into()))
                 }
                 Type::POINT => {
-                    let point = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        let ([x, y], []) = bytes.as_chunks::<8>() else {
-                            return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for point".to_owned()));
-                        };
-                        sql_types::postgres::Point(f64::from_be_bytes(*x), f64::from_be_bytes(*y))
-                    } else {
-                        std::str::from_utf8(bytes).ok().and_then(|s| sql_types::postgres::Point::parse(s).ok())
-                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input for point".to_owned()))?
+                    let ([x, y], []) = bytes.as_chunks::<8>() else {
+                        return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for point"));
                     };
+                    let point = sql_types::postgres::Point(f64::from_be_bytes(*x), f64::from_be_bytes(*y));
                     Some(ScalarValue::binary(point.to_string().into_bytes().into()))
                 }
                 Type::MONEY => {
-                    let cents = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        i64::from_be_bytes(bytes.try_into().map_err(|_| error(
-                            SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for money".to_owned()))?)
-                    } else {
-                        std::str::from_utf8(bytes).ok()
-                            .and_then(sql_types::postgres::Money::parse)
-                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION,
-                                "invalid input for money".to_owned()))?.0
-                    };
-                    Some(ScalarValue::bigint(cents))
+                    let raw = bytes.try_into().map_err(|_| {
+                        error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for money")
+                    })?;
+                    Some(ScalarValue::bigint(i64::from_be_bytes(raw)))
                 }
                 Type::PG_SNAPSHOT => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
-                    let snapshot = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
-                        let short = || error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message");
-                        let count = u32::from_be_bytes(*bytes.first_chunk().ok_or_else(short)?) as usize;
-                        // A snapshot must fit in one PostgreSQL varlena, including
-                        // the length word, count and two 64-bit bounds.
-                        if count < (1 << 27) - 3 && bytes.len() < 20 + count * 8 {
-                            return Err(short());
-                        }
-                        sql_types::postgres::PgSnapshot::from_binary(bytes)
-                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary pg_snapshot"))?
-                    } else {
-                        std::str::from_utf8(bytes).ok().and_then(sql_types::postgres::PgSnapshot::parse)
-                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input for pg_snapshot"))?
-                    };
+                    let short = || error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message");
+                    let count = u32::from_be_bytes(*bytes.first_chunk().ok_or_else(short)?) as usize;
+                    // A snapshot must fit in one PostgreSQL varlena, including
+                    // the length word, count and two 64-bit bounds.
+                    if count < (1 << 27) - 3 && bytes.len() < 20 + count * 8 {
+                        return Err(short());
+                    }
+                    let snapshot = sql_types::postgres::PgSnapshot::from_binary(bytes)
+                        .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary pg_snapshot"))?;
                     Some(ScalarValue::binary(snapshot.to_string().into_bytes().into()))
                 }
                 Type::TID | Type::XID | Type::XID8 | Type::CID => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
-                    let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
                     let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {
                         let state = if binary {
                             SqlState::INVALID_BINARY_REPRESENTATION
@@ -485,7 +461,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 }
                 Type::REGCLASS_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
-                    let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    let array = if binary {
                         kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
                             .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, format!("invalid input for {pg_type}")))?
                     } else {
@@ -498,7 +474,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     Some(ScalarValue::binary(array.to_string().into_bytes().into()))
                 }
                 Type::REGCLASS => {
-                    if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    if binary {
                         let raw = bytes.try_into().map_err(|_| error(
                             SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for regclass".to_owned()))?;
                         Some(ScalarValue::bigint(u32::from_be_bytes(raw).into()))
@@ -527,14 +503,14 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
                     .map(|b| ScalarValue::bigint(i64::from(b))),
-                Type::INET | Type::CIDR => Some(network_parameter(ty.oid(), bytes, portal.parameter_format.format_for(i))?),
-                Type::BYTEA => Some(if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                Type::INET | Type::CIDR => Some(network_parameter(ty.oid(), bytes, format)?),
+                Type::BYTEA => Some(if binary {
                     ScalarValue::binary(bytes.into())
                 } else {
                     text_parameter(Oid::BYTEA, bytes)?
                 }),
                 Type::CHAR => {
-                    let byte = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    let byte = if binary {
                         let [byte] = bytes else {
                             return Err(error(
                                 SqlState::INVALID_BINARY_REPRESENTATION,
@@ -576,24 +552,23 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         })
                         .transpose()?
                 }
-                Type::TIMESTAMPTZ if portal.parameter_format.format_for(i) == FieldFormat::Text => {
+                Type::TIMESTAMPTZ if !binary => {
                     let precision = sql_types::FractionalSecondsPrecision::new(6).unwrap();
-                    let raw = portal.parameters[i].as_deref().unwrap();
-                    let micros = values::Temporal::parse_timestamptz(raw, precision, zone)
+                    let micros = values::Temporal::parse_timestamptz(bytes, precision, zone)
                         .ok_or_else(|| error(SqlState::INVALID_DATETIME_FORMAT, "invalid timestamptz parameter"))?;
                     Some(ScalarValue::bigint(micros))
                 }
                 Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ => {
-                    let raw = portal.parameters[i].as_deref().unwrap();
-                    let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
-                    Some(ScalarValue::bigint(match temporal_parameter(raw,&pg_type,binary)?{
-    values::Temporal::Date(Some(days))=>days.into(),values::Temporal::DateTime(Some(n))=>n,
-    _=>return Err(error(SqlState::INVALID_DATETIME_FORMAT,"invalid temporal parameter"))
-}))
+                    let value = match temporal_parameter(bytes, &pg_type, binary)? {
+                        values::Temporal::Date(Some(days)) => days.into(),
+                        values::Temporal::DateTime(Some(n)) => n,
+                        _ => return Err(error(SqlState::INVALID_DATETIME_FORMAT, "invalid temporal parameter")),
+                    };
+                    Some(ScalarValue::bigint(value))
                 }
                 Type::NUMERIC => {
                     let text;
-                    let bytes = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                    let bytes = if binary {
                         text = Numeric::decode(bytes).ok_or_else(|| {
                             error(
                                 SqlState::INVALID_BINARY_REPRESENTATION,
@@ -719,6 +694,27 @@ mod tests {
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
         assert!(output_type(&opaque).is_err());
+    }
+
+    #[test]
+    fn point_bind_distinguishes_overflow_from_invalid_syntax() {
+        let prepared = std::sync::Arc::new(sql::PreparedStatement::protocol(
+            "SELECT $1::point".into(),
+            sql::PreparedMetadata::new(vec![Some(Oid::POINT.sql_type())], Vec::new()),
+        ));
+        let statement = std::sync::Arc::new(StoredStatement::new(
+            String::new(), prepared, vec![Some(Type::POINT)],
+        ));
+        for (input, expected) in [("(1e400,1)", "22003"), ("bad", "22P02")] {
+            let bind = Bind::new(None, None, vec![], vec![Some(input.into())], vec![]);
+            let portal = Portal::try_new(&bind, statement.clone()).unwrap();
+            let err = parameters(&portal, None).unwrap_err();
+            let pgwire::error::PgWireError::ApiError(err) = err else {
+                panic!("unexpected bind failure: {err:?}");
+            };
+            let report = err.downcast_ref::<sql_error::Diagnostic>().unwrap();
+            assert_eq!(report.state.code(), expected);
+        }
     }
 
     #[test]
