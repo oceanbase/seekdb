@@ -77,11 +77,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             },
             _ => return Err(Unsupported),
         }
-    } else if !query.subqueries.is_empty() && (!query.sources.roots.is_empty()
+    } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty()
         || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single
-        // empty row. There is no outer table for a semi-join in that case.
+        // empty row. A LATERAL block still needs that row to carry its
+        // parent bindings, even for a single scalar subquery.
         // The semi-join accepts a single input on each side. An EXISTS
         // over a join needs its complete inner plan before testing a row.
         // The two-input semi-join has no slot for a lateral parent.

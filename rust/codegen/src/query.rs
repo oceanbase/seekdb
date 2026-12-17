@@ -202,7 +202,9 @@ fn input<C: PlanCatalog>(
                 scopes.push(previous);
                 generate_block(*input, catalog, false, &scopes)?.0
             } else {
-                generate(*input, catalog, false)?.0
+                // A derived table without LATERAL cannot see its siblings,
+                // but still inherits the enclosing query's outer scopes.
+                generate_block(*input, catalog, false, parents)?.0
             };
             parameters.extend(child.parameter_types);
             Ok(Input {
