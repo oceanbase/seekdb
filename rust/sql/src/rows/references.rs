@@ -34,7 +34,7 @@ struct Check {
     table: String,
     key: ForeignKey,
     slots: Vec<usize>,
-    values: Vec<Vec<ScalarValue>>,
+    values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
 }
 
 pub(crate) struct Action {
@@ -83,6 +83,7 @@ pub(super) fn still_referenced(
 impl References {
     pub(super) fn record(
         &mut self,
+        leaf: catalog::Oid,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
     ) -> error::Result<()> {
@@ -98,7 +99,7 @@ impl References {
                         self.deferred.record(&check.key, &values, false)?;
                     }
                 } else if check.key.needs_probe(&values, &check.schema, &check.table)? {
-                    check.values.push(values);
+                    check.values.push((leaf, values));
                 }
             }
         }
@@ -230,7 +231,7 @@ impl References {
             let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?.into_iter()
                 .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
                 .collect::<error::Result<Vec<_>>>()?;
-            'reference: for values in check.values {
+            'reference: for (leaf, values) in check.values {
                 for (base, read, probe) in &probes {
                     let key = probe.key(&values)?;
                     let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
@@ -239,9 +240,10 @@ impl References {
                         engine::RowLockMode::KeyShare, true)?;
                     continue 'reference;
                 }
-                let child = catalog.key_relation(&snapshot, check.key.child)?;
-                let slots = check.key.slots(&child, false)?;
-                return Err(missing_reference(writer.resolver, &check.key, &child, &parent, &slots, values)?);
+                let key = catalog.leaf_check(&snapshot, &check.key, leaf)?;
+                let child = catalog.key_relation(&snapshot, leaf)?;
+                let slots = key.slots(&child, false)?;
+                return Err(missing_reference(writer.resolver, &key, &child, &parent, &slots, values)?);
             }
         }
         Ok(())

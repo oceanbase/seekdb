@@ -397,9 +397,6 @@ impl CatalogEdit<'_> {
             }
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
             parent.map.validate(bound)?;
-            if !self.catalog.foreign_keys(self.snapshot, id)?.is_empty() {
-                return Err(Error::UnsupportedConstraint);
-            }
             crate::partition::AttributeMap::validate(
                 &parent.schema,
                 schema,

@@ -50,7 +50,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     authorized = true;
                 }
                 if !lookup.contains(&values)? {
-                    return Err(fk.missing_reference(&child, &parent, &slots, values, true).into());
+                    let check = self.catalog.leaf_check(snapshot.as_ref(), &fk, leaf.oid())?;
+                    return Err(check.missing_reference(leaf, &parent, &physical, values, true).into());
                 }
             }
         }

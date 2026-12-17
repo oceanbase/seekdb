@@ -297,6 +297,24 @@ impl DatabaseCatalog<'_> {
         self.key_relation(snapshot, id)
     }
 
+    /// Find the check actually executed on a leaf, retaining local names
+    /// and column mappings when ATTACH reused a pre-existing constraint.
+    pub fn leaf_check(
+        &self, snapshot: &dyn catalog_storage::View, root: &ForeignKey, leaf: Oid,
+    ) -> Result<ForeignKey> {
+        if root.child == leaf { return Ok(root.clone()); }
+        let read = self.reader(snapshot);
+        for check in read.children::<Constraint>(Oid(2665), leaf)? {
+            if check.contype != "f" { continue; }
+            let mut owner = check.conparentid;
+            while owner != Oid::INVALID {
+                if owner == root.oid { return read.foreign_key(&check); }
+                owner = read.require::<Constraint>(owner)?.conparentid;
+            }
+        }
+        Err(Error::InvalidCatalog)
+    }
+
     pub fn key_relation(&self, snapshot: &dyn catalog_storage::View, id: Oid) -> Result<Relation> {
         let r = self.reader(snapshot);
         let class = r.require::<Class>(id)?;

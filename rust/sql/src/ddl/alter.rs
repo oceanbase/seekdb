@@ -163,7 +163,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
     for action in alter.actions {
         let command = bind_command(table.name, action, alter.only)?;
         if alter.only && !matches!(command,
-            AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::Attribute(_)
+            AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::AddForeignKey(_) | AlterTableCmd::Attribute(_)
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
                 | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Generation { .. } | ColumnChange::Identity { .. })
             | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }

@@ -97,7 +97,8 @@ impl CatalogEdit<'_> {
         let mut keys = Vec::new();
         for class in std::iter::once(root.clone()).chain(read.partition_parents(&root)?) {
             for fk in self.catalog.foreign_keys(self.snapshot, class.oid)? {
-                if (attaching && fk.child == class.oid) || (!attaching && fk.parent == class.oid) {
+                if (attaching && fk.child == class.oid && read.require::<Constraint>(fk.oid)?.convalidated != 0)
+                    || (!attaching && fk.parent == class.oid) {
                     keys.push(fk);
                 }
             }

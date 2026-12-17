@@ -111,7 +111,42 @@ impl CatalogEdit<'_> {
         let referenced = r.require::<Class>(next.confrelid)?;
         let snapshot = w.tx.view()?;
         let read = Reader { snapshot: snapshot.as_ref(), ..r };
-        if read.constraints(child.oid)?.iter().any(|c| c.conname == next.conname) {
+        let constraints = read.constraints(child.oid)?;
+        if matches!(side, Side::Check) {
+            // Reuse an equivalent local check and its descendants. Its old
+            // action triggers are now supplied by the partitioned parent.
+            if let Some(existing) = constraints.iter().find(|c| {
+                c.contype == "f" && c.conparentid == Oid::INVALID
+                    && c.conkey == next.conkey && c.confrelid == next.confrelid
+                    && c.conindid == next.conindid && c.confkey == next.confkey
+                    && c.confupdtype == next.confupdtype && c.confdeltype == next.confdeltype
+                    && c.confdelsetcols == next.confdelsetcols && c.confmatchtype == next.confmatchtype
+                    && c.condeferrable == next.condeferrable && c.condeferred == next.condeferred
+                    && c.conenforced == next.conenforced
+            }) {
+                let mut attached = existing.clone();
+                attached.conparentid = key.oid;
+                attached.conislocal = 0;
+                attached.coninhcount = 1;
+                attached.convalidated |= key.convalidated;
+                for action in read.children::<Constraint>(Oid(2665), existing.conrelid)? {
+                    if action.conparentid == existing.oid {
+                        w.remove_foreign_actions(&action)?;
+                    }
+                }
+                for trigger in read.children::<Trigger>(Oid(2699), existing.oid)? {
+                    if trigger.tgrelid == existing.confrelid && trigger.tgfoid != Oid(1644) && trigger.tgfoid != Oid(1645) {
+                        w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, trigger.oid))?;
+                    }
+                }
+                self.update_foreign_branch(existing, &attached, Some(key))?;
+                let owner = ObjectAddress::constraint(existing.oid);
+                w.record_dependency(owner, ObjectAddress::constraint(key.oid), DependencyKind::PartitionPrimary)?;
+                w.record_dependency(owner, ObjectAddress::relation(leaf.oid), DependencyKind::PartitionSecondary)?;
+                return Ok(());
+            }
+        }
+        if constraints.iter().any(|c| c.conname == next.conname) {
             for suffix in 1u64.. {
                 let candidate = format!("{}_{suffix}", key.conname);
                 if !read.named::<Constraint>(Oid(2664), &candidate)?.iter().any(|c| c.connamespace == child.relnamespace) {

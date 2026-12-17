@@ -81,7 +81,15 @@ impl Session {
                             }
                         }
                         Cmd::AddForeignKey(ref key) => {
-                            if root { plan.add_foreign_key(super::foreign_key::bind(resolver, key)?); }
+                            if root {
+                                let spec = super::foreign_key::bind(resolver, key)?;
+                                if actions.only && relation.is_partitioned_table() {
+                                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
+                                        format!(r#"cannot use ONLY for foreign key on partitioned table "{relname}" referencing relation "{}""#, spec.referenced.table)
+                                    ).into());
+                                }
+                                plan.add_foreign_key(spec);
+                            }
                         }
                         Cmd::NotNullInheritance(name, local) => {
                             plan.set_not_null_inheritance(locked, name, local)?;
