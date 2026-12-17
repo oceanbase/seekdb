@@ -1540,26 +1540,34 @@ impl PhysicalExpr {
         self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, None)
     }
 
+    pub fn returns_set(&self) -> bool {
+        matches!(self.kind(), PhysicalExprKind::SessionCall { function, .. } if function.returns_set())
+    }
+
     pub fn evaluate_set(
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
-        let set = match self.kind() {
-            PhysicalExprKind::Call { function, arguments, .. } =>
-                function.row_function().map(|function| (function, arguments.as_ref())),
-            PhysicalExprKind::SessionCall { function, arguments }
-                if function.returns_set() || !function.output_fields().is_empty() =>
-                Some((*function, arguments.as_slice())),
-            _ => None,
-        };
-        let Some((function, arguments)) = set else {
-            let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
+        self.evaluate_set_with_values(context.outer.unwrap_or_default(), parameters, context)
+    }
+
+    pub fn evaluate_set_with_values(
+        &self,
+        inputs: &[ScalarValue],
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+        if !matches!(self.kind(), PhysicalExprKind::SessionCall { function, .. }
+            if function.returns_set() || !function.output_fields().is_empty()) {
+            // A scalar function in FROM, like a one-expression SQL function,
+            // produces one row even when the expression evaluates to NULL.
+            let value = self.evaluate_with_values(inputs, parameters, context)?;
             return Ok(Box::new(std::iter::once(vec![value])));
         };
         let args = arguments
             .iter()
-            .map(|a| a.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context))
+            .map(|a| a.evaluate_with_values(inputs, parameters, context))
             .collect::<Result<Vec<_>, _>>()?;
         if function.strict() && args.iter().any(ScalarValue::is_null) {
             if function.returns_set() {

@@ -419,6 +419,24 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
+        PhysicalNode::ProjectSet { input, targets } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                let mut active: Option<project_set::Expansion> = None;
+                send_rows(Scan(|| loop {
+                    check()?;
+                    if let Some(expansion) = &mut active {
+                        if let Some(row) = expansion.advance(targets, params, eval)? {
+                            return Ok(Some(row));
+                        }
+                    }
+                    let Some(mut batch) = child(NonZeroUsize::MIN)? else {
+                        return Ok(None);
+                    };
+                    let row = batch.pop().ok_or(Error::MissingInput)?;
+                    active = Some(project_set::Expansion::new(row, targets, params, eval)?);
+                }), run)
+            })
+        }
         PhysicalNode::Projection { input, expressions } => {
             let projection = Project::new(expressions);
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
@@ -1009,6 +1027,7 @@ fn join_rows<R: StatementReader>(
     })
 }
 mod inner;
+mod project_set;
 
 fn evaluate_probe<R: StatementReader>(
     probe: &crate::plan::ScalarProbe<R::Table, R::Index>,

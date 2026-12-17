@@ -1,0 +1,72 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use scalar::{Error, EvalContext, PhysicalExpr};
+use std::sync::Arc;
+use values::ScalarValue;
+
+type SetRows = Box<dyn Iterator<Item = Vec<ScalarValue>>>;
+
+/// Each input row owns one cursor per set-valued target. A short set supplies
+/// NULL until the longest one ends. An empty group produces no output rows.
+pub(super) struct Expansion {
+    input: Vec<ScalarValue>,
+    sets: Vec<(usize, SetRows)>,
+}
+
+impl Expansion {
+    pub(super) fn new(
+        input: Vec<ScalarValue>,
+        targets: &[Arc<PhysicalExpr>],
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Self, Error> {
+        let mut sets = Vec::new();
+        for (slot, expr) in targets.iter().enumerate() {
+            if expr.returns_set() {
+                let rows = expr.evaluate_set_with_values(&input, params, eval)?;
+                sets.push((slot, rows));
+            }
+        }
+        Ok(Self { input, sets })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        targets: &[Arc<PhysicalExpr>],
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Option<Vec<ScalarValue>>, Error> {
+        let mut row = vec![ScalarValue::NULL; targets.len()];
+        let mut produced = false;
+        for (slot, rows) in &mut self.sets {
+            if let Some(mut item) = rows.next() {
+                if item.len() != 1 {
+                    return Err(Error::InvalidRow);
+                }
+                row[*slot] = item.pop().unwrap();
+                produced = true;
+            }
+        }
+        if !produced {
+            return Ok(None);
+        }
+        for (slot, expr) in targets.iter().enumerate() {
+            if !expr.returns_set() {
+                row[slot] = expr.evaluate_with_values(&self.input, params, eval)?;
+            }
+        }
+        Ok(Some(row))
+    }
+}

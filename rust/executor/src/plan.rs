@@ -392,6 +392,7 @@ pub enum PhysicalNode<T, I> {
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },
+    ProjectSet { input: Box<Self>, targets: Vec<Arc<PhysicalExpr>> },
     Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
@@ -432,6 +433,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::BindOuter { input }
             | Self::Filter { input, .. }
             | Self::Projection { input, .. }
+            | Self::ProjectSet { input, .. }
             | Self::Sort { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }

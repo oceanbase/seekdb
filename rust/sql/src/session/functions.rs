@@ -873,25 +873,25 @@ impl Calls<'_> {
                 let rows = values.into_iter().map(|item| vec![system_view::text(item.get())]).collect::<Vec<_>>();
                 Ok(Box::new(rows.into_iter()))
             }
-            (SessionFunction::Unnest(ty), [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
-
+            (SessionFunction::Unnest(ty), [raw]) => {
                 use sql_types::postgres::{Array, Oid};
+                let raw = raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?;
                 let raw = std::str::from_utf8(raw).map_err(|_| scalar::Error::InvalidText)?;
                 let array = Array::parse(raw, ty).ok_or(scalar::Error::InvalidText)?;
+                let element = ty.array_element().ok_or(scalar::Error::TypeMismatch)?;
                 let mut rows = Vec::with_capacity(array.elements.len());
-                for element in array.elements {
-                    let value = match element {
-                        None => ScalarValue::NULL,
-                        Some(v) if ty.array_element() == Some(Oid::UUID) =>
-                            scalar::postgres_input(v, Oid::UUID, -1)?,
-                        Some(v) if matches!(ty.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID)) =>
+                for item in array.elements {
+                    let value = match (element, item) {
+                        (_, None) => ScalarValue::NULL,
+                        (Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8, Some(v)) =>
+                            scalar::postgres_input(v, element, -1)?,
+                        (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID, Some(v)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
-                        Some(v) => system_view::text(v),
+                        (_, Some(v)) => system_view::text(v),
                     };
                     rows.push(vec![value]);
                 }
                 Ok(Box::new(rows.into_iter()))
-
             }
             (SessionFunction::GenerateSeries, [start, end]) =>{let start=start.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;let end=end.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
 Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))

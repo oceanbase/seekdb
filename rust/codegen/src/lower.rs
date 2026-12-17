@@ -509,14 +509,24 @@ pub(super) fn project_query<'sql, T, I>(
         has_hidden_columns = true;
         (marks.into_boxed_slice(), policy)
     });
-    let projection = if filter_count == 0 {
-        share_projection(slots, &columns)?
+    root = if slots.iter().any(|expr| expr.returns_set()) {
+        // Set functions expand after filtering and before sorting or LIMIT.
+        // A record-valued set needs a composite result slot of its own.
+        if !aggregates.is_empty() || !window_plans.is_empty() || lock.is_some()
+            || slots.iter().any(|expr| matches!(expr.kind(),
+                scalar::PhysicalExprKind::SessionCall { function, .. }
+                    if function.returns_set() && !function.output_fields().is_empty()))
+        {
+            return Err(LoweringError::Unsupported);
+        }
+        PhysicalNode::ProjectSet { input: Box::new(root), targets: slots }
     } else {
-        Projection::bind(slots, &columns, filter_count)?
-    };
-    root = PhysicalNode::Projection {
-        input: Box::new(root),
-        expressions: projection,
+        let expressions = if filter_count == 0 {
+            share_projection(slots, &columns)?
+        } else {
+            Projection::bind(slots, &columns, filter_count)?
+        };
+        PhysicalNode::Projection { input: Box::new(root), expressions }
     };
     let mut output = RowLayout::new(output);
     let post_group=grouped;let grouped = !aggregates.is_empty();
