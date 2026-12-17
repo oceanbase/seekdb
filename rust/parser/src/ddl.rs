@@ -279,8 +279,8 @@ impl Node {
         (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
     }
 
-    pub fn reindex_index(&self) -> Option<TableNameSyntax<'_>> {
-        (self.kind == Kind::ReindexIndex).then(|| TableNameSyntax::from_relation(&self.children[0]))
+    pub fn reindex_index(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        (self.kind == Kind::ReindexIndex).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
     }
 
     pub fn prepared_types(&self) -> Option<&[Node]> {

@@ -197,7 +197,7 @@ impl Session {
         index: CreateIndex<'_>,
         kind: ::ddl::IndexKind,
         notices: &mut Notices,
-    ) -> error::Result<()> {
+    ) -> error::Result<Option<catalog::Oid>> {
         let access = self.read_access()?;
         let reference = crate::TableReference {
             schema: index.schema,
@@ -326,7 +326,7 @@ impl Session {
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
         {
-            ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently)
+            ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently).map(|_| None)
         } else {
             let mut parts = Vec::new();
             let resolver = access.resolver()?;
@@ -372,7 +372,7 @@ impl Session {
                 Ok(Box::new(expression))
             }).transpose()?;
             if table.is_partitioned() {
-                ddl.create_index_tree(name, table.version(), index_name, index.only, index.unique, index.nulls_not_distinct, parts, predicate)
+                ddl.create_index_tree(name, table.version(), index_name, index.only, index.unique, index.nulls_not_distinct, parts, predicate).map(|_| None)
             } else {
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(
@@ -418,9 +418,9 @@ impl Session {
         }
         match result {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexExists)) => {
-                relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices)
+                relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices).map(|_| None)
             }
-            other => other.map(|_| ()),
+            other => other,
         }
     }
 }

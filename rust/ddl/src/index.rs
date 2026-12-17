@@ -50,7 +50,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         self.with_catalog(|catalog| {
             for (edit, ids) in indexes.stage(&catalog)? {
-                self.reindex_secondary(&catalog, edit, &ids)?;
+                self.reindex_secondary(&catalog, edit, &ids, false)?;
             }
             Ok(())
         })
@@ -61,6 +61,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         catalog: &CatalogEdit<'_>,
         mut edit: TableEdit,
         ids: &[catalog::Oid],
+        concurrent: bool,
     ) -> error::Result<()> {
         let roots = catalog.new_tablets(ids.len())?;
         let retired = edit.replace_index_roots(ids, &roots)?;
@@ -70,19 +71,34 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             self.backfill_index(
-                target, IndexSource { tablet: table.tablet, revision: table.revision, concurrent_lock: None }, index.unique, index.unique.then_some(table),
+                target, IndexSource {
+                    tablet: table.tablet,
+                    revision: table.revision,
+                    concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
+                }, index.unique, index.unique.then_some(table),
                 &mut |key, row| Ok(index.backfill(source.codec(), key, row)?),
             )?;
+            catalog.publish_rebuilt_index(id)?;
         }
         catalog.stage_table(edit, TableChange::Storage)?;
         self.retire(&retired)
     }
 
-    pub fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
+    pub fn finish_index_build(&self, id: catalog::Oid) -> error::Result<()> {
         self.execute(|catalog| {
-            let (mut edit, secondary) = catalog.lock_reindex(name)?;
+            let edit = catalog.lock_index_table(id, true)?;
+            self.reindex_secondary(&catalog, edit, &[id], true)
+        })
+    }
+
+    pub fn reindex(&self, name: TableName<'_>, concurrent: bool) -> error::Result<()> {
+        self.execute(|catalog| {
+            let (mut edit, secondary) = catalog.lock_reindex(name, concurrent)?;
             if let Some(id) = secondary {
-                return self.reindex_secondary(&catalog, edit, &[id]);
+                return self.reindex_secondary(&catalog, edit, &[id], concurrent);
+            }
+            if concurrent {
+                return Err(catalog::Error::UnsupportedConstraint.into());
             }
             let source = edit.table().clone().into_descriptor()?;
             let new = catalog.new_tablets(1)?[0];
@@ -250,7 +266,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             Vec::new(),
             None,
             |key, row| Ok(project(key, row)?.map(storage_row::IndexRow::key_only).into_iter().collect()),
-        )
+        ).map(|_| ())
     }
 
     pub fn create_projected_index(
@@ -265,7 +281,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         predicate: Option<Box<query::Expr>>,
         target: &row_store::IndexTarget,
         codec: &row_store::RowCodec,
-    ) -> error::Result<()> {
+    ) -> error::Result<Option<catalog::Oid>> {
         self.build_projected_index(
             name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
             |primary, row| Ok(target.backfill(codec, primary, row)?),
@@ -284,9 +300,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
-    ) -> error::Result<()> {
+    ) -> error::Result<Option<catalog::Oid>> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;
+            let separate_build = concurrently && !unique && access == catalog::IndexAccess::Btree
+                && parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)));
             let mode = if kind == IndexKind::Exclusion {
                 catalog_storage::ObjectLockMode::AccessExclusive
             } else if concurrently {
@@ -306,7 +324,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
                 primary: false,
                 oid,
-                catalog_encoding: None,
+                ready: !separate_build, catalog_encoding: None,
                 predicate,
                 parts,
                 tablet,
@@ -322,11 +340,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 revision: table.revision,
                 concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
             };
-            self.backfill_index(target, source, unique,
-                unique.then_some(table), &mut project)?;
-            catalog
-                .stage_table(edit, TableChange::Index { constraint: false })
-                .map_err(error::Error::from)
+            if !separate_build {
+                self.backfill_index(target, source, unique, unique.then_some(table), &mut project)?;
+            }
+            catalog.stage_table(edit, TableChange::Index { constraint: false })?;
+            Ok(separate_build.then_some(oid))
         })
     }
 

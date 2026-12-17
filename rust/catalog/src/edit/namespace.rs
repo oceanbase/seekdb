@@ -182,14 +182,39 @@ impl CatalogEdit<'_> {
         Ok(edit)
     }
 
-    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<(TableEdit, Option<Oid>), Error> {
-        let (owner, address) = self.index_owner(name)?;
-        let edit = self.table(TableName { schema: name.schema, table: &owner })?;
-        let index = self.writer().read.require::<IndexEntry>(address.object_id)?;
-        if index.indrelid != edit.table.oid {
+    pub fn lock_reindex(&self, name: TableName<'_>, concurrent: bool) -> Result<(TableEdit, Option<Oid>), Error> {
+        let (_, address) = self.index_owner(name)?;
+        let edit = self.lock_index_table(address.object_id, concurrent)?;
+        let secondary = !self.writer().read.clustered_index(address.object_id)?;
+        Ok((edit, secondary.then_some(address.object_id)))
+    }
+
+    pub fn lock_index_table(&self, id: Oid, concurrent: bool) -> Result<TableEdit, Error> {
+        use catalog_storage::ObjectLockMode;
+        let r = self.writer().read;
+        let entry = r.get::<IndexEntry>(id)?.ok_or(Error::IndexNotFound)?;
+        let table = r.require::<Class>(entry.indrelid)?;
+        let schema = r.require::<Namespace>(table.relnamespace)?;
+        let mode = if concurrent { ObjectLockMode::ShareUpdateExclusive } else { ObjectLockMode::AccessExclusive };
+        let edit = self.lock_table(TableName { schema: &schema.nspname, table: &table.relname }, mode)?;
+        if edit.table.oid != table.oid
+            || (!edit.table.indexes.iter().any(|index| index.oid == id) && !r.clustered_index(id)?)
+        {
             return Err(Error::IndexNotFound);
         }
-        Ok((edit, (!self.writer().read.clustered_index(index.indexrelid)?).then_some(index.indexrelid)))
+        Ok(edit)
+    }
+
+    pub fn publish_rebuilt_index(&self, id: Oid) -> Result<(), Error> {
+        let w = self.writer();
+        let before = w.read.require::<IndexEntry>(id)?;
+        if before.indisready == 0 {
+            let mut next = before.clone();
+            next.indisready = 1;
+            next.indisvalid = 1;
+            w.change(Some(&before), Some(&next))?;
+        }
+        Ok(())
     }
 
     pub fn index_owner(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {

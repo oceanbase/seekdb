@@ -60,7 +60,7 @@ impl CatalogEdit<'_> {
         };
         if child.relispartition != 0 {
             if r.partition_link(child.oid)?.inhparent == parent.oid {
-                return Ok(());
+                return w.refresh_index_ancestors(parent.oid);
             }
             return Err(reject(
                 false,

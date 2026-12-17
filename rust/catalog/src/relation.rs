@@ -31,6 +31,9 @@ pub struct Index {
     /// Bootstrap indexes use the record codec's physical key format.
     /// User index encoding is derived from the current row layout.
     pub catalog_encoding: Option<IndexEncoding>,
+    /// Unbuilt indexes own catalog entries and storage but do not
+    /// participate in reads or writes until backfill commits.
+    pub ready: bool,
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
@@ -231,7 +234,7 @@ impl Table {
         }
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
-        for index in self.indexes {
+        for index in self.indexes.into_iter().filter(|i| i.ready) {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {

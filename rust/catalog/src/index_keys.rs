@@ -563,7 +563,7 @@ impl Writer<'_> {
         self.write_tuple_index(base, TupleIndex {
             access: index.access,
             exclusion: index.exclusion,
-            valid: true,
+            valid: index.ready,
             constraint: None,
             id: index.oid, name, tablet: Some(index.tablet), unique: index.unique,
             nulls_not_distinct: index.nulls_not_distinct,
@@ -636,7 +636,7 @@ impl Writer<'_> {
             indisvalid: index.valid.into(),
             indisclustered: 0,
             indisreplident: 0,
-            indisready: 1,
+            indisready: (index.valid || tablet.is_none()).into(),
             indislive: 1,
             indnatts: keys.len().try_into()?,
             indnkeyatts: key_count.try_into()?,

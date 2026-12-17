@@ -473,7 +473,7 @@ impl Reader<'_> {
                     oid: entry.indexrelid,
                     predicate,
                     parts,
-                    catalog_encoding: None,
+                    ready: entry.indisready != 0, catalog_encoding: None,
                     tablet: idx.root(self.db)?,
                     name: idx.relname.into_bytes(),
                     column,

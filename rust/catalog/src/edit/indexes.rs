@@ -38,7 +38,7 @@ impl CatalogEdit<'_> {
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
             parts: vec![IndexPart::Column(column, Default::default())], primary: true, unique: true, nulls_not_distinct: false,
-            predicate: None, catalog_encoding: None,
+            predicate: None, ready: true, catalog_encoding: None,
         })
     }
 
@@ -201,7 +201,7 @@ impl Writer<'_> {
             primary: declaration.primary,
             column,
             predicate: None,
-            catalog_encoding: None,
+            ready: true, catalog_encoding: None,
             parts,
         })
     }

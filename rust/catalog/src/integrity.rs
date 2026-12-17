@@ -965,7 +965,13 @@ impl Reader<'_> {
                 ensure(
                     idx.relnatts == parts.len() as i64
                         && idx.relnamespace == base.relnamespace
-                        && (entry.indisvalid == 1 || (entry.indisvalid == 0 && idx.relkind == "I"))
+                        && entry.indislive == 1
+                        && match (entry.indisvalid, entry.indisready, idx.relkind.as_str()) {
+                            (1, 1, _) | (0, 1, "I") => true,
+                            (0, 0, "i") => access == crate::IndexAccess::Btree && entry.indisunique == 0
+                                && entry.indexprs.is_some(),
+                            _ => false,
+                        }
                         && matches!(entry.indisunique, 0 | 1),
                 )?;
                 let attrs = attributes;

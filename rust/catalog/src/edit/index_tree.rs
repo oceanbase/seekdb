@@ -103,7 +103,7 @@ impl Definition {
         if index.indisunique != i64::from(self.unique)
             || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
             || (!explicit && self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))
-            || index.indisready == 0
+            || (index.indisready == 0 && index.indisvalid != 0)
             || index.indislive == 0
         {
             return Ok(false);
@@ -464,7 +464,7 @@ impl CatalogEdit<'_> {
                         unique: definition.unique,
                         nulls_not_distinct: definition.nulls_not_distinct,
                         column,
-                        catalog_encoding: None,
+                        ready: true, catalog_encoding: None,
                     })?;
                     indexes.push(id);
                     Some(tablet)

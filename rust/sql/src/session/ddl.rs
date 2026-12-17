@@ -193,6 +193,11 @@ impl Session {
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "DROP INDEX CONCURRENTLY cannot run inside a transaction block",
             ).into());
         }
+        if self.active.is_some() && matches!(&command, DdlStatement::ReindexIndex(_, true)) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "REINDEX CONCURRENTLY cannot run inside a transaction block",
+            ).into());
+        }
         if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
@@ -220,7 +225,9 @@ impl Session {
         } else {
             None
         };
-        let implicit = self.active.is_none() && (self.autocommit() || database_command);
+        let concurrent_index = matches!(&command, DdlStatement::CreateIndex(i) if i.concurrently)
+            || matches!(&command, DdlStatement::ReindexIndex(_, true));
+        let implicit = self.active.is_none() && (self.autocommit() || database_command || concurrent_index);
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }
@@ -255,7 +262,17 @@ impl Session {
         if result.is_ok() {
             self.publish_settings(settings);
         }
-        result.map_err(|error| parsed.locate(error))
+        let (reply, build) = result.map_err(|error| parsed.locate(error))?;
+        if let Some(id) = build {
+            // The registered expression index is now visible but unready.
+            // A failed scan leaves that definition available for REINDEX.
+            self.active = Some(self.begin_transaction(false)?);
+            let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
+                .and_then(|tx| self.ddl_context(tx)?.finish_index_build(id));
+            self.transaction(if built.is_ok() { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
+            built.map_err(|error| parsed.locate(error))?;
+        }
+        Ok(reply)
     }
 
     fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
@@ -290,7 +307,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<super::Reply> {
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let saved = if let DdlStatement::CreateSchema { name, owner, .. } = &command {
             Some(self.enter_schema(name, *owner)?)
         } else {
@@ -308,7 +325,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<super::Reply> {
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
@@ -340,7 +357,7 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<super::Reply> {
+    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
         if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
@@ -656,7 +673,7 @@ impl Session {
                 let rows =
                     self.create_as(ddl, target, query, aliases, data, if_not_exists, unlogged, &storage, notices, settings)?;
                 register_drop(pending)?;
-                return Ok(super::Reply::Command("SELECT", Some(rows)));
+                return Ok((super::Reply::Command("SELECT", Some(rows)), None));
             }
             CreatePartition {
                 storage,
@@ -887,7 +904,7 @@ impl Session {
                 }
                 "ALTER INDEX"
             }
-            ReindexIndex(index) => {
+            ReindexIndex(index, concurrent) => {
                 let name = self.existing_name(index).map_err(|error| {
                     if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
                         crate::diagnostic::missing_relation(&String::from_utf8_lossy(index.name))
@@ -895,7 +912,7 @@ impl Session {
                         error
                     }
                 })?;
-                ddl.reindex(name)?;
+                ddl.reindex(name, concurrent)?;
                 "REINDEX"
             }
             TruncateTable { tables, restart, cascade } => {
@@ -963,8 +980,8 @@ impl Session {
                 } else {
                     ::ddl::IndexKind::Ordinary
                 };
-                self.create_index(&ddl, index, kind, notices)?;
-                "CREATE INDEX"
+                let build = self.create_index(&ddl, index, kind, notices)?;
+                return Ok((super::Reply::Command("CREATE INDEX", None), build));
             }
             DropIndex { table, name } => {
                 ddl.drop_index(self.existing_name(table)?, name)?;
@@ -1035,6 +1052,6 @@ impl Session {
                 }
             }
         };
-        Ok(super::Reply::Command(tag, None))
+        Ok((super::Reply::Command(tag, None), None))
     }
 }

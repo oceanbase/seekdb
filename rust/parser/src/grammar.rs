@@ -3571,8 +3571,8 @@ peg::parser! {
                 children.extend(index);
                 Ok(Node::new(Kind::ClusterTable, children))
             }
-            / enabled(mode.postgres) kw("reindex") kw("index") name:relation_name() {?
-                Ok(Node::new(Kind::ReindexIndex,vec![Node::relation(name)?]))
+            / enabled(mode.postgres) kw("reindex") kw("index") concurrent:kw("concurrently")? name:relation_name() {?
+                Ok(Node::new(Kind::ReindexIndex,vec![Node::relation(name)?]).value(concurrent.is_some().into()))
             }
             / enabled(mode.postgres) kw("truncate") kw("table")?
               targets:(inheritance_target() ++ ("," _))

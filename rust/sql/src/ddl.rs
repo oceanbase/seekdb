@@ -81,7 +81,7 @@ pub(crate) enum DdlStatement<'sql> {
         unlogged: bool,
     },
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
-    ReindexIndex(TableReference<'sql>),
+    ReindexIndex(TableReference<'sql>, bool),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
     TruncateTable {
         tables: Vec<(TableReference<'sql>, bool)>,
@@ -555,11 +555,11 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::AttachIndex { parent, child, if_exists }
         }
         NodeKind::ReindexIndex => {
-            let name = node.reindex_index().ok_or_else(sql_error::syntax)?;
+            let (name, concurrent) = node.reindex_index().ok_or_else(sql_error::syntax)?;
             DdlStatement::ReindexIndex(TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
-            })
+            }, concurrent)
         }
         NodeKind::TruncateTable => {
             let Some(TableMutationSyntax::Truncate { tables, restart, cascade }) = node.table_mutation() else {
