@@ -1,0 +1,11 @@
+column_name	data_type	udt_schema	udt_name	column_default	is_identity	is_generated
+id	integer	pg_catalog	int4	NULL	YES	NEVER
+score	integer	pg_catalog	int4	42	NO	NEVER
+doubled	integer	pg_catalog	int4	NULL	NO	ALWAYS
+payload	USER-DEFINED	public	pair	NULL	NO	NEVER
+conname	definition
+valid_score	CHECK ((score > 0))
+indexname	indexdef
+by_value	CREATE INDEX by_value ON public.mixed USING btree (((score + 1)))
+setting	ns
+metadata_test	public

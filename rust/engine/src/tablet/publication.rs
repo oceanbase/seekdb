@@ -227,7 +227,7 @@ impl TabletStore {
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Ok(None);
         }
-        let lower = physical.published_through();
+        let lower = physical.flushed_through();
         let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
         self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
     }
@@ -239,7 +239,7 @@ impl TabletStore {
         let transaction::FrozenMemtable { boundary, rows } = frozen;
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
-        if physical.tablet != tablet || physical.published_through() != lower
+        if physical.tablet != tablet || physical.flushed_through() != lower
             || physical.backfill.is_some_and(Backfill::is_pending)
         {
             return Err(Error::StaleRoot);
@@ -394,7 +394,7 @@ impl TabletStore {
         } else if old.attempt != Some(attempt) {
             return Err(Error::StaleRoot);
         }
-        let lower = old.published_through().max(attempt.base_version.get());
+        let lower = old.flushed_through().max(attempt.base_version.get());
         let changes = source_rows(attempt.tablet, lower, coverage.through)
             .map_err(Error::transaction)?;
         let mut writer = self.row_writer(attempt.tablet)?;
@@ -421,13 +421,13 @@ impl TabletStore {
         point: TabletRestorePoint,
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
     ) -> Result<(), Error> {
-        self.restore_tablet_image(point, 1, None, &[], rows)
+        self.restore_tablet_image(point, super::sequence::Counter::RowIds(1), None, &[], rows)
     }
 
     pub(crate) fn restore_tablet_image(
         &self,
         point: TabletRestorePoint,
-        sequence: u64,
+        sequence: super::sequence::Counter,
         major_baseline: Option<u64>,
         major_sums: &[super::MajorColumnSum],
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
@@ -463,7 +463,7 @@ impl TabletStore {
     pub(crate) fn restore_tablet_tables(
         &self,
         point: TabletRestorePoint,
-        sequence: u64,
+        sequence: super::sequence::Counter,
         major_baseline: Option<u64>,
         major_sums: &[super::MajorColumnSum],
         materialize: impl FnOnce() -> Result<Vec<PinnedTable>, Error>,
@@ -472,7 +472,7 @@ impl TabletStore {
         let mut view = TabletView {
             tablet, coverage, history_floor, backfill, attempt, major_baseline, tables: Vec::new(),
         };
-        if sequence == 0 || view.validate().is_err() {
+        if matches!(sequence, super::sequence::Counter::RowIds(0)) || view.validate().is_err() {
             return Err(Error::InvalidExport);
         }
         let _guard = self.lock_publisher(tablet)?;
@@ -484,8 +484,13 @@ impl TabletStore {
         drop(snapshot);
         view.tables = materialize()?;
         self.tables.publish_with([Change::Create(view)], |write| {
-            if sequence > 1 {
-                write.put(&Key::Sequence.for_tablet(tablet), &sequence.to_be_bytes())?;
+            let key = Key::Sequence.for_tablet(tablet);
+            match sequence {
+                super::sequence::Counter::RowIds(1) => {}
+                super::sequence::Counter::RowIds(bound) => { write.put(&key, &bound.to_be_bytes())?; }
+                super::sequence::Counter::Position(position) => {
+                    write.put(&key, &super::sequence::encode_position(position))?;
+                }
             }
             for sum in major_sums {
                 write.put(&super::major_sum::sum_key(tablet, sum.version), &sum.encode())?;

@@ -1,0 +1,20 @@
+i	b
+4	5
+proname	prolang	proargtypes	prorettype	proargnames	provolatile	proretset	args
+step_key	14	20	20	NULL	i	f	bigint
+step_key	14	23	23	{a}	v	f	a integer
+v
+0
+v
+2
+NULL
+pg_get_partkeydef
+LIST (step_key(v))
+deps
+1
+Warnings:
+NOTICE	00000	drop cascades to table steps
+k
+1
+3
+NULL

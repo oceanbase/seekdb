@@ -1,0 +1,40 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+CREATE TABLE events (k int, v int) PARTITION BY RANGE (k);
+CREATE TABLE early PARTITION OF events FOR VALUES FROM (MINVALUE) TO (10);
+CREATE TABLE late PARTITION OF events FOR VALUES FROM (10) TO (20);
+--error 42P17
+CREATE TABLE overlap PARTITION OF events FOR VALUES FROM (7) TO (11);
+--error 23514
+INSERT INTO events VALUES(20,4);
+--error 23514
+INSERT INTO early VALUES(10,1);
+INSERT INTO events VALUES(1,1),(10,2),(19,3);
+CREATE TABLE rest PARTITION OF events DEFAULT;
+INSERT INTO events VALUES(20,4),(NULL,5);
+--error 23514
+CREATE TABLE conflict PARTITION OF events FOR VALUES FROM (20) TO (MAXVALUE);
+SELECT relname,relkind,relispartition,relpartbound IS NULL AS unbound FROM pg_class WHERE relname IN ('events','early','late','rest') ORDER BY relname;
+SELECT * FROM events ORDER BY v;
+BEGIN;
+UPDATE events SET k=11 WHERE v=1;
+SELECT * FROM late ORDER BY v;
+ROLLBACK;
+DELETE FROM events WHERE v=4;
+CREATE TABLE newer PARTITION OF events FOR VALUES FROM (20) TO (MAXVALUE);
+UPDATE events SET k=21 WHERE v=1;
+--kill
+--start
+SELECT * FROM events ORDER BY v;
+SELECT * FROM newer;
+SELECT count(*) AS count FROM pg_inherits;
+DROP TABLE late;
+SELECT * FROM events ORDER BY v;
+DROP TABLE events;
+SELECT count(*) AS count FROM pg_inherits;
+SELECT count(*) AS count FROM pg_partitioned_table;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die dropping a partition tree left catalog rows
+}

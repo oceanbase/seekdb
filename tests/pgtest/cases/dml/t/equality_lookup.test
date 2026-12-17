@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE left_input(k int,v int);
+CREATE TABLE right_input(k int,v int);
+INSERT INTO left_input VALUES (1,5),(2,9),(3,2),(NULL,2);
+INSERT INTO right_input VALUES (1,3),(1,6),(1,6),(2,1),(NULL,2);
+SELECT l.k,r.v FROM left_input l, right_input r WHERE l.k=r.k AND l.v<r.v ORDER BY l.k,r.v;
+SELECT l.k,r.v FROM left_input l LEFT JOIN right_input r ON l.k=r.k AND l.v<r.v ORDER BY l.k,r.v;
+SELECT count(*) FROM (SELECT k,v FROM left_input) s, right_input r, left_input t WHERE s.k=r.k AND t.k=r.k AND s.v=t.v;
+SELECT count(*) FROM left_input l LEFT JOIN right_input r ON l.v=r.v WHERE l.k=r.k;
+CREATE INDEX right_key ON right_input(k);
+SELECT l.k,r.v FROM left_input l, right_input r WHERE l.k=r.k AND l.v<r.v ORDER BY l.k,r.v;
+DROP TABLE left_input,right_input;

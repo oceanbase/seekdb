@@ -1,0 +1,16 @@
+[Failing row contains (10, 10, secret).]
+[Failing row contains (null, 10, secret).]
+[Failing row contains (-1, 10, secret).]
+[Failing row contains (11, 10, secret).]
+[Failing row contains (12, 10, secret).]
+[Key (a)=(3) already exists.]
+a	b	t
+3	10	secret
+10	10	secret
+[Failing row contains (a) = (15).]
+id	n
+1	1
+id	n
+1	1
+3	1
+5	8

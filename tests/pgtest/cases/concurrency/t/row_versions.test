@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE revisions (id int PRIMARY KEY, label text, n int);
+INSERT INTO revisions VALUES (1,'base',0),(2,'keep',1);
+--connect old
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+BEGIN;
+SELECT label, n FROM revisions WHERE id = 1;
+--switch default
+BEGIN;
+UPDATE revisions SET label='first' WHERE id=1;
+SAVEPOINT before_delete;
+UPDATE revisions SET label='discard', n=99 WHERE id=1;
+DELETE FROM revisions WHERE id=2;
+ROLLBACK TO before_delete;
+UPDATE revisions SET label='winner' WHERE id=1;
+UPDATE revisions SET n=2 WHERE id=1;
+COMMIT;
+SELECT label, n FROM revisions WHERE id=1;
+--switch old
+SELECT id, label, n FROM revisions ORDER BY id;
+COMMIT;
+--disconnect old
+--switch default
+BEGIN;
+DELETE FROM revisions WHERE id=1;
+INSERT INTO revisions VALUES (3,'uncommitted',3);
+--kill
+--start
+SELECT label, n FROM revisions WHERE id=1;
+SELECT id, label, n FROM revisions ORDER BY id DESC;
+--error 23505
+INSERT INTO revisions VALUES (1,'duplicate',4);
+DROP TABLE revisions;

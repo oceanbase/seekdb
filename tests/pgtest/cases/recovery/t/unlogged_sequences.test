@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE UNLOGGED SEQUENCE transient START 70 INCREMENT -2 MAXVALUE 70;
+CREATE SEQUENCE independent START 42;
+CREATE TABLE tickets(id serial, n int GENERATED ALWAYS AS IDENTITY (START 5 INCREMENT 3), other bigint DEFAULT nextval('independent'));
+INSERT INTO tickets DEFAULT VALUES;
+BEGIN;
+ALTER TABLE tickets SET UNLOGGED;
+SELECT nextval('tickets_id_seq') AS id, nextval('tickets_n_seq') AS n;
+ROLLBACK;
+SELECT relname, relpersistence FROM pg_class WHERE relname IN ('tickets','tickets_id_seq','tickets_n_seq','independent','transient') ORDER BY relname;
+ALTER TABLE tickets SET UNLOGGED;
+SELECT relname, relpersistence FROM pg_class WHERE relname IN ('tickets','tickets_id_seq','tickets_n_seq','independent','transient') ORDER BY relname;
+INSERT INTO tickets DEFAULT VALUES;
+SELECT * FROM tickets ORDER BY id;
+SELECT nextval('transient') AS standalone;
+--shutdown
+--start
+SELECT nextval('transient') AS standalone;
+INSERT INTO tickets DEFAULT VALUES;
+SELECT * FROM tickets ORDER BY id;
+--kill
+--start
+INSERT INTO tickets DEFAULT VALUES;
+SELECT id,n,other>44 AS advanced FROM tickets;
+SELECT nextval('transient') AS standalone;
+ALTER TABLE tickets SET LOGGED;
+SELECT relname, relpersistence FROM pg_class WHERE relname IN ('tickets','tickets_id_seq','tickets_n_seq','independent') ORDER BY relname;
+BEGIN;
+CREATE TABLE fresh(s serial);
+INSERT INTO fresh DEFAULT VALUES;
+ALTER TABLE fresh SET UNLOGGED;
+COMMIT;
+CREATE UNLOGGED TABLE ephemeral(k int GENERATED ALWAYS AS IDENTITY);
+ALTER TABLE ephemeral ALTER k RESTART WITH 103;
+INSERT INTO ephemeral DEFAULT VALUES;
+--kill
+--start
+INSERT INTO tickets DEFAULT VALUES;
+SELECT id,n,other>44 AS advanced FROM tickets ORDER BY id;
+INSERT INTO fresh DEFAULT VALUES;
+SELECT * FROM fresh;
+INSERT INTO ephemeral DEFAULT VALUES;
+SELECT * FROM ephemeral;
+DROP TABLE tickets,fresh,ephemeral;
+DROP SEQUENCE transient,independent;

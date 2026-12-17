@@ -1,0 +1,58 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE SCHEMA app;
+CREATE ROLE grantee_a;
+CREATE ROLE grantee_b;
+GRANT USAGE ON SCHEMA app TO PUBLIC;
+CREATE FUNCTION app.f(int) RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT $1+1 $$;
+CREATE FUNCTION app.f(text) RETURNS text IMMUTABLE LANGUAGE SQL AS $$ SELECT $1 $$;
+CREATE FUNCTION app.h() RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT 88 $$;
+--error 42725
+GRANT EXECUTE ON FUNCTION app.f TO grantee_a;
+--error 0LP01
+GRANT USAGE ON FUNCTION app.f(int) TO grantee_a;
+--error 0LP01
+GRANT EXECUTE ON FUNCTION app.f(int) TO PUBLIC WITH GRANT OPTION;
+--error 42883
+REVOKE ALL ON FUNCTION app.f(int),app.missing(int) FROM PUBLIC;
+SELECT has_function_privilege('grantee_a','app.f(int)','EXECUTE') AS unchanged;
+REVOKE EXECUTE ON FUNCTION app.f(int),app.h FROM PUBLIC;
+SELECT has_function_privilege('grantee_a','app.f(int)','EXECUTE') AS int_call,
+has_function_privilege('grantee_a','app.f(text)','EXECUTE') AS text_call;
+SET ROLE grantee_a;
+--error 42501
+SELECT app.f(2);
+SELECT app.f('ok'::text) AS allowed;
+--error 42501
+SELECT app.h();
+--error 42501
+GRANT EXECUTE ON FUNCTION app.f(int) TO grantee_b;
+GRANT EXECUTE ON FUNCTION app.f(text) TO grantee_b;
+RESET ROLE;
+GRANT EXECUTE ON ROUTINE app.f(int),app.h() TO grantee_a WITH GRANT OPTION;
+SET ROLE grantee_a;
+GRANT EXECUTE ON FUNCTION app.f(int) TO grantee_b;
+SELECT app.f(5) AS delegated,app.h() AS zero_args;
+RESET ROLE;
+--kill
+--start
+--error 2BP01
+REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION app.f(int) FROM grantee_a;
+REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION app.f(int) FROM grantee_a CASCADE;
+SELECT has_function_privilege('grantee_a','app.f(int)','EXECUTE') AS direct,
+has_function_privilege('grantee_b','app.f(int)','EXECUTE') AS indirect;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
+GRANT ALL ON ALL ROUTINES IN SCHEMA app TO grantee_b;
+SELECT has_function_privilege('grantee_a','app.f(text)','EXECUTE') AS revoked,
+has_function_privilege('grantee_b','app.f(text)','EXECUTE') AS granted;
+DROP OWNED BY grantee_b;
+DROP ROLE grantee_b;
+DROP OWNED BY grantee_a;
+DROP ROLE grantee_a;
+DROP FUNCTION app.f(int),app.f(text),app.h();
+DROP SCHEMA app;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die function grants leaked catalog rows
+}

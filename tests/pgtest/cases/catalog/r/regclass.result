@@ -1,0 +1,27 @@
+c	a	z	missing
+pg_class	1249	-	4000000000
+class_name	label
+pg_type	pg_type
+oid_input	cast_input
+pg_class	pg_class
+named
+"2"
+reserved	ordinary
+"user"	view
+hidden	visible	quoted
+public.objects	objects	"Item Names"
+relname
+objects
+attname
+k
+seq
+"Item Names_id_seq"
+id	rel	label
+1	objects	objects
+2	public.objects	public.objects
+id	rel	label
+1	renamed	renamed
+2	objects	objects
+id	rel	label
+1	renamed	renamed
+2	objects	objects

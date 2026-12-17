@@ -1,0 +1,18 @@
+Warnings:
+NOTICE	42710	statistics object "s" already exists, skipping
+Warnings:
+WARNING	22023	lowering statistics target to 10000
+stxstattarget	expressions
+10000	{"(a + 1)"}
+definition
+CREATE STATISTICS public.s (mcv) ON b, (a + 1) FROM lab.t
+CREATE STATISTICS lab.t_b_a_stat ON a, b FROM lab.t
+CREATE STATISTICS lab.t_b_a_stat1 ON a, b FROM lab.t
+Warnings:
+NOTICE	00000	statistics object "missing" does not exist, skipping
+stxname	default_target
+s	t
+Warnings:
+NOTICE	00000	drop cascades to table lab.t
+remaining
+0

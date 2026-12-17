@@ -15,6 +15,36 @@
 use super::*;
 use catalog_types::column_history::ColumnDefinition;
 use catalog_types::native_table::{decode_kind, encode_kind, ColumnLifetime, VersionedColumn};
+use sql_types::SqlType;
+
+/// Heap attributes have positive storage IDs. System attributes use
+/// sign-extended negative attribute numbers only in bound read queries.
+pub const TABLE_OID_NAME: &str = "tableoid";
+pub const TABLE_OID_ATTRIBUTE: i16 = -6;
+pub const TABLE_OID_COLUMN: u64 = TABLE_OID_ATTRIBUTE as u64;
+const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
+    (TABLE_OID_ATTRIBUTE, TABLE_OID_NAME, Oid::OID),
+    (-5, "cmax", Oid::CID),
+    (-4, "xmax", Oid::XID),
+    (-3, "cmin", Oid::CID),
+    (-2, "xmin", Oid::XID),
+    (-1, "ctid", Oid::TID),
+];
+
+pub fn is_system_column(name: &[u8]) -> bool {
+    SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
+}
+
+impl Database {
+    pub(crate) fn new(oid: Oid, name: String) -> Self {
+        Self {
+            dattablespace: Oid(1663),
+            oid, datname: name, datdba: Oid(10), datallowconn: 1,
+            encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
+            datlocale: Some("C".into()), daticurules: None, datacl: None,
+        }
+    }
+}
 
 impl Class {
     pub fn relation(
@@ -36,9 +66,23 @@ impl Class {
             relkind: kind.into(),
             relnatts: natts as i64,
             relhasindex: 0,
+            relam: Oid(match kind { "r" => 2, "i" | "I" => 403, _ => 0 }),
+            reltuples: (-1.0f32).into(),
+            relchecks: 0,
+            relhastriggers: 0,
+            relrowsecurity: 0,
+            relforcerowsecurity: 0,
+            reltablespace: Oid::INVALID,
+            reloftype: Oid::INVALID,
+            reltoastrelid: Oid::INVALID,
+            relreplident: if matches!(kind, "r" | "p") { "d" } else { "n" }.into(),
+            reloptions: None,
+            relacl: None,
             relisshared: 0,
             relpersistence: "p".into(),
             relispartition: 0,
+            relhassubclass: 0,
+            relpartbound: None,
             relhasrules: (kind == "v").into(),
             _revision: 1,
             _generation: 0,
@@ -56,7 +100,21 @@ impl Class {
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
             typispreferred: 0,
+            typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
+            typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
+            typelem: Oid::INVALID,
+            typarray: Oid::INVALID,
         }
+    }
+
+    /// System attributes describe tuple metadata. They have neither a
+    /// physical user column nor an entry in the relation's row type.
+    pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
+        let rel = self.oid;
+        let table = matches!(self.relkind.as_str(), "r" | "p" | "S" | "t");
+        SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
+            Attribute::catalog_column(rel, num, name, ty)
+        })
     }
 
     pub fn root(&self, db: DatabaseId) -> Result<TabletId> {
@@ -68,6 +126,83 @@ impl Class {
 }
 
 impl Attribute {
+    pub(crate) fn key_for(rel: Oid, num: i16) -> i64 {
+        (i64::from(rel) << 16) | i64::from(num as u16)
+    }
+
+    pub(crate) fn is_system_number(num: i64) -> bool {
+        SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+    }
+
+    pub(crate) fn catalog_column(rel: Oid, num: i16, name: &str, ty: Oid) -> Self {
+        Attribute {
+            _key: Self::key_for(rel, num),
+            attrelid: rel,
+            attname: name.into(),
+            attnum: num.into(),
+            atttypid: ty,
+            attlen: ty.len_bytes().into(),
+            attstorage: ty.storage().into(),
+            attcompression: String::new(),
+            attstattarget: None,
+            attoptions: None,
+            attacl: None,
+            attnotnull: 1,
+            atthasdef: 0,
+            attidentity: String::new(),
+            attgenerated: String::new(),
+            attislocal: 1,
+            attinhcount: 0,
+            attisdropped: 0,
+            atttypmod: -1,
+            attcollation: Oid::INVALID,
+            _id: 0,
+            _kind: 0,
+            _key_position: 0,
+            _added: 0,
+            _dropped: 0,
+            _size: 0,
+            _precision: 0,
+            _scale: 0,
+            _missing: Vec::new(),
+            _has_missing: 0,
+            _virtual: 0,
+        }
+    }
+
+    pub(crate) fn set_inherited(&mut self, inherited: bool) {
+        self.attislocal = i64::from(!inherited);
+        self.attinhcount = i64::from(inherited);
+    }
+
+    // A dropped column is no longer part of the parent/child mapping.
+    // Its tombstone retains the membership it had when it was dropped.
+    pub(crate) fn table_column(class: &Class, num: usize, column: &VersionedColumn, old: Option<&Self>) -> Result<Self> {
+        let mut attr = Self::new(class.oid, num, column)?;
+        if attr.attisdropped == 0 {
+            attr.attacl = old.and_then(|prev| prev.attacl.clone());
+            attr.attstattarget = old.and_then(|prev| prev.attstattarget);
+            // The internal version is the generation that introduced this
+            // attribute, independent of user changes to planner estimates.
+            attr.attoptions = old.and_then(|prev| prev.attoptions.clone())
+                .or_else(|| Some(format!("{{pg_attver={}}}", column.lifetime.added)));
+        }
+        let inherited = if attr.attisdropped != 0 {
+            old.is_some_and(|prev| prev.attinhcount != 0)
+        } else {
+            class.relispartition != 0
+        };
+        if !inherited && attr.attisdropped == 0 {
+            if let Some(prev) = old {
+                attr.attislocal = prev.attislocal;
+                attr.attinhcount = prev.attinhcount;
+            }
+        } else {
+            attr.set_inherited(inherited);
+        }
+        Ok(attr)
+    }
+
     pub fn new(rel: Oid, num: usize, c: &VersionedColumn) -> Result<Self> {
         let d = &c.definition;
         let s = &d.storage;
@@ -79,9 +214,17 @@ impl Attribute {
             String::from_utf8(d.name.clone()).map_err(|_| Error::InvalidCatalog)?
         };
         let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
-        if ty.oid() == Oid::INVALID {
-            return Err(Error::InvalidCatalog);
-        }
+        // DROP clears atttypid. The physical layout still describes the
+        // column and must produce the same storage attributes after reopen.
+        let (attlen, attstorage) = if d.data_type == catalog_types::column_history::ColumnKind::Composite {
+            (-1, "x")
+        } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
+            (4, "p")
+        } else {
+            let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
+                .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
+            (storage.len_bytes().into(), storage.storage())
+        };
         Ok(Self {
             _key: (i64::from(rel) << 16) | attnum,
             attrelid: rel,
@@ -90,12 +233,32 @@ impl Attribute {
             atttypid: if dropped { Oid::INVALID } else { ty.oid() },
             attnotnull: (!d.nullable && !dropped).into(),
             atthasdef: (s.has_current_default && !dropped).into(),
+            attidentity: match &d.identity {
+                Some(identity) if !dropped => if identity.always { "a" } else { "d" },
+                _ => "",
+            }.into(),
+            attgenerated: if dropped || !d.generated {
+                ""
+            } else if s.virtual_only {
+                "v"
+            } else {
+                "s"
+            }.into(),
+            attislocal: 1,
+            attinhcount: 0,
             attisdropped: dropped.into(),
-            atttypmod: ty.typmod().into(),
+            atttypmod: if dropped { ty.base_type() } else { ty }.typmod().into(),
             attcollation: ty.collation_oid(),
-            _kind: encode_kind(d.data_type)
-                .map_err(|_| Error::InvalidCatalog)?
-                .into(),
+            attlen,
+            attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
+            attcompression: match d.compression {
+                Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),
+                None => String::new(),
+            },
+            attstattarget: None,
+            attoptions: None,
+            attacl: None,
+            _kind: encode_kind(d.data_type).map_err(|_| Error::InvalidCatalog)?,
             _key_position: d.key_position,
             _id: s.id.try_into()?,
             _added: c.lifetime.added.into(),
@@ -105,45 +268,31 @@ impl Attribute {
             _scale: s.scale.into(),
             _missing: s.original_default.clone(),
             _has_missing: s.has_original_default.into(),
+            _virtual: s.virtual_only.into(),
         })
     }
 
-    /// The native row codec constrains the type and size, while a column
-    /// can specify its own collation independently of the type default.
-    pub(crate) fn declaration(&self, resolver: Resolver<'_, '_>) -> Result<::sql_types::SqlType> {
-        let typmod = self.atttypmod.try_into()?;
-        // Catalog relations have fixed codecs shared across different SQL
-        // identities (e.g. OID, int8 and regproc).
-        if self.attrelid < Oid(FIRST) {
-            return resolver.resolve_type(self.atttypid, typmod, self.attcollation);
-        }
-        let kind = decode_kind(self._kind.try_into()?).map_err(|_| Error::InvalidCatalog)?;
-        let expected = kind
-            .declared_type(self._size.try_into()?)
-            .ok_or(Error::InvalidCatalog)?;
-        let oid = match self.attisdropped {
-            0 if self.atttypid == expected.oid() => self.atttypid,
-            1 if self.atttypid == Oid::INVALID => expected.oid(),
-            _ => return Err(Error::InvalidCatalog),
-        };
-        if typmod != expected.typmod()
-            || (self.attcollation == Oid::INVALID) != (expected.collation_oid() == Oid::INVALID)
-        {
-            return Err(Error::InvalidCatalog);
-        }
-        let ty = resolver.resolve_type(oid, typmod, self.attcollation)?;
-        // BYTEA and TEXT do not encode the storage limit in their PG typmod.
-        if ty.collation_oid() == expected.collation_oid() {
-            Ok(expected)
-        } else {
-            expected
-                .with_collation_oid(ty.collation_oid())
-                .ok_or(Error::InvalidCatalog)
-        }
+    pub(crate) fn type_ref(&self, r: Reader<'_>) -> Result<SqlType> {
+        r.resolver().resolve_type(self.atttypid, self.atttypmod.try_into()?, self.attcollation)
     }
 
-    fn column(&self, r: Reader<'_>) -> Result<VersionedColumn> {
-        let kind = decode_kind(self._kind.try_into()?).map_err(|_| Error::InvalidCatalog)?;
+    pub(crate) fn definition_for_create(&self, r: Reader<'_>, owner: &Class) -> Result<ColumnDefinition> {
+        if owner.relkind != "v" {
+            return Ok(self.column(r)?.definition);
+        }
+        // Views expose SQL attributes without physical column metadata.
+        let ty = self.type_ref(r)?;
+        let (kind, size) = catalog_types::column_history::ColumnKind::from_type(&ty)
+            .ok_or(Error::UnsupportedView)?;
+        let mut def = ColumnDefinition::for_create(
+            self._id, self.attname.as_bytes().to_vec(), kind, size, 0, true,
+        );
+        def.sql_type = Some(ty);
+        Ok(def)
+    }
+
+    pub(crate) fn column(&self, r: Reader<'_>) -> Result<VersionedColumn> {
+        let kind = decode_kind(self._kind).map_err(|_| Error::InvalidCatalog)?;
         let mut definition = ColumnDefinition::for_create(
             self._id,
             self.attname.as_bytes().to_vec(),
@@ -152,9 +301,71 @@ impl Attribute {
             self._key_position,
             self.attnotnull == 0,
         );
-        // A dropped attribute publishes OID 0, but old rows still need the
-        // original declaration to interpret this column in earlier layouts.
-        definition.sql_type = Some(self.declaration(r.resolver())?);
+        // Dropped composite columns retain the text payload but lose their catalog identity.
+        let composite = kind == catalog_types::column_history::ColumnKind::Composite;
+        let enumeration = kind == catalog_types::column_history::ColumnKind::NamedEnum;
+        let ty = if self.attisdropped == 0 {
+            self.type_ref(r)?
+        } else if self.atttypid != Oid::INVALID {
+            return Err(Error::InvalidCatalog);
+        } else if enumeration {
+            Oid::INT8.sql_type()
+        } else if composite {
+            SqlType::from_catalog(Oid::TEXT, -1, Oid::INVALID).ok_or(Error::InvalidCatalog)?
+        } else {
+            let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
+            r.resolver().resolve_type(expected.oid(), self.atttypmod.try_into()?, self.attcollation)?
+        };
+        definition.sql_type = Some(if enumeration {
+            if self.attisdropped == 0 && !ty.base_type().is_named_enum() {
+                return Err(Error::InvalidCatalog);
+            }
+            ty
+        } else if composite {
+            if self.attisdropped == 0 && !ty.base_type().is_composite() && ty.base_type().record_element().is_none() {
+                return Err(Error::InvalidCatalog);
+            }
+            ty
+        } else {
+            let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
+            if ty.base_type().oid() != expected.oid()
+                || (!ty.base_type().is_decimal() && ty.base_type().typmod() != expected.typmod())
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            if !ty.is_domain() && (expected.is_lob() || expected.is_varbinary()) {
+                if ty.collation_oid() == expected.collation_oid() {
+                    expected.clone()
+                } else {
+                    expected.with_collation_oid(ty.collation_oid()).ok_or(Error::InvalidCatalog)?
+                }
+            } else {
+                ty
+            }
+        });
+        use catalog_types::column_history::StorageStrategy;
+        definition.compression = match self.attcompression.as_str() {
+            "" => None,
+            "p" => Some(catalog_types::column_history::CompressionMethod::Pglz),
+            _ => return Err(Error::InvalidCatalog),
+        };
+        definition.storage_strategy = Some(match self.attstorage.as_str() {
+            "p" => StorageStrategy::Plain,
+            "e" => StorageStrategy::External,
+            "x" => StorageStrategy::Extended,
+            "m" => StorageStrategy::Main,
+            _ => return Err(Error::InvalidCatalog),
+        });
+        if !self.attidentity.is_empty() {
+            definition.identity = Some(Box::new(r.identity(self, definition.data_type)?));
+        }
+        definition.storage.virtual_only = self._virtual != 0;
+        definition.generated = match self.attgenerated.as_str() {
+            "" => false,
+            "s" | "v" if self.atthasdef != 0 && self.attisdropped == 0
+                && (self.attgenerated == "v") == definition.storage.virtual_only => true,
+            _ => return Err(Error::InvalidCatalog),
+        };
         let s = &mut definition.storage;
         s.precision = self._precision.try_into()?;
         s.scale = self._scale.try_into()?;
@@ -165,7 +376,8 @@ impl Attribute {
                 .lookup::<DefaultExpr>(Oid(2656), &pair(self.attrelid, self.attnum))?
                 .ok_or(Error::InvalidCatalog)?;
             s.has_current_default = true;
-            s.current_default = row.adbin;
+            s.current_default_is_expression = true;
+            s.current_default = row.adbin.into_bytes();
         }
         Ok(VersionedColumn {
             definition,
@@ -182,26 +394,16 @@ impl Attribute {
 }
 
 impl Reader<'_> {
-    pub(crate) fn table_attributes(self, c: &Class) -> Result<Vec<Attribute>> {
+    pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || attrs
-                .iter()
-                .enumerate()
-                .any(|(i, a)| a.attnum != i as i64 + 1 || a.attrelid != c.oid)
+            || !matches!(c.relkind.as_str(), "r" | "p" | "c")
+            || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);
         }
-        Ok(attrs)
-    }
-
-    pub fn open(self, c: &Class) -> Result<Table> {
-        if c.relkind != "r" || c.oid < Oid(FIRST) {
-            return Err(Error::InvalidCatalog);
-        }
-        let attrs = self.table_attributes(c)?;
         let mut columns = Vec::new();
-        if !attrs.iter().any(|a| a._key_position != 0) {
+        if c.relkind != "c" && !attrs.iter().any(|a| a._key_position != 0) {
             columns.push(VersionedColumn {
                 definition: catalog_types::native_table::row_id(),
                 lifetime: ColumnLifetime {
@@ -210,38 +412,76 @@ impl Reader<'_> {
                 },
             });
         }
-        for a in &attrs {
+        for (i, a) in attrs.iter().enumerate() {
+            if a.attnum != i as i64 + 1 || a.attrelid != c.oid {
+                return Err(Error::InvalidCatalog);
+            }
             columns.push(a.column(self)?);
         }
+        // NOT VALID must reject new NULLs without promising the optimizer
+        // that every historical tuple already satisfies the constraint.
+        if attrs.iter().any(|a| a.attnotnull != 0) {
+            for row in self.children::<Constraint>(Oid(2665), c.oid)? {
+                if row.contype != "n" || row.convalidated != 0 { continue; }
+                let attr = self.required_column(&row)?;
+                let column = columns.iter_mut().find(|c| c.definition.id == attr._id)
+                    .ok_or(Error::InvalidCatalog)?;
+                column.definition.not_null_enabled = true;
+                column.definition.not_null_validated = false;
+            }
+        }
+        Ok(VersionedColumns {
+            generation: c._generation.try_into()?,
+            columns,
+        })
+    }
+
+    pub fn open(self, c: &Class) -> Result<Table> {
+        if c.relkind != "r" {
+            return Err(Error::WrongObjectType);
+        }
+        let schema = self.column_schema(c)?;
         let mut indexes = Vec::new();
         let mut primary_name = None;
         if c.relhasindex != 0 {
             for entry in self.children::<IndexEntry>(Oid(2678), c.oid)? {
                 let idx = self.require::<Class>(entry.indexrelid)?;
-                if entry.indisprimary != 0 {
+                if entry.is_clustered_key(&idx) {
                     primary_name = Some(idx.relname);
                     continue;
                 }
+                let crate::index_keys::StoredKeys { parts, predicate, .. } = self.index_parts(&entry)?;
+                let column = match parts.first() {
+                    Some(crate::IndexPart::Included(_)) => return Err(Error::InvalidCatalog),
+                    Some(IndexPart::Column(id)) => *id,
+                    Some(IndexPart::Expression(_)) => 0,
+                    None => entry._column.try_into()?,
+                };
                 indexes.push(Index {
+                    access: crate::IndexAccess::from_oid(idx.relam)?,
+                    exclusion: entry.indisexclusion != 0,
+                    primary: entry.indisprimary != 0,
                     oid: entry.indexrelid,
-                    encoding: row_store::IndexEncoding::Signed,
+                    predicate,
+                    parts,
+                    catalog_encoding: None,
                     tablet: idx.root(self.db)?,
                     name: idx.relname.into_bytes(),
-                    column: entry._column.try_into()?,
-                    unique: entry.indisunique != 0,
+                    column,
+                    nulls_not_distinct: entry.indnullsnotdistinct != 0,
+                    unique: entry.indisunique != 0 || entry.indisexclusion != 0,
                 });
             }
         }
         Ok(Table {
+            compiler: self.compiler,
             name: c.relname.clone(),
             primary_name,
             oid: c.oid,
             tablet: c.root(self.db)?,
             revision: NonZeroU64::new(c._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
-            schema: VersionedColumns {
-                generation: c._generation.try_into()?,
-                columns,
-            },
+
+            schema,
             indexes,
         })
     }

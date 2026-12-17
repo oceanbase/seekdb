@@ -1,0 +1,15 @@
+delegated	other	any_col	whole
+t	f	t	f
+first_col	public_col	missing
+t	t	NULL
+b	c
+10	42
+10	NULL
+acl
+{p_group=r*/root}
+dropped	absent
+NULL	NULL
+after_drop
+f
+remaining
+0

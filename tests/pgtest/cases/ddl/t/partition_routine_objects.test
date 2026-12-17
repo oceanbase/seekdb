@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE FUNCTION normalize_key(v int) RETURNS int LANGUAGE SQL IMMUTABLE AS 'SELECT v+2';
+CREATE TABLE assigned (k int DEFAULT normalize_key(1), CONSTRAINT positive CHECK (normalize_key(k)>0));
+CREATE VIEW computed AS SELECT normalize_key(k) AS result FROM assigned;
+CREATE INDEX expression_idx ON assigned (normalize_key(k));
+INSERT INTO assigned DEFAULT VALUES;
+SELECT result FROM computed;
+--error 23514
+INSERT INTO assigned VALUES(-3);
+SELECT d.classid::regclass AS class, d.deptype FROM pg_depend d JOIN pg_proc p ON p.oid = d.refobjid WHERE p.proname = 'normalize_key' AND d.refclassid = 'pg_proc'::regclass ORDER BY d.classid;
+--error 2BP01
+DROP FUNCTION normalize_key(int);
+DROP VIEW computed;
+DROP TABLE assigned;
+DROP FUNCTION normalize_key(int);

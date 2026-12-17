@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE inventory(id int GENERATED ALWAYS AS IDENTITY, name text DEFAULT 'base', quantity int DEFAULT 2);
+CREATE VIEW items AS SELECT id AS number, name AS label FROM inventory;
+INSERT INTO items DEFAULT VALUES;
+--error 428C9
+INSERT INTO items VALUES (33,'blocked');
+INSERT INTO items OVERRIDING SYSTEM VALUE VALUES (10,'explicit');
+INSERT INTO items OVERRIDING USER VALUE VALUES (11,'automatic');
+ALTER VIEW items ALTER label SET DEFAULT 'inner';
+CREATE VIEW labels AS SELECT label AS title FROM items;
+INSERT INTO labels DEFAULT VALUES;
+--kill
+--start
+ALTER VIEW labels ALTER title SET DEFAULT 'outer';
+INSERT INTO labels DEFAULT VALUES;
+ALTER VIEW labels ALTER COLUMN title DROP DEFAULT;
+INSERT INTO labels DEFAULT VALUES;
+--error 42809
+ALTER VIEW inventory ALTER name DROP DEFAULT;
+INSERT INTO labels(title) VALUES ('input');
+SELECT id,name,quantity FROM inventory ORDER BY id;
+DROP VIEW labels;
+DROP VIEW items;
+DROP TABLE inventory;

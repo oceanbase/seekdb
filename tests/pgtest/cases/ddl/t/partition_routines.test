@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE FUNCTION step_key(a integer) RETURNS integer AS $$ SELECT a + 1 $$ LANGUAGE SQL;
+CREATE FUNCTION step_key(bigint) RETURNS bigint LANGUAGE SQL IMMUTABLE AS $$ SELECT $1 + 2 $$;
+--error 42723
+CREATE FUNCTION step_key(x int) RETURNS integer LANGUAGE SQL AS 'SELECT x';
+SELECT step_key(3) AS i, public.step_key(3::bigint) AS b;
+SELECT proname, prolang, proargtypes, prorettype, proargnames, provolatile, proretset, pg_get_function_arguments(oid) AS args FROM pg_proc WHERE proname = 'step_key' ORDER BY prorettype;
+CREATE TABLE steps (v int) PARTITION BY LIST (step_key(v));
+CREATE TABLE step_one PARTITION OF steps FOR VALUES IN (1);
+CREATE TABLE step_rest PARTITION OF steps DEFAULT;
+INSERT INTO steps VALUES (0), (2), (NULL);
+SELECT v FROM step_one;
+SELECT v FROM step_rest ORDER BY v;
+SELECT pg_get_partkeydef('steps'::regclass);
+SELECT count(*) AS deps FROM pg_depend d JOIN pg_proc p ON p.oid = d.refobjid WHERE p.proname = 'step_key' AND d.refclassid = 'pg_proc'::regclass AND d.objid = 'steps'::regclass AND d.deptype = 'n';
+DROP FUNCTION step_key(bigint);
+--error 2BP01
+DROP FUNCTION step_key(integer);
+BEGIN;
+DROP FUNCTION step_key(integer) CASCADE;
+ROLLBACK;
+SELECT step_key(v) AS k FROM steps ORDER BY k;
+DROP TABLE steps;
+DROP FUNCTION step_key(int);
+--error 42883
+SELECT step_key(1);

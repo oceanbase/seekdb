@@ -20,12 +20,7 @@ use std::collections::HashSet;
 impl CatalogEdit<'_> {
     /// Register an enum in the caller's catalog transaction. Each label's
     /// pg_enum sort position is independent of its freshly allocated OID.
-    pub fn register_enum(
-        &self,
-        schema: &str,
-        name: &str,
-        members: &[(&str, f32)],
-    ) -> Result<Oid, Error> {
+    pub fn register_enum(&self, schema: &str, name: &str, members: &[(&str, f32)]) -> Result<Oid, Error> {
         check_name(name)?;
         let mut labels = HashSet::with_capacity(members.len());
         let mut positions = HashSet::with_capacity(members.len());
@@ -40,37 +35,21 @@ impl CatalogEdit<'_> {
             }
         }
         let writer = self.writer();
-        let ns = self.lock_namespace(writer.read, schema, false)?;
-        if writer
-            .read
-            .lookup::<TypeDefinition>(Oid(2704), &qualified(name, ns.oid))?
-            .is_some()
-        {
-            return Err(Error::TypeExists);
-        }
-        let mut ids = writer.ids(members.len() + 1)?;
-        let oid = Oid(ids.next().ok_or(Error::IdExhausted)?.try_into()?);
-        writer.insert(&TypeDefinition {
-            oid,
-            typname: name.into(),
-            typnamespace: ns.oid,
-            typtype: "e".into(),
-            typrelid: Oid::INVALID,
-            typlen: 4,
-            typcollation: Oid::INVALID,
-            typcategory: "E".into(),
-            typispreferred: 0,
-        })?;
+        let ns = self.creation_namespace(writer.read, schema)?;
+        let oid = writer.oid()?;
+        let mut ty = TypeDefinition::enumeration(oid, name, ns.oid);
+        ty.typowner = self.actor;
+        writer.insert_type_pair(ty, super::type_name::TypeOrigin::Declared)?;
         writer.record_dependency(
-            ObjectAddress::type_definition(oid),
+            ObjectAddress::row_type(oid),
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        for (id, &(label, order)) in ids.zip(members) {
+        for &(label, order) in members {
             writer.insert(&EnumMember {
-                oid: Oid(id.try_into()?),
+                oid: writer.oid()?,
                 enumtypid: oid,
-                enumsortorder: order,
+                enumsortorder: order.into(),
                 enumlabel: label.into(),
             })?;
         }

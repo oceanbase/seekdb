@@ -1,0 +1,56 @@
+--disable_query_log
+CREATE ROLE owner_role;
+CREATE ROLE reader_role;
+SET ROLE owner_role;
+CREATE SEQUENCE tickets CACHE 4;
+REVOKE ALL ON tickets FROM owner_role;
+--error 42501
+SELECT nextval('tickets');
+GRANT SELECT ON tickets TO owner_role;
+--error 42501
+SELECT nextval('tickets');
+GRANT UPDATE ON SEQUENCE tickets TO owner_role;
+SELECT nextval('tickets');
+GRANT USAGE ON SEQUENCE tickets TO reader_role;
+RESET ROLE;
+SELECT relacl FROM pg_class WHERE relname='tickets';
+SELECT sequenceowner FROM pg_sequences WHERE sequencename='tickets';
+--error 2BP01
+DROP ROLE reader_role;
+--error 2BP01
+DROP ROLE owner_role;
+SET ROLE reader_role;
+SELECT nextval('tickets');
+SELECT currval('tickets'),lastval();
+--error 42501
+SELECT setval('tickets',77);
+RESET ROLE;
+REVOKE USAGE ON SEQUENCE tickets FROM reader_role;
+SET ROLE reader_role;
+--error 42501
+SELECT nextval('tickets');
+--error 42501
+SELECT currval('tickets');
+--error 42501
+SELECT lastval();
+SELECT last_value IS NULL AS hidden FROM pg_sequences WHERE sequencename='tickets';
+SELECT count(*) AS visible FROM information_schema.sequences WHERE sequence_name='tickets';
+RESET ROLE;
+BEGIN;
+GRANT ALL PRIVILEGES ON SEQUENCE tickets TO reader_role;
+SET LOCAL ROLE reader_role;
+SELECT setval('tickets',13);
+ROLLBACK;
+SET ROLE reader_role;
+--error 42501
+SELECT setval('tickets',14);
+RESET ROLE;
+GRANT SELECT ON SEQUENCE tickets TO PUBLIC;
+SET ROLE reader_role;
+SELECT currval('tickets'),lastval();
+SELECT last_value FROM pg_sequences WHERE sequencename='tickets';
+RESET ROLE;
+REVOKE SELECT ON tickets FROM PUBLIC;
+DROP ROLE reader_role;
+DROP SEQUENCE tickets;
+DROP ROLE owner_role;

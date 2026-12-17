@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE parent(k int) PARTITION BY LIST(k);
+CREATE TABLE leaf PARTITION OF parent DEFAULT;
+INSERT INTO leaf VALUES(NULL);
+ALTER TABLE leaf ADD CONSTRAINT nn NOT NULL k NOT VALID;
+--error 55000
+ALTER TABLE parent ALTER k SET NOT NULL;
+--error 55000
+ALTER TABLE ONLY parent ADD PRIMARY KEY(k);
+SELECT attnotnull FROM pg_attribute WHERE attrelid='parent'::regclass AND attname='k';
+SELECT convalidated,coninhcount,conislocal FROM pg_constraint WHERE conname='nn';
+--error 23502
+ALTER TABLE leaf VALIDATE CONSTRAINT nn;
+DELETE FROM leaf;
+ALTER TABLE leaf VALIDATE CONSTRAINT nn;
+ALTER TABLE parent ALTER k SET NOT NULL;
+SELECT convalidated,coninhcount,conislocal FROM pg_constraint WHERE conname='nn';
+DROP TABLE parent;
+CREATE TABLE parent(k int) PARTITION BY LIST(k);
+CREATE TABLE leaf PARTITION OF parent DEFAULT;
+ALTER TABLE leaf ADD CONSTRAINT nn NOT NULL k NO INHERIT;
+--error 55000
+ALTER TABLE ONLY parent ADD PRIMARY KEY(k);
+--error 0A000
+ALTER TABLE parent ALTER k SET NOT NULL;
+DROP TABLE parent;
+CREATE TABLE jobs(id int);
+ALTER TABLE jobs ADD CONSTRAINT nn NOT NULL id NOT VALID;
+--error 55000
+ALTER TABLE jobs ALTER id ADD GENERATED ALWAYS AS IDENTITY;
+--error 55000
+ALTER TABLE jobs ADD PRIMARY KEY(id);
+ALTER TABLE jobs ALTER id SET NOT NULL;
+SELECT convalidated FROM pg_constraint WHERE conname='nn';
+ALTER TABLE jobs ALTER id ADD GENERATED ALWAYS AS IDENTITY;
+INSERT INTO jobs DEFAULT VALUES;
+SELECT id FROM jobs;
+DROP TABLE jobs;

@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE FUNCTION backwards(int4,int4) RETURNS int LANGUAGE SQL IMMUTABLE AS 'SELECT CASE WHEN $1 = $2 THEN 0 WHEN $1 > $2 THEN -1 ELSE 1 END';
+CREATE OPERATOR CLASS reverse_order FOR TYPE int4 USING btree AS OPERATOR 1 > (int4,int4), OPERATOR 2 >= (int4,int4), OPERATOR 3 = (int4,int4), OPERATOR 4 <= (int4,int4), OPERATOR 5 < (int4,int4), FUNCTION 1 backwards(int4,int4);
+BEGIN;
+CREATE TABLE sample_data (a int) PARTITION BY RANGE(a reverse_order);
+--switch waiter
+--error 2BP01
+--send
+DROP OPERATOR CLASS reverse_order USING btree;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+DROP OPERATOR CLASS reverse_order USING btree CASCADE;
+--switch waiter
+--error 42704
+--send
+CREATE TABLE late_table (a int) PARTITION BY RANGE(a reverse_order);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS relations FROM pg_class WHERE relname IN ('sample_data','late_table');
+--switch default
+DROP OPERATOR FAMILY reverse_order USING btree;
+DROP FUNCTION backwards(int4,int4);
+--disconnect waiter
+--disconnect observer

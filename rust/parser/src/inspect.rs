@@ -207,9 +207,17 @@ pub fn embedded_sql_references(statement: &Node) -> Vec<ast::SqlReference<'_>> {
             return;
         }
         if node.kind == Kind::InsertColumns {
+            for target in &node.children {
+                if let Some((_, key)) = target.array_assignment_target() {
+                    visit(key, bound, references);
+                }
+            }
             return;
         }
         if node.kind == Kind::Assignment {
+            if let Some((_, key)) = crate::query::assignment_target(node).array_assignment_target() {
+                visit(key, bound, references);
+            }
             visit(crate::query::assignment_value(node), bound, references);
             return;
         }

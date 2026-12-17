@@ -1,0 +1,43 @@
+id	x	doubled
+1	3	6
+2	4	8
+3	NULL	NULL
+id	x	doubled	amount	total
+1	3	6	5	8
+2	4	8	5	9
+3	NULL	NULL	5	NULL
+id	x	doubled	amount	total
+1	5	10	5	10
+2	4	8	5	9
+3	NULL	NULL	5	NULL
+4	10	20	6	16
+5	7	14	5	12
+attname	attgenerated	atthasdef
+id		f
+x		f
+doubled	s	t
+amount		t
+total	s	t
+id	qty	doubled	amount	total
+1	10	20	5	15
+2	4	8	5	9
+3	NULL	NULL	5	NULL
+4	10	20	6	16
+5	7	14	5	12
+id	amount
+1	5
+2	5
+3	5
+4	6
+5	5
+x	v
+7	14
+x	v
+3	6
+7	14
+x	v
+3	6
+7	14
+x
+3
+7

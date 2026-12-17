@@ -1,0 +1,6 @@
+add [ck][x][pos]
+validate [ck][x][pos]
+insert [ck][x][pos]
+enable [ck][x][pos]
+rewrite [ck][x][pos]
+leaf [other_ck][leaf][nonneg]

@@ -1,0 +1,44 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE items(id int primary key, v int);
+INSERT INTO items VALUES (1,10);
+CREATE VIEW v AS SELECT * FROM items;
+CREATE VIEW report AS SELECT * FROM v;
+BEGIN;
+SELECT v FROM report WHERE id=1;
+--switch waiter
+--send
+CREATE OR REPLACE VIEW v AS SELECT id,v+1 AS v FROM items;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT v FROM report WHERE id=1;
+BEGIN;
+CREATE OR REPLACE VIEW v AS SELECT id,v+2 AS v FROM items;
+--switch waiter
+--send
+SELECT v FROM report WHERE id=1;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+BEGIN;
+SELECT v FROM report WHERE id=1;
+--switch waiter
+--send
+ALTER TABLE items RENAME COLUMN v TO amount;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT * FROM report;
+--disconnect waiter
+--disconnect observer
+--switch default
+--kill
+--start
+SELECT * FROM report;
+DROP TABLE items CASCADE;

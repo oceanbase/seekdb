@@ -1,0 +1,11 @@
+remaining
+0
+owner	contype	coninhcount
+base_key	n	0
+base_key	p	0
+child_key	n	1
+attname	attnotnull
+a	t
+b	t
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects

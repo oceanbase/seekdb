@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE tx_items(a int);
+END TRANSACTION;
+BEGIN;
+INSERT INTO tx_items VALUES (1);
+ABORT WORK;
+BEGIN WORK;
+INSERT INTO tx_items VALUES (2);
+END WORK;
+BEGIN;
+INSERT INTO tx_items VALUES (3);
+--error 42P01
+SELECT * FROM never_seen;
+END;
+SELECT a FROM tx_items;
+BEGIN;
+DROP TABLE tx_items;
+ABORT TRANSACTION;
+SELECT a FROM tx_items;
+DROP TABLE tx_items;

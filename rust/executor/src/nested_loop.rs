@@ -14,43 +14,61 @@
 
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
+use crate::plan::JoinOutput;
 use crate::{BatchSource, MemoryLimit};
-use values::ScalarValue;
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
+use values::ScalarValue;
 
 /// Retain the outer row until its inner probe is exhausted.
-pub(super) fn join<S, E>(
+pub(super) fn join_where<S, E>(
     outer: &mut Pull<'_, E>,
     slot: Option<InputSlot>,
-    mut probe: impl FnMut(Option<&ScalarValue>) -> Result<S, E>,
+    mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
+    output: JoinOutput,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
 ) -> Result<(), E>
 where
     S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
     E: From<Error> + From<MemoryLimit>,
 {
     let mut inner: Option<S> = None;
+    let mut unmatched = false;
     let mut held = Vec::<ScalarValue>::new();
     let mut reservation = budget.reserve();
     run(&mut |max| loop {
         if let Some(source) = &mut inner {
             if let Some(rows) = source.next_batch(max)? {
-                return Ok(Some(
-                    rows.into_iter()
-                        .map(|inner| {
-                            let mut row = Vec::with_capacity(held.len() + inner.len());
-                            row.extend(held.iter().cloned());
-                            row.extend(inner);
-                            row
-                        })
-                        .collect(),
-                ));
+                let mut accepted = Vec::new();
+                for right in rows {
+                    let mut row = Vec::with_capacity(held.len() + right.len());
+                    row.extend(held.iter().cloned());
+                    row.extend(right);
+                    if accept(&row)? {
+                        unmatched = false;
+                        if output == JoinOutput::Anti {
+                            inner = None;
+                            break;
+                        }
+                        accepted.push(row);
+                    }
+                }
+                if !accepted.is_empty() {
+                    return Ok(Some(accepted));
+                }
+                continue;
             }
             inner = None;
-            held = Vec::new();
-            reservation.resize(0)?;
+        }
+        reservation.resize(0)?;
+        if std::mem::take(&mut unmatched) {
+            let mut row = std::mem::take(&mut held);
+            if let JoinOutput::PreserveLeft { null_width } = output {
+                row.resize(row.len() + null_width, ScalarValue::NULL);
+            }
+            return Ok(Some(vec![row]));
         }
         let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
             return Ok(None);
@@ -59,14 +77,85 @@ where
             return Err(Error::InvalidRow.into());
         }
         held = rows.pop().unwrap();
-        let key = slot
-            .map(|slot| held.get(slot.0).ok_or(Error::MissingInput))
-            .transpose()?;
+        let key = slot.map(|slot| held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+        unmatched = output != JoinOutput::Matches;
         if key.is_some_and(ScalarValue::is_null) {
             continue;
         }
         reservation.resize(row_bytes(&held))?;
-        inner = Some(probe(key)?);
+        inner = Some(probe(&held, key)?);
+    })
+}
+
+/// RIGHT and FULL need a stable identity for every right row, including
+/// duplicates and NULL keys. Materialize that side once under the query
+/// budget. Only rows passing the complete ON predicate count as matches.
+pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
+    outer: &mut Pull<'_, E>,
+    mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+    left_width: usize,
+    right_width: Option<usize>,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut saved = budget.reserve();
+    let mut inner = Vec::new();
+    while let Some(row) = next()? {
+        saved.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
+        inner.push((row, false));
+    }
+    let mut reservation = budget.reserve();
+    let mut held = None;
+    let mut matched = false;
+    let mut cursor = 0;
+    let mut draining = false;
+    run(&mut |limit| {
+        let mut batch = Vec::new();
+        while batch.len() < limit.get() {
+            if draining {
+                let Some((right, seen)) = inner.get_mut(cursor) else { break };
+                cursor += 1;
+                if !*seen {
+                    let mut row = vec![ScalarValue::NULL; left_width];
+                    row.append(right);
+                    batch.push(row);
+                }
+                continue;
+            }
+            if held.is_none() {
+                let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
+                    draining = true;
+                    cursor = 0;
+                    continue;
+                };
+                if rows.len() != 1 || rows[0].len() != left_width {
+                    return Err(Error::InvalidRow.into());
+                }
+                reservation.resize(row_bytes(&rows[0]))?;
+                held = rows.pop();
+                cursor = 0;
+                matched = false;
+            }
+            if let Some((right, seen)) = inner.get_mut(cursor) {
+                cursor += 1;
+                let mut row = held.as_ref().unwrap().clone();
+                row.extend(right.iter().cloned());
+                if accept(&row)? {
+                    matched = true;
+                    *seen = true;
+                    batch.push(row);
+                }
+            } else {
+                let mut row = held.take().unwrap();
+                reservation.resize(0)?;
+                if let Some(width) = right_width.filter(|_| !matched) {
+                    row.resize(left_width + width, ScalarValue::NULL);
+                    batch.push(row);
+                }
+            }
+        }
+        Ok((!batch.is_empty()).then_some(batch))
     })
 }
 
@@ -90,24 +179,15 @@ mod tests {
 
     #[test]
     fn preserves_both_cursors_across_short_and_full_batches() {
-        let mut keys = [
-            ScalarValue::NULL,
-            ScalarValue::bigint(1),
-            ScalarValue::bigint(2),
-            ScalarValue::bigint(3),
-        ]
-        .into_iter();
-        let mut outer = |_| {
-            Ok::<_, TestError>(
-                keys.next()
-                    .map(|v| vec![vec![v]]),
-            )
-        };
+        let mut keys =
+            [ScalarValue::NULL, ScalarValue::bigint(1), ScalarValue::bigint(2), ScalarValue::bigint(3)]
+                .into_iter();
+        let mut outer = |_| Ok::<_, TestError>(keys.next().map(|v| vec![vec![v]]));
         let mut result = Vec::new();
-        join(
+        join_where(
             &mut outer,
             Some(InputSlot(0)),
-            |key| {
+            |_, key| {
                 let n = match key.unwrap().as_i64() {
                     Ok(Some(1)) => 5,
                     Ok(Some(2)) => 0,
@@ -115,9 +195,7 @@ mod tests {
                     _ => panic!(),
                 };
                 let mut matches = 0..n;
-                Ok(Scan(move || {
-                    Ok(matches.next().map(|i| vec![ScalarValue::bigint(i)]))
-                }))
+                Ok(Scan(move || Ok(matches.next().map(|i| vec![ScalarValue::bigint(i)]))))
             },
             &MemoryBudget::new(1 << 16, None),
             &mut |pull| {
@@ -126,29 +204,16 @@ mod tests {
                     assert!((1..=limit).contains(&batch.len()));
                     for row in batch {
                         assert_eq!(row.len(), 2);
-                        result.push((
-                            row[0].as_i64().unwrap().unwrap(),
-                            row[1].as_i64().unwrap().unwrap(),
-                        ));
+                        result.push((row[0].as_i64().unwrap().unwrap(), row[1].as_i64().unwrap().unwrap()));
                     }
                 }
                 assert!(pull(NonZeroUsize::MIN)?.is_none());
                 Ok(())
             },
+            JoinOutput::Matches,
+            |_| Ok(true),
         )
         .unwrap();
-        assert_eq!(
-            result,
-            [
-                (1, 0),
-                (1, 1),
-                (1, 2),
-                (1, 3),
-                (1, 4),
-                (3, 0),
-                (3, 1),
-                (3, 2)
-            ]
-        );
+        assert_eq!(result, [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (3, 0), (3, 1), (3, 2)]);
     }
 }

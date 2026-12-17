@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE parent (k int DEFAULT 1, v int NOT NULL DEFAULT 8, note text, CONSTRAINT positive CHECK(v>0)) PARTITION BY LIST(k);
+--error 42701
+CREATE TABLE bad PARTITION OF parent (v NOT NULL, v DEFAULT 9) FOR VALUES IN (1);
+--error 42703
+CREATE TABLE bad PARTITION OF parent (missing DEFAULT 9) FOR VALUES IN (1);
+--error 42601
+CREATE TABLE bad PARTITION OF parent (v DEFAULT 1 DEFAULT 9) FOR VALUES IN (1);
+--error 42710
+CREATE TABLE bad PARTITION OF parent (CONSTRAINT positive CHECK(v>9)) FOR VALUES IN (1);
+CREATE TABLE one PARTITION OF parent (k WITH OPTIONS NOT NULL, v NOT NULL DEFAULT 9, CONSTRAINT positive CHECK(v>0), CONSTRAINT cap CHECK(v<100)) FOR VALUES IN (1);
+CREATE TABLE two PARTITION OF parent (v DEFAULT 2, note CHECK(length(note)>0)) FOR VALUES IN (2);
+SELECT conrelid::regclass,conname,conislocal,coninhcount FROM pg_constraint WHERE conrelid IN ('one'::regclass,'two'::regclass) ORDER BY conrelid,conname;
+--error 23514
+INSERT INTO one(v) VALUES (150);
+--error 23514
+INSERT INTO two(k,note) VALUES (2,'');
+BEGIN;
+ALTER TABLE parent ADD CONSTRAINT cap CHECK(v<100);
+ROLLBACK;
+INSERT INTO two(k,v) VALUES(2,120);
+DELETE FROM two;
+ALTER TABLE parent ADD CONSTRAINT cap CHECK(v<100);
+--kill
+--start
+--error 23514
+INSERT INTO two(k,v) VALUES(2,120);
+--error 42P16
+ALTER TABLE one DROP CONSTRAINT positive;
+ALTER TABLE parent DROP CONSTRAINT positive, DROP CONSTRAINT cap;
+INSERT INTO one(note) VALUES ('leaf');
+INSERT INTO parent(note) VALUES ('parent');
+INSERT INTO two(k,note) VALUES (2,'child');
+SELECT * FROM parent ORDER BY k,v;
+ALTER TABLE parent ALTER v DROP NOT NULL;
+--error 23502
+INSERT INTO one(v) VALUES (NULL);
+INSERT INTO two(k,v) VALUES (2,NULL);
+SELECT conrelid::regclass,conname,conislocal,coninhcount FROM pg_constraint WHERE conrelid IN ('one'::regclass,'two'::regclass) ORDER BY conrelid,conname;
+DROP TABLE parent;

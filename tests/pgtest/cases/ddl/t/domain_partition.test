@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE DOMAIN score AS int;
+CREATE TABLE results (batch int, points score) PARTITION BY LIST (batch);
+CREATE TABLE first_scores PARTITION OF results FOR VALUES IN (1);
+CREATE TABLE last_scores PARTITION OF results FOR VALUES IN (2);
+INSERT INTO results VALUES (1,1), (2,-1);
+--error 23514
+ALTER DOMAIN score ADD CHECK (value > 0);
+ALTER DOMAIN score ADD CONSTRAINT positive CHECK (value > 0) NOT VALID;
+--error 23514
+INSERT INTO first_scores VALUES (1,0);
+--error 23514
+ALTER DOMAIN score VALIDATE CONSTRAINT positive;
+DELETE FROM last_scores;
+ALTER DOMAIN score VALIDATE CONSTRAINT positive;
+SELECT convalidated FROM pg_constraint WHERE conname='positive';
+DROP TABLE results;
+CREATE TYPE answer AS (n score);
+CREATE TABLE embedded (field answer);
+--error 0A000
+ALTER DOMAIN score ADD CHECK (value < 50);
+DROP TABLE embedded;
+ALTER DOMAIN score ADD CHECK (value < 50);
+DROP TYPE answer;
+DROP DOMAIN score;

@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE ref_src (id int PRIMARY KEY);
+CREATE TABLE ref_dst (i int REFERENCES ref_src(id));
+INSERT INTO ref_src VALUES (1);
+INSERT INTO ref_dst VALUES (1);
+ALTER TABLE ref_src ALTER id TYPE bigint;
+ALTER TABLE ref_dst ALTER i TYPE bigint;
+--error 23503
+ALTER TABLE ref_dst ALTER i TYPE integer USING i+1;
+SELECT i,pg_typeof(i) FROM ref_dst;
+--error 23503
+ALTER TABLE ref_src ALTER id TYPE int USING id+1;
+SELECT id,pg_typeof(id) FROM ref_src;
+--kill
+--start
+--error 23503
+INSERT INTO ref_dst VALUES (9);
+DROP TABLE ref_dst,ref_src;
+CREATE TABLE circle (a int PRIMARY KEY);
+INSERT INTO circle VALUES(1);
+ALTER TABLE circle ADD CONSTRAINT circle_fk FOREIGN KEY (a) REFERENCES circle (a) NOT VALID;
+BEGIN;
+ALTER TABLE circle VALIDATE CONSTRAINT circle_fk, ALTER a TYPE bigint;
+SELECT convalidated FROM pg_constraint WHERE conname='circle_fk';
+ROLLBACK;
+SELECT convalidated FROM pg_constraint WHERE conname='circle_fk';
+ALTER TABLE circle VALIDATE CONSTRAINT circle_fk, ALTER a TYPE bigint;
+--kill
+--start
+SELECT a,pg_typeof(a) FROM circle;
+SELECT convalidated FROM pg_constraint WHERE conname='circle_fk';
+DROP TABLE circle;

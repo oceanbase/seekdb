@@ -21,7 +21,8 @@ use ::sql_types::{SqlType, Oid};
 impl Expr {
     pub fn sql_type(&self) -> Option<SqlType> {
         match self {
-            Self::Call { .. }
+            Self::StatementTimestamp { .. }
+            | Self::Call { .. }
             | Self::Column(_)
             | Self::OuterColumn { .. }
             | Self::InsertedValue(_)
@@ -39,6 +40,7 @@ impl Expr {
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::DefaultColumn(expr) => expr.sql_type(),
             Self::Literal(literal) => Some(match literal.form {
+                LiteralForm::Temporal=>literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),

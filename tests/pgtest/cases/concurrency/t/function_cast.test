@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TYPE boxval AS (n int);
+CREATE FUNCTION mk(int) RETURNS boxval IMMUTABLE LANGUAGE SQL AS $$ SELECT row($1)::boxval $$;
+--connect waiter
+--error 42846
+SELECT 4::boxval;
+--switch default
+BEGIN;
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int);
+SELECT 1::boxval AS local_value;
+--switch waiter
+--error 42846
+SELECT 4::boxval;
+--switch default
+COMMIT;
+--switch waiter
+SELECT 4::boxval AS committed;
+--switch default
+BEGIN;
+DROP CAST (int AS boxval);
+--switch waiter
+SELECT 5::boxval AS still_visible;
+--switch default
+ROLLBACK;
+--switch waiter
+SELECT 6::boxval AS restored;
+--switch default
+DROP CAST (int AS boxval);
+--switch waiter
+--error 42846
+SELECT 4::boxval;
+--disconnect waiter
+--switch default
+DROP TYPE boxval CASCADE;

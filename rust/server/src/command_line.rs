@@ -175,11 +175,13 @@ fn print_help(name: &str) {
         "--base-dir <path>"
     );
     let defaults = Settings::default();
-    for &(key, description) in STARTUP_SETTINGS {
+    for key in Key::all() {
+        if key.context() == "internal" { continue; }
         if key == Key::Ipv6 {
-            eprintln!("  {:<36}{description}", "--ipv6");
+            eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
             continue;
         }
+        let description = key.description();
         let option = format!("--{} <value>", key.name().replace('_', "-"));
         eprintln!(
             "  {option:<36}{description} (default {})",

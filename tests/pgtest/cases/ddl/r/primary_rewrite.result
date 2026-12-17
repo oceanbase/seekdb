@@ -1,0 +1,13 @@
+id	val
+1	one
+2	two
+conname	descr
+key_users	constraint
+relname	descr
+key_users	index
+id	val
+1	one
+2	two
+foo	three
+id
+2

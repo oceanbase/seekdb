@@ -1,0 +1,19 @@
+--disable_query_log
+SELECT oid,proname,provolatile FROM pg_proc WHERE oid IN (1598,870,1402,2078) ORDER BY oid;
+CREATE TABLE samples(k int PRIMARY KEY);
+INSERT INTO samples VALUES(1),(2),(3);
+ALTER TABLE samples ADD COLUMN reading float8 NOT NULL DEFAULT (random()+1), ADD COLUMN stamp int DEFAULT (3*7);
+SELECT k,reading>=1 AND reading<2 AS in_range,stamp FROM samples ORDER BY k;
+SELECT count(*) AS distinct_values FROM (SELECT reading FROM samples GROUP BY reading) v;
+ALTER TABLE samples ALTER COLUMN reading SET DEFAULT random();
+--kill
+--start
+INSERT INTO samples(k) VALUES(4),(5);
+SELECT k,reading>=0 AND reading<1 AS in_range,stamp FROM samples WHERE k>=4 ORDER BY k;
+SELECT count(*) AS distinct_values FROM (SELECT reading FROM samples WHERE k>=4 GROUP BY reading) v;
+ALTER TABLE samples ALTER COLUMN reading DROP DEFAULT;
+--error 23502
+INSERT INTO samples(k) VALUES (6);
+--error 42P17
+CREATE INDEX samples_rand ON samples ((random()+k));
+DROP TABLE samples;

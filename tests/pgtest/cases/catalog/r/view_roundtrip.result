@@ -1,0 +1,66 @@
+viewname	catalog_ok	schema_ok
+bound_view	t	t
+exists_view	t	t
+expression_view	t	t
+joined_view	t	t
+ordered_view	t	t
+union_view	t	t
+k	amount
+1	11
+k	amount
+1	11
+id
+1
+id
+1
+label	d	pos
+ab	2021-01-01	1
+label	d	pos
+ab	2021-01-01	1
+joined
+SELECT COALESCE(r1_1."id", r1_2."id") AS "id" FROM "public"."moved" AS r1_1 FULL JOIN "public"."moved" AS r1_2 ON (r1_1."id" = r1_2."id");
+same_definition
+t
+n
+10
+n
+10
+id
+1
+10
+id
+1
+10
+viewname	catalog_ok	schema_ok
+bound_view	t	t
+exists_view	t	t
+expression_view	t	t
+joined_view	t	t
+ordered_view	t	t
+union_view	t	t
+k	amount
+1	11
+k	amount
+1	11
+id
+1
+id
+1
+label	d	pos
+ab	2021-01-01	1
+label	d	pos
+ab	2021-01-01	1
+joined
+SELECT COALESCE(r1_1."id", r1_2."id") AS "id" FROM "public"."moved" AS r1_1 FULL JOIN "public"."moved" AS r1_2 ON (r1_1."id" = r1_2."id");
+same_definition
+t
+n
+10
+n
+10
+id
+1
+10
+id
+1
+10

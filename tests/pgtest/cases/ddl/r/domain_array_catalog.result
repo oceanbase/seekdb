@@ -1,0 +1,7 @@
+typname	colors	ints	nested
+color_list	t	f	f
+int_list	f	t	f
+palette	f	f	t
+typname	direct
+granted	t
+inherited	f

@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE nested_a(k int);
+--error 42P16
+ALTER TABLE nested_a ADD item nested_a[];
+CREATE DOMAIN nested_values AS nested_a[];
+--error 42P16
+ALTER TABLE nested_a ADD item nested_values;
+CREATE TABLE nested_b(k int, item nested_a);
+--error 42P16
+ALTER TABLE nested_a ADD item nested_b;
+ALTER TABLE nested_a ADD item int;
+--error 42P16
+ALTER TABLE nested_a ALTER item TYPE nested_b;
+--kill
+--start
+SELECT typname,typbasetype='nested_a[]'::regtype AS base FROM pg_type WHERE typname='nested_values';
+--error 2BP01
+DROP TABLE nested_a;
+DROP TABLE nested_b;
+DROP DOMAIN nested_values;
+DROP TABLE nested_a;
+CREATE TABLE point_pair(x int,y text);
+CREATE TABLE uses_pair(x int,y text,CHECK((x,y)::point_pair = (1,'42')::point_pair));
+--error 0A000
+ALTER TABLE point_pair ALTER y TYPE varchar;
+DROP TABLE point_pair,uses_pair;
+CREATE TABLE measurement(k float);
+CREATE TABLE special() INHERITS(measurement);
+ALTER TABLE special ADD CONSTRAINT positive CHECK(k>1);
+ALTER TABLE measurement ADD CONSTRAINT positive CHECK(k>1);
+ALTER TABLE measurement ALTER k TYPE numeric;
+SELECT conislocal,coninhcount,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conname='positive' ORDER BY coninhcount;
+--error 0A000
+ALTER TABLE measurement ALTER k TYPE int USING pg_column_size(measurement);
+DROP TABLE special,measurement;

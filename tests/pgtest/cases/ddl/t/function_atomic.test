@@ -1,0 +1,30 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION calc(x int, y int DEFAULT 9) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT x + y; END//
+--delimiter ;
+CREATE FUNCTION unnamed(int DEFAULT 7) RETURNS int RETURN $1 + 1;
+SELECT calc(4) AS calc, unnamed() AS unnamed;
+--kill
+--start
+SELECT proname, prosrc = '' AS analyzed, prosqlbody IS NOT NULL AS parsed, pg_get_functiondef(oid) AS definition FROM pg_proc WHERE proname IN ('calc','unnamed') ORDER BY proname;
+SELECT calc(4,8) AS calc, unnamed() AS unnamed;
+DROP FUNCTION calc(int,int);
+DROP FUNCTION unnamed(int);
+CREATE TABLE data_pair(n int);
+CREATE FUNCTION typed(p data_pair DEFAULT '(1)') RETURNS data_pair LANGUAGE SQL AS 'SELECT p';
+--error 0A000
+ALTER TABLE data_pair ALTER COLUMN n TYPE bigint;
+SELECT typed() AS typed;
+DROP FUNCTION typed(data_pair);
+CREATE FUNCTION parsed(p text DEFAULT '(2)') RETURNS data_pair LANGUAGE SQL AS 'SELECT p::public.data_pair';
+ALTER TABLE data_pair ALTER COLUMN n TYPE bigint;
+SELECT parsed() AS parsed;
+DROP FUNCTION parsed(text);
+--delimiter //
+CREATE FUNCTION constant_pair() RETURNS data_pair LANGUAGE SQL BEGIN ATOMIC SELECT '(3)'::data_pair; END//
+--delimiter ;
+--error 0A000
+ALTER TABLE data_pair ALTER COLUMN n TYPE int;
+SELECT constant_pair() AS constant_pair;
+DROP FUNCTION constant_pair();
+DROP TABLE data_pair;

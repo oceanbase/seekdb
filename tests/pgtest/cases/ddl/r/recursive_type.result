@@ -1,0 +1,9 @@
+typname	base
+nested_values	t
+Warnings:
+NOTICE	00000	merging constraint "positive" with inherited definition
+Warnings:
+NOTICE	00000	merging constraint "positive" with inherited definition
+conislocal	coninhcount	definition
+t	0	CHECK (k::double precision > 1::double precision)
+t	1	CHECK (k::double precision > 1::double precision)

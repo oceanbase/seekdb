@@ -46,15 +46,15 @@ impl RowStore {
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::StorageEngine::open_rows(directory, metadata)?),
             directory: Default::default(),
+            backends: Default::default(),
             connection: None,
-            environment: Default::default(),
         })
     }
 
     pub fn initialize(&self) -> error::Result<()> {
         let catalog = ClusterCatalog;
         catalog.initialize(self.engine().as_ref())?;
-        catalog.validate_storage_references(self.engine().as_ref())?;
+        catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
         Ok(())
     }
 
@@ -76,5 +76,69 @@ impl RowStore {
 
     pub fn checkpoint(&self) -> error::Result<u64> {
         Ok(self.engine().checkpoint()?)
+    }
+}
+
+impl RowStore {
+    fn maintenance_transaction(
+        &self,
+        run: impl FnOnce(&engine::Transaction) -> error::Result<()>,
+    ) -> error::Result<()> {
+        let engine = self.engine();
+        let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+        if let Err(error) = run(&tx) {
+            engine.abort(&tx)?;
+            return Err(error);
+        }
+        engine.commit(&tx)?;
+        Ok(())
+    }
+
+    pub(super) fn discard_temporary(
+        &self,
+        database: catalog::DatabaseCatalog<'_>,
+        namespace: &catalog::TemporaryNamespace,
+    ) -> error::Result<()> {
+        self.maintenance_transaction(|tx| {
+            ddl::Ddl::in_transaction(database, self.engine().catalog_transaction(tx))
+                .discard_temporary(namespace)
+        })
+    }
+
+    pub fn discard_orphan_namespaces(&self) -> error::Result<()> {
+        let snapshot = self.engine().snapshot(None)?;
+        for (name, namespace) in ClusterCatalog.temporary_namespaces(&snapshot)? {
+            let db = ClusterCatalog.database(&snapshot, &name)?
+                .with_expression_compiler(super::compile_row_expression);
+            self.discard_temporary(db, &namespace)?;
+        }
+        Ok(())
+    }
+
+    /// Restore all unlogged objects atomically before admitting sessions.
+    pub fn reset_unlogged(&self) -> error::Result<()> {
+        use catalog::{TableName, UnloggedRelation};
+        let engine = self.engine();
+        let relations = ClusterCatalog.unlogged_relations(engine.as_ref())?;
+        if relations.is_empty() {
+            return Ok(());
+        }
+        self.maintenance_transaction(|tx| {
+            for (database, schema, relation) in relations {
+                let snapshot = engine.catalog_snapshot(tx)?;
+                let db = ClusterCatalog.database(&snapshot, &database)?
+                    .with_expression_compiler(super::compile_row_expression);
+                let ddl = ddl::Ddl::in_transaction(db, engine.catalog_transaction(tx));
+                match relation {
+                    UnloggedRelation::Table(table) => ddl.truncate_table(TableName {
+                        schema: &schema, table: &table,
+                    })?,
+                    UnloggedRelation::Sequence(sequence) => ddl.reset_unlogged_sequence(TableName {
+                        schema: &schema, table: &sequence,
+                    })?,
+                }
+            }
+            Ok(())
+        })
     }
 }

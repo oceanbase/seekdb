@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE SEQUENCE seq START 5;
+SELECT nextval('seq');
+ALTER SEQUENCE seq INCREMENT BY 2 AS smallint;
+SELECT nextval('seq');
+BEGIN;
+ALTER SEQUENCE seq RESTART WITH 21;
+SELECT nextval('seq');
+ROLLBACK;
+SELECT nextval('seq');
+ALTER SEQUENCE seq START WITH 3 RESTART MAXVALUE 6 CYCLE;
+SELECT nextval('seq');
+SELECT nextval('seq');
+SELECT nextval('seq');
+SELECT seqtypid::regtype, seqmin, seqmax, seqincrement, seqstart, seqcycle FROM pg_sequence WHERE seqrelid='seq'::regclass;
+ALTER SEQUENCE seq NO CYCLE RESTART WITH 6;
+SELECT nextval('seq');
+--error 2200H
+SELECT nextval('seq');
+ALTER SEQUENCE seq RESTART;
+SELECT nextval('seq');
+CREATE TABLE it(a int GENERATED ALWAYS AS IDENTITY);
+ALTER SEQUENCE it_a_seq RESTART WITH 19;
+INSERT INTO it DEFAULT VALUES;
+SELECT * FROM it;
+TRUNCATE it RESTART IDENTITY;
+INSERT INTO it DEFAULT VALUES;
+SELECT * FROM it;
+DROP TABLE it;
+DROP SEQUENCE seq;

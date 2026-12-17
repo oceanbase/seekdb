@@ -1,0 +1,5 @@
+id	numbers	a
+1	{6,NULL,1}	[-1:-1]={"null"}
+2	{NULL,NULL,NULL}	[-1:-1]={NULL}
+3	[2:2]={8}	NULL
+13	[2:3]={9,13}	NULL

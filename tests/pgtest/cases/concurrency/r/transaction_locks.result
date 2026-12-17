@@ -1,0 +1,16 @@
+full_xid	xid
+xid8	xid
+mode
+AccessExclusiveLock
+stable
+t
+locktype	mode	granted
+transactionid	ExclusiveLock	t
+locktype	mode	granted
+virtualxid	ExclusiveLock	t
+rel	mode
+locked_data	AccessExclusiveLock
+visible
+1
+released
+0

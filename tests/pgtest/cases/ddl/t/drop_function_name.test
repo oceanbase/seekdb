@@ -1,0 +1,11 @@
+--disable_query_log
+create function identity_copy(x int) returns int as 'select x' language sql;
+create function identity_copy(x text) returns text as 'select x' language sql;
+--error 42725
+drop function identity_copy;
+drop function identity_copy(int);
+select identity_copy('abc'::text) as value;
+drop function identity_copy;
+--error 42883
+drop function identity_copy;
+select count(*) as remaining from pg_proc where proname='identity_copy';

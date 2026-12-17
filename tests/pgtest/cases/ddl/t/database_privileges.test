@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE ROLE delegate_role;
+CREATE ROLE visitor;
+CREATE DATABASE other_db;
+--error 3D000
+GRANT CREATE ON DATABASE missing_db TO visitor;
+GRANT CREATE ON DATABASE other_db TO delegate_role WITH GRANT OPTION;
+SET ROLE delegate_role;
+GRANT CREATE ON DATABASE other_db TO visitor;
+RESET ROLE;
+SELECT has_database_privilege('delegate_role',oid,'CREATE WITH GRANT OPTION') AS can_grant,
+has_database_privilege('visitor',oid,'CREATE') AS can_create,
+has_database_privilege('public',oid,'TEMP') AS public_temp FROM pg_database WHERE datname='other_db';
+--connect (other,,,,other_db)
+SET ROLE visitor;
+CREATE SCHEMA scratch;
+DROP SCHEMA scratch;
+--switch default
+--error 2BP01
+REVOKE GRANT OPTION FOR CREATE ON DATABASE other_db FROM delegate_role;
+REVOKE GRANT OPTION FOR CREATE ON DATABASE other_db FROM delegate_role CASCADE;
+--switch other
+--error 42501
+CREATE SCHEMA scratch;
+SELECT has_database_privilege('delegate_role','other_db','CREATE') AS direct,
+has_database_privilege('visitor','other_db','CREATE') AS indirect;
+--switch default
+--disconnect other
+DROP ROLE visitor;
+--error 2BP01
+DROP ROLE delegate_role;
+--kill
+--start
+DROP DATABASE other_db;
+DROP ROLE delegate_role;

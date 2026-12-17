@@ -1,0 +1,10 @@
+local_value
+(1)
+committed
+(4)
+still_visible
+(5)
+restored
+(6)
+Warnings:
+NOTICE	00000	drop cascades to function mk(integer)

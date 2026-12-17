@@ -1,0 +1,819 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Catalog inspection on the statement snapshot, with the caller's search path.
+use super::*;
+
+// A clustered index or a logical TOAST relation shares storage with
+// its owner. Its OID reserves a distinct address in the same allocation
+// space as local tablet numbers, even though it owns no independent root.
+fn mapped_node(class: &Class) -> Option<Oid> {
+    (class.relfilenode.0 == 0 && matches!(class.relkind.as_str(), "i" | "t")).then_some(class.oid)
+}
+
+impl Resolver<'_, '_> {
+    pub fn namespace_oid(self, name: &str) -> Result<Option<Oid>> {
+        self.reader.namespace(name)
+    }
+
+    pub fn partition_tree(self, oid: Oid) -> Result<Vec<(Oid, Option<Oid>, bool, i64)>> {
+        let Some(root) = self.reader.get::<Class>(oid)? else { return Ok(Vec::new()) };
+        if root.relispartition == 0 && !matches!(root.relkind.as_str(), "p" | "I") {
+            return Ok(Vec::new());
+        }
+        let mut queue = std::collections::VecDeque::from([(root, None, 0)]);
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some((class, parent, depth)) = queue.pop_front() {
+            if !seen.insert(class.oid) { return Err(Error::InvalidCatalog); }
+            let leaf = !matches!(class.relkind.as_str(), "p" | "I");
+            rows.push((class.oid, parent, leaf, depth));
+            if !leaf {
+                for edge in self.reader.children::<Inheritance>(Oid(2187), class.oid)? {
+                    if edge.inhdetachpending == 0 {
+                        let child = self.reader.require::<Class>(edge.inhrelid)?;
+                        queue.push_back((child, Some(class.oid), depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub fn ancestors(self, oid: Oid) -> Result<Vec<Oid>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(Vec::new()) };
+        if class.relispartition == 0 && !matches!(class.relkind.as_str(), "p" | "I") {
+            return Ok(Vec::new());
+        }
+        let mut path = vec![oid];
+        path.extend(self.reader.partition_parents(&class)?.into_iter().map(|p| p.oid));
+        Ok(path)
+    }
+
+    pub fn publishable(self, oid: Oid) -> Result<Option<bool>> {
+        Ok(self.reader.get::<Class>(oid)?.map(|c| matches!(c.relkind.as_str(), "r" | "p" | "S") && oid >= Oid(FIRST) && c.relpersistence == "p"))
+    }
+
+    pub fn object_name(self, kind: Oid, oid: Oid) -> Result<String> {
+        if oid == Oid::INVALID { return Ok("-".into()); }
+        match kind {
+            Oid::REGPROC => self.procedure_label(oid),
+            Oid::REGPROCEDURE => {
+                let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(oid.to_string()) };
+                let mut types = Vec::new();
+                for arg in p.proargtypes.split_ascii_whitespace() {
+                    let ty = Oid(arg.parse().map_err(|_| Error::InvalidCatalog)?);
+                    types.push(self.format_type(ty, None)?);
+                }
+                Ok(format!("{}({})", self.function_label(oid)?, types.join(",")))
+            }
+            Oid::REGOPERATOR => {
+                if self.reader.get::<Operator>(oid)?.is_none() { return Ok(oid.to_string()) }
+                Ok(self.operator_label(oid)?.trim_start_matches("operator ").to_owned())
+            }
+            Oid::REGTYPE => {
+                if Oid::as_builtin(oid).is_none() && self.reader.get::<TypeDefinition>(oid)?.is_none() {
+                    return Ok(oid.to_string());
+                }
+                self.format_type(oid, None)
+            }
+            Oid::REGROLE => Ok(self.reader.get::<Role>(oid)?
+                .map_or_else(|| oid.to_string(), |r| identifier(&r.rolname))),
+            Oid::REGNAMESPACE => Ok(self.reader.get::<Namespace>(oid)?
+                .map_or_else(|| oid.to_string(), |n| identifier(&n.nspname))),
+            Oid::REGCLASS => Ok(self.relation_label(oid)?.unwrap_or_else(|| oid.to_string())),
+            _ => Err(Error::WrongObjectType),
+        }
+    }
+
+    pub fn role_identity(self, name: &str) -> Result<(Oid, bool)> {
+        let role = self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.ok_or_else(|| Error::MissingMember("role", name.into()))?;
+        Ok((role.oid, role.rolsuper != 0))
+    }
+
+    pub fn role_oid(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.lookup::<Role>(Oid(2676), name.as_bytes())?.map(|r| r.oid))
+    }
+
+    pub fn role_id(self, name: &str) -> Result<Oid> {
+        self.reader.role_id(name)
+    }
+
+    pub fn user_name(self, oid: Oid) -> Result<String> {
+        Ok(self
+            .reader
+            .get::<Role>(oid)?
+            .map_or_else(|| format!("unknown (OID={oid})"), |role| role.rolname))
+    }
+
+    pub fn table_visible(self, oid: Oid) -> Result<Option<bool>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else {
+            return Ok(None);
+        };
+        let first = self.relation(TableName {
+            schema: "",
+            table: &class.relname,
+        })?;
+        Ok(Some(first.is_some_and(|r| r.oid() == oid)))
+    }
+
+    /// Namespaces alone do not determine visibility. Resolve the same name
+    /// and signature in search-path order to account for shadowing.
+    pub fn catalog_visible(self, class: Oid, oid: Oid) -> Result<Option<bool>> {
+        macro_rules! row {
+            ($record:ty) => {{
+                let Some(row) = self.reader.get::<$record>(oid)? else { return Ok(None) };
+                row
+            }};
+        }
+        let first = match class {
+            id if id == Operator::DEF.oid => {
+                let op = row!(Operator);
+                self.operator_oid(None, &op.oprname, op.oprleft, op.oprright)?
+            }
+            id if id == OperatorClass::DEF.oid => {
+                let c = row!(OperatorClass);
+                self.class_oid(c.opcmethod, TableName { schema: "", table: &c.opcname })?
+            }
+            id if id == OperatorFamily::DEF.oid => {
+                let family = row!(OperatorFamily);
+                self.find_in_path(None, |ns| {
+                    let key = method_key(family.opfmethod, &family.opfname, ns);
+                    Ok(self.reader.lookup::<OperatorFamily>(Oid(2754), &key)?.map(|r| r.oid))
+                })?
+            }
+            id if id == Collation::DEF.oid => self.collation_oid(None, &row!(Collation).collname)?,
+            id if id == Conversion::DEF.oid => self.named_object::<Conversion>(2669, &row!(Conversion).conname)?,
+            id if id == Statistics::DEF.oid => self.named_object::<Statistics>(3997, &row!(Statistics).stxname)?,
+            id if id == TextParser::DEF.oid => self.named_object::<TextParser>(3606, &row!(TextParser).prsname)?,
+            id if id == TextConfig::DEF.oid => self.named_object::<TextConfig>(3608, &row!(TextConfig).cfgname)?,
+            id if id == TextTemplate::DEF.oid => self.named_object::<TextTemplate>(3766, &row!(TextTemplate).tmplname)?,
+            id if id == TextDictionary::DEF.oid => self.named_object::<TextDictionary>(3604, &row!(TextDictionary).dictname)?,
+            _ => return Err(Error::WrongObjectType),
+        };
+        Ok(Some(first == Some(oid)))
+    }
+
+    fn named_object<T: Record<Key = Oid>>(self, index: u32, name: &str) -> Result<Option<Oid>> {
+        self.find_in_path(None, |ns| {
+            Ok(self.reader.lookup::<T>(Oid(index), &qualified(name, ns))?.map(|r| r.key()))
+        })
+    }
+
+    pub fn function_visible(self, oid: Oid) -> Result<Option<bool>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        Ok(Some(self.visible_function(&p)?))
+    }
+
+    pub fn function_sql(self, oid: Oid) -> Result<Option<String>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        let ns = self.reader.require::<Namespace>(p.pronamespace)?;
+        let lang = self.reader.require::<Language>(p.prolang)?;
+        let args = self.function_arguments(oid)?.ok_or(Error::InvalidCatalog)?;
+        let result = self.function_result(oid)?.ok_or(Error::InvalidCatalog)?;
+        let volatility = match p.provolatile.as_str() {
+            "i" => " IMMUTABLE",
+            "s" => " STABLE",
+            _ => "",
+        };
+        let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
+        let body = if p.prosqlbody.is_some() {
+            let function = self.load_function(p.clone())?;
+            let query::FunctionBody::Expression(expr) = &function.body else {
+                return Err(Error::InvalidCatalog);
+            };
+            let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+            if function.atomic {
+                format!("BEGIN ATOMIC\n SELECT {value};\nEND")
+            } else {
+                format!("RETURN {value}")
+            }
+        } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
+            format!("AS '{}'", p.prosrc.replace('\'', "''"))
+        } else {
+            format!("AS $${0}$$", p.prosrc)
+        };
+        Ok(Some(format!(
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\n{body}\n",
+            identifier::quote(ns.nspname), identifier::quote(p.proname),
+            identifier::quote(lang.lanname),
+        )))
+    }
+
+    pub fn function_result(self, oid: Oid) -> Result<Option<String>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        let ty = self.format_type(p.prorettype, None)?;
+        Ok(Some(if p.proretset != 0 { format!("SETOF {ty}") } else { ty }))
+    }
+
+    pub fn function_arguments(self, oid: Oid) -> Result<Option<String>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        let names = p.argument_names()?;
+        let fields = match sql_types::postgres::routines::routine(oid).map(|r| r.implementation) {
+            Some(sql_types::postgres::routines::Implementation::Session(f)) => f.output_fields(),
+            _ => &[],
+        };
+        let mut args = Vec::new();
+        for arg in p.proargtypes.split_ascii_whitespace() {
+            let id = arg.parse().map_err(|_| Error::InvalidCatalog)?;
+            let ty = self.format_type(Oid(id), None)?;
+            args.push(match names.get(args.len()).filter(|n| !n.is_empty()) {
+                Some(n) => format!("{} {ty}", identifier::quote(n.clone())),
+                None => ty,
+            });
+        }
+        if p.provariadic != Oid::INVALID {
+            args.last_mut().ok_or(Error::InvalidCatalog)?.insert_str(0, "VARIADIC ");
+        }
+        let (defaults, _) = self.parameter_defaults(&p)?;
+        for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
+            arg.push_str(" DEFAULT ");
+            arg.push_str(&self.render_function_expression(value, &[], 0)?);
+        }
+        for (name, ty) in fields {
+            args.push(format!("OUT {name} {}", ty.display_name()));
+        }
+        Ok(Some(args.join(", ")))
+    }
+
+    pub fn description(self, object: Oid, class: Option<&str>, column: i64) -> Result<Option<String>> {
+        let Some(class) = class else {
+            return Ok(self.reader.children::<Description>(Oid(2675),object)?.into_iter()
+                .find(|d| d.objoid == object && d.objsubid == 0).map(|d| d.description));
+        };
+        let Some(relation) = self.relation(TableName { schema: "pg_catalog", table: class })? else {
+            return Ok(None);
+        };
+        let mut key = pair(object, i64::from(relation.oid()));
+        key.extend_from_slice(&column.to_be_bytes());
+        Ok(self.reader.lookup::<Description>(Oid(2675), &key)?.map(|d| d.description))
+    }
+
+    pub fn relation_filenode(self, relation: Oid) -> Result<Option<Oid>> {
+        Ok(self.reader.get::<Class>(relation)?
+            .and_then(|c| if c.relfilenode.0 != 0 {
+                Some(Oid(c.relfilenode.0))
+            } else {
+                mapped_node(&c)
+            }))
+    }
+
+    pub fn filenode_relation(self, space: Oid, node: Oid) -> Result<Option<Oid>> {
+        // pg_default may be named by OID or by the database-default sentinel.
+        let space = if space == Oid(1663) { Oid::INVALID } else { space };
+        if let Some(oid) = self.reader.filenode_relation(space, node)? {
+            return Ok(Some(oid));
+        }
+        Ok(self.reader.get::<Class>(node)?
+            .filter(|c| c.reltablespace == space && c.relpersistence != "t")
+            .and_then(|c| mapped_node(&c)))
+    }
+
+    pub fn shared_description(self, object: Oid, class: &str) -> Result<Option<String>> {
+        let Some(rel) = self.relation(TableName { schema: "pg_catalog", table: class })? else {
+            return Ok(None);
+        };
+        let key = pair(object, i64::from(rel.oid()));
+        Ok(self.reader.lookup::<SharedDescription>(Oid(2397), &key)?.map(|d| d.description))
+    }
+
+    pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
+        // Both built-in tablespaces live under the instance data directory.
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
+    }
+
+    fn stored_bytes(self, shared: bool) -> Result<u64> {
+        let mut bytes = 0;
+        for c in self.reader.all::<Class>()? {
+            if (c.relisshared != 0) == shared && c.relfilenode.0 != 0 {
+                let db = if shared { GLOBAL } else { self.reader.db };
+                bytes += self.reader.snapshot.sstable_bytes(c.root(db)?)?;
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn database_size(self, name: &str) -> Result<u64> {
+        self.reader.database(name)?.resolver().stored_bytes(false)
+    }
+
+    pub fn database_size_by_oid(self, oid: Oid) -> Result<Option<u64>> {
+        self.reader.get::<Database>(oid)?.map(|db| self.database_size(&db.datname)).transpose()
+    }
+
+    pub fn tablespace_size_by_name(self, name: &str) -> Result<Option<u64>> {
+        let space = self.reader.lookup::<Tablespace>(Oid(2698), name.as_bytes())?
+            .ok_or_else(|| Error::MissingMember("tablespace", name.into()))?;
+        self.tablespace_size(space.oid)
+    }
+
+    pub fn tablespace_size(self, oid: Oid) -> Result<Option<u64>> {
+        if self.reader.get::<Tablespace>(oid)?.is_none() { return Ok(None) }
+        if oid == Oid(1664) { return self.stored_bytes(true).map(Some); }
+        let mut bytes = 0;
+        for db in self.reader.all::<Database>()? {
+            if db.dattablespace == oid {
+                bytes += self.database_size(&db.datname)?;
+            }
+        }
+        Ok(Some(bytes))
+    }
+
+    pub fn has_role(self, user: &str, role: &str, privilege: &str) -> Result<bool> {
+        self.reader.role_privilege(self.role_id(user)?, self.role_id(role)?, privilege)
+    }
+
+    pub fn has_role_id(self, actor: Oid, target: Oid, privilege: &str) -> Result<bool> {
+        self.reader.role_privilege(actor, target, privilege)
+    }
+
+    pub fn acl_object(self, kind: AclKind, name: &str) -> Result<Oid> {
+        self.reader.acl_object(kind, name)
+    }
+
+    pub fn require_database(self, actor: Oid, mode: sql_types::postgres::acl::Privileges) -> Result<()> {
+        self.reader.require_database(actor, mode)
+    }
+
+    pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if class.relfilenode.0 == 0 { return Ok(Some(0)); }
+        let db = if class.relisshared != 0 { GLOBAL } else { self.reader.db };
+        Ok(Some(self.reader.snapshot.sstable_bytes(class.root(db)?)?))
+    }
+
+    pub fn type_visible(self, oid: Oid) -> Result<Option<bool>> {
+        let Some(ty) = self.reader.get::<TypeDefinition>(oid)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.type_oid(None, &ty.typname)? == Some(oid)))
+    }
+
+    pub fn format_type(self, oid: Oid, typmod: Option<i32>) -> Result<String> {
+        if let Some(ty) = Oid::as_builtin(oid) {
+            let m = typmod.unwrap_or(-1);
+            return Ok(match ty {
+                Oid::BPCHAR if typmod == Some(-1) => "bpchar".into(),
+                Oid::VARCHAR | Oid::BPCHAR if m >= 4 => {
+                    format!("{}({})", ty.display_name(), m - 4)
+                }
+                Oid::NUMERIC if m >= 4 => {
+                    let precision = (m - 4) >> 16;
+                    let scale = (((m - 4) & 2047) ^ 1024) - 1024;
+                    format!("numeric({precision},{scale})")
+                }
+                Oid::TIMESTAMP if m >= 0 => format!("timestamp({m}) without time zone"),
+                Oid::TIMESTAMPTZ if m >= 0 => format!("timestamp({m}) with time zone"),
+                _ => ty.display_name().into(),
+            });
+        }
+        let Some(ty) = self.reader.get::<TypeDefinition>(oid)? else {
+            return Ok("???".into());
+        };
+        if ty.typelem != Oid::INVALID {
+            let element = self.reader.require::<TypeDefinition>(ty.typelem)?;
+            if element.typarray != oid || element.typelem != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            return Ok(format!("{}[]", self.format_type(ty.typelem, typmod)?));
+        }
+        let name = identifier(&ty.typname);
+        if self.type_visible(oid)? == Some(true) {
+            Ok(name)
+        } else {
+            let namespace = self.reader.require::<Namespace>(ty.typnamespace)?;
+            Ok(format!("{}.{name}", identifier(&namespace.nspname)))
+        }
+    }
+}
+
+fn identifier(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        name.to_owned()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn expression_definition(self, node: &str, relation: Oid, pretty: bool) -> Result<Option<String>> {
+        if node.is_empty() {
+            return Ok(None);
+        }
+        if relation != Oid::INVALID {
+            let Some(class) = self.reader.get::<Class>(relation)? else { return Ok(None) };
+            if class.relpartbound.as_deref() == Some(node) {
+                return self.partition_bound(&class).map(Some);
+            }
+        }
+        if let Ok((defaults, _)) = query::codec::decode_argument_defaults(node.as_bytes(), &self) {
+            let values = defaults.iter().map(|expr| self.render_function_expression(expr, &[], 0))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Some(values.join(", ")));
+        }
+        if let Ok(expr) = query::codec::decode_default(node.as_bytes(), &self) {
+            return self.render_expression(relation, &expr, pretty).map(Some);
+        }
+        let (values, _) = query::codec::decode_expressions(relation, node.as_bytes(), &self)
+            .map_err(|_| Error::InvalidCatalog)?;
+        let expressions = values.iter().map(|expr| self.render_expression(relation, expr, pretty))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(expressions.join(", ")))
+    }
+
+    pub fn statistics_oid(self, name: TableName<'_>) -> Result<Option<Oid>> {
+        self.find_in_path((!name.schema.is_empty()).then_some(name.schema), |ns| {
+            Ok(self.reader.lookup::<Statistics>(Oid(3997), &qualified(name.table, ns))?.map(|s| s.oid))
+        })
+    }
+
+    pub fn statistics_expressions(self, oid: Oid) -> Result<Option<Vec<String>>> {
+        let Some(stats) = self.reader.get::<Statistics>(oid)? else { return Ok(None) };
+        if stats.stxexprs.is_none() { return Ok(None); }
+        let (exprs, _) = stats.expressions(self.reader)?;
+        Ok(Some(exprs.iter().map(|expr| self.render_expression(stats.stxrelid, expr, false))
+            .collect::<Result<Vec<_>>>()?))
+    }
+
+    fn statistics_items(self, stats: &Statistics) -> Result<String> {
+        let mut items = self.key_names(stats.stxrelid, &stats.stxkeys)?;
+        let (exprs, _) = stats.expressions(self.reader)?;
+        for expr in &exprs {
+            let text = self.render_expression(stats.stxrelid, expr, false)?;
+            let function = matches!(expr, query::Expr::Call {
+                function: query::Function::Procedure(proc), ..
+            } if proc.operator.is_none());
+            items.push(if function || (text.starts_with('(') && text.ends_with(')')) {
+                text
+            } else { format!("({text})") });
+        }
+        Ok(items.join(", "))
+    }
+
+    pub fn statistics_columns(self, oid: Oid) -> Result<Option<String>> {
+        self.reader.get::<Statistics>(oid)?.map(|stats| self.statistics_items(&stats)).transpose()
+    }
+
+    pub fn statistics_definition(self, oid: Oid) -> Result<Option<String>> {
+        let Some(stats) = self.reader.get::<Statistics>(oid)? else { return Ok(None) };
+        let schema = self.reader.require::<Namespace>(stats.stxnamespace)?;
+        let table = self.relation_label(stats.stxrelid)?.ok_or(Error::InvalidCatalog)?;
+        let kinds = stats.kinds();
+        let options = if kinds.is_empty() || kinds.len() == 3 { String::new() }
+            else { format!(" ({})", kinds.join(", ")) };
+        Ok(Some(format!("CREATE STATISTICS {}.{}{options} ON {} FROM {table}",
+            identifier(&schema.nspname), identifier(&stats.stxname), self.statistics_items(&stats)?)))
+    }
+
+    fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
+        let text = self.render_row(owner, std::slice::from_ref(expr), pretty)?
+            .pop().ok_or(Error::InvalidCatalog)?;
+        let operator = matches!(expr, query::Expr::Call {
+            function: query::Function::Procedure(proc), ..
+        } if proc.operator.is_some());
+        if pretty && (operator || matches!(expr, query::Expr::Predicate(_) | query::Expr::Arithmetic(_))) {
+            if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                return Ok(body.to_owned());
+            }
+        }
+        Ok(text)
+    }
+
+    fn index_keys(self, index: &IndexEntry, pretty: bool) -> Result<Vec<String>> {
+        let Some(node) = &index.indexprs else {
+            return self.key_names(index.indrelid, &index.indkey);
+        };
+        let (values, _) = query::codec::decode_expressions(index.indrelid, node.as_bytes(), &self)
+            .map_err(|_| Error::InvalidCatalog)?;
+        let mut expressions = values.iter();
+        index.indkey.split_ascii_whitespace().map(|key| {
+            if key == "0" {
+                let expr = expressions.next().ok_or(Error::InvalidCatalog)?;
+                self.render_expression(index.indrelid, expr, pretty).map(|sql| format!("({sql})"))
+            } else {
+                self.key_names(index.indrelid, key)?.pop().ok_or(Error::InvalidCatalog)
+            }
+        }).collect()
+    }
+
+    fn key_names(self, relation: Oid, keys: &str) -> Result<Vec<String>> {
+        keys.split_ascii_whitespace()
+            .map(|key| {
+                let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+                let column = self.reader.require::<Attribute>((i64::from(relation) << 16) | i64::from(n))?;
+                Ok(identifier(&column.attname))
+            })
+            .collect()
+    }
+
+    pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
+        let Some(index) = self.reader.get::<IndexEntry>(oid)? else {
+            return Ok(None);
+        };
+        let keys = self.index_keys(&index, pretty)?;
+        if column != 0 {
+            let key = usize::try_from(column)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| keys.get(n));
+            return Ok(Some(key.cloned().unwrap_or_default()));
+        }
+        let class = self.reader.require::<Class>(oid)?;
+        let base = self.reader.require::<Class>(index.indrelid)?;
+        let ns = self.reader.require::<Namespace>(base.relnamespace)?;
+        let method = self.reader.require::<AccessMethod>(class.relam)?;
+        let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
+        let unique = if index.indisunique != 0 {
+            "UNIQUE "
+        } else {
+            ""
+        };
+        let predicate = match index.indpred.as_deref() {
+            Some(data) => {
+                let expr = self.generation_expression(index.indrelid, data.as_bytes())?;
+                format!(" WHERE {}", self.render_expression(index.indrelid, &expr, pretty)?)
+            }
+            None => String::new(),
+        };
+        let table = if pretty {
+            self.relation_label(base.oid)?.ok_or(Error::InvalidCatalog)?
+        } else {
+            format!("{}.{}", identifier(&ns.nspname), identifier(&base.relname))
+        };
+        let only = if base.relkind == "p" { "ONLY " } else { "" };
+        let (keys, included) = keys.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+        let include = if included.is_empty() { String::new() } else { format!(" INCLUDE ({})", included.join(", ")) };
+        Ok(Some(format!(
+            "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){include}{nulls}{predicate}",
+            identifier(&class.relname),
+            identifier(&method.amname),
+            keys.join(", ")
+        )))
+    }
+
+    pub fn trigger_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
+        use super::identifier::quote;
+        let Some(t) = self.reader.get::<Trigger>(oid)? else { return Ok(None) };
+        let relation = |oid| self.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+        let on = if pretty {
+            relation(t.tgrelid)?
+        } else {
+            let class = self.reader.require::<Class>(t.tgrelid)?;
+            let ns = self.reader.require::<Namespace>(class.relnamespace)?;
+            format!("{}.{}", quote(ns.nspname), quote(class.relname))
+        };
+        let constraint = t.tgconstraint != Oid::INVALID;
+        let kind = if constraint { "CONSTRAINT " } else { "" };
+        let timing = if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
+        let event = [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE"), (32, "TRUNCATE")].into_iter()
+            .filter_map(|(bit, label)| (t.tgtype & bit != 0).then_some(label))
+            .collect::<Vec<_>>().join(" OR ");
+        if event.is_empty() { return Err(Error::InvalidCatalog); }
+        let mut sql = format!("CREATE {kind}TRIGGER {} {timing} {event} ON {on}", quote(t.tgname));
+        if constraint {
+            if t.tgconstrrelid != Oid::INVALID {
+                sql.push_str(&format!(" FROM {}", relation(t.tgconstrrelid)?));
+            }
+            if t.tgdeferrable == 0 { sql.push_str(" NOT"); }
+            sql.push_str(" DEFERRABLE INITIALLY ");
+            sql.push_str(if t.tginitdeferred != 0 { "DEFERRED" } else { "IMMEDIATE" });
+        }
+        if let Some(alias) = t.tgoldtable {
+            sql.push_str(&format!(" REFERENCING OLD TABLE AS {}", quote(alias)));
+        }
+        let each = if t.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" };
+        let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
+            .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
+            .collect::<Vec<_>>().join(", ");
+        sql.push_str(&format!(" FOR EACH {each} EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
+        Ok(Some(sql))
+    }
+
+    pub fn constraint_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
+        let Some(c) = self.reader.get::<Constraint>(oid)? else {
+            return Ok(None);
+        };
+        let definition = match c.contype.as_str() {
+            "x" => {
+                let index = self.reader.require::<IndexEntry>(c.conindid)?;
+                let columns = self.index_keys(&index, pretty)?;
+                let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+                let keys = keys.iter().map(|s| format!("{s} WITH =")).collect::<Vec<_>>().join(", ");
+                let mut text = format!("EXCLUDE USING btree ({keys})");
+                if !included.is_empty() {
+                    text.push_str(&format!(" INCLUDE ({})", included.join(", ")));
+                }
+                if let Some(bytes) = index.indpred {
+                    let expr = self.generation_expression(index.indrelid, bytes.as_bytes())?;
+                    let condition = self.render_expression(index.indrelid, &expr, pretty)?;
+                    text.push_str(&format!(" WHERE ({condition})"));
+                }
+                text
+            }
+            "c" if c.contypid != Oid::INVALID => {
+                let expr = self.reader.domain_check(&c)?;
+                let suffix = if c.convalidated == 0 { " NOT VALID" } else { "" };
+                format!("CHECK ({}){suffix}", self.render_domain_check(&expr)?)
+            }
+            "c" => {
+                let (expr, _) = self.reader.check_expression(&c)?;
+                let condition = self.render_expression(c.conrelid, &expr, pretty)?;
+                let suffix = if c.conenforced == 0 { " NOT ENFORCED" } else if c.convalidated != 0 { "" } else { " NOT VALID" };
+                let inheritance = if c.connoinherit != 0 { " NO INHERIT" } else { "" };
+                format!("CHECK ({condition}){inheritance}{suffix}")
+            }
+            "f" => {
+                let names = |rel, array: &str| -> Result<String> {
+                    let nums = crate::foreign_key::numbers(array)?.into_iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" ");
+                    Ok(self.key_names(rel, &nums)?.join(", "))
+                };
+                let parent = self.relation_label(c.confrelid)?.ok_or(Error::InvalidCatalog)?;
+                let columns = names(c.conrelid, &c.conkey)?;
+                let target = names(c.confrelid, c.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
+                let mut sql = format!("FOREIGN KEY ({columns}) REFERENCES {parent}({target})");
+                if c.confmatchtype == "f" {
+                    sql.push_str(" MATCH FULL");
+                }
+                for (event, action) in [("UPDATE", &c.confupdtype), ("DELETE", &c.confdeltype)] {
+                    let action = match action.as_str() {
+                        "a" => continue, "r" => "RESTRICT", "c" => "CASCADE", "n" => "SET NULL", "d" => "SET DEFAULT",
+                        _ => return Err(Error::InvalidCatalog),
+                    };
+                    sql.push_str(&format!(" ON {event} {action}"));
+                }
+                if c.condeferrable != 0 {
+                    sql.push_str(" DEFERRABLE");
+                    if c.condeferred != 0 {
+                        sql.push_str(" INITIALLY DEFERRED");
+                    }
+                }
+                if c.conenforced == 0 {
+                    sql.push_str(" NOT ENFORCED");
+                } else if c.convalidated == 0 {
+                    sql.push_str(" NOT VALID");
+                }
+                sql
+            }
+            "p" | "u" => {
+                let kind = if c.contype == "p" {
+                    "PRIMARY KEY"
+                } else {
+                    "UNIQUE"
+                };
+                let index = self.reader.require::<IndexEntry>(c.conindid)?;
+                let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
+                let columns = self.index_keys(&index, false)?;
+                let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
+                let mut sql = format!("{kind}{nulls} ({})", keys.join(", "));
+                if !included.is_empty() {
+                    sql.push_str(&format!(" INCLUDE ({})", included.join(", ")));
+                }
+                sql
+            }
+            "n" => {
+                let attr = self.reader.required_column(&c)?;
+                let inherit = if c.connoinherit != 0 { " NO INHERIT" } else { "" };
+                let valid = if c.convalidated == 0 { " NOT VALID" } else { "" };
+                format!("NOT NULL {}{inherit}{valid}", identifier(&attr.attname))
+            }
+            _ => return Err(Error::InvalidCatalog),
+        };
+        Ok(Some(definition))
+    }
+}
+
+impl Resolver<'_, '_> {
+    /// Report an internally owned column as its table. A leaf column is
+    /// separately reportable unless an ancestor will be removed as a whole.
+    pub(crate) fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
+        Ok(self.type_dependents_except(oid, |_| false)?.into_iter().map(|d| d.object).collect())
+    }
+
+    pub(crate) fn type_dependents_except(
+        self, oid: Oid, explicit: impl Fn(ObjectAddress) -> bool,
+    ) -> Result<Vec<crate::Dependent>> {
+        use std::collections::BTreeSet;
+        let r = self.reader;
+        let mut tables = BTreeSet::new();
+        let mut dependents = BTreeSet::new();
+        let mut views = BTreeSet::new();
+        let mut objects = Vec::new();
+        for row in r.type_references(oid)? {
+            let edge = row.edge()?;
+            let column = edge.dependent;
+            if edge.kind != DependencyKind::Normal || explicit(column) {
+                continue;
+            }
+            if column.class_id == Constraint::DEF.oid {
+                let check = r.require::<Constraint>(column.object_id)?;
+                if check.contypid != Oid::INVALID && !explicit(ObjectAddress::row_type(check.contypid)) {
+                    objects.push(format!("constraint {}", identifier(&check.conname)));
+                }
+                continue;
+            }
+            if column.class_id == Cast::DEF.oid {
+                objects.push(self.cast_label(column.object_id)?);
+                continue;
+            }
+            if column.class_id == Proc::DEF.oid {
+                let function = self.object_name(Oid::REGPROCEDURE, column.object_id)?;
+                objects.push(format!("function {function}"));
+                continue;
+            }
+            if column.class_id == Statistics::DEF.oid {
+                let stats = r.require::<Statistics>(column.object_id)?;
+                objects.push(format!("statistics object {}", sql_types::postgres::identifier::quote(stats.stxname)));
+                continue;
+            }
+            if column.class_id == TypeDefinition::DEF.oid {
+                objects.push(format!("type {}", self.format_type(column.object_id, None)?));
+                continue;
+            }
+            if column.class_id == Rewrite::DEF.oid {
+                let rule = r.require::<Rewrite>(column.object_id)?;
+                if rule.ev_type == "1" {
+                    views.insert(rule.ev_class);
+                }
+                continue;
+            }
+            if column.class_id != Class::DEF.oid {
+                continue;
+            }
+            if column.sub_id == 0 {
+                let class = r.require::<Class>(column.object_id)?;
+                if class.reloftype == oid {
+                    let name = self.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
+                    objects.push(format!("table {name}"));
+                }
+                continue;
+            }
+            let table = column.parent();
+            if !tables.contains(&table) {
+                for dep in r.outgoing(column)? {
+                    let edge = dep.edge()?;
+                    if edge.kind == DependencyKind::Internal && edge.referenced == table {
+                        tables.insert(table);
+                        break;
+                    }
+                }
+            }
+            dependents.insert(column);
+        }
+        for &view in &views {
+            let name = self.relation_label(view)?.ok_or(Error::InvalidCatalog)?;
+            objects.push(format!("view {name}"));
+        }
+        let mut objects = objects.into_iter().map(crate::Dependent::from).collect::<Vec<_>>();
+        for column in dependents.into_iter().rev() {
+            let table = column.parent();
+            let class = r.require::<Class>(table.object_id)?;
+            if explicit(class.declared_address()) || views.contains(&class.oid) {
+                continue;
+            }
+            if r.partition_parents(&class)?
+                .iter()
+                .any(|p| tables.contains(&ObjectAddress::relation(p.oid)))
+            {
+                continue;
+            }
+            let name = self
+                .relation_label(class.oid)?
+                .ok_or(Error::InvalidCatalog)?;
+            if tables.contains(&table) {
+                let label = format!("table {name}");
+                if !objects.iter().any(|d| d.object == label) {
+                    objects.push(label.into());
+                }
+            } else {
+                let key = (i64::from(class.oid) << 16) | i64::from(column.sub_id);
+                let attr = r.require::<Attribute>(key)?;
+                let kind = if class.relkind == "c" { "composite type" } else { "table" };
+                let via = if attr.atttypid != oid {
+                    Some(format!("type {}", self.format_type(attr.atttypid, None)?))
+                } else {
+                    None
+                };
+                objects.push(crate::Dependent {
+                    object: format!("column {} of {kind} {name}", identifier(&attr.attname)),
+                    via,
+                });
+            }
+        }
+        Ok(objects)
+    }
+}

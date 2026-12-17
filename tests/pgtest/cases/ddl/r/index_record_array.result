@@ -1,0 +1,18 @@
+records
+{"(1,alpha)"}
+{"(2,beta)"}
+records
+{"(7,\"a,b\")",NULL}
+pairs
+{"(1,a)"}
+attname	type_name
+pairs	pair[]
+opcname
+array_ops
+x	y
+1	alpha
+2	beta
+id	n	t
+1	1.00	x
+2	1	x
+3	1.0	x

@@ -15,33 +15,108 @@
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
 use query::{codec, CatalogColumnId, ProcedureRef};
+use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroU64};
+
+impl<'s, 'p> Resolver<'s, 'p> {
+    pub(crate) fn projecting_record(self, oid: Oid, fields: &'s codec::RecordFields) -> Self {
+        Self { projected: Some((oid, fields)), ..self }
+    }
+}
 
 impl codec::Catalog for Resolver<'_, '_> {
     type Error = Error;
 
+    fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool> {
+        let (Some(source), Some(target)) = (from.builtin(), to.builtin()) else {
+            return Ok(false);
+        };
+        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c.sql_function.is_none() && c.context <= Coercion::Assignment))
+    }
+
+    fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>> {
+        self.array_type_oid(element)
+    }
+
+    fn domain_type(&self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
+        (*self).domain_type(oid)
+    }
+
+    fn record_fields(&self, oid: Oid) -> Result<codec::RecordFields> {
+        if let Some((target, fields)) = self.projected {
+            if target == oid {
+                return Ok(fields.clone());
+            }
+        }
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.typtype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        let slots = self.reader.attributes(ty.typrelid)?.into_iter().map(|a| {
+            if a.attisdropped != 0 { Ok(None) } else { a.type_ref(self.reader).map(Some) }
+        }).collect::<Result<_>>()?;
+        Ok(codec::RecordFields { relation: ty.typrelid, slots })
+    }
+
+    fn relation_exists(&self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.get::<Class>(oid)?.is_some())
+    }
+
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
-        if class.relkind != "r" {
-            return Err(Error::InvalidCatalog);
-        }
+        let stored = match class.relkind.as_str() {
+            "r" | "p" => true,
+            "v" | "S" => false,
+            _ => return Err(Error::InvalidCatalog),
+        };
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
-        for a in self.reader.table_attributes(&class)? {
-            let ty = a.declaration(*self)?;
+        if stored {
+            attributes.insert(crate::descriptor::TABLE_OID_ATTRIBUTE,
+                (CatalogColumnId(crate::TABLE_OID_COLUMN), sql_types::postgres::Oid::OID.sql_type()));
+        }
+        for a in self.reader.attributes(oid)? {
             if a.attisdropped != 0 {
                 continue;
             }
             let number = i16::try_from(a.attnum)?;
-            let id = CatalogColumnId(a._id.try_into()?);
-            attributes.insert(number, (id, ty));
+            let id = CatalogColumnId(
+                if stored { a._id } else { a.attnum }
+                .try_into()?,
+            );
+            let ty = if stored && oid.0 >= crate::FIRST {
+                a.column(self.reader)?.definition.sql_type.ok_or(Error::InvalidCatalog)?
+            } else {
+                a.type_ref(self.reader)?
+            };
+            if number <= 0 || attributes.insert(number, (id, ty)).is_some() {
+                return Err(Error::InvalidCatalog);
+            }
         }
         Ok(codec::Relation {
+            row_type: class.reltype,
             schema: ns.nspname.into_bytes(),
             name: class.relname.into_bytes(),
             version: NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
             attributes,
         })
+    }
+
+    fn user_procedure(&self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.user_defined())
+    }
+
+    fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<query::SqlFunction>> {
+        self.load_function(self.reader.require::<Proc>(oid)?)
+    }
+
+    fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<()> {
+        // COLLATE changes only the collation. Resolve the stored OID in
+        // this snapshot and keep the input type and bounds intact.
+        if self.with_collation(source, target.collation_oid())? != *target {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
     }
 
     fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
@@ -53,5 +128,14 @@ impl codec::Catalog for Resolver<'_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn generation_expression(&self, owner: crate::Oid, bytes: &[u8]) -> crate::Result<query::Expr> {
+        let (values, _) = codec::decode_expressions(owner, bytes, self)
+            .map_err(|_| crate::Error::InvalidCatalog)?;
+        let [expr] = values.try_into().map_err(|_| crate::Error::InvalidCatalog)?;
+        Ok(expr)
     }
 }

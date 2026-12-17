@@ -1,0 +1,16 @@
+tbl	attstorage	documented
+bare	x	f
+doc	x	t
+full_copy	m	t
+subset	x	f
+tbl	conname	label
+doc	base_nn	required
+full_copy	base_k_check	positive length
+full_copy	base_nn	required
+relname	label
+full_copy_payload_idx	lookup
+tbl	pglz
+bare	f
+doc	f
+full_copy	t
+subset	f

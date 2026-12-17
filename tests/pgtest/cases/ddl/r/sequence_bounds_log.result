@@ -1,0 +1,24 @@
+nextval
+-4
+last_value	log_cnt	is_called
+-4	3	t
+nextval
+-6
+last_value	log_cnt	is_called
+-6	2	t
+nextval
+-8
+-10
+0
+last_value	log_cnt	is_called
+0	5	t
+nextval
+9223372036854775805
+last_value	log_cnt	is_called
+9223372036854775806	1	t
+nextval
+9223372036854775806
+nextval
+9223372036854775807
+last_value	log_cnt	is_called
+9223372036854775807	0	t

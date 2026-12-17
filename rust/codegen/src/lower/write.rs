@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use executor::plan::{
-    write::{Assignment, WriteOperation, WriteRows},
+    write::{Assignment, WriteOperation, WriteRows, WriteValue},
     PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
@@ -32,7 +32,12 @@ pub struct WriteColumn {
 
 pub enum ColumnDefault {
     Absent,
+    Identity { always: bool },
     Constant(ScalarValue),
+    Expression {
+        value: Arc<query::Expr>,
+        program: std::sync::OnceLock<Arc<PhysicalExpr>>,
+    },
     Unsupported,
 }
 
@@ -106,6 +111,26 @@ fn select_rows(
     })
 }
 
+impl WriteColumn {
+    fn assignment(
+        &self,
+        lowering: &mut Lowering<'_>,
+        value: &query::Expr,
+        target: SqlType,
+    ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+        // The binder already coerced the value to numeric. An unconstrained
+        // numeric has no fixed scale, even though its physical slot has limits.
+        if Some(&self.sql_type).is_some_and(|ty| {
+            let ty = ty.base_type();
+            ty.builtin() == Some(sql_types::postgres::Oid::NUMERIC) && ty.typmod() == -1
+        }) {
+            lowering.expression(value)
+        } else {
+            lowering.assignment(value, target)
+        }
+    }
+}
+
 fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
@@ -118,19 +143,36 @@ fn lower(
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
-        AssignmentValue::Scalar(expr) => lowering.assignment(&expr, assignment.target_type)?,
+        AssignmentValue::ArrayElements(elements) => {
+            let ty = assignment.target_type.oid();
+            let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
+            let changes = elements.into_iter().map(|[key, value]| {
+                Ok([
+                    lowering.assignment(&key, sql_types::Oid::INT4.sql_type())?,
+                    lowering.assignment(&value, element.sql_type())?,
+                ])
+            }).collect::<Result<Vec<_>, LoweringError>>()?;
+            WriteValue::ArrayElements { ty, changes }
+        }
+        AssignmentValue::Scalar(expr) => WriteValue::Expression(column.assignment(lowering, &expr, assignment.target_type)?),
     };
     Ok(Assignment { slot: scalar::InputSlot(slot), value })
 }
 
-fn lower_default(
-    lowering: &mut Lowering<'_>,
-    column: &WriteColumn,
-) -> Result<Arc<PhysicalExpr>, LoweringError> {
+fn lower_default(lowering: &mut Lowering<'_>, column: &WriteColumn) -> Result<WriteValue, LoweringError> {
     let value = match &column.default {
+        ColumnDefault::Identity { .. } => return Ok(WriteValue::NextValue),
         ColumnDefault::Absent => ScalarValue::NULL,
         ColumnDefault::Constant(value) => value.clone(),
+        ColumnDefault::Expression { value, program } => {
+            // An INSERT with many VALUES rows needs one assignment program.
+            if let Some(compiled) = program.get() {
+                return Ok(WriteValue::Expression(compiled.clone()));
+            }
+            let compiled = column.assignment(lowering, value, column.sql_type.clone())?;
+            return Ok(WriteValue::Expression(program.get_or_init(|| compiled).clone()));
+        }
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
-    lowering.constant_assignment(value, column.sql_type.clone())
+    lowering.constant_assignment(value, column.sql_type.clone()).map(WriteValue::Expression)
 }

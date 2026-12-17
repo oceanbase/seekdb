@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::storage::Records;
-use ::sql_types::postgres::routines::{ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
+
+use sql_types::postgres::routines::{operators, Routine, CASTS, FUNCTIONS};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
 use storage_row::ScanRange;
@@ -21,7 +22,7 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
-const FORMAT: &[u8] = b"pg-catalog-v9";
+const FORMAT: &[u8] = b"pg-catalog-v28";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -38,6 +39,11 @@ pub(crate) fn roots(db: DatabaseId) -> Vec<TabletId> {
             )
         })
         .collect()
+}
+
+pub enum UnloggedRelation {
+    Table(String),
+    Sequence(String),
 }
 
 impl ClusterCatalog {
@@ -102,12 +108,22 @@ impl ClusterCatalog {
                 tx,
             };
             shared.create_roots()?;
+            for (oid, name) in [(1663, "pg_default"), (1664, "pg_global")] {
+                shared.insert(&Tablespace {
+                    oid: Oid(oid), spcname: name.into(), spcowner: Oid(10),
+                    spcacl: None, spcoptions: None,
+                })?;
+            }
             shared.insert(&Role {
                 oid: Oid(10),
                 rolname: "root".into(),
                 rolsuper: 1,
+                rolinherit: 1,
                 rolcanlogin: 1,
             })?;
+            for &(oid, name) in Role::BUILTINS {
+                shared.insert(&Role { oid, rolname: name.into(), rolsuper: 0, rolinherit: 1, rolcanlogin: 0 })?;
+            }
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
             storage_row::catalog_step("local");
@@ -117,9 +133,36 @@ impl ClusterCatalog {
         })
     }
 
-    pub fn validate_storage_references(&self, engine: &impl Bootstrap) -> Result<()> {
+    pub fn unlogged_relations(&self, engine: &impl Bootstrap) -> Result<Vec<(String, String, UnloggedRelation)>> {
         let snapshot = engine.current_view()?;
         let shared = self.shared(&snapshot);
+        let mut tables = Vec::new();
+        for db in shared.all::<Database>()? {
+            let reader = shared.database(&db.datname)?;
+            for c in reader.all::<Class>()? {
+                if c.relpersistence != "u" {
+                    continue;
+                }
+                let relation = match c.relkind.as_str() {
+                    "r" => UnloggedRelation::Table(c.relname),
+                    "S" => UnloggedRelation::Sequence(c.relname),
+                    _ => continue,
+                };
+                let ns = reader.require::<Namespace>(c.relnamespace)?;
+                tables.push((db.datname.clone(), ns.nspname, relation));
+            }
+        }
+        Ok(tables)
+    }
+
+    pub fn validate_storage_references(&self, engine: &impl Bootstrap) -> Result<()> {
+        self.validate_storage(engine, None)
+    }
+
+    pub fn validate_storage(&self, engine: &impl Bootstrap, compiler: Option<crate::RowExpressionCompiler>) -> Result<()> {
+        let snapshot = engine.current_view()?;
+        let mut shared = self.shared(&snapshot);
+        shared.compiler = compiler;
         shared.verify_ownership()?;
         let mut owners = std::collections::BTreeSet::new();
         let mut layouts = std::collections::BTreeSet::new();
@@ -164,8 +207,16 @@ impl ClusterCatalog {
             for c in reader
                 .all::<Class>()?
                 .into_iter()
-                .filter(|c| c.oid >= Oid(FIRST) && c.relkind == "r")
+                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "S"))
             {
+                if c.relkind == "S" {
+                    let id = c.root(reader.db)?;
+                    if reader.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    engine.validate_tablet(id)?;
+                    continue;
+                }
                 let t = reader.open(&c)?;
                 for id in t.tablets() {
                     if reader.db.local_tablet(id)?.0 < FIRST || !owners.insert(id) {
@@ -182,7 +233,6 @@ impl ClusterCatalog {
                     .is_none_or(|layout| layout.encode() != physical.encode())
                     || reader.get::<Namespace>(c.relnamespace)?.is_none()
                     || reader.class(&c.relname, c.relnamespace)?.as_ref() != Some(&c)
-                    || reader.require::<TypeDefinition>(c.reltype)? != c.row_type()
                 {
                     return Err(Error::InvalidCatalog);
                 }
@@ -226,17 +276,13 @@ impl Writer<'_> {
     }
 
     pub fn create_database(self, id: DatabaseId, name: &str) -> Result<()> {
-        self.insert(&Database {
-            oid: Oid(id.0),
-            datname: name.into(),
-            datdba: Oid(10),
-            datallowconn: 1,
-        })?;
+        self.insert(&Database::new(Oid(id.0), name.into()))?;
         self.insert(&SharedDependency {
             _key: id.0.into(),
             dbid: Oid::INVALID,
             classid: Oid(1262),
             objid: Oid(id.0),
+            objsubid: 0,
             refclassid: Oid(1260),
             refobjid: Oid(10),
             deptype: "o".into(),
@@ -256,13 +302,27 @@ impl Writer<'_> {
 // Generate the exact same typed records for initial installation and
 // verification. This includes index attributes in key order and private fields.
 impl Seed for Writer<'_> {
-    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
+    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
         self.insert(row)
     }
 }
 
 impl Seed for Reader<'_> {
-    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()> {
+    // The identity of a seeded schema is fixed. Its ACL is ordinary
+    // editable metadata verified against shared role dependencies.
+    fn accept_namespace(self, mut row: Namespace) -> Result<()> {
+        row.nspacl = self.require::<Namespace>(row.oid)?.nspacl;
+        self.accept(&row)
+    }
+
+    // GRANT can change proacl, but cannot change any part of the
+    // builtin signature or the implementation selected by its OID.
+    fn accept_procedure(self, mut row: Proc) -> Result<()> {
+        row.proacl = self.require::<Proc>(row.oid)?.proacl;
+        self.accept(&row)
+    }
+
+    fn accept<T: Record + Eq>(self, row: &T) -> Result<()> {
         if self.require::<T>(row.key())? != *row {
             return Err(Error::InvalidCatalog);
         }
@@ -272,6 +332,7 @@ impl Seed for Reader<'_> {
 
 const NAMESPACES: &[(Oid, &str)] = &[
     (Oid(11), "pg_catalog"),
+    (edit::toast::NAMESPACE, "pg_toast"),
     (Oid(2200), "public"),
     (Oid(13207), "information_schema"),
 ];
@@ -284,17 +345,18 @@ impl Reader<'_> {
         let namespaces = self.all::<Namespace>()?;
         if namespaces.iter().filter(|n| n.oid < first).count() != NAMESPACES.len()
             || namespaces.iter().any(|n| {
-                n.nspowner != Oid(10)
+                (n.oid < first && n.nspowner != Oid(10))
                     || n.nspname.is_empty()
-                    || (n.oid >= first && n.nspname.starts_with("pg_"))
+                    || (n.oid >= first && n.nspname.starts_with("pg_") && !temporary_schema(&n.nspname))
             })
-            || self.all::<Proc>()?.len()
+            || self.all::<Proc>()?.iter().filter(|p| !p.user_defined()).count()
                 != builtin_operators().count() + builtin_procedures().count()
-            || self.all::<Cast>()?.len() != CASTS.len()
-            || self.all::<Collation>()?.len() != COLLATIONS.len()
-            || self.all::<Operator>()?.len() != builtin_operators().count()
+            || self.all::<OperatorClass>()?.iter().filter(|p| p.oid < first).count() != opclass::classes().count()
+            || self.all::<OperatorFamily>()?.iter().filter(|p| p.oid < first).count() != opclass::families().count()
+            || self.all::<Cast>()?.iter().filter(|p| p.oid < first).count() != CASTS.len()
+            || self.all::<Operator>()?.iter().filter(|p| p.oid < first).count() != builtin_operators().count()
             || self.all::<TypeDefinition>()?.iter().filter(|t| t.oid < first).count()
-                != builtin_types().count() + TABLES.len()
+                != builtin_types().count() + TABLES.len() + SystemView::ALL.len()
         {
             return Err(Error::InvalidCatalog);
         }
@@ -303,28 +365,59 @@ impl Reader<'_> {
 }
 
 trait Seed: Copy {
-    fn accept<T: Record + PartialEq>(self, row: &T) -> Result<()>;
+    fn accept<T: Record + Eq>(self, row: &T) -> Result<()>;
+
+    fn accept_procedure(self, row: Proc) -> Result<()> {
+        self.accept(&row)
+    }
+
+    fn accept_namespace(self, row: Namespace) -> Result<()> {
+        self.accept(&row)
+    }
 
     fn seed(self) -> Result<()> {
         for &(oid, name) in NAMESPACES {
-            self.accept(&Namespace {
+            self.accept_namespace(Namespace {
                 oid,
                 nspname: name.into(),
+                nspacl: None,
                 nspowner: Oid(10),
+            })?;
+        }
+        for (oid, name, trusted, handler) in [
+            (Oid(12), "internal", false, 0),
+            (Oid(13), "c", false, 0),
+            (Proc::SQL, "sql", true, 0),
+            (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
+        ] {
+            self.accept(&Language {
+                oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
+                lanpltrusted: trusted.into(), lanplcallfoid: Oid(handler),
+                laninline: Oid::INVALID, lanvalidator: Oid::INVALID, lanacl: None,
+            })?;
+        }
+        for (oid, name, kind, handler) in [(2, "heap", "t", 3), (403, "btree", "i", 330), (405, "hash", "i", 331),
+            (783, "gist", "i", 332), (2742, "gin", "i", 333),
+            (4000, "spgist", "i", 334), (3580, "brin", "i", 335)] {
+            self.accept(&AccessMethod { oid: Oid(oid), amname: name.into(), amtype: kind.into(), amhandler: Oid(handler) })?;
+        }
+        for family in opclass::families() {
+            self.accept(&family)?;
+        }
+        for class in opclass::classes() {
+            self.accept(&class)?;
+        }
+        for &(oid, name, provider) in sql_types::postgres::COLLATIONS {
+            self.accept(&Collation {
+                oid, collname: name.into(), collnamespace: Oid(11), collowner: Oid(10),
+                collcollate: (provider == "c").then(|| name.into()),
+                collctype: (provider == "c").then(|| name.into()),
+                colllocale: None, collicurules: None,
+                collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
             })?;
         }
         for ty in builtin_types() {
             self.accept(&ty)?;
-        }
-        for &(oid, name, provider) in COLLATIONS {
-            self.accept(&Collation {
-                oid,
-                collname: name.into(),
-                collnamespace: Oid(11),
-                collprovider: provider.into(),
-                collisdeterministic: 1,
-                collencoding: -1,
-            })?;
         }
         for cast in CASTS {
             self.accept(&Cast {
@@ -337,11 +430,19 @@ trait Seed: Copy {
             })?;
         }
         for function in builtin_procedures() {
-            self.accept(&function)?;
+            self.accept_procedure(function)?;
         }
         for (function, operator) in builtin_operators() {
-            self.accept(&function)?;
+            self.accept_procedure(function)?;
             self.accept(&operator)?;
+        }
+        for &view in SystemView::ALL {
+            let class = view.class();
+            self.accept(&class)?;
+            self.accept(&class.row_type())?;
+            for (slot, &(name, ty, _)) in view.fields().iter().enumerate() {
+                self.accept(&Attribute::view_column(class.oid, slot, name, ty.sql_type())?)?;
+            }
         }
         for d in TABLES {
             let schema = (d.schema)();
@@ -359,10 +460,15 @@ trait Seed: Copy {
                 Oid(10000 + d.oid.0),
                 visible.len(),
             );
+            // System catalogs use REPLICA IDENTITY NOTHING even when indexed.
+            class.relreplident = "n".into();
             class.relisshared = d.shared.into();
             class.relhasindex = (!d.indexes.is_empty()).into();
             self.accept(&class)?;
             self.accept(&class.row_type())?;
+            for attr in class.system_attributes() {
+                self.accept(&attr)?;
+            }
             for (n, c) in visible.iter().enumerate() {
                 self.accept(&Attribute::new(class.oid, n + 1, c)?)?;
             }
@@ -379,21 +485,29 @@ trait Seed: Copy {
                 idx.relisshared = d.shared.into();
                 self.accept(&idx)?;
                 let mut numbers = Vec::with_capacity(index.keys.len());
+                let mut types = Vec::with_capacity(index.keys.len());
                 for (n, key) in index.keys.iter().enumerate() {
                     let pos = visible
                         .iter()
                         .position(|c| c.definition.name == key.as_bytes())
                         .ok_or(Error::InvalidCatalog)?;
-                    self.accept(&Attribute::new(idx.oid, n + 1, visible[pos])?)?;
+                    let attr = Attribute::new(idx.oid, n + 1, visible[pos])?;
+                    types.push(attr.atttypid);
+                    self.accept(&attr)?;
                     numbers.push((pos + 1).to_string());
                 }
                 self.accept(&IndexEntry {
                     indexrelid: index.oid,
                     indrelid: d.oid,
-                    indisunique: index.unique.into(),
+                    indisexclusion: 0, indisunique: index.unique.into(),
                     indisprimary: index.primary.into(),
-                    indisvalid: 1,
+                    indisvalid: 1, indisclustered: 0, indisreplident: 0, indisready: 1, indislive: 1,
+                    indnatts: numbers.len() as i64, indnkeyatts: numbers.len() as i64, indimmediate: 1,
+                    indnullsnotdistinct: 0, indpred: None,
+                    indclass: IndexEntry::btree_classes(types),
+                    indoption: vec!["0"; numbers.len()].join(" "),
                     indkey: numbers.join(" "),
+                    indexprs: None,
                     _column: 0,
                 })?;
             }
@@ -402,83 +516,103 @@ trait Seed: Copy {
     }
 }
 
-// This database's default is C. Both SQL identities use byte ordering.
-pub(super) const COLLATIONS: &[(Oid, &str, &str)] =
-    &[(Oid::DEFAULT_COLLATION, "default", "d"), (Oid::C_COLLATION, "C", "c")];
-
 fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
-    Oid::BUILTINS
-        .iter()
-        .map(|&oid| TypeDefinition {
-            oid,
-            typname: oid.name().into(),
-            typnamespace: Oid(11),
-            typtype: if oid.pseudo() { "p" } else { "b" }.into(),
-            typrelid: Oid::INVALID,
-            typlen: oid.len_bytes().into(),
-            typcollation: oid.default_collation(),
-            typcategory: oid.category().into(),
-            typispreferred: oid.preferred().into(),
-        })
+    sql_types::postgres::Oid::BUILTINS.iter().map(|&ty| TypeDefinition {
+        oid: ty,
+        typname: ty.name().into(),
+        typnamespace: Oid(11),
+        typtype: if ty.pseudo() { "p" } else { "b" }.into(),
+        typrelid: Oid::INVALID,
+        typlen: ty.len_bytes().into(),
+        typcollation: ty.default_collation(),
+        typcategory: ty.category().into(),
+        typispreferred: ty.preferred().into(),
+        typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
+        typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
+        typelem: match ty {
+            Oid::NAME => Oid::CHAR,
+            Oid::POINT => Oid::FLOAT8,
+            Oid::LSEG | Oid::BOX => Oid::POINT,
+            _ => ty.array_element().map_or(Oid::INVALID, std::convert::identity),
+        },
+        typarray: ty.array_type().map_or(Oid::INVALID, std::convert::identity),
+    }).chain([(2281, "internal", 8), (269, "table_am_handler", 4), (325, "index_am_handler", 4), (2280, "language_handler", 4)].into_iter()
+        .map(|(oid, name, len)| TypeDefinition {
+            oid: Oid(oid), typname: name.into(), typnamespace: Oid(11), typtype: "p".into(),
+            typrelid: Oid::INVALID, typlen: len, typcollation: Oid::INVALID,
+            typcategory: "P".into(), typispreferred: 0, typnotnull: 0, typbasetype: Oid::INVALID,
+            typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
+            typtypmod: -1, typelem: Oid::INVALID, typarray: Oid::INVALID,
+        }))
+}
+
+fn procedure(p: Routine) -> Proc {
+    Proc {
+        oid: p.oid,
+        proname: p.name.into(),
+        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+        prolang: Oid(12),
+        prosrc: p.name.into(),
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
+        _body: Vec::new(),
+        pronamespace: Oid(11),
+        prorettype: p.result,
+        pronargs: p.args.len() as i64,
+        proargtypes: argument_vector(p.args),
+        provariadic: p.variadic().unwrap_or(Oid::INVALID),
+        proisstrict: p.implementation.strict().into(),
+        proretset:
+            matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
+                .into(),
+        provolatile: p.volatility().code().into(),
+        prokind: if matches!(p.implementation, sql_types::postgres::routines::Implementation::StringAgg | sql_types::postgres::routines::Implementation::ArrayAgg) { "a" } else { "f" }.into(),
+    }
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    ::sql_types::postgres::SESSION_PROCEDURES
-        .iter()
-        .map(|p| (p.oid, p.name, p.args, p.result))
-        .chain(FUNCTIONS.iter().map(|p| (p.oid, p.name, p.args, p.result)))
-        .map(|(oid, name, args, result)| Proc {
-            oid,
-            proname: name.into(),
-            pronamespace: Oid(11),
-            prorettype: result,
-            pronargs: args.len() as i64,
-            proargtypes: argument_vector(args),
-        })
+    FUNCTIONS.iter().copied().map(procedure).chain([
+        (3, "heap_tableam_handler", "2281", 269, 12),
+        (330, "bthandler", "2281", 325, 12),
+        (331, "hashhandler", "2281", 325, 12),
+        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
+        (3717, "prsd_start", "2281 23", 2281, 12),
+        (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
+        (3719, "prsd_end", "2281", 2278, 12),
+        (3721, "prsd_lextype", "2281", 2281, 12),
+        (3725, "dsimple_init", "2281", 2281, 12),
+        (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
+        (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),
+    ].into_iter().map(|(id, name, args, result, language)| Proc {
+        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+        oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
+        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: Oid(11), prorettype: Oid(result),
+        pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
+        proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
+        provolatile: if matches!(result, 269 | 325 | 2280) { "v" } else { "i" }.into(),
+        prokind: "f".into(),
+    }))
 }
 
 fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    use ::sql_types::postgres::OPERATORS;
-    let comparisons = OPERATORS.iter().map(|op| {
-        (
-            op.oid,
-            op.operation.symbol(),
-            op.proc_oid,
-            op.function,
-            &op.operands[..],
-            Oid::BOOL,
-        )
-    });
-    let arithmetic = ARITHMETIC.iter().map(|(oid, op, proc)| {
-        (*oid, op.symbol(), proc.oid, proc.name, proc.args, proc.result)
-    });
-    let concat = (Oid(654), "||", CONCAT.oid, CONCAT.name, CONCAT.args, CONCAT.result);
-    let unary=UNARY.iter().map(|(oid,symbol,p)|(*oid,*symbol,p.oid,p.name,p.args,p.result));
-    comparisons.chain(arithmetic).chain([concat]).chain(unary).map(|(oid, symbol, proc_oid, name, args, result)| {
-        let (left, right) = match *args {
-            [r] => (Oid::INVALID, r),
-            [l, r] => (l, r),
-            _ => unreachable!(),
-        };
-        let function = Proc {
-            oid: proc_oid,
-            proname: name.into(),
-            pronamespace: Oid(11),
-            prorettype: result,
-            pronargs: args.len() as i64,
-            proargtypes: argument_vector(args),
-        };
-        let operator = Operator {
-            oid,
-            oprname: symbol.into(),
-            oprnamespace: Oid(11),
-            oprleft: left,
-            oprright: right,
-            oprresult: result,
-            oprcode: proc_oid,
-        };
-        (function, operator)
-    })
+    operators()
+        .map(|(oid, symbol, p)| {
+            let (left, right) = match p.args {
+                [r] => (Oid::INVALID, *r),
+                [l, r] => (*l, *r),
+                _ => unreachable!(),
+            };
+            let operator = Operator {
+                oid,
+                oprname: symbol.into(),
+                oprnamespace: Oid(11),
+                oprkind: if left == Oid::INVALID { "l" } else { "b" }.into(),
+                oprleft: left,
+                oprright: right,
+                oprresult: p.result,
+                oprcode: p.oid,
+            };
+            (procedure(p), operator)
+        })
 }
 
 #[test]
@@ -562,6 +696,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     .insert(&Namespace {
                         oid: Oid(16000),
                         nspname: "extra".into(),
+                        nspacl: None,
                         nspowner: Oid(10),
                     })
                     .unwrap();
@@ -581,15 +716,19 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     .database(&snapshot, DEFAULT_DATABASE)
                     .unwrap()
                     .edit(&transaction, &snapshot);
-                let roots = edit.new_tablets(2).unwrap();
-                engine.stage_roots(&tx, &roots).unwrap();
+                let roots = edit.new_relations(2).unwrap();
+                engine.stage_roots(&tx, &[roots[0].tablet(), roots[1].tablet()]).unwrap();
                 let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
-                engine.stage_layout(&tx, roots[0], Some(&layout)).unwrap();
+                engine.stage_layout(&tx, roots[0].tablet(), Some(&layout)).unwrap();
                 let index = InlineIndex {
+                    include: Vec::new(),
+                    only: false,
                     generated: false,
                     name: b"extra".to_vec(),
-                    slot: 0,
+                    columns: vec![b"id".to_vec()],
+                    primary: false,
                     unique: false,
+                    nulls_not_distinct: false,
                 };
                 edit.stage_create_table(
                     "items".into(),
@@ -605,7 +744,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
                 let view = engine.catalog_snapshot(&tx).unwrap();
                 Records {
-                    tablet: roots[1],
+                    tablet: roots[1].tablet(),
                     snapshot: &view,
                 }
                 .change(&engine.catalog_transaction(&tx), &[0; 16], None, Some(&[0; 8]))

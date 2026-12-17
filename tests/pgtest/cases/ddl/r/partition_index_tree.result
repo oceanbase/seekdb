@@ -1,0 +1,54 @@
+relname	relkind	relispartition	pg_get_indexdef
+a1	r	t	NULL
+a1_expr_idx	i	t	CREATE INDEX a1_expr_idx ON a1 USING btree ((flag = 1))
+a1_x_k_idx	i	t	CREATE UNIQUE INDEX a1_x_k_idx ON a1 USING btree (x, k) WHERE flag = 1
+a2	r	t	NULL
+a2_expr_idx	i	t	CREATE INDEX a2_expr_idx ON a2 USING btree ((flag = 1))
+a2_x_k_idx	i	t	CREATE UNIQUE INDEX a2_x_k_idx ON a2 USING btree (x, k) WHERE flag = 1
+by_flag	I	f	CREATE INDEX by_flag ON ONLY sample USING btree ((flag = 1))
+sample	p	f	NULL
+ux	I	f	CREATE UNIQUE INDEX ux ON ONLY sample USING btree (x, k) WHERE flag = 1
+child	parent
+a1	sample
+a1_expr_idx	by_flag
+a1_x_k_idx	ux
+a2	sample
+a2_expr_idx	by_flag
+a2_x_k_idx	ux
+child	owner	deptype
+a1_expr_idx	by_flag	P
+a1_expr_idx	a1	S
+a1_x_k_idx	ux	P
+a1_x_k_idx	a1	S
+a2_expr_idx	by_flag	P
+a2_expr_idx	a2	S
+a2_x_k_idx	ux	P
+a2_x_k_idx	a2	S
+relname
+a1
+a1_x_k_idx
+a2
+a2_x_k_idx
+sample
+ux
+relname	relispartition
+a1	f
+a1_expr_idx	f
+a1_x_k_idx	f
+a2	t
+a2_expr_idx	t
+a2_x_k_idx	t
+by_flag	f
+sample	f
+ux	f
+relname	relispartition
+a1	t
+a1_expr_idx	t
+a1_x_k_idx	t
+a2	t
+a2_expr_idx	t
+a2_x_k_idx	t
+by_flag	f
+sample	f
+ux	f
+relname

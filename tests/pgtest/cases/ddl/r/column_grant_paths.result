@@ -1,0 +1,8 @@
+attname	attacl
+a	{delegator=r/root}
+b	{delegator=r*/root,recipient=r/delegator}
+attname	attacl
+a	{delegator=r/next_owner}
+label	{delegator=r*/next_owner,recipient=r/delegator}
+remaining
+0

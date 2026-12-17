@@ -1,0 +1,155 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A stored view still exposes the columns it was defined with. Resolve each
+//! view's output independently so a rule can consume columns hidden by callers.
+use super::{Access, Privileges, Relation};
+use crate::{write::WriteView, WriteKind};
+use catalog::ResolvedRelation;
+use engine::ObjectLockMode::RowExclusive;
+
+pub(super) struct ViewWrite {
+    pub base: Relation,
+    pub base_reads: Option<catalog::ColumnAccess>,
+    pub views: Vec<WriteView>,
+    pub actions: Vec<UpdateAction>,
+}
+
+#[derive(Clone)]
+pub(crate) struct UpdateAction {
+    pub target: Relation,
+    pub slots: Vec<(usize, usize)>,
+}
+
+pub(super) fn privilege(kind: &WriteKind) -> Privileges {
+    match kind {
+        WriteKind::Insert => Privileges::INSERT,
+        WriteKind::Update => Privileges::UPDATE,
+        WriteKind::Delete => Privileges::DELETE,
+    }
+}
+
+impl Access<'_> {
+    pub(super) fn writable_view(
+        &self,
+        view: ResolvedRelation<'_, '_>,
+        kind: &WriteKind,
+        depth: usize,
+    ) -> error::Result<ViewWrite> {
+        if depth >= 64 {
+            return Err(sql_error::unsupported());
+        }
+        let denied = |why| WriteView::denied(view.name().table, kind, why);
+        let mapping = catalog::ViewMapping::analyze(view.view_query()?).map_err(denied)?;
+        if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
+            return Err(denied(catalog::ViewMapping::NO_COLUMNS));
+        }
+        let source = &mapping.source;
+        let name = catalog::TableName {
+            schema: std::str::from_utf8(&source.schema)?,
+            table: std::str::from_utf8(&source.name)?,
+        };
+        let (mut route, access) = self
+            .locked_relation(name, RowExclusive, false, |relation| {
+                if relation.oid() != source.id || relation.revision()? != source.version {
+                    return Err(engine::TransactionError::Outcome(
+                        error::transaction::Failure::StaleSchema,
+                    )
+                    .into());
+                }
+                if relation.is_sequence() || relation.is_system() {
+                    return Err(denied(catalog::ViewMapping::NO_SOURCE));
+                }
+                let access = relation.column_access(
+                    self.actor()?,
+                    Some(view.oid()),
+                    privilege(kind),
+                    true,
+                )?;
+                let route = if relation.is_view() {
+                    if matches!(kind, WriteKind::Insert) && relation.insert_projection()?.is_some()
+                    {
+                        return Err(sql_error::unsupported());
+                    }
+                    self.writable_view(relation, kind, depth + 1)?
+                } else {
+                    if relation.has_ordinary_children() {
+                        return Err(sql_error::unsupported());
+                    }
+                    ViewWrite {
+                        // The caller's own SELECT grants govern error details,
+                        // even when the view owner authorizes the write.
+                        base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
+                        base: relation.open_for_write(self.path)?,
+                        actions: Vec::new(),
+                        views: Vec::new(),
+                    }
+                };
+                Ok((route, access))
+            })?
+            .ok_or(catalog::Error::TableNotFound)?;
+
+        route
+            .views
+            .push(WriteView::new(&view, kind, mapping, access)?);
+        if !matches!(kind, WriteKind::Update) {
+            return Ok(route);
+        }
+        if let Some(rule) = view.update_projection()? {
+            let name = catalog::TableName {
+                schema: &rule.schema,
+                table: &rule.name,
+            };
+            let target = self
+                .locked_relation(name, RowExclusive, false, |r| {
+                    r.authorize(self.actor()?, Some(view.oid()), Privileges::INSERT)?;
+                    Ok(r.open_for_write(self.path)?)
+                })?
+                .filter(|r| r.oid() == rule.target)
+                .ok_or(engine::TransactionError::Outcome(
+                    error::transaction::Failure::StaleSchema,
+                ))?;
+            let visible = target
+                .codec()
+                .columns()
+                .iter()
+                .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
+            if target.has_triggers()
+                || target.is_system()
+                || target.oid() == route.base.oid()
+                || rule.columns.len() != visible.count()
+                || rule.columns.len() > view.view_columns()?.len()
+            {
+                return Err(sql_error::unsupported());
+            }
+            let mut slots = Vec::new();
+            for (index, dest) in rule.columns.into_iter().enumerate() {
+                let mut id = index as u64 + 1;
+                for layer in route.views.iter().rev() {
+                    id = layer.target(id, false)?;
+                }
+                let slot = |r: &Relation, id| {
+                    r.codec()
+                        .columns()
+                        .iter()
+                        .position(|c| c.id == id)
+                        .ok_or(catalog::Error::InvalidCatalog)
+                };
+                slots.push((slot(&route.base, id)?, slot(&target, dest.target_id)?));
+            }
+            route.actions.push(UpdateAction { target, slots });
+        }
+        Ok(route)
+    }
+}

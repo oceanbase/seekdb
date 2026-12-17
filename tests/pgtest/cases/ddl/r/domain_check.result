@@ -1,0 +1,6 @@
+conname	pg_get_constraintdef
+posnum_check	CHECK ((VALUE > 0))
+posnum_check1	CHECK ((VALUE < 100))
+id	n
+1	NULL
+2	10

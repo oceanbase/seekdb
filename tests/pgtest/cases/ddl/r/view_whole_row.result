@@ -1,0 +1,20 @@
+QUERY PLAN
+Seq Scan on public.readings r
+  Output: r.i, r.s, to_json(ROW(r.i, r.s))
+i	s	doc
+23	a"b	{"i":23,"s":"a\"b"}
+27	NULL	{"i":27,"s":null}
+QUERY PLAN
+Seq Scan on public.readings r
+  Output: r.i, r.s, to_json(ROW(r.i, r.s, 4))
+i	s	doc
+23	a"b	{"i":23,"s":"a\"b","extra":4}
+27	NULL	{"i":27,"s":null,"extra":4}
+i	s	doc
+23	a"b	{"i":23,"s":"a\"b"}
+27	NULL	{"i":27,"s":null}
+i	s	doc
+23	a"b	{"i":23,"s":"a\"b","active":true}
+27	NULL	{"i":27,"s":null,"active":true}
+n	s	a
+10	"hello"	[1,2,3]

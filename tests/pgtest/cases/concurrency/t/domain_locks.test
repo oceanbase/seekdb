@@ -1,0 +1,29 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE DOMAIN sample_key AS int;
+BEGIN;
+CREATE TABLE sample_data (a sample_key, b int) PARTITION BY LIST((a+1));
+--switch waiter
+--error 2BP01
+--send
+DROP DOMAIN sample_key;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS domains FROM pg_type WHERE typname='sample_key';
+--switch default
+BEGIN;
+DROP DOMAIN sample_key CASCADE;
+--switch waiter
+--error 42704
+--send
+CREATE TABLE late_column (v sample_key);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS relations FROM pg_class WHERE relname IN ('sample_data','late_column');
+--switch default
+--disconnect waiter
+--disconnect observer

@@ -1,0 +1,17 @@
+stxname	stxkeys	stxkind	items
+copied_a_b_stat	3 4	{d,f,m}	a, b
+copied_c_expr_stat	5	{d,f,e}	c, (a || b)
+copied_expr_stat		{e}	(a || b)
+stxname	default_target	description
+copied_expr_stat	t	source expression
+join_stats	f	source expression
+stxname	stxkeys
+keys_only_a_b_stat	1 2
+comments
+0
+excluded
+0
+definition
+CREATE STATISTICS public.copied_c_expr_stat (ndistinct, dependencies) ON c, (a || label) FROM copied
+remaining
+0

@@ -1,0 +1,159 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bounds on a leading tuple prefix are conservative. The normal executor
+//! filter still checks the complete comparison, including trailing NULLs.
+use super::{Access, BindingId, Oid};
+use executor::plan::TupleSearch;
+use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
+use values::ScalarValue;
+
+pub(super) fn choose(
+    access: &Access<'_>,
+    table: &BindingId,
+    filter: &[Predicate],
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    if table.is_virtual() {
+        return Ok(None);
+    }
+    let row = match filter {
+        [Predicate::Compare {
+            left:
+                Expr::Call {
+                    function: Function::Record,
+                    operands: fields,
+                    ..
+                },
+            right:
+                Expr::Call {
+                    function: Function::Record,
+                    operands: values,
+                    ..
+                },
+            operator: op @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge),
+            ..
+        }] if fields.len() == values.len() => Some((fields, values, *op)),
+        _ => None,
+    };
+    if row.is_none()
+        && (filter.len() < 2
+            || !filter.iter().all(|p| {
+                matches!(
+                    p,
+                    Predicate::Compare {
+                        operator: Comparison::Eq,
+                        ..
+                    }
+                )
+            }))
+    {
+        return Ok(None);
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_descendants() || relation.is_partitioned() {
+        return Ok(None);
+    }
+    let prefer_index = access.settings.is_some_and(|(_, settings)| {
+        matches!(
+            settings.get(variables::Key::EnableSeqscan),
+            Some(variables::Value::Bool(false))
+        )
+    });
+    let codec = relation.codec();
+    for index in relation.indexes().iter().filter(|i| !i.partial) {
+        let target = relation.index_target(index.oid)?;
+        let Some(key) = target.covering_key(codec) else {
+            continue;
+        };
+        let slots = key.slots();
+        let matches = |expr: &Expr, slot: usize| {
+            matches!(expr, Expr::Column(ColumnRef::Column(var))
+            if var.catalog_id() == Some(CatalogColumnId(codec.columns()[slot].id)))
+        };
+        if let Some((fields, values, op)) = row {
+            let mut bound = Vec::new();
+            for ((field, value), &slot) in fields.iter().zip(values.iter()).zip(slots) {
+                if !matches(field, slot) {
+                    break;
+                }
+                let Expr::SignedInteger { value, .. } = value else {
+                    break;
+                };
+                if !codec.columns()[slot]
+                    .column_type
+                    .sql_type
+                    .is_signed_integer()
+                {
+                    break;
+                }
+                bound.push(ScalarValue::bigint(*value));
+            }
+            if bound.len() < 2 {
+                continue;
+            }
+            let comparison = match op {
+                Comparison::Lt | Comparison::Le => Comparison::Le,
+                _ => Comparison::Ge,
+            };
+            return Ok(Some((
+                index.oid,
+                TupleSearch {
+                    bound,
+                    comparison,
+                    bitmap: !prefer_index,
+                },
+            )));
+        }
+        if filter.len() != slots.len() {
+            continue;
+        }
+        let bound = slots
+            .iter()
+            .map(|&slot| {
+                let ty = &codec.columns()[slot].column_type.sql_type;
+                filter.iter().find_map(|p| {
+                    let Predicate::Compare { left, right, .. } = p else {
+                        return None;
+                    };
+                    if !matches(left, slot) {
+                        return None;
+                    }
+                    match right {
+                        Expr::SignedInteger { value, .. } if ty.is_signed_integer() => {
+                            Some(ScalarValue::bigint(*value))
+                        }
+                        Expr::Literal(lit)
+                            if ty.builtin() == Some(sql_types::Oid::NAME)
+                                && matches!(lit.form, query::LiteralForm::Text) =>
+                        {
+                            ScalarValue::from_bytes(ty, &lit.bytes).ok()
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(bound) = bound {
+            return Ok(Some((
+                index.oid,
+                TupleSearch {
+                    bound,
+                    comparison: Comparison::Eq,
+                    bitmap: false,
+                },
+            )));
+        }
+    }
+    Ok(None)
+}

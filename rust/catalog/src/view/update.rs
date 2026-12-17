@@ -1,0 +1,312 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Structural updatability of a stored SELECT, independent of the caller's ACL.
+use super::*;
+use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCheckOption {
+    Local,
+    Cascaded,
+}
+
+impl ViewCheckOption {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("local") {
+            Some(Self::Local)
+        } else if value.eq_ignore_ascii_case("cascaded") {
+            Some(Self::Cascaded)
+        } else {
+            None
+        }
+    }
+}
+
+impl Class {
+    pub(crate) fn view_check_value(&self) -> Option<&str> {
+        self.reloptions
+            .as_deref()?
+            .trim_matches(['{', '}'])
+            .split(',')
+            .find_map(|item| item.strip_prefix("check_option="))
+    }
+}
+
+pub struct ViewMapping {
+    pub source: RelationRef<'static>,
+    pub columns: Vec<ViewColumn>,
+    pub filter: Vec<query::Predicate>,
+}
+
+pub struct ViewColumn {
+    pub expression: Expr,
+    /// Catalog ID in the immediate source, or the reason this slot is read-only.
+    pub target: std::result::Result<u64, &'static str>,
+}
+
+impl ViewMapping {
+    pub const NO_SOURCE: &'static str =
+        "Views that do not select from a single table or view are not automatically updatable.";
+
+    pub const NO_COLUMNS: &'static str =
+        "Views that have no updatable columns are not automatically updatable.";
+
+    fn validate(query: &Query<'_>) -> std::result::Result<(), &'static str> {
+        if query.options.distinct {
+            return Err("Views containing DISTINCT are not automatically updatable.");
+        }
+        if query.grouping.is_some() {
+            return Err("Views containing GROUP BY are not automatically updatable.");
+        }
+        if !query.having.is_empty() {
+            return Err("Views containing HAVING are not automatically updatable.");
+        }
+        if query.set.is_some() {
+            return Err(
+                "Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.",
+            );
+        }
+        if !query.common_tables.is_empty() {
+            return Err("Views containing WITH are not automatically updatable.");
+        }
+        if query.limit.is_some() {
+            return Err("Views containing LIMIT or OFFSET are not automatically updatable.");
+        }
+        if query
+            .projection
+            .iter()
+            .any(|t| t.expression.contains_aggregate())
+        {
+            return Err("Views that return aggregate functions are not automatically updatable.");
+        }
+        if query
+            .projection
+            .iter()
+            .any(|t| t.expression.contains_window())
+        {
+            return Err("Views that return window functions are not automatically updatable.");
+        }
+        if query
+            .projection
+            .iter()
+            .any(|t| t.expression.contains_set_returning_call())
+        {
+            return Err(
+                "Views that return set-returning functions are not automatically updatable.",
+            );
+        }
+        if !matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
+            || !query.subqueries.is_empty()
+        {
+            return Err(Self::NO_SOURCE);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_check(query: &Query<'_>) -> Result<()> {
+        Self::validate(query).map_err(Error::InvalidViewCheck)?;
+        if !query
+            .projection
+            .iter()
+            .any(|t| Self::target(&t.expression).is_ok())
+        {
+            return Err(Error::InvalidViewCheck(Self::NO_COLUMNS));
+        }
+        Ok(())
+    }
+
+    fn target(expression: &Expr) -> std::result::Result<u64, &'static str> {
+        match expression {
+            Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
+                Some(query::CatalogColumnId(TABLE_OID_COLUMN)) => {
+                    Err("View columns that refer to system columns are not updatable.")
+                }
+                Some(id) => Ok(id.0),
+                None => Err(
+                    "View columns that are not columns of their base relation are not updatable.",
+                ),
+            },
+            Expr::Call {
+                function: Function::WholeRow(_),
+                ..
+            } => Err("View columns that return whole-row references are not updatable."),
+            _ => Err("View columns that are not columns of their base relation are not updatable."),
+        }
+    }
+
+    pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
+        Self::validate(&query)?;
+        let Some(RangeTableEntry::Table(source)) = query.relations.pop() else {
+            return Err(Self::NO_SOURCE);
+        };
+        let columns = query
+            .projection
+            .into_iter()
+            .map(|entry| {
+                let expression = entry.expression;
+                let target = Self::target(&expression);
+                ViewColumn { expression, target }
+            })
+            .collect();
+        Ok(Self {
+            source,
+            columns,
+            filter: query.filter,
+        })
+    }
+}
+
+/// pg_relation_is_updatable returns one bit per PostgreSQL CmdType.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Events(u8);
+
+impl Events {
+    const UPDATE: u8 = 1 << 2;
+    const INSERT: u8 = 1 << 3;
+    const DELETE: u8 = 1 << 4;
+    const ALL: Self = Self(Self::INSERT | Self::UPDATE | Self::DELETE);
+
+    pub fn mask(self) -> i32 {
+        self.0.into()
+    }
+
+    pub fn inserts(self) -> bool {
+        self.0 & Self::INSERT != 0
+    }
+    pub fn updates(self) -> bool {
+        self.0 & Self::UPDATE != 0
+    }
+    pub fn deletes(self) -> bool {
+        self.0 & Self::DELETE != 0
+    }
+    pub fn updatable(self) -> bool {
+        self.updates() && self.deletes()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RelationWrites {
+    pub events: Events,
+    pub triggers: Events,
+    /// Tables accept every user attribute. View slots map to the events
+    /// supported by the corresponding attribute of their direct source.
+    columns: Option<Vec<Events>>,
+}
+
+impl RelationWrites {
+    pub fn column(&self, number: u64) -> Events {
+        match &self.columns {
+            None => self.events,
+            Some(columns) => number
+                .checked_sub(1)
+                .and_then(|n| columns.get(n as usize))
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn instead_triggers(reader: Reader<'_>, class: &Class) -> Result<Events> {
+    let mut events = Events::default();
+    if class.relhastriggers != 0 {
+        for trigger in reader.children::<Trigger>(Oid(2701), class.oid)? {
+            let kind = trigger.tgtype;
+            // pg_trigger uses separate timing, row and operation bits.
+            if kind & (64 | 1) != (64 | 1) {
+                continue;
+            }
+            if kind & 4 != 0 {
+                events.0 |= Events::INSERT;
+            }
+            if kind & 8 != 0 {
+                events.0 |= Events::DELETE;
+            }
+            if kind & 16 != 0 {
+                events.0 |= Events::UPDATE;
+            }
+        }
+    }
+    Ok(events)
+}
+
+/// Memoize shared view chains within a single metadata scan and snapshot.
+#[derive(Default)]
+pub(crate) struct WriteCapabilities {
+    include_triggers: bool,
+    relations: BTreeMap<Oid, RelationWrites>,
+}
+
+impl WriteCapabilities {
+    pub fn new(include_triggers: bool) -> Self {
+        Self {
+            include_triggers,
+            ..Default::default()
+        }
+    }
+
+    pub fn get(&mut self, reader: Reader<'_>, class: &Class) -> Result<&RelationWrites> {
+        self.resolve(reader, class, 0)?;
+        Ok(&self.relations[&class.oid])
+    }
+
+    fn resolve(&mut self, reader: Reader<'_>, class: &Class, depth: usize) -> Result<()> {
+        if self.relations.contains_key(&class.oid) {
+            return Ok(());
+        }
+        if depth >= 64 {
+            return Err(Error::UnsupportedView);
+        }
+        let mut writes = RelationWrites::default();
+        if matches!(class.relkind.as_str(), "r" | "p") {
+            writes.events = Events::ALL;
+        } else if class.relkind == "v" && SystemView::from_oid(class.oid).is_none() {
+            writes.triggers = instead_triggers(reader, class)?;
+            if self.include_triggers {
+                writes.events = writes.triggers;
+            }
+            for rule in reader.children::<Rewrite>(Oid(2693), class.oid)? {
+                if rule.is_instead != 0 && rule.ev_qual == "<>" {
+                    writes.events.0 |= match rule.ev_type.as_str() {
+                        "2" => Events::UPDATE,
+                        "3" => Events::INSERT,
+                        "4" => Events::DELETE,
+                        _ => continue,
+                    };
+                }
+            }
+            let (query, _) = reader.view_definition(class)?;
+            let mut columns = vec![writes.events; query.projection.len()];
+            if let Ok(mapping) = ViewMapping::analyze(query) {
+                let base = reader.require::<Class>(mapping.source.id)?;
+                self.resolve(reader, &base, depth + 1)?;
+                let source = &self.relations[&base.oid];
+                // DELETE only needs a writable source, even if every
+                // projected column is an expression.
+                writes.events.0 |= source.events.0 & Events::DELETE;
+                for (column, field) in columns.iter_mut().zip(mapping.columns) {
+                    if let Ok(id) = field.target {
+                        column.0 |= source.column(id).0;
+                    }
+                    column.0 |= source.events.0 & Events::DELETE;
+                    writes.events.0 |= column.0;
+                }
+            }
+            writes.columns = Some(columns);
+        }
+        self.relations.insert(class.oid, writes);
+        Ok(())
+    }
+}

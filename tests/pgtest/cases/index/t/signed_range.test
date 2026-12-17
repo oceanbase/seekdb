@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE range_data (id int PRIMARY KEY, k int);
+INSERT INTO range_data VALUES (1,4),(2,2),(3,-3),(4,2),(5,NULL),(6,0);
+CREATE INDEX range_data_k ON range_data USING btree(k int4_ops);
+SET enable_seqscan TO off;
+SET enable_bitmapscan TO off;
+SELECT k FROM range_data WHERE k < 4;
+SELECT k FROM range_data WHERE k >= 0 AND k <= 2;
+SELECT k FROM range_data WHERE 2 < k;
+SELECT k FROM range_data WHERE k < 2 AND k >= 2;
+SELECT k FROM range_data WHERE k > 0 AND id <> 2;
+BEGIN;
+UPDATE range_data SET k=1 WHERE id=1;
+SELECT k FROM range_data WHERE k <= 2;
+ROLLBACK;
+SELECT k FROM range_data WHERE k > 0;
+RESET enable_bitmapscan;
+RESET enable_seqscan;
+DROP TABLE range_data;

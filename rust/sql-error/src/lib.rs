@@ -59,7 +59,10 @@ const fn valid_code(code: &str) -> bool {
 }
 
 sql_states! {
+    SUCCESSFUL_COMPLETION => "00000";
+    WARNING => "01000";
     PROTOCOL_VIOLATION => "08P01";
+    TRIGGER_PROTOCOL_VIOLATED => "39P01";
     FEATURE_NOT_SUPPORTED => "0A000";
     CARDINALITY_VIOLATION => "21000";
     DATA_EXCEPTION => "22000";
@@ -67,11 +70,22 @@ sql_states! {
     NUMERIC_VALUE_OUT_OF_RANGE => "22003";
     INVALID_DATETIME_FORMAT => "22007";
     DATETIME_FIELD_OVERFLOW => "22008";
+    SUBSTRING_ERROR => "22011";
     DIVISION_BY_ZERO => "22012";
+    NULL_VALUE_NOT_ALLOWED => "22004";
+    INVALID_ESCAPE_SEQUENCE => "22025";
+    INVALID_REGULAR_EXPRESSION => "2201B";
     INVALID_PARAMETER_VALUE => "22023";
+    SEQUENCE_GENERATOR_LIMIT_EXCEEDED => "2200H";
+    BAD_COPY_FILE_FORMAT => "22P04";
     INVALID_TEXT_REPRESENTATION => "22P02";
     INVALID_BINARY_REPRESENTATION => "22P03";
     NOT_NULL_VIOLATION => "23502";
+    FOREIGN_KEY_VIOLATION => "23503";
+    INVALID_FOREIGN_KEY => "42830";
+    CHECK_VIOLATION => "23514";
+    WITH_CHECK_OPTION_VIOLATION => "44000";
+    EXCLUSION_VIOLATION => "23P01";
     UNIQUE_VIOLATION => "23505";
     NO_ACTIVE_SQL_TRANSACTION => "25P01";
     ACTIVE_SQL_TRANSACTION => "25001";
@@ -80,10 +94,14 @@ sql_states! {
     INVALID_SQL_STATEMENT_NAME => "26000";
     INVALID_AUTHORIZATION_SPECIFICATION => "28000";
     INVALID_PASSWORD => "28P01";
+    PRIVILEGE_NOT_GRANTED => "01007";
+    PRIVILEGE_NOT_REVOKED => "01006";
+    INVALID_GRANT_OPERATION => "0LP01";
     DEPENDENT_OBJECTS_STILL_EXIST => "2BP01";
     INVALID_SAVEPOINT_SPECIFICATION => "3B001";
     INVALID_CATALOG_NAME => "3D000";
     INVALID_SCHEMA_NAME => "3F000";
+    INVALID_SCHEMA_DEFINITION => "42P15";
     SERIALIZATION_FAILURE => "40001";
     STATEMENT_COMPLETION_UNKNOWN => "40003";
     DEADLOCK_DETECTED => "40P01";
@@ -93,7 +111,10 @@ sql_states! {
     AMBIGUOUS_ALIAS => "42P09";
     AMBIGUOUS_COLUMN => "42702";
     UNDEFINED_COLUMN => "42703";
+    INVALID_NAME => "42602";
     UNDEFINED_OBJECT => "42704";
+    DUPLICATE_FUNCTION => "42723";
+INVALID_FUNCTION_DEFINITION => "42P13";
     DUPLICATE_OBJECT => "42710";
     DUPLICATE_ALIAS => "42712";
     GROUPING_ERROR => "42803";
@@ -107,8 +128,10 @@ sql_states! {
     GENERATED_ALWAYS => "428C9";
     UNDEFINED_TABLE => "42P01";
     DUPLICATE_DATABASE => "42P04";
+    DUPLICATE_PREPARED_STATEMENT => "42P05";
     DUPLICATE_SCHEMA => "42P06";
     DUPLICATE_TABLE => "42P07";
+    INVALID_COLUMN_DEFINITION => "42611";
     INVALID_TABLE_DEFINITION => "42P16";
     INVALID_OBJECT_DEFINITION => "42P17";
     INDETERMINATE_DATATYPE => "42P18";
@@ -118,7 +141,10 @@ sql_states! {
     DISK_FULL => "53100";
     OUT_OF_MEMORY => "53200";
     PROGRAM_LIMIT_EXCEEDED => "54000";
+    TOO_MANY_COLUMNS => "54011";
+    OBJECT_NOT_IN_PREREQUISITE_STATE => "55000";
     OBJECT_IN_USE => "55006";
+    CANT_CHANGE_RUNTIME_PARAM => "55P02";
     LOCK_NOT_AVAILABLE => "55P03";
     QUERY_CANCELED => "57014";
     IO_ERROR => "58030";
@@ -131,7 +157,7 @@ pub enum Severity {
     Fatal,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct Diagnostic {
     pub state: SqlState,
@@ -139,6 +165,7 @@ pub struct Diagnostic {
     pub message: String,
     pub detail: Option<String>,
     pub hint: Option<String>,
+    pub context: Option<String>,
     /// One-based character offset in the original statement.
     pub position: Option<usize>,
     pub schema: Option<String>,
@@ -150,7 +177,20 @@ pub struct Diagnostic {
     log_detail: Option<Box<str>>,
 }
 
+/// A syntax node carries a byte offset. The statement owner can resolve
+/// this to a one-based character position in the original client input.
+#[derive(Debug, thiserror::Error)]
+#[error("{diagnostic}")]
+pub struct LocatedDiagnostic {
+    pub diagnostic: Diagnostic,
+    pub offset: usize,
+}
+
 impl Diagnostic {
+    pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
+        LocatedDiagnostic { diagnostic: self, offset }
+    }
+
     pub fn error(state: SqlState, message: impl Into<String>) -> Self {
         Self {
             state,
@@ -158,6 +198,7 @@ impl Diagnostic {
             message: message.into(),
             detail: None,
             hint: None,
+            context: None,
             position: None,
             schema: None,
             table: None,
@@ -194,6 +235,18 @@ pub fn invalid_row() -> error::Error {
 
 pub fn syntax() -> error::Error {
     Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid SQL").into()
+}
+
+pub fn generated_column(column: &[u8], insert: bool) -> Diagnostic {
+    let name = String::from_utf8_lossy(column);
+    let message = if insert {
+        format!(r#"cannot insert a non-DEFAULT value into column "{name}""#)
+    } else {
+        format!(r#"column "{name}" can only be updated to DEFAULT"#)
+    };
+    let mut report = Diagnostic::error(SqlState::GENERATED_ALWAYS, message);
+    report.detail = Some(format!(r#"Column "{name}" is a generated column."#));
+    report
 }
 
 pub fn undefined_column(name: &[u8]) -> error::Error {

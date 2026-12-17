@@ -1,0 +1,11 @@
+write_pair
+
+k	label
+10	first
+11	second
+k	label
+write_pair
+
+k	label
+12	first
+13	second

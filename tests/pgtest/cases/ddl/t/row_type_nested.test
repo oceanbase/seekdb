@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE VIEW shape AS SELECT 'first' AS label;
+CREATE TYPE pair AS (lhs shape, rhs shape);
+CREATE TABLE history (key text, direct shape, nested pair);
+INSERT INTO history VALUES ('a', ROW('x'), ROW(ROW('left'), ROW('right'))), ('b', NULL, NULL);
+BEGIN;
+CREATE OR REPLACE VIEW shape AS SELECT 'second' AS label, 1 AS n;
+SELECT key, direct, nested FROM history ORDER BY key;
+ROLLBACK;
+SELECT key, direct, nested FROM history ORDER BY key;
+CREATE OR REPLACE VIEW shape AS SELECT 'second' AS label, 1 AS n;
+INSERT INTO history VALUES ('c',ROW('z',4),ROW(ROW('u',3),ROW('v',5)));
+--kill
+--start
+SELECT key,direct,nested,(direct).*,(nested).* FROM history ORDER BY key;
+DROP TABLE history;
+DROP TYPE pair;
+DROP VIEW shape;

@@ -1,0 +1,25 @@
+castcontext	castmethod	converter
+a	f	mk(integer)
+referenced	deptype
+pg_type	n
+pg_proc	n
+explicit_value
+(14)
+v
+(16)
+v
+(12)
+restored
+(15)
+Warnings:
+NOTICE	00000	cast from type pg_catalog.int4 to type boxval does not exist, skipping
+Warnings:
+NOTICE	00000	type "missing" does not exist, skipping
+Warnings:
+NOTICE	00000	schema "missing_schema" does not exist, skipping
+v
+(12)
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+remaining
+0

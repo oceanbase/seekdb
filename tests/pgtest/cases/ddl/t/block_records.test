@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE point_data(x int, label text, y int);
+CREATE TABLE sample_data(key text, p point_data);
+INSERT INTO sample_data VALUES ('abc', ROW(1,'discard',2));
+--delimiter //
+DO $$
+DECLARE
+  s sample_data;
+  v record;
+  p point_data;
+BEGIN
+  s = t FROM sample_data t WHERE key='abc';
+  SELECT * INTO v FROM sample_data;
+  p := s.p;
+  RAISE NOTICE 'old %, %, %',s,v,p;
+  ALTER TABLE point_data DROP COLUMN label;
+  ALTER TABLE point_data ADD COLUMN z int;
+  RAISE NOTICE 'new %, %, %',s,v,p;
+  p = p FROM sample_data;
+  RAISE NOTICE 'read again %% %',p;
+END;
+$$//
+--delimiter ;
+SELECT key,p,(p).* FROM sample_data;
+--delimiter //
+--error 42701
+DO $$
+BEGIN
+  ALTER TABLE point_data DROP COLUMN x;
+  ALTER TABLE point_data ADD COLUMN y int;
+END;
+$$//
+--delimiter ;
+--kill
+--start
+SELECT key,p,(p).* FROM sample_data;
+DROP TABLE sample_data,point_data;

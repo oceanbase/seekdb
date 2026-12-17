@@ -1,0 +1,33 @@
+--disable_query_log
+create table vd(id int primary key, b text);
+insert into vd values(1,'one'), (2,'two');
+create view vd_group as select id,b from vd group by id,b;
+create view vd_having as select 1 as n from vd having max(id)>0;
+create view vd_limit as select * from vd limit 1;
+create view vd_distinct as select distinct id from vd;
+create view vd_window as select id,rank() over() as seq from vd;
+create view vd_union as select id from vd union select -id from vd;
+create view vd_join as select x.id,y.b from vd x,vd y;
+create view vd_sub as select * from (select * from vd) as sub;
+create view vd_series as select id,generate_series(1,id) as g from vd;
+--error 55000
+delete from vd_group;
+--error 55000
+delete from vd_having;
+--error 55000
+update vd_limit set b='bad';
+--error 55000
+update vd_distinct set id=3;
+--error 55000
+insert into vd_window(id) values(3);
+--error 55000
+delete from vd_union;
+--error 55000
+update vd_join set id=4;
+--error 55000
+delete from vd_sub;
+--error 55000
+insert into vd_series(id) values(4);
+select * from vd order by id;
+drop view vd_group,vd_having,vd_limit,vd_distinct,vd_window,vd_union,vd_join,vd_sub,vd_series;
+drop table vd;

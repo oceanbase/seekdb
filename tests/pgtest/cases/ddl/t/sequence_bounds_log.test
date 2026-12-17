@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE SEQUENCE n INCREMENT BY -2 MINVALUE -10 MAXVALUE 0 START -4 CYCLE;
+SELECT nextval('n');
+SELECT * FROM n;
+SELECT nextval('n');
+SELECT * FROM n;
+SELECT nextval('n') FROM generate_series(1,3);
+SELECT * FROM n;
+CREATE SEQUENCE top START 9223372036854775805 CACHE 2;
+SELECT nextval('top');
+SELECT * FROM top;
+SELECT nextval('top');
+SELECT nextval('top');
+SELECT * FROM top;
+--error 2200H
+SELECT nextval('top');
+DROP SEQUENCE n, top;

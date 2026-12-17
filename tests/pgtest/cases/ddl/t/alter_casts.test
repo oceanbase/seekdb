@@ -1,0 +1,65 @@
+--disable_query_log
+CREATE TABLE cv(a text);
+INSERT INTO cv VALUES('123'),('345');
+--error 42804
+ALTER TABLE cv ALTER COLUMN a TYPE int;
+ALTER TABLE cv ALTER COLUMN a TYPE int USING a::int;
+SELECT * FROM cv ORDER BY a;
+ALTER TABLE cv ALTER COLUMN a TYPE text;
+--error 22001
+ALTER TABLE cv ALTER COLUMN a TYPE varchar(2);
+ALTER TABLE cv ALTER COLUMN a TYPE varchar(3);
+SELECT * FROM cv ORDER BY a;
+ALTER TABLE cv ALTER COLUMN a TYPE varchar(2) USING a::varchar(2);
+SELECT * FROM cv ORDER BY a;
+DROP TABLE cv;
+CREATE TABLE flags(a int default 1);
+INSERT INTO flags VALUES(2),(0);
+--error 42804
+ALTER TABLE flags ALTER a TYPE bool USING a>0;
+ALTER TABLE flags ALTER a DROP DEFAULT, ALTER a TYPE bool USING a>0;
+SELECT * FROM flags ORDER BY a;
+ALTER TABLE flags ALTER a TYPE text;
+SELECT * FROM flags ORDER BY a;
+DROP TABLE flags;
+CREATE TABLE numbers(a int DEFAULT 7);
+INSERT INTO numbers VALUES (3),(-3);
+ALTER TABLE numbers ALTER a TYPE float8;
+INSERT INTO numbers VALUES (DEFAULT);
+SELECT * FROM numbers ORDER BY a;
+ALTER TABLE numbers ALTER a TYPE int USING a::int;
+SELECT * FROM numbers ORDER BY a;
+DROP TABLE numbers;
+CREATE TABLE keyed(a int UNIQUE);
+INSERT INTO keyed VALUES(12),(34),(NULL);
+ALTER TABLE keyed ALTER a TYPE text;
+--kill
+--start
+SELECT a FROM keyed WHERE a='34';
+--error 23505
+INSERT INTO keyed VALUES('12');
+INSERT INTO keyed VALUES ('012'),(NULL);
+--error 23505
+ALTER TABLE keyed ALTER a TYPE int USING a::int;
+SELECT * FROM keyed ORDER BY a;
+DELETE FROM keyed WHERE a='012';
+ALTER TABLE keyed ALTER a TYPE int USING a::int;
+--kill
+--start
+SELECT * FROM keyed WHERE a=12;
+--error 23505
+INSERT INTO keyed VALUES(34);
+DROP TABLE keyed;
+CREATE TABLE strings(a varchar(8) DEFAULT '123', b text);
+INSERT INTO strings VALUES('22','xx'),('33','yy');
+ALTER TABLE strings ADD UNIQUE(b);
+--error 23505
+INSERT INTO strings VALUES('1','xx');
+--error 42804
+ALTER TABLE strings ALTER a TYPE int USING a::int;
+ALTER TABLE strings ALTER a DROP DEFAULT, ALTER a TYPE int USING a::int;
+SELECT * FROM strings ORDER BY a;
+--error 22P02
+ALTER TABLE strings ALTER b TYPE int USING b::int;
+SELECT * FROM strings ORDER BY a;
+DROP TABLE strings;

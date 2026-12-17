@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE accounts(id int PRIMARY KEY);
+CREATE TABLE pay(id int CONSTRAINT valid_link REFERENCES accounts DEFERRABLE INITIALLY DEFERRED, amount int CONSTRAINT positive CHECK(amount>0));
+INSERT INTO accounts VALUES(1);
+--connect writer
+INSERT INTO pay VALUES(1,1);
+BEGIN;
+INSERT INTO pay VALUES(2,1);
+--error 55006
+ALTER TABLE pay ALTER CONSTRAINT valid_link NOT ENFORCED;
+ROLLBACK;
+--switch default
+BEGIN;
+ALTER TABLE pay ALTER CONSTRAINT valid_link NOT ENFORCED, ALTER CONSTRAINT positive NOT ENFORCED;
+INSERT INTO pay VALUES(3,-1);
+ROLLBACK;
+--switch writer
+--error 23514
+INSERT INTO pay VALUES(1,-1);
+--error 23503
+INSERT INTO pay VALUES(2,1);
+--switch default
+ALTER TABLE pay ALTER CONSTRAINT valid_link NOT ENFORCED, ALTER CONSTRAINT positive NOT ENFORCED;
+--switch writer
+INSERT INTO pay VALUES(2,-1);
+--switch default
+--error 23514
+ALTER TABLE pay ALTER CONSTRAINT valid_link ENFORCED, ALTER CONSTRAINT positive ENFORCED;
+--switch writer
+DELETE FROM pay WHERE id=2;
+--switch default
+ALTER TABLE pay ALTER CONSTRAINT valid_link ENFORCED, ALTER CONSTRAINT positive ENFORCED;
+--switch writer
+--error 23514
+INSERT INTO pay VALUES(1,-1);
+--error 23503
+INSERT INTO pay VALUES(2,1);
+SELECT id,amount FROM pay;
+--disconnect writer
+--switch default
+DROP TABLE pay,accounts;

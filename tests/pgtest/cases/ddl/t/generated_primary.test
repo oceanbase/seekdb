@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE products(n int, code int GENERATED ALWAYS AS (n*2) STORED PRIMARY KEY, tag text UNIQUE);
+INSERT INTO products(n,tag) VALUES(3,'one'),(4,'two');
+SELECT * FROM products WHERE code=6;
+--error 23505
+INSERT INTO products(n,tag) VALUES(3,'dup');
+--error 23502
+INSERT INTO products(n,tag) VALUES(NULL,'null');
+--error 23505
+UPDATE products SET n=4 WHERE tag='one';
+SELECT * FROM products ORDER BY code;
+UPDATE products SET n=7 WHERE code=6;
+SELECT * FROM products WHERE code=6;
+SELECT * FROM products WHERE code=14;
+SELECT * FROM products WHERE tag='one';
+BEGIN;
+UPDATE products SET n=10 WHERE tag='two';
+SELECT * FROM products ORDER BY code;
+ROLLBACK;
+--error 23505
+ALTER TABLE products ALTER code SET EXPRESSION AS (1);
+ALTER TABLE products ALTER code SET EXPRESSION AS (n+1);
+--kill
+--start
+SELECT * FROM products ORDER BY code;
+UPDATE products SET n=10 WHERE tag='one';
+SELECT * FROM products WHERE code=11;
+ALTER TABLE products DROP CONSTRAINT products_pkey;
+INSERT INTO products(n,tag) VALUES(10,'dup');
+--error 23505
+ALTER TABLE products ADD PRIMARY KEY(code);
+DELETE FROM products WHERE tag='dup';
+ALTER TABLE products ADD PRIMARY KEY(code);
+SELECT * FROM products ORDER BY code;
+DROP TABLE products;
+CREATE TABLE initial(n int);
+INSERT INTO initial VALUES(1),(2);
+ALTER TABLE initial ADD k int GENERATED ALWAYS AS (n+10) STORED PRIMARY KEY;
+UPDATE initial SET n=3 WHERE k=12;
+SELECT * FROM initial ORDER BY k;
+DROP TABLE initial;

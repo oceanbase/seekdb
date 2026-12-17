@@ -1,0 +1,32 @@
+attname	type_name	attstorage
+row	bucket	x
+opcname
+record_ops
+n	t
+1.00	a
+1.00	ab
+1.001	a
+2	b
+NULL	NULL
+attname	type_name
+bucket_key	bucket
+n	t
+1	a
+1.00	ab
+1.001	a
+2	b
+NULL	NULL
+id
+1
+2
+id
+3
+5
+id
+4
+6
+7
+k	n	s
+1	-1.00	a
+2	0	x
+3	-1	a

@@ -100,9 +100,21 @@ impl VersionedColumns {
 #[derive(Debug)]
 pub struct InvalidDefinition;
 
-pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
-    Ok(match kind {
+/// Positive codes describe storage layouts. A catalog scalar uses its
+/// negated built-in OID so a dropped attribute remains decodable after
+/// pg_attribute.atttypid is cleared.
+pub fn encode_kind(kind: ColumnKind) -> Result<i64, InvalidDefinition> {
+    let code = match kind {
         ColumnKind::Signed(width) if SqlType::integer(width).is_some() => width.bits(),
+        ColumnKind::CatalogScalar(ty) => {
+            ColumnKind::catalog_scalar(ty).ok_or(InvalidDefinition)?;
+            return Ok(-i64::from(ty));
+        }
+        ColumnKind::Float8 => 6,
+        ColumnKind::Composite => 10,
+        ColumnKind::NamedEnum => 11,
+        ColumnKind::Date => 7,
+        ColumnKind::PgTimestamp => 9,
         ColumnKind::Boolean => 4,
         ColumnKind::Float4 => 5,
         ColumnKind::Varbinary => 1,
@@ -111,11 +123,25 @@ pub fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
         ColumnKind::Text(size, _) => 40 + lob_code(size),
         ColumnKind::Blob(size) => 44 + lob_code(size),
         _ => return Err(InvalidDefinition),
-    })
+    };
+    Ok(code.into())
 }
 
-pub fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
+pub fn decode_kind(code: i64) -> Result<ColumnKind, InvalidDefinition> {
+    if code < 0 {
+        use sql_types::postgres::{Oid};
+        let oid = Oid::try_from(code.checked_neg().ok_or(InvalidDefinition)?)
+            .map_err(|_| InvalidDefinition)?;
+        let ty = Oid::as_builtin(oid).ok_or(InvalidDefinition)?;
+        return ColumnKind::catalog_scalar(ty).map(|(kind, _)| kind).ok_or(InvalidDefinition);
+    }
+    let code = u8::try_from(code).map_err(|_| InvalidDefinition)?;
     Ok(match code {
+        6 => ColumnKind::Float8,
+        7 => ColumnKind::Date,
+        10 => ColumnKind::Composite,
+        11 => ColumnKind::NamedEnum,
+        9 => ColumnKind::PgTimestamp,
         4 => ColumnKind::Boolean,
         5 => ColumnKind::Float4,
         1 => ColumnKind::Varbinary,
@@ -171,7 +197,7 @@ mod tests {
             assert!(kind.declared_type(0).is_none());
             assert!(!kind.supports_native_index_key());
             assert!(encode_kind(kind).is_err());
-            assert!(decode_kind(width.bits()).is_err());
+            assert!(decode_kind(width.bits().into()).is_err());
         }
         let boolean = decode_kind(encode_kind(ColumnKind::Boolean).unwrap()).unwrap();
         assert_eq!(boolean.declared_type(0), Some(Oid::BOOL.sql_type()));

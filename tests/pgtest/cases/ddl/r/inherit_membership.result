@@ -1,0 +1,22 @@
+count
+0
+count
+1
+inhseqno
+2
+attname	attinhcount	attislocal
+i	0	t
+j	1	f
+conname	coninhcount	conislocal
+p1_i_not_null	0	t
+pos	0	t
+inhseqno
+2
+3
+conname	coninhcount	conislocal
+p1_i_not_null	1	t
+pos	1	t
+i
+2
+Warnings:
+NOTICE	00000	drop cascades to table c

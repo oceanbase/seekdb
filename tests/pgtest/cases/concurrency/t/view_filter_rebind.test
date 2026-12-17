@@ -1,0 +1,35 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE balances(id int PRIMARY KEY, amount int);
+INSERT INTO balances VALUES(1,12),(2,8),(3,1);
+CREATE VIEW eligible AS SELECT id,amount,amount+1 AS raised FROM balances WHERE amount>=8;
+UPDATE eligible SET amount=raised WHERE id=1;
+BEGIN;
+CREATE OR REPLACE VIEW eligible AS SELECT id,amount,amount+2 AS raised FROM balances WHERE amount<8;
+--switch waiter
+--send
+UPDATE eligible SET amount=raised;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT * FROM balances ORDER BY id;
+--switch default
+BEGIN;
+CREATE OR REPLACE VIEW eligible AS SELECT id,amount,amount+2 AS raised FROM balances WHERE amount>=8;
+DELETE FROM eligible;
+SELECT * FROM balances ORDER BY id;
+ROLLBACK;
+--switch waiter
+DELETE FROM eligible;
+--disconnect waiter
+--disconnect observer
+--switch default
+--kill
+--start
+SELECT * FROM balances ORDER BY id;
+INSERT INTO balances VALUES(4,2);
+UPDATE eligible SET amount=raised;
+SELECT * FROM balances ORDER BY id;
+DROP VIEW eligible;
+DROP TABLE balances;

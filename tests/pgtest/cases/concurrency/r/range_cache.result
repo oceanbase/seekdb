@@ -1,0 +1,12 @@
+allowed
+t
+pending
+t
+revoked
+f
+rolled_back
+f
+recreated
+t
+subtype
+date

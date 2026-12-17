@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE labels(k int,a text,b varchar(20));
+INSERT INTO labels VALUES(1,'b','A'),(2,'a','z');
+CREATE VIEW labels_v AS SELECT a COLLATE "C",b COLLATE "POSIX" AS p FROM labels ORDER BY b COLLATE "C";
+SELECT attname,atttypmod,attcollation FROM pg_attribute WHERE attrelid='labels_v'::regclass AND attnum>0 ORDER BY attnum;
+SELECT * FROM labels_v;
+ALTER TABLE labels RENAME COLUMN a TO title;
+--kill
+--start
+SELECT pg_get_viewdef('labels_v'::regclass,true) LIKE '%title COLLATE "C" AS a%' AS renamed,
+pg_get_viewdef('labels_v'::regclass,true) LIKE '%ORDER BY (b COLLATE "C");' AS sorted;
+--let $definition = `SELECT pg_get_viewdef('labels_v'::regclass)`
+--eval CREATE VIEW restored AS $definition
+SELECT * FROM restored;
+SELECT attname,atttypmod,attcollation FROM pg_attribute WHERE attrelid='restored'::regclass AND attnum>0 ORDER BY attnum;
+ALTER TABLE labels ADD CONSTRAINT ordered CHECK ((title COLLATE "C") >= 'a');
+SELECT pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conname='ordered';
+--error 23514
+INSERT INTO labels VALUES(3,'A','w');
+DROP VIEW restored,labels_v;
+DROP TABLE labels;

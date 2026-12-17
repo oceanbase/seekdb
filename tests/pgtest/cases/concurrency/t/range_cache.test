@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE consumer;
+CREATE TYPE periods AS RANGE (subtype=int);
+--connect observer
+SELECT has_type_privilege('consumer','periods_multirange','USAGE') AS allowed;
+--switch default
+BEGIN;
+REVOKE USAGE ON TYPE periods FROM PUBLIC;
+--switch observer
+SELECT has_type_privilege('consumer','periods_multirange','USAGE') AS pending;
+--switch default
+COMMIT;
+--switch observer
+SELECT has_type_privilege('consumer','periods_multirange','USAGE') AS revoked;
+--switch default
+BEGIN;
+GRANT USAGE ON TYPE periods TO consumer;
+ROLLBACK;
+--switch observer
+SELECT has_type_privilege('consumer','periods_multirange','USAGE') AS rolled_back;
+--switch default
+BEGIN;
+DROP TYPE periods;
+CREATE TYPE periods AS RANGE (subtype=date);
+COMMIT;
+--switch observer
+SELECT has_type_privilege('consumer','periods_multirange','USAGE') AS recreated;
+SELECT base.typname AS subtype FROM pg_range r JOIN pg_type base ON base.oid=r.rngsubtype
+JOIN pg_type multi ON multi.oid=r.rngmultitypid WHERE multi.typname='periods_multirange';
+--disconnect observer
+--switch default
+DROP TYPE periods;
+DROP ROLE consumer;

@@ -1,0 +1,42 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+--connect (observer,,,,)
+--switch default
+BEGIN;
+CREATE TABLE staged(id int);
+INSERT INTO staged VALUES (1),(2);
+CREATE TABLE copied AS SELECT * FROM staged;
+INSERT INTO copied VALUES (3);
+SELECT id FROM staged ORDER BY id;
+--switch observer
+--error 42P01
+SELECT * FROM copied;
+--switch default
+COMMIT;
+--switch observer
+SELECT * FROM copied ORDER BY id;
+--disconnect observer
+--switch default
+BEGIN;
+CREATE TABLE discarded AS SELECT * FROM copied;
+ROLLBACK;
+--error 42P01
+SELECT * FROM discarded;
+CREATE VIEW items AS SELECT id,id+1 AS next_id FROM copied WHERE id>1;
+CREATE TABLE dest(k) AS SELECT * FROM items;
+CREATE TABLE empty_copy AS SELECT * FROM items WITH NO DATA;
+SELECT * FROM empty_copy;
+--error 42701
+CREATE TABLE bad AS SELECT id,id FROM copied;
+DROP TABLE copied CASCADE;
+--kill
+--start
+SELECT * FROM dest ORDER BY k;
+CREATE TABLE IF NOT EXISTS dest AS SELECT 8 AS n;
+SELECT * FROM dest ORDER BY k;
+DROP TABLE dest,empty_copy,staged;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die case left catalog objects behind
+}

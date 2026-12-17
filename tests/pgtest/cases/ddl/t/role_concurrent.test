@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE ROLE team_a;
+CREATE ROLE team_b;
+CREATE DATABASE membership_db;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT team_a TO team_b;
+--switch waiter
+--send
+GRANT team_b TO team_a;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 0LP01
+--reap
+SELECT pg_has_role('team_b','team_a','MEMBER') AS forward_path, pg_has_role('team_a','team_b','MEMBER') AS reverse_path;
+--switch default
+--disconnect waiter
+--connect (waiter,,,,membership_db)
+--let $waiter_pid = `SELECT pg_backend_pid()`
+--switch default
+BEGIN;
+REVOKE team_a FROM team_b;
+--switch waiter
+--send
+GRANT team_b TO team_a;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT pg_has_role('team_b','team_a','MEMBER') AS forward_path, pg_has_role('team_a','team_b','MEMBER') AS reverse_path;
+--switch default
+BEGIN;
+REVOKE team_b FROM team_a;
+--switch waiter
+--send
+GRANT team_a TO team_b;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--error 0LP01
+--reap
+SELECT pg_has_role('team_b','team_a','MEMBER') AS forward_path, pg_has_role('team_a','team_b','MEMBER') AS reverse_path;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP ROLE team_a, team_b;
+DROP DATABASE membership_db;

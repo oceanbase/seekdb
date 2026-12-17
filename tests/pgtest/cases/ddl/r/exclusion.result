@@ -1,0 +1,17 @@
+conname	contype	conkey	conexclop	def
+leaves_x_excl	x	{1}	{96}	EXCLUDE USING btree (x WITH =) WHERE (m > 0)
+sameval	x	{2,3}	{96,98}	EXCLUDE USING btree (m WITH =, s WITH =)
+indisunique	indisexclusion
+f	t
+f	t
+conname	conexclop
+leaves_x_excl	{410}
+sameval	{96,98}
+total
+4
+def
+EXCLUDE USING btree ((t ~~ 'a'::text) WITH =)
+conkey	conexclop	def
+{1}	{96}	EXCLUDE USING btree (k WITH =) INCLUDE (note)
+kept
+3

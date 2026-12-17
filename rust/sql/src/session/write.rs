@@ -25,6 +25,103 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
+/// SELECT owns the user's parameters. The INSERT consumes one typed row
+/// at a time, using the same defaults, coercions and constraints as VALUES.
+pub(super) struct WritePlan {
+    target: crate::CompiledWrite<crate::rows::BindingId>,
+    source: Option<super::ReadPlan>,
+    children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
+}
+
+impl WritePlan {
+    pub(super) fn compile(
+        access: &Access<'_>,
+        write: crate::WriteSource<'_>,
+        types: crate::catalog::Parameters<'_>,
+    ) -> error::Result<Self> {
+        let Some(query) = write.node.insert_select() else {
+            let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
+            let mut family = Vec::new();
+            let recurse = !target.source.only && !matches!(target.kind, crate::WriteKind::Insert);
+            let root = crate::prepare_write(access.resolver()?, write, types, |name, kind| {
+                access.write_target(name, kind, recurse.then_some(&mut family))
+            })?;
+            // Bind against each physical layout before writing anything. Child
+            // columns need not share the parent's IDs, order, or primary key.
+            let mut children = Vec::with_capacity(family.len());
+            if !family.is_empty() {
+                let parent = access.resolve(&root.table)?;
+                for member in family {
+                    let name = crate::TableReference {
+                        schema: Some(member.schema_name.as_bytes()),
+                        name: member.name.as_bytes(),
+                    };
+                    let mut table = access.inherited_write(name)?;
+                    if table.handle.version != member.version() {
+                        return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
+                    }
+                    table.catalog.schema = parent.schema_name.as_bytes().to_vec();
+                    table.name = target.source.name.as_text().to_vec();
+                    let plan = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
+                    children.push(plan);
+                }
+            }
+            return Ok(Self { target: root, source: None, children });
+        };
+        let source = super::compile_read(access, crate::QuerySource {
+            node: query, source: write.source, settings: write.settings,
+        }, types)?;
+        let columns = source.columns();
+        let mut types = columns.iter().map(|column| Some(column.descriptor.sql_type.clone())).collect::<Vec<_>>();
+        // A bare NULL acquires its target type on assignment. The standalone
+        // SELECT descriptor would otherwise have already resolved it to text.
+        if let Some(select) = query.as_query().filter(|q| q.set_query().is_none() && q.projections().len() == columns.len()) {
+            for (ty, projection) in types.iter_mut().zip(select.projections()) {
+                if projection.expression().literal().is_some_and(|v| v.kind == parser::LiteralKind::Null) {
+                    *ty = None;
+                }
+            }
+        }
+        let node = write.node.insert_parameter_row(columns.len()).ok_or_else(sql_error::unsupported)?;
+        let target = compile_write(access, crate::WriteSource { node: &node, ..write },
+            crate::catalog::Parameters::Prepared(&types))?;
+        Ok(Self {target, source: Some(source), children: Vec::new()})
+    }
+
+    pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
+        match &self.source {
+            Some(source) => source.parameter_types(count),
+            None => self.target.parameter_types(count),
+        }
+    }
+
+    fn execute(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        table: &catalog::Relation,
+        parameters: &[ScalarValue],
+        eval: scalar::EvalContext<'_>,
+        control: ExecContext<'_>,
+    ) -> error::Result<u64> {
+        let Some(source) = &self.source else {
+            return self.target.execute(writer, table, parameters, eval, control)
+                .map(|counts| self.target.affected(counts));
+        };
+        let mut changed = 0;
+        source.execute(parameters, access, control, eval, |mut batches| {
+            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                for row in batch {
+                    let (_, n) = self.target.execute(writer, table, &row, eval, control)?;
+                    changed += n;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(changed)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum WriteTimeout {
     Transaction,
@@ -67,39 +164,150 @@ impl Session {
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
-        self.with_statement(|access, writer, control| {
-            let (types, parameters) = super::execution_parameters(prepared);
-            let plan = compile_write(access, write, types)?;
-            if access.owner.is_some_and(|tx| tx.is_read_only()) {
-                return Err(TxFailure::ReadOnly.into());
-            }
-            let table = access.resolve(&plan.table)?;
-            let (_, changed) = plan
-                .execute(
-                    writer,
-                    &table,
-                    parameters,
-                    scalar::EvalContext::default(),
-                    control,
-                )
-                .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
-            let tag = match plan.kind {
-                crate::WriteKind::Insert => "INSERT",
-                crate::WriteKind::Update => "UPDATE",
-                crate::WriteKind::Delete => "DELETE",
-            };
-            Ok(Reply::Command(tag, Some(changed)))
-        })
+        let implicit = self.autocommit() && self.active.is_none();
+        let (reply, changes) = self.with_statement(implicit, |session, access, writer, control, pending| {
+            session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))
+        })?;
+        self.publish_settings(changes);
+        Ok(reply)
     }
 
-    fn with_statement<T>(
+    pub(super) fn block_write(
+        &self,
+        access: &Access<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+        write: crate::WriteSource<'_>,
+        params: (crate::catalog::Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<()> {
+        let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let engine = self.instance.engine();
+        let statement = engine.begin_statement(txn)?;
+        let notice = |message| self.function_notice(message);
+        let mut writer = Writer {
+            details: Default::default(),
+            date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
+            sequences: &self.sequences,
+            notice: &notice,
+            references: Default::default(),
+            row_actions: Vec::new(),
+            transitions: Vec::new(),
+            rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
+            engine,
+            tx: txn,
+            snapshot: &access.snapshot,
+            resolver: access.resolver()?,
+            authorized_functions: Default::default(),
+        };
+        let result = self.execute_write(access, &mut writer, ExecContext::default(), pending, write, params);
+        engine.end_statement(txn, &statement, result.is_err())?;
+        if result?.1.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(())
+    }
+
+    fn execute_write(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+        write: crate::WriteSource<'_>,
+        (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
+        let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
+        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
+        let plan = WritePlan::compile(access, write, types)?;
+        let parameters = crate::relation_names::bind(access, types, parameters)?;
+        if writer.tx.is_read_only() {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        let table = access.resolve(&plan.target.table)?;
+        writer.details = plan.target.details.clone();
+        let (event, tag) = match plan.target.kind {
+            crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
+                (catalog::TriggerEvent::Insert, "MERGE")
+            }
+            crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
+            crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
+            crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
+        };
+        let catalog = self.instance.catalog()?;
+        let mut changed = 0;
+        for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
+            let child;
+            let relation = if index == 0 {
+                &table
+            } else {
+                child = access.resolve(&target.table)?;
+                &child
+            };
+            writer.row_actions.clear();
+            writer.bind_transitions(&table, relation, event)?;
+            writer.prepare_references(catalog, relation)?;
+            self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
+            if index == 0 {
+                self.fire_triggers(writer, &table, event, true)?;
+            }
+            changed += functions.evaluate(|eval| {
+                let result = if index == 0 {
+                    plan.execute(access, writer, relation, &parameters, eval, control)
+                } else {
+                    target.execute(writer, relation, &parameters, eval, control)
+                        .map(|counts| target.affected(counts))
+                };
+                result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
+            })?;
+            self.finish_writes(access, writer, pending)?;
+        }
+        self.fire_triggers(writer, &table, event, false)?;
+        let settings = functions.changes();
+        pending.append(checks.into_inner());
+        Ok((Reply::Command(tag, Some(changed)), settings))
+    }
+
+    /// Drain referential actions breadth first. All effects belong to the
+    /// caller's statement, but each target binds its own trigger programs.
+    pub(super) fn finish_writes(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+    ) -> error::Result<()> {
+        let catalog = self.instance.catalog()?;
+        let mut work = writer.take_references();
+        while let Some(action) = work.next_action() {
+            let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+            let event = action.event();
+            let mut nested = writer.nested();
+            let child = if let Some(event) = event {
+                let child = catalog.resolver(&snapshot).with_search_path(access.path)
+                    .cascade_target(action.child())?;
+                nested.prepare_references(catalog, &child)?;
+                nested.bind_transitions(&child, &child, event)?;
+                self.prepare_row_actions(access, &mut nested, &child, event, None)?;
+                self.fire_triggers(&nested, &child, event, true)?;
+                child
+            } else {
+                catalog.key_relation(&snapshot, action.child())?
+            };
+            action.apply(&mut nested, catalog, &snapshot, &child)?;
+            work.append(nested.take_references());
+            if let Some(event) = event {
+                self.fire_triggers(&nested, &child, event, false)?;
+            }
+        }
+        work.validate(catalog, writer, pending)
+    }
+
+    pub(super) fn with_statement<T>(
         &mut self,
-        mut operation: impl FnMut(&Access<'_>, &mut Writer<'_>, ExecContext<'_>) -> error::Result<T>,
+        implicit: bool,
+        mut operation: impl FnMut(&Session, &Access<'_>, &mut Writer<'_>, ExecContext<'_>, &mut crate::rows::DeferredChecks) -> error::Result<T>,
     ) -> error::Result<T> {
         use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
         let started = Instant::now();
-        let implicit = self.autocommit() && self.active.is_none();
         let txn = match self.active.take() {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
@@ -124,20 +332,35 @@ impl Session {
                 None => ExecContext::default(),
             };
             let statement = engine.begin_statement(&txn)?;
+            let mut pending = crate::rows::DeferredChecks::default();
             let attempt = (|| {
                 let snapshot = engine.statement_snapshot(&statement)?;
                 let access = Access {
+                    settings: Some((self.config.as_ref(), &self.settings)),
+                    path: self.search_path(),
                     bindings: Default::default(),
                     reads: None,
                     owner: Some(&txn),
                     instance: &instance,
                     snapshot,
                 };
+                let notice = |message| self.function_notice(message);
                 let mut writer = Writer {
+                    details: Default::default(),
+                    date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
+                    sequences: &self.sequences,
+                    notice: &notice,
+                    references: Default::default(),
+                    row_actions: Vec::new(),
+                    transitions: Vec::new(),
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
-                    access: &access,
+                    engine,
+                    tx: &txn,
+                    snapshot: &access.snapshot,
+                    resolver: access.resolver()?,
+                    authorized_functions: Default::default(),
                 };
-                operation(&access, &mut writer, control)
+                operation(self, &access, &mut writer, control, &mut pending)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
@@ -157,6 +380,9 @@ impl Session {
                 };
             }
             drop(statement);
+            if attempt.is_ok() {
+                self.deferred.append(pending);
+            }
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
                     if let Some(RowConflict(Some(release))) = error.downcast_ref() {
@@ -208,6 +434,11 @@ impl Session {
         })();
 
         if implicit && result.is_ok() {
+            let pending = std::mem::take(&mut self.deferred);
+            if let Err(error) = pending.validate(&instance, &txn, self.search_path()) {
+                let _ = engine.abort(&txn);
+                return Err(error);
+            }
             if let Err(error) = engine.commit(&txn) {
                 let _ = engine.abort(&txn);
                 return Err(error.into());
@@ -241,6 +472,17 @@ impl Session {
     }
 
     pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
+        let pg_key = match key {
+            Key::QueryTimeout => Some(Key::StatementTimeout),
+            Key::TransactionLockTimeout => Some(Key::LockTimeout),
+            _ => None,
+        };
+        // Preserve explicitly selected legacy limits. A fresh PG session has
+        // no implicit statement or lock deadline when its settings show zero.
+        if let Some(pg_key) = pg_key.filter(|pg| self.settings.configured(*pg) || !self.settings.configured(key)) {
+            let Some(Setting::Integer(ms)) = self.settings.get(pg_key) else { unreachable!() };
+            return (*ms != 0).then(|| Duration::from_millis(*ms));
+        }
         let setting = self.settings.get(key)?;
         let micros = match setting {
             Setting::Integer(value) => *value,

@@ -1,0 +1,12 @@
+--disable_query_log
+create table probe(i int);
+insert into probe values(0),(1),(2),(3),(null);
+create table lookup(id int primary key, k int, v int);
+insert into lookup values(1,1,10),(2,2,null),(3,2,20),(4,3,30),(5,1,40),(6,null,60);
+select p.i, (select v from lookup l where l.k=p.i+1 limit 1) as chosen from probe p order by i;
+select p.i, (select v from lookup l where p.i+1=l.k order by id desc limit 1) as chosen from probe p order by i;
+--error 21000
+select p.i, (select v from lookup l where l.k=p.i+1) from probe p order by i;
+DELETE FROM lookup;
+SELECT p.i, (SELECT v FROM lookup l WHERE l.k=p.i+1 LIMIT 1) AS chosen FROM probe p ORDER BY i;
+DROP TABLE lookup,probe;

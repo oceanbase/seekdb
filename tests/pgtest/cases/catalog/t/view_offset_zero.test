@@ -1,0 +1,15 @@
+--disable_query_log
+create table off_base(k int primary key);
+insert into off_base values(1),(2),(3);
+create view off_v as select k from off_base where k>0 offset 0;
+create view off_v2 as select * from off_v where k<3;
+select table_name,is_updatable,is_insertable_into from information_schema.views where table_name like 'off%' and table_schema='public' order by 1;
+--error 55000
+delete from off_v2;
+--error 55000
+update off_v2 set k=0;
+--error 55000
+insert into off_v2 values(4);
+select * from off_v2 order by k;
+drop view off_v2,off_v;
+drop table off_base;

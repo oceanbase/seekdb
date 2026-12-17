@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE cv(k int, a int, v text);
+INSERT INTO cv VALUES (1,2,'before');
+CREATE UNIQUE INDEX cv_idx ON cv(k) INCLUDE (v,a);
+SELECT indkey, indnatts, indnkeyatts, pg_get_indexdef(indexrelid) FROM pg_index WHERE indexrelid='cv_idx'::regclass;
+--error 23505
+INSERT INTO cv VALUES (1,3,'other');
+UPDATE cv SET a=9,v='after' WHERE k=1;
+SELECT * FROM cv WHERE k=1;
+BEGIN;
+UPDATE cv SET v=NULL WHERE k=1;
+ROLLBACK;
+REINDEX INDEX cv_idx;
+SELECT * FROM cv WHERE k=1;
+--error 23505
+INSERT INTO cv VALUES (1,2,'again');
+INSERT INTO cv VALUES (2,2,NULL);
+ALTER TABLE cv RENAME v TO payload;
+SELECT pg_get_indexdef('cv_idx'::regclass);
+ALTER TABLE cv DROP COLUMN payload;
+SELECT count(*) FROM pg_class WHERE relname='cv_idx';
+CREATE TABLE parent (k int, v text);
+CREATE UNIQUE INDEX par ON parent(k) INCLUDE(v);
+CREATE TABLE child (ref int REFERENCES parent(k));
+--error 42830
+CREATE TABLE invalid_child (ref int, v text, FOREIGN KEY(ref,v) REFERENCES parent(k,v));
+ALTER TABLE parent ADD UNIQUE USING INDEX par;
+SELECT conkey,pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='par';
+INSERT INTO parent VALUES(1,'abc');
+INSERT INTO child VALUES(1);
+UPDATE parent SET v='xyz';
+--kill
+--start
+SELECT * FROM child;
+CREATE TABLE pi(a int,b text, CONSTRAINT pik PRIMARY KEY (a) INCLUDE (b));
+INSERT INTO pi VALUES (1,NULL);
+--error 23505
+INSERT INTO pi VALUES (1,'abc');
+ALTER TABLE pi ADD CONSTRAINT pib UNIQUE(b) INCLUDE(a);
+--shutdown
+--start
+SELECT conname,conkey,pg_get_constraintdef(oid) FROM pg_constraint WHERE conname IN ('pik','pib') ORDER BY conname;
+DROP TABLE child, parent, cv, pi;

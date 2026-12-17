@@ -1,0 +1,23 @@
+id
+1
+55
+100
+103
+106
+seqstart	seqincrement	seqcache	seqmax	seqcycle
+500	3	2	1000	t
+last_value
+709
+id
+1
+55
+100
+103
+106
+112
+500
+count	min	max
+7	5	11
+a	b
+1	1
+2	11

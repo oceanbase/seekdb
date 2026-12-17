@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE item (x int, y text, z int);
+CREATE TABLE holder (key text, r item);
+INSERT INTO holder VALUES ('a',ROW(1,'ab',3)),('b',NULL);
+SELECT key, r, (r).y FROM holder ORDER BY key;
+--error 0A000
+ALTER TABLE item ADD COLUMN unavailable int DEFAULT 7;
+CREATE VIEW stored_item AS SELECT '(8,cd,9)'::item AS r;
+BEGIN;
+ALTER TABLE item DROP COLUMN y;
+SELECT r FROM stored_item;
+ROLLBACK;
+SELECT r FROM stored_item;
+ALTER TABLE item ADD COLUMN w int;
+ALTER TABLE item DROP COLUMN y;
+INSERT INTO holder VALUES ('c',ROW(4,6,7));
+--kill
+--start
+SELECT key,r,(r).* FROM holder ORDER BY key;
+SELECT r FROM stored_item;
+DROP TABLE holder;
+--error 0A000
+ALTER TABLE item ADD COLUMN derived int GENERATED ALWAYS AS (x) STORED;
+--error 0A000
+ALTER TABLE item ADD COLUMN initial int DEFAULT 0;
+DROP VIEW stored_item;
+ALTER TABLE item ADD COLUMN initial int DEFAULT 0;
+DROP TABLE item;

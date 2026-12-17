@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE marker(x int);
+CREATE TABLE checks_only(id int PRIMARY KEY, rel regclass, CONSTRAINT valid_target CHECK(rel='marker'::regclass));
+CREATE TABLE generated_only(id int PRIMARY KEY, stamp regclass GENERATED ALWAYS AS ('marker'::regclass) STORED);
+CREATE TABLE indexed_only(id int PRIMARY KEY, rel regclass);
+CREATE INDEX cmp ON indexed_only ((rel='marker'::regclass));
+INSERT INTO checks_only VALUES(1,'marker');
+INSERT INTO indexed_only VALUES(1,'marker');
+INSERT INTO generated_only(id) VALUES(1);
+--error 23514
+INSERT INTO checks_only VALUES(2,'pg_class');
+--error 2BP01
+DROP TABLE marker;
+ALTER TABLE marker RENAME TO referred;
+--kill
+--start
+SELECT * FROM generated_only;
+SELECT rel FROM indexed_only WHERE rel='referred'::regclass;
+SELECT rel FROM checks_only WHERE rel='referred'::regclass;
+BEGIN;
+DROP TABLE referred CASCADE;
+SELECT relname FROM pg_class WHERE relname='cmp';
+SELECT conname FROM pg_constraint WHERE conname='valid_target';
+SELECT * FROM generated_only;
+ROLLBACK;
+SELECT * FROM generated_only;
+DROP TABLE referred CASCADE;
+--kill
+--start
+INSERT INTO checks_only VALUES(2,'pg_class');
+INSERT INTO indexed_only VALUES(2,'pg_class');
+INSERT INTO generated_only(id) VALUES(2);
+SELECT * FROM checks_only WHERE id=2;
+SELECT * FROM indexed_only WHERE id=2;
+SELECT * FROM generated_only ORDER BY id;
+DROP TABLE checks_only,generated_only,indexed_only;

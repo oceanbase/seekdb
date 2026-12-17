@@ -1,0 +1,30 @@
+proretset
+f
+start_value	minimum_value	maximum_value	increment	cycle_option	cache_size	data_type
+5	-10	20	-2	t	3	21
+null_rows
+1
+uncalled
+t
+nextval
+5
+reserved
+1
+can_read
+f
+can_update
+t
+can_update
+t
+can_use
+f
+hidden
+t
+start_value
+5
+can_grant
+f
+can_grant
+t
+reserved
+1

@@ -1,0 +1,61 @@
+--disable_query_log
+--error 0A000
+CREATE TABLE defs(i int DEFAULT generate_series(1,3));
+--error 0A000
+CREATE TABLE defs(i int DEFAULT (1 + generate_series(1,3)));
+--error 0A000
+CREATE TABLE defs(i int DEFAULT (SELECT 1));
+--error 0A000
+CREATE TABLE defs(i int DEFAULT avg(i));
+--error 42803
+CREATE TABLE defs(i int DEFAULT avg(1));
+--error 0A000
+CREATE TABLE defs(i int DEFAULT other.i);
+--error 0A000
+CREATE TABLE defs(i int CHECK (generate_series(1,3)>0));
+CREATE TABLE defs(i int DEFAULT (3+4), note text DEFAULT upper('foo'));
+--error 0A000
+ALTER TABLE defs ALTER COLUMN i SET DEFAULT generate_series(1,3);
+--error 0A000
+ALTER TABLE defs ADD x int DEFAULT generate_series(1,3);
+INSERT INTO defs DEFAULT VALUES;
+ALTER TABLE defs ALTER COLUMN i SET DEFAULT 9*2, ALTER COLUMN note SET DEFAULT 42;
+INSERT INTO defs DEFAULT VALUES;
+SELECT * FROM defs ORDER BY i;
+ALTER TABLE defs ADD COLUMN x int DEFAULT abs(-3)+2 NOT NULL;
+--kill
+--start
+ALTER TABLE defs ALTER COLUMN x SET DEFAULT 4+5;
+INSERT INTO defs DEFAULT VALUES;
+UPDATE defs SET i=DEFAULT WHERE i=7;
+SELECT * FROM defs ORDER BY i,note,x;
+SELECT adnum,pg_typeof(adbin) FROM pg_attrdef d JOIN pg_class c ON d.adrelid=c.oid WHERE c.relname='defs' ORDER BY adnum;
+--error 0A000
+ALTER TABLE defs ALTER COLUMN x SET DEFAULT i+1;
+--error 22012
+ALTER TABLE defs ADD v int DEFAULT 1/0;
+ALTER TABLE defs ALTER COLUMN i SET DEFAULT 1/0;
+--error 22012
+INSERT INTO defs DEFAULT VALUES;
+ALTER TABLE defs ALTER COLUMN i DROP DEFAULT;
+INSERT INTO defs DEFAULT VALUES;
+SELECT * FROM defs ORDER BY i,note,x;
+DROP TABLE defs;
+CREATE TABLE r(k int DEFAULT (2+1)) PARTITION BY LIST(k);
+CREATE TABLE r1 PARTITION OF r FOR VALUES IN(3);
+--kill
+--start
+INSERT INTO r DEFAULT VALUES;
+SELECT * FROM r;
+DROP TABLE r;
+
+-- Existing rows keep the value from ADD even when the same ALTER changes the default.
+CREATE TABLE events(id int PRIMARY KEY, v int DEFAULT 42);
+INSERT INTO events VALUES(1,33),(2,44);
+ALTER TABLE events ADD payload text DEFAULT upper('old'),
+    ALTER payload SET DEFAULT lower('NEW'), ALTER v SET DEFAULT (5+7);
+--kill
+--start
+INSERT INTO events(id) VALUES(3);
+SELECT * FROM events ORDER BY id;
+DROP TABLE events;

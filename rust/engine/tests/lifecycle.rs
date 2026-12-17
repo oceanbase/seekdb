@@ -20,7 +20,10 @@ use std::{
     ops::Bound,
     path::Path,
     process::Command,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -44,6 +47,13 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
         KVStore::open_existing(root.join("kv"))
     }
     .map_err(kv_api::Error::from)?;
+    open_with_metadata(dir, kv_api::Store::new(metadata))
+}
+
+fn open_with_metadata(
+    dir: StorageDirectory,
+    metadata: kv_api::Store,
+) -> Result<StorageEngine, engine::Error> {
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
@@ -52,7 +62,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
     StorageEngine::open_directory(
         dir,
         options,
-        kv_api::Store::new(metadata),
+        metadata,
         &mut Default::default(),
     )
 }
@@ -114,6 +124,32 @@ fn reject_missing(root: &Path, relative: &str) {
     }
     assert!(!path.try_exists().unwrap(), "recreated {relative}");
     fs::rename(saved, path).unwrap();
+}
+
+#[test]
+fn superseded_flush_cannot_evict_from_an_older_root() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"first");
+    let evict_first = test_support::flush_before_eviction(&db, id);
+    let snapshot = db.snapshot(None).unwrap();
+
+    // Another publisher installs and reclaims a newer root before the first
+    // publisher resumes its eviction outside the publication lock.
+    let second = put(&db, id, b"second");
+    flush(&db, id);
+    assert!(test_support::flush_coverage(&db, id).unwrap() >= second);
+    assert_eq!(evict_first(NonZeroUsize::MAX), (0, false));
+    assert_eq!(read(&db, id, &snapshot).unwrap(), b"first");
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    drop(snapshot);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    test_support::scrub(&db);
 }
 
 #[test]
@@ -217,6 +253,14 @@ fn tablet_creation_follows_commit_and_rollback() {
         db.validate_tablet(cancelled),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, cancelled, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::StaleWrite
+        )))
+    ));
+    db.abort(&tx).unwrap();
     assert_eq!(latest(&db, live).unwrap(), b"kept");
 }
 
@@ -397,6 +441,197 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
 }
 
 #[test]
+fn unflushed_column_delta_uses_resolved_predecessor_at_the_same_commit() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let encode = |fields: &[(u32, &[u8])]| {
+        let mut row = storage_row::Encoder::with_capacity(64);
+        for &(column, value) in fields {
+            row.push(column, Some(value)).unwrap();
+        }
+        row.finish()
+    };
+    let first = encode(&[(1, b"keep"), (2, b"first")]);
+    let delta = encode(&[(2, b"last")]);
+    let expected = encode(&[(1, b"keep"), (2, b"last")]);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", &first)]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let prior = test_support::flush_coverage(&db, id);
+    write(&db, &tx, id, &[Mutation::patch_columns(b"k", &delta, &first)]);
+    db.commit(&tx).unwrap();
+    test_support::plan_merge(&db, id, false).unwrap()();
+    assert_eq!(test_support::flush_coverage(&db, id), prior);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+    flush(&db, id);
+    test_support::compact_history(&db, id);
+    assert_eq!(latest(&db, id).unwrap(), expected);
+}
+
+#[test]
+fn merge_plan_keeps_later_decisions_pending_across_reopen() {
+    for commit in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        test_support::set_memory_budget(&db, 0);
+        let early = begin(&db);
+        let late = begin(&db);
+        write(&db, &early, id, &[Mutation::put(b"a", b"early")]);
+        write(&db, &late, id, &[Mutation::put(b"k", b"late")]);
+        flush(&db, id);
+        db.checkpoint().unwrap();
+        let through = test_support::flush_coverage(&db, id);
+        db.commit(&early).unwrap();
+        let run = test_support::plan_merge(&db, id, false).unwrap();
+        let stale = test_support::plan_merge(&db, id, false).unwrap();
+        if commit {
+            db.commit(&late).unwrap();
+        } else {
+            db.abort(&late).unwrap();
+        }
+        run();
+        stale();
+        let expected = commit.then(|| b"late".to_vec());
+        assert_eq!(latest(&db, id), expected);
+        assert_eq!(test_support::flush_coverage(&db, id), through);
+        drop(db);
+        let db = open(dir.path(), false);
+        assert_eq!(latest(&db, id), expected);
+        test_support::plan_merge(&db, id, false).expect("late decision should still need resolution")();
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(test_support::flush_coverage(&db, id), through);
+        assert_eq!(latest(&db, id), expected);
+        test_support::scrub(&db);
+    }
+}
+
+#[test]
+fn a_failed_manifest_publication_keeps_the_original_pending_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailPublication {
+        store: kv_api::Store,
+        fail: Arc<AtomicBool>,
+    }
+
+    impl kv_api::Backend for FailPublication {
+        fn check_health(&self) -> kv_api::Result<()> {
+            self.store.check_health()
+        }
+
+        fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+            self.store.snapshot()
+        }
+
+        fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+            if self.fail.swap(false, Ordering::SeqCst) {
+                return Err(kv_api::Error::TransactionAborted);
+            }
+            self.store.begin()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let fail = Arc::new(AtomicBool::new(false));
+    let directory = StorageDirectory::open(dir.path(), true).unwrap();
+    let metadata = kv_api::Store::new(FailPublication {
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        fail: Arc::clone(&fail),
+    });
+    let db = StorageEngine::open_rows(directory, metadata).unwrap();
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", &[42; 96 * 1024])]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    db.commit(&tx).unwrap();
+    let prior = test_support::flush_coverage(&db, id);
+    fail.store(true, Ordering::SeqCst);
+    assert!(test_support::try_merge(&db, id).is_err());
+    assert!(!fail.load(Ordering::SeqCst));
+    assert_eq!(latest(&db, id).unwrap(), [42; 96 * 1024]);
+    drop(db);
+    let db = open(dir.path(), false);
+    test_support::plan_merge(&db, id, false).unwrap()();
+    assert_eq!(test_support::flush_coverage(&db, id), prior);
+    assert_eq!(latest(&db, id).unwrap(), [42; 96 * 1024]);
+    test_support::scrub(&db);
+}
+
+#[test]
+fn history_resolves_across_runs_without_flushing_new_writes() {
+    for sweep in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        test_support::set_memory_budget(&db, 0);
+        let old = db.snapshot(None).unwrap();
+        let tx = begin(&db);
+        for value in [b"first".as_slice(), b"winner"] {
+            write(&db, &tx, id, &[Mutation::put(b"k", value)]);
+            flush(&db, id);
+        }
+        db.checkpoint().unwrap();
+        let through = test_support::flush_coverage(&db, id).unwrap();
+        let commit = db.commit(&tx).unwrap();
+        assert!(commit > through);
+        let committed = db.snapshot(None).unwrap();
+        let later = begin(&db);
+        write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
+        db.commit(&later).unwrap();
+
+        let check = |db: &StorageEngine, snapshot: &Snapshot, has_later: bool| {
+            assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
+            let reader = db.read(id, snapshot, None).unwrap();
+            for reverse in [false, true] {
+                let mut expected = vec![(b"k".as_slice(), b"winner".as_slice())];
+                if has_later { expected.push((b"z", b"resident")); }
+                if reverse { expected.reverse(); }
+                let mut rows = reader.scan(ScanRange {
+                    lower: Bound::Unbounded, upper: Bound::Unbounded, reverse, limit: usize::MAX,
+                }).unwrap();
+                for (key, value) in expected {
+                    let (actual, row) = rows.next().unwrap().unwrap();
+                    assert_eq!(actual, key);
+                    assert_eq!(row.value.as_ref(), value);
+                }
+                assert!(rows.next().is_none());
+            }
+        };
+        // Two individual rewrites exercise mixed Pending/Resolved reads.
+        for _ in 0..if sweep { 1 } else { 2 } {
+            test_support::plan_merge(&db, id, sweep).expect("unfinished decision")();
+            assert_eq!(test_support::flush_coverage(&db, id), Some(through));
+            assert_eq!(read(&db, id, &old), None);
+            check(&db, &committed, false);
+            let copy = tempdir().unwrap();
+            let metadata = kv_api::Store::new(KVStore::open(copy.path().join("kv")).unwrap());
+            let image = test_support::image_read(&db, id, copy.path(), metadata, &committed);
+            let values = image.get_many(&[b"k"]).unwrap();
+            assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"winner");
+            check(&db, &db.snapshot(None).unwrap(), true);
+        }
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        drop((old, committed));
+        test_support::compact_history(&db, id);
+        drop(db);
+        let db = open(dir.path(), false);
+        check(&db, &db.snapshot(None).unwrap(), true);
+        flush(&db, id);
+        test_support::compact_history(&db, id);
+        check(&db, &db.snapshot(None).unwrap(), true);
+    }
+}
+
+#[test]
 fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
     for commit in [false, true] {
         let dir = tempdir().unwrap();
@@ -416,6 +651,11 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         db.rollback_to_named(&tx, b"before_discard").unwrap();
         write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
         flush(&db, id);
+        // The highest sequence is undone. It must never win a partial rewrite.
+        db.savepoint_named(&tx, b"keep_winner").unwrap();
+        write(&db, &tx, id, &[Mutation::put(b"k", b"discard_last")]);
+        flush(&db, id);
+        db.rollback_to_named(&tx, b"keep_winner").unwrap();
         db.checkpoint().unwrap();
         assert_eq!(latest(&db, id).unwrap(), base);
         if commit {
@@ -492,6 +732,11 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         }
         if phase.starts_with("commit") {
             db.commit(&tx).unwrap();
+            if phase == "commit-merged" {
+                let prior = test_support::flush_coverage(&db, left);
+                test_support::plan_merge(&db, left, false).unwrap()();
+                assert_eq!(test_support::flush_coverage(&db, left), prior);
+            }
             if phase == "commit-checkpoint" {
                 db.checkpoint().unwrap();
             }
@@ -503,6 +748,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         "checkpoint-only",
         "commit-partial",
         "commit-after-checkpoint",
+        "commit-merged",
         "commit-checkpoint",
     ] {
         let dir = tempdir().unwrap();
@@ -640,4 +886,609 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             .unwrap(),
         None
     );
+}
+
+#[test]
+fn read_committed_insert_checks_newly_flushed_keys_during_a_statement() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    let statement = db.begin_statement(&tx).unwrap();
+    db.write_in_statement(
+        &tx,
+        &statement,
+        id.into(),
+        Mutation::insert(b"before", b"1"),
+    )
+    .unwrap();
+
+    // A checkpoint can advance the durable base beyond the snapshot taken
+    // at statement start while a bulk writer is still streaming rows.
+    put(&db, id, b"concurrent");
+    db.checkpoint().unwrap();
+    db.write_in_statement(&tx, &statement, id.into(), Mutation::insert(b"after", b"2"))
+        .unwrap();
+    let error = db
+        .write_in_statement(&tx, &statement, id.into(), Mutation::insert(b"k", b"3"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            engine::TabletError::Transaction(engine::TransactionError::Outcome(
+                TxFailure::DuplicateKey { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    db.end_statement(&tx, &statement, true).unwrap();
+    db.commit(&tx).unwrap();
+    let current = db.snapshot(None).unwrap();
+    let rows = db
+        .read(id, &current, None)
+        .unwrap()
+        .get_many(&[b"before", b"after", b"k"])
+        .unwrap();
+    assert!(rows[0].is_none() && rows[1].is_none());
+    assert_eq!(&*rows[2].as_ref().unwrap().value, b"concurrent");
+}
+
+#[test]
+fn pinned_root_keeps_two_sealed_indexes_and_releases_both_after_handoff() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let baseline = test_support::resident_bytes(&db);
+    put(&db, id, b"first");
+    let snapshot = db.snapshot(None).unwrap();
+    let pinned = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    assert_eq!(test_support::frozen_count(&db, id), 1);
+    put(&db, id, b"second");
+    flush(&db, id);
+    assert_eq!(test_support::frozen_count(&db, id), 2);
+    assert_eq!(pinned.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"first");
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+    drop((pinned, snapshot));
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    assert_eq!(test_support::frozen_count(&db, id), 0);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    assert_eq!(latest(&db, id).unwrap(), b"second");
+}
+
+#[test]
+fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_indexes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let owner = begin(&db);
+    write(&db, &owner, id, &[Mutation::put(b"k", b"keep")]);
+    flush(&db, id);
+    db.savepoint_named(&owner, b"keep").unwrap();
+    for n in 1..=5 {
+        write(&db, &owner, id, &[Mutation::put(b"k", &[n; 4096])]);
+        flush(&db, id);
+        assert_eq!(test_support::frozen_count(&db, id), 0);
+        assert_eq!(latest(&db, id), None);
+    }
+    let rival = begin(&db);
+    let statement = db.begin_statement(&rival).unwrap();
+    let failure = test_support::write_statement_batch(&db, &rival, &statement, id.into(),
+        &[Mutation::put(b"k", b"conflict")]).unwrap_err();
+    assert!(matches!(failure, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    db.end_statement(&rival, &statement, true).unwrap();
+    db.abort(&rival).unwrap();
+    db.rollback_to_named(&owner, b"keep").unwrap();
+    assert_eq!(read(&db, id, &db.snapshot(Some(&owner)).unwrap()).unwrap(), b"keep");
+    db.commit(&owner).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"keep");
+}
+
+#[test]
+fn buffered_writer_spans_physical_cuts_without_advancing_redo_coverage() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"buffered")]);
+    let other = begin(&db);
+    write(&db, &other, id, &[Mutation::put(b"other", b"durable")]);
+    db.commit(&other).unwrap();
+    flush(&db, id);
+    assert_eq!(latest(&db, id), None);
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"buffered");
+    db.checkpoint().unwrap();
+    write(&db, &tx, id, &[Mutation::put(b"tail", b"end")]);
+    db.commit(&tx).unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let view = db.snapshot(None).unwrap();
+    let values = db.read(id, &view, None).unwrap().get_many(&[b"k", b"other", b"tail"]).unwrap();
+    let bytes = values.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect::<Vec<_>>();
+    assert_eq!(bytes, [b"buffered".as_slice(), b"durable", b"end"]);
+}
+
+#[test]
+fn a_stalled_tablet_bounds_writes_without_blocking_rollback_or_other_tablets() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let other = create(&db);
+    test_support::set_resident_pressure(&db, NonZeroUsize::MIN);
+    put(&db, id, b"a");
+    let snapshot = db.snapshot(None).unwrap();
+    let old = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"b");
+    flush(&db, id);
+    let writer = begin(&db);
+    let error = db.write(&writer, id, Mutation::put(b"k", b"rejected")).unwrap_err();
+    assert_eq!(error.to_string(), "tablet transaction failure: transaction resources exhausted");
+    db.abort(&writer).unwrap();
+    put(&db, other, b"ok");
+    assert_eq!(latest(&db, other).unwrap(), b"ok");
+    assert_eq!(latest(&db, id).unwrap(), b"b");
+    drop((old, snapshot));
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    put(&db, id, b"resumed");
+    assert_eq!(latest(&db, id).unwrap(), b"resumed");
+}
+
+#[test]
+fn a_decision_without_more_tablet_redo_releases_published_identities() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let baseline = test_support::resident_bytes(&db);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"pending")]);
+    db.checkpoint().unwrap();
+    let covered = test_support::flush_coverage(&db, id).unwrap();
+    let old = db.snapshot(None).unwrap();
+    let version = db.commit(&tx).unwrap();
+    assert!(version > covered);
+    db.maintain(0).unwrap();
+    assert_eq!(read(&db, id, &old), None);
+    drop(old);
+    db.maintain(0).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"pending");
+    assert_eq!(test_support::flush_coverage(&db, id), Some(covered));
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+}
+
+#[test]
+fn a_write_blocks_retirement_and_rollback_revokes_private_roots() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let live = create(&db);
+    db.checkpoint().unwrap();
+    let writer = begin(&db);
+    db.write(&writer, live, Mutation::put(b"k", b"value")).unwrap();
+    let ddl = begin(&db);
+    assert!(db.stage_retire_tablets(&ddl, &[live]).is_err());
+    db.abort(&ddl).unwrap();
+    db.commit(&writer).unwrap();
+
+    let ddl = begin(&db);
+    db.stage_retire_tablets(&ddl, &[live]).unwrap();
+    let writer = begin(&db);
+    assert!(matches!(
+        db.write(&writer, live, Mutation::put(b"k", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
+    db.abort(&writer).unwrap();
+    db.abort(&ddl).unwrap();
+    assert_eq!(latest(&db, live).unwrap(), b"value");
+
+    let tx = begin(&db);
+    db.savepoint_named(&tx, b"before").unwrap();
+    let private = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, private, Mutation::put(b"k", b"private")).unwrap();
+    assert_eq!(read(&db, private, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
+    db.rollback_to_named(&tx, b"before").unwrap();
+    assert!(matches!(
+        db.read(private, &db.snapshot(Some(&tx)).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+    assert!(matches!(
+        db.write(&tx, private, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn checkpoint_before_create_commit_keeps_private_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let payload = vec![7; 256 * 1024];
+    let before = test_support::wal_position(&db);
+    db.write(&tx, id, Mutation::put(b"k", &payload)).unwrap();
+    assert!(test_support::wal_position(&db).1 > before.1);
+    test_support::checkpoint_without_flush(&db);
+    db.commit(&tx).unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).as_deref(), Some(payload.as_slice()));
+}
+
+#[test]
+fn retirement_finishes_even_when_other_tablets_need_older_redo() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let keep = create(&db);
+    let retired = create(&db);
+    let tx = begin(&db);
+    db.write(&tx, keep, Mutation::put(b"k", b"live")).unwrap();
+    db.write(&tx, retired, Mutation::put(b"k", b"obsolete")).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[retired]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    test_support::checkpoint_without_flush(&db);
+    let expected = test_support::resident_bytes(&db);
+    drop(db);
+
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, keep).unwrap(), b"live");
+    assert!(!test_support::retirement_pending(&db));
+    assert_eq!(test_support::resident_bytes(&db), expected);
+    let tx = begin(&db);
+    assert!(matches!(
+        db.write(&tx, retired, Mutation::put(b"k", b"stale")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn retirement_retries_after_restart_and_drains_a_batch() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..16).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    put(&db, ids[0], b"flushed");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    db.checkpoint().unwrap();
+    test_support::reclaim_retired(&db);
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    // Lose the in-memory completion before it is checkpointed. Some roots had
+    // SSTables, others were empty, and every deletion must be safe to repeat.
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(test_support::retirement_pending(&db));
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}
+
+#[test]
+fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let before = test_support::resident_bytes(&db);
+    let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
+    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
+    let tx = begin(&db);
+    write(&db, &tx, id, &rows);
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    test_support::advance_history_floor(&db, floor);
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    let reader = db.read(id, &snapshot, None).unwrap();
+    assert_eq!(&*reader.get_many(&[&keys[0]]).unwrap()[0].as_ref().unwrap().value, b"data");
+    drop(reader);
+    drop(snapshot);
+
+    test_support::checkpoint_without_flush(&db);
+    assert!(test_support::resident_bytes(&db) > before);
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), before);
+    assert!(!test_support::retirement_pending(&db));
+}
+
+#[test]
+fn a_physical_root_pinned_during_retirement_cannot_expose_dropped_rows() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"obsolete");
+    db.checkpoint().unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    test_support::advance_history_floor(&db, snapshot.version());
+    db.checkpoint().unwrap();
+    match test_support::read_during_retirement(&db, id, &snapshot) {
+        Ok(read) => assert!(read.get_many(&[b"k"]).unwrap()[0].is_none()),
+        Err(engine::TabletError::UnregisteredTablet(missing)) => assert_eq!(missing, id),
+        Err(err) => panic!("{err}"),
+    }
+}
+
+#[test]
+fn idle_retirement_batches_share_a_completion_checkpoint() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..150).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &ids).unwrap();
+    db.commit(&tx).unwrap();
+    let floor = db.snapshot(None).unwrap().version();
+    // A WAL advance (including a segment switch) warrants its own checkpoint.
+    // Only the final batch needs another one when the WAL stays idle.
+    let mut previous = None;
+    let mut idle_checkpoints = 0;
+    for _ in 0..10 {
+        let position = test_support::wal_position(&db);
+        let published = db.maintain(floor).unwrap().is_some();
+        if previous == Some(position) && published {
+            idle_checkpoints += 1;
+        }
+        previous = Some(position);
+    }
+    assert!(test_support::tablet_ids(&db).iter().all(|id| *id == METADATA_TABLET));
+    assert_eq!(idle_checkpoints, 1);
+    drop(db);
+    let db = open(dir.path(), false);
+    assert!(!test_support::retirement_pending(&db));
+    assert!(db.live_tablets().unwrap().is_empty());
+}
+
+struct CountingMetadata {
+    store: kv_api::Store,
+    snapshots: Arc<AtomicUsize>,
+}
+
+impl kv_api::Backend for CountingMetadata {
+    fn check_health(&self) -> kv_api::Result<()> {
+        self.store.check_health()
+    }
+
+    fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
+        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        self.store.snapshot()
+    }
+
+    fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        self.store.begin()
+    }
+}
+
+#[test]
+fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
+    let dir = tempdir().unwrap();
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let metadata = CountingMetadata {
+        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
+        snapshots: snapshots.clone(),
+    };
+    let db = open_with_metadata(
+        StorageDirectory::open(dir.path(), true).unwrap(),
+        kv_api::Store::new(metadata),
+    ).unwrap();
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    let before = snapshots.load(Ordering::Relaxed);
+    db.write(&tx, id, Mutation::insert(b"k", b"private")).unwrap();
+    for i in 0u64..32 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"private");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert!(matches!(
+        db.read(id, &db.snapshot(None).unwrap(), None),
+        Err(engine::TabletError::UnregisteredTablet(_))
+    ));
+    db.commit(&tx).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"private");
+
+    // A warmed, published tablet also reuses its view across ordinary inserts.
+    let tx = begin(&db);
+    let before = snapshots.load(Ordering::Relaxed);
+    for i in 32u64..64 {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
+    }
+    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    db.commit(&tx).unwrap();
+}
+
+#[test]
+fn staged_creation_cannot_hide_a_published_root_after_restart() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"published");
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    db.stage_roots(&tx, &[id]).unwrap();
+    assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"published");
+    assert!(matches!(
+        db.write(&tx, id, Mutation::insert(b"k", b"duplicate")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+            TxFailure::DuplicateKey { .. }
+        )))
+    ));
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let baseline = test_support::resident_bytes(&db);
+    put(&db, id, b"first");
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"second");
+    flush(&db, id);
+    put(&db, id, b"active");
+    assert_eq!(test_support::frozen_count(&db, id), 2);
+
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert_eq!(&*reader.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, b"first");
+    drop((reader, snapshot));
+
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    // Roots containing SSTables are unlinked before their metadata is removed.
+    assert!(!test_support::tablet_ids(&db).contains(&id));
+    test_support::reclaim_retired(&db);
+    assert_eq!(test_support::resident_bytes(&db), baseline);
+    assert!(!test_support::retirement_pending(&db));
+}
+
+#[test]
+fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(open(dir.path(), true));
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+    db.savepoint_named(&tx, b"keep").unwrap();
+    write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let worker = db
+        .start_maintenance("concurrent-inserts", || (Duration::from_millis(2), 4))
+        .unwrap();
+    let keys = (0u32..256).map(u32::to_be_bytes).collect::<Vec<_>>();
+    let last = thread::scope(|scope| {
+        let writers = keys.chunks(64).map(|chunk| {
+            let db = &db;
+            scope.spawn(move || {
+                let mut version = 0;
+                for key in chunk {
+                    let writer = begin(db);
+                    write(db, &writer, id, &[Mutation::put(key, key)]);
+                    version = db.commit(&writer).unwrap();
+                }
+                version
+            })
+        }).collect::<Vec<_>>();
+        writers.into_iter().map(|w| w.join().unwrap()).max().unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !test_support::flush_coverage(&db, id).is_some_and(|through| through >= last) {
+        assert!(Instant::now() < deadline, "maintenance did not cover the inserts");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(worker);
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    let decision = db.commit(&tx).unwrap();
+    assert!(test_support::flush_coverage(&db, id).unwrap() < decision);
+    assert_eq!(read(&db, id, &old), None);
+    assert_eq!(latest(&db, id).unwrap(), b"winner");
+    drop(old);
+    test_support::checkpoint_without_flush(&db);
+    drop(db);
+
+    let lookup = keys.iter().map(|key| key.as_slice()).collect::<Vec<_>>();
+    for _ in 0..2 {
+        let db = open(dir.path(), false);
+        assert_eq!(latest(&db, id).unwrap(), b"winner");
+        let view = db.snapshot(None).unwrap();
+        let rows = db.read(id, &view, None).unwrap().get_many(&lookup).unwrap();
+        assert_eq!(rows.len(), keys.len());
+        for (row, key) in rows.iter().zip(&keys) {
+            assert_eq!(row.as_ref().unwrap().value.as_ref(), key);
+        }
+        drop(view);
+        db.checkpoint().unwrap();
+        test_support::compact_history(&db, id);
+        test_support::scrub(&db);
+    }
+}
+
+#[test]
+fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
+    for checkpoint in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        test_support::set_memory_budget(&db, 0);
+        let id = create(&db);
+        let other = create(&db);
+        put(&db, id, b"original");
+        db.checkpoint().unwrap();
+        let old = db.snapshot(None).unwrap();
+        put(&db, other, b"independent");
+        let tx = begin(&db);
+        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+
+        let resume = test_support::delay_wal_application(&db);
+        let cut = test_support::wal_position(&db).0;
+        let commit = db.commit(&tx).unwrap();
+        assert!(commit > cut);
+        flush(&db, other);
+        flush(&db, id);
+        assert_eq!(test_support::flush_coverage(&db, id), Some(cut));
+        assert_eq!(test_support::flush_coverage(&db, other), Some(cut));
+        assert_eq!(read(&db, id, &old).unwrap(), b"original");
+        assert_eq!(latest(&db, id).unwrap(), b"winner");
+        resume();
+        drop(old);
+        if checkpoint {
+            test_support::checkpoint_without_flush(&db);
+        }
+        drop(db);
+
+        for _ in 0..2 {
+            let db = open(dir.path(), false);
+            assert_eq!(latest(&db, id).unwrap(), b"winner");
+            assert_eq!(latest(&db, other).unwrap(), b"independent");
+            db.checkpoint().unwrap();
+            test_support::compact_history(&db, id);
+            test_support::scrub(&db);
+        }
+    }
 }

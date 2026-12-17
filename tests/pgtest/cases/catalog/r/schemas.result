@@ -1,10 +1,18 @@
+Warnings:
+NOTICE	42P06	schema "sales" already exists, skipping
 id	n
 1	42
 id
 2
+Warnings:
+NOTICE	00000	index "by_n" does not exist, skipping
+Warnings:
+NOTICE	00000	drop cascades to table events.logs
 id	n
 1	42
 id	n
 1	42
+Warnings:
+NOTICE	00000	drop cascades to table events.logs
 id
 2

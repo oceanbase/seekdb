@@ -32,6 +32,79 @@ struct Parameters {
 }
 
 impl Parsed {
+    /// Restrict an inline SQL function to one projection. Positional
+    /// parameters and named arguments then share the same binding scope.
+    pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
+        fn rewrite(node: &mut Node, names: &[String]) -> Option<()> {
+            if node.kind == Kind::Parameter {
+                if !node.as_text().starts_with(b"$") { return None; }
+                let name = crate::node::Name {
+                    text: names.get(node.value as usize)?.clone(),
+                    quoted: true, start: node.start, end: node.end,
+                };
+                *node = Node::column(vec![name], false, node.start, node.end).ok()?;
+            } else {
+                for child in &mut node.children {
+                    rewrite(child, names)?;
+                }
+            }
+            Some(())
+        }
+        let query = self.root.as_query()?;
+        if !query.has_only_projection_source_filter() || !query.sources().is_empty() || query.filter().is_some() {
+            return None;
+        }
+        rewrite(&mut self.root, names)?;
+        let [item] = crate::query::query_projection(&self.root) else { return None };
+        Some(crate::query::projection_expression(item))
+    }
+
+    /// Turn references to local variables into bind slots. Values never
+    /// become SQL source, even when a variable contains a quoted command.
+    pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {
+        fn bind(node: &mut Node, names: &[String], used: &mut Vec<usize>) {
+            let Some(slot) = local_slot(node, names) else {
+                for child in &mut node.children {
+                    bind(child, names, used);
+                }
+                return;
+            };
+            let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
+                used.push(slot);
+                used.len() - 1
+            });
+            node.kind = Kind::Parameter;
+            node.children.clear();
+            node.value = index as u64;
+            node.text = format!("${}", index + 1).into();
+        }
+        fn local_slot(node: &Node, names: &[String]) -> Option<usize> {
+            if let Some([name]) = node.column_path() {
+                return names.iter().position(|s| s.as_bytes() == name.as_text());
+            }
+            // A trigger argument is a zero-based PL/pgSQL array element.
+            // Resolve constant subscripts before descending into the array.
+            if node.kind != Kind::Function || !names.iter().any(|s| s.ends_with(']')) {
+                return None;
+            }
+            let [call, args] = node.children.as_slice() else { return None };
+            let [function] = call.children.as_slice() else { return None };
+            let [value, index] = args.children.as_slice() else { return None };
+            let [name] = value.column_path()? else { return None };
+            let index = index.literal()?;
+            if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
+                return None;
+            }
+            let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
+            names.iter().position(|s| s == &label)
+        }
+        let mut used = Vec::new();
+        bind(&mut self.root, names, &mut used);
+        self.parameters.count = used.len();
+        self.parameters.ordinal = !used.is_empty();
+        used
+    }
+
     pub fn root(&self) -> &Node { &self.root }
     pub fn expanded_sql(&self) -> &[u8] { &self.expanded_sql }
     pub fn original_span(&self, node: &Node) -> crate::ast::Span {

@@ -1,0 +1,32 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TYPE boxval AS (n int);
+CREATE FUNCTION mk(int) RETURNS boxval LANGUAGE SQL AS $$ SELECT row($1)::boxval $$;
+BEGIN;
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int);
+--switch waiter
+--error 2BP01
+--send
+DROP FUNCTION mk(int);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT 3::boxval AS retained;
+--switch default
+DROP CAST (int AS boxval);
+BEGIN;
+DROP FUNCTION mk(int);
+--switch waiter
+--error 42883
+--send
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS remaining FROM pg_cast WHERE casttarget='boxval'::regtype;
+--switch default
+DROP TYPE boxval;
+--disconnect waiter
+--disconnect observer

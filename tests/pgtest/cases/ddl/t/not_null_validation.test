@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE old_rows(x int);
+INSERT INTO old_rows VALUES(NULL),(1);
+ALTER TABLE old_rows ADD CONSTRAINT required_x NOT NULL x NOT VALID;
+--kill
+--start
+SELECT count(*) AS old_nulls FROM old_rows WHERE x IS NULL;
+--error 23502
+INSERT INTO old_rows VALUES (NULL);
+--error 23502
+ALTER TABLE old_rows VALIDATE CONSTRAINT required_x;
+SELECT convalidated,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname='required_x';
+UPDATE old_rows SET x=2 WHERE x IS NULL;
+ALTER TABLE old_rows VALIDATE CONSTRAINT required_x;
+SELECT convalidated FROM pg_constraint WHERE conname='required_x';
+DROP TABLE old_rows;
+CREATE TABLE parts (k int, v int) PARTITION BY LIST (k);
+ALTER TABLE parts ADD CONSTRAINT required_k NOT NULL k NOT VALID;
+CREATE TABLE leaf_data(v int,k int);
+ALTER TABLE leaf_data ADD CONSTRAINT leaf_key NOT NULL k;
+ALTER TABLE leaf_data ADD PRIMARY KEY(k);
+ALTER TABLE parts ATTACH PARTITION leaf_data FOR VALUES IN (1);
+INSERT INTO parts VALUES(1,99);
+SELECT k,v FROM parts;
+UPDATE parts SET v=42 WHERE k=1;
+SELECT v,k FROM leaf_data;
+BEGIN;
+ALTER TABLE parts VALIDATE CONSTRAINT required_k;
+SELECT conname,convalidated FROM pg_constraint WHERE conname IN ('leaf_key','required_k') ORDER BY conname;
+ROLLBACK;
+--kill
+--start
+SELECT conname,convalidated FROM pg_constraint WHERE conname IN ('leaf_key','required_k') ORDER BY conname;
+SELECT k,v FROM parts;
+DELETE FROM parts WHERE k=1;
+SELECT count(*) AS remaining FROM leaf_data;
+DROP TABLE parts;

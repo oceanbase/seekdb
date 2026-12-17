@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Coercion, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    routines::{CallName, CastRule, Routine, ARITHMETIC, CASTS, FUNCTIONS},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -52,6 +52,7 @@ impl CatalogSnapshot for Catalog {
 }
 
 impl Builtins for Catalog {
+    fn require_execute(&self, _: Oid) -> error::Result<()> { Ok(()) }
     fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
         assert_eq!(slot, 0);
         if self.parameter.get_or_init(|| ty.clone()) != ty {
@@ -85,7 +86,49 @@ impl Builtins for Catalog {
         })
     }
 
-    fn procedure_oids(&self, _: &str) -> error::Result<Vec<Oid>> {
+    fn composite_fields(&self, _: Oid) -> error::Result<Vec<(String, SqlType)>> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn regclass_input(&self, _: &str) -> error::Result<Oid> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        Ok(element.array_type())
+    }
+
+    fn operator_function(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        _: Oid,
+        _: Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(None)
+    }
+
+    fn function_candidates(
+        &self,
+        _: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>> {
+        Ok(self
+            .candidates(CallName::Function(name), args)?
+            .into_iter()
+            .map(query::Candidate::Builtin)
+            .collect())
+    }
+
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid]) -> error::Result<Option<Oid>> {
+        if !self.builtin_namespace(schema)? {
+            return Ok(None);
+        }
+        Ok(FUNCTIONS.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
+    }
+
+    fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
 
@@ -93,11 +136,19 @@ impl Builtins for Catalog {
         Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Coercion>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>> {
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
-            .map(|c| c.context))
+            .map(|c| CastRule { context: c.context, sql_function: None }))
+    }
+
+    fn cast_function(&self, _: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Err(sql_error::unsupported())
+    }
+
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(oid.display_name().into())
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
@@ -240,7 +291,7 @@ fn explicit_collations_are_validated_by_identity_even_with_the_same_ordering() {
         (r#"SELECT 1 COLLATE "C""#, SqlState::DATATYPE_MISMATCH),
         (
             "SELECT 'a' COLLATE utf8_bin",
-            SqlState::FEATURE_NOT_SUPPORTED,
+            SqlState::UNDEFINED_OBJECT,
         ),
         (
             "SELECT 1::numeric(1001,2)",

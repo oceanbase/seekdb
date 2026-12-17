@@ -1,0 +1,46 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TYPE boxval AS (n int);
+CREATE FUNCTION mk(int) RETURNS boxval IMMUTABLE LANGUAGE SQL AS $$ SELECT row($1+10)::boxval $$;
+CREATE CAST (integer AS boxval) WITH FUNCTION mk(integer) AS ASSIGNMENT;
+SELECT castcontext,castmethod,castfunc::regprocedure AS converter FROM pg_cast WHERE casttarget='boxval'::regtype;
+SELECT refclassid::regclass AS referenced,deptype FROM pg_depend d JOIN pg_cast c ON c.oid=d.objid AND classid='pg_cast'::regclass WHERE casttarget='boxval'::regtype ORDER BY 1;
+--error 42710
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int);
+CREATE TABLE items(v boxval);
+INSERT INTO items VALUES(6);
+CREATE VIEW converted AS SELECT 2::boxval AS v;
+--kill
+--start
+SELECT 4::boxval AS explicit_value;
+SELECT v FROM items;
+--error 2BP01
+DROP FUNCTION mk(int);
+BEGIN;
+DROP CAST (int AS boxval);
+SELECT v FROM converted;
+ROLLBACK;
+SELECT 5::boxval AS restored;
+DROP CAST (int AS boxval);
+--error 42846
+SELECT 2::boxval;
+--error 42704
+DROP CAST (int AS boxval);
+DROP CAST IF EXISTS (int AS boxval);
+DROP CAST IF EXISTS (int AS missing);
+DROP CAST IF EXISTS (missing_schema.unknown_type AS int);
+--kill
+--start
+SELECT v FROM converted;
+CREATE CAST (int AS boxval) WITH FUNCTION mk;
+DROP FUNCTION mk(int) CASCADE;
+--error 42P01
+SELECT v FROM converted;
+SELECT count(*) AS remaining FROM pg_cast WHERE casttarget='boxval'::regtype;
+DROP TABLE items;
+DROP TYPE boxval;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left cast metadata
+}

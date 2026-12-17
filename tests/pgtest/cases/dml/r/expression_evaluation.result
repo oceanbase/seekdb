@@ -1,0 +1,25 @@
+value_out
+99
+99
+first_row
+10
+n
+1
+10
+n
+1
+unknown_match	hit	same_values
+NULL	t	t
+joined	last_index
+a,b	1
+values_out
+{a,NULL}
+id
+1
+2
+id
+2
+1
+id
+1
+2

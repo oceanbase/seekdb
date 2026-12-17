@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE array_values (id int, items int4[]);
+INSERT INTO array_values VALUES (1,'{2,3,2}'),(2,'{NULL}'),(3,'{}'),(4,NULL),(5,'{2,NULL}');
+SELECT id, items && '{NULL,2}' AS overlap, items @> '{2,2}' AS contains, items <@ '{2,3}' AS contained, items @> '{}' AS all_empty FROM array_values ORDER BY id;
+SELECT '{3}' && items AS reversed FROM array_values WHERE id=1;
+SELECT '{a,"x,y"}'::text[] OPERATOR(pg_catalog.&&) '{"x,y"}' AS quoted;
+--error 42883
+SELECT '{1}'::int4[] && '{1}'::text[];
+ALTER TABLE array_values ADD CONSTRAINT disjoint CHECK (NOT (items && '{6,7}'));
+--kill
+--start
+--error 23514
+INSERT INTO array_values VALUES(6,'{1,7}');
+SELECT id FROM array_values WHERE items && '{2}' ORDER BY id;
+SELECT arraycontains('{1,2}'::int4[], '{1}'), arraycontained('{2}'::int4[], '{1,2}'), arrayoverlap('{NULL}'::text[], '{NULL}');
+DROP TABLE array_values;

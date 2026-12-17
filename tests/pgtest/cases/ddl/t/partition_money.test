@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT 1234::money AS price, '($1,234.567)'::money AS debit, '-0.005'::money AS rounded;
+SELECT to_char(12, '99') AS exact_width, to_char(12, 'FM9999') AS compact, to_char(-2::bigint, '009') AS padded;
+CREATE TABLE payments(price money) PARTITION BY LIST(price);
+CREATE TABLE amount_a PARTITION OF payments FOR VALUES IN (1, '$2.00', to_char(3,'99')::int);
+CREATE TABLE amount_b PARTITION OF payments FOR VALUES IN ('-$5.50');
+SELECT pg_get_partition_constraintdef('amount_a'::regclass) AS constraint_sql;
+INSERT INTO payments VALUES(1), ('2.00'), ('$3.00'), ('-5.50');
+SELECT price FROM amount_a ORDER BY price;
+SELECT price FROM amount_b;
+--error 42P17
+CREATE TABLE duplicate_price PARTITION OF payments FOR VALUES IN ('1.004');
+--error 23514
+INSERT INTO payments VALUES ('1.01');
+DROP TABLE payments;

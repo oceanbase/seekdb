@@ -1,0 +1,57 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Temporary relations use ordinary catalog rows. Only their owning
+//! session searches this namespace, which is removed as a dependency root.
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const PREFIX: &str = "pg_temp_";
+
+pub struct TemporaryNamespace(String);
+
+impl Default for TemporaryNamespace {
+    fn default() -> Self {
+        // Startup discards orphan namespaces before accepting connections.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(format!("{PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+    }
+}
+
+impl TemporaryNamespace {
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+pub(crate) fn temporary_schema(name: &str) -> bool {
+    name.strip_prefix(PREFIX)
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+}
+
+impl ClusterCatalog {
+    pub fn temporary_namespaces(self, snapshot: &dyn catalog_storage::View) -> Result<Vec<(String, TemporaryNamespace)>> {
+        let shared = self.shared(snapshot);
+        let mut orphans = Vec::new();
+        for db in shared.all::<Database>()? {
+            let reader = shared.database(&db.datname)?;
+            for ns in reader.all::<Namespace>()? {
+                if temporary_schema(&ns.nspname) {
+                    orphans.push((db.datname.clone(), TemporaryNamespace(ns.nspname)));
+                }
+            }
+        }
+        Ok(orphans)
+    }
+}

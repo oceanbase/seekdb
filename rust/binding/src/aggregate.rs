@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::tail::SortInput;
 use crate::scalar::ExpressionScope;
 
-use parser::query::{NullPlacement, SortDirection};
 use parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::{BindingContext, ColumnScope, Expr, Namespace, SortKey};
+use crate::{BindingContext, ColumnScope, Expr, Namespace};
 use ::sql_types::{Oid, SqlType};
 use catalog_types::ColumnWidth;
 
@@ -36,7 +36,7 @@ impl BindAggregate for AggregateFunction {
     }
 
     fn check_supported(self, distinct: bool) -> error::Result<()> {
-        if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(sql_error::syntax())
         } else if matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor) {
             Err(sql_error::unsupported())
@@ -52,13 +52,7 @@ pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
     distinct: bool,
     pub(crate) arguments: Vec<OperandInput<'sql>>,
-    order: Vec<AggregateSortInput<'sql>>,
-}
-
-struct AggregateSortInput<'sql> {
-    value: OperandInput<'sql>,
-    descending: bool,
-    nulls_first: bool,
+    order: Vec<SortInput<OperandInput<'sql>>>,
 }
 
 impl<'sql> AggregateInput<'sql> {
@@ -66,6 +60,7 @@ impl<'sql> AggregateInput<'sql> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
+            NodeKind::ArrayAgg if context.catalog_types => AggregateFunction::ArrayAgg,
             NodeKind::Sum => AggregateFunction::Sum,
             NodeKind::Avg => AggregateFunction::Avg,
             NodeKind::Min => AggregateFunction::Min,
@@ -101,14 +96,8 @@ impl<'sql> AggregateInput<'sql> {
             _ => return None,
         };
         let order = node.aggregate_sort_keys().map(|sort| {
-            let descending = sort.direction == SortDirection::Descending;
-            let nulls_first = sort.nulls == NullPlacement::First
-                || (sort.nulls == NullPlacement::Default && !descending);
-            Some(AggregateSortInput {
-                value: OperandInput::read_nested(sort.expression, context, false, depth + 1)?,
-                descending,
-                nulls_first,
-            })
+            let value = OperandInput::read_nested(sort.expression, context, false, depth + 1)?;
+            Some(SortInput::new(value, &sort, context))
         }).collect::<Option<Vec<_>>>()?;
         Some(Self { function, distinct, arguments, order })
     }
@@ -156,7 +145,7 @@ impl<'sql> AggregateInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let Some(expression) = bind_operand(&key.value)? else { return Ok(None) };
-            order.push(SortKey { expression, descending: key.descending, nulls_first: key.nulls_first });
+            order.push(key.bound(expression));
         }
         if !matches!(
             location,
@@ -167,6 +156,16 @@ impl<'sql> AggregateInput<'sql> {
                 return Ok(None);
             }
             return Err(crate::diagnostic::grouping());
+        }
+        if self.function == AggregateFunction::ArrayAgg {
+            if let Some(catalog) = parameters.builtins() {
+                let mut value = crate::overload::function(catalog, "array_agg", arguments)?;
+                if let Expr::Aggregate(agg) = &mut value {
+                    agg.order = order;
+                    agg.distinct = self.distinct;
+                }
+                return Ok(Some(value));
+            }
         }
         let result = result_type(self.function, arguments.first(), context);
         let (return_type, width) = result.unzip();

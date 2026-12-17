@@ -1,0 +1,58 @@
+--disable_query_log
+create table wbase(k int primary key,n int, g int generated always as (n*2) stored);
+create view wlow as select n+2 as extra,k,n,g from wbase where g<14;
+create view wmid as select n as val,k as id from wlow where extra>1 with local check option;
+create view wtop as select * from wmid with check option;
+--kill
+--start
+--error 44000
+insert into wtop values (2,1),(9,2);
+--echo [$pg_error_detail]
+insert into wtop select 3,3;
+--error 44000
+insert into wtop values (null,4);
+--echo [$pg_error_detail]
+insert into wmid values (8,5);
+--error 44000
+update wtop set val=7;
+--echo [$pg_error_detail]
+--error 44000
+update wtop set val=-1;
+--echo [$pg_error_detail]
+update wtop set val=4;
+select * from wbase order by k;
+begin;
+alter view wtop reset (check_option);
+insert into wtop values (11,6);
+select * from wbase order by k;
+rollback;
+--error 44000
+insert into wtop values (11,6);
+--echo [$pg_error_detail]
+select * from wbase order by k;
+drop view wtop,wmid,wlow;
+drop table wbase;
+create table wg(n int, g int generated always as (n*2) virtual);
+create view wgv as select n from wg where g<10 with check option;
+insert into wgv values (3);
+--error 44000
+insert into wgv values (6);
+--echo [$pg_error_detail]
+--error 44000
+update wgv set n=10;
+--echo [$pg_error_detail]
+select * from wg order by n;
+drop view wgv;
+drop table wg;
+create table wx(k int, v int[]);
+create view wxv as select * from wx where k=any(v) with check option;
+insert into wxv values (4, '{3,4}'::int[]);
+--error 44000
+insert into wxv values (5, '{3,4}'::int[]);
+--echo [$pg_error_detail]
+--error 44000
+update wxv set v='{1,2}'::int[];
+--echo [$pg_error_detail]
+select * from wx order by k;
+drop view wxv;
+drop table wx;

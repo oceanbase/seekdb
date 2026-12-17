@@ -1,0 +1,4 @@
+--disable_query_log
+SELECT pg_tablespace_size('pg_default'::name)=pg_tablespace_size(1663::oid) AS same_size;
+SELECT pg_database_size(oid)>=0 AS has_data FROM pg_database WHERE datname=current_database();
+SELECT pg_catalog."timestamp"('2024-03-01'::date) AS day_start;

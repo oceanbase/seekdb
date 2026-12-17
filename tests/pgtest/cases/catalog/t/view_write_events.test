@@ -1,0 +1,15 @@
+--disable_query_log
+create table event_t(id int,x int);
+create view event_v as select x+1 as e, id as a from event_t;
+create view event_e as select e from event_v;
+create view event_r as select distinct a from event_v;
+select pg_relation_is_updatable('event_t'::regclass,false) as base,pg_relation_is_updatable('event_v'::regclass,false) as mix,pg_relation_is_updatable('event_e'::regclass,true) as expr,pg_relation_is_updatable('event_r'::regclass,false) as ro;
+SELECT events & 4 != 0 AS upd, events & 8 != 0 AS ins, events & 16 != 0 AS del FROM pg_catalog.pg_relation_is_updatable('event_e'::regclass,false) t(events);
+select pg_column_is_updatable('event_v'::regclass,1::smallint,false) as expr,pg_column_is_updatable('event_v'::regclass,2::smallint,true) as direct,pg_column_is_updatable('event_e'::regclass,1::smallint,false) as nested;
+select pg_relation_is_updatable(0::regclass,false) as missing,pg_column_is_updatable('event_t'::regclass,(-1)::smallint,false) as systemcol,pg_relation_is_updatable(null::regclass,true) as unknown;
+select table_name,is_updatable,is_insertable_into,is_trigger_updatable,is_trigger_deletable,is_trigger_insertable_into from information_schema.views where table_name like 'event%' and table_schema='public' order by 1;
+create rule event_redirect as on insert to event_r do instead insert into event_t values(new.*);
+select pg_relation_is_updatable('event_r'::regclass,false) as redirected;
+drop rule event_redirect on event_r;
+drop view event_e,event_r,event_v;
+drop table event_t;

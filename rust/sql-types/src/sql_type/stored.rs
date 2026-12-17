@@ -20,6 +20,15 @@ use super::{info, EnumMembers, LobSize, SqlType, Oid, Repr, TypeInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+// Domains have one concrete base. Keep it non-recursive on disk too.
+#[derive(Debug, Serialize, Deserialize)]
+enum DomainBase {
+    Builtin(Oid, i32),
+    Composite(Oid),
+    RecordArray(Oid, Oid),
+    Opaque(Oid, i32),
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredType<Members> {
@@ -34,6 +43,12 @@ struct StoredType<Members> {
     members: Option<Members>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opaque: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composite: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_element: Option<Oid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain_base: Option<DomainBase>,
 }
 
 impl SqlType {
@@ -45,6 +60,20 @@ impl SqlType {
             width: self.0.width(),
             lob_size: self.lob_size(),
             members: self.enum_members(),
+            composite: self.is_composite().then_some(true),
+            record_element: self.record_element(),
+            domain_base: self.is_domain().then(|| {
+                let base = self.base_type();
+                if base.is_composite() {
+                    DomainBase::Composite(base.oid())
+                } else if let Some(element) = base.record_element() {
+                    DomainBase::RecordArray(base.oid(), element)
+                } else if matches!(base.type_info(), Some(TypeInfo::Opaque { .. })) {
+                    DomainBase::Opaque(base.oid(), base.typmod())
+                } else {
+                    DomainBase::Builtin(base.oid(), base.typmod())
+                }
+            }),
             opaque: matches!(self.type_info(), Some(TypeInfo::Opaque { .. })).then_some(true),
         }
     }
@@ -72,7 +101,44 @@ impl StoredType<EnumMembers> {
             lob_size,
             members,
             opaque,
+            composite,
+            record_element,
+            domain_base,
         } = self;
+        if composite.is_some() || record_element.is_some() {
+            if !matches!((composite, record_element), (Some(true), None) | (None, Some(_)))
+                || typmod != -1
+                || collation != Oid::INVALID
+                || domain_base.is_some()
+                || members.is_some()
+                || opaque.is_some()
+                || width.is_some()
+                || lob_size.is_some()
+            {
+                return None;
+            }
+            return match record_element {
+                Some(element) => SqlType::record_array(oid, element),
+                None => SqlType::composite(oid),
+            };
+        }
+        if let Some(base) = domain_base {
+            if typmod != -1 || members.is_some() || opaque.is_some() || width.is_some() || lob_size.is_some()
+            {
+                return None;
+            }
+            let base = match base {
+                DomainBase::Builtin(id, modifier) => SqlType::from_catalog(id, modifier, collation)?,
+                DomainBase::Opaque(id, modifier) => SqlType::opaque(id, modifier, collation)?,
+                DomainBase::Composite(id) if collation == Oid::INVALID => SqlType::composite(id)?,
+                DomainBase::RecordArray(id, elem) if collation == Oid::INVALID => SqlType::record_array(id, elem)?,
+                _ => return None,
+            };
+            return SqlType::domain(oid, base);
+        }
+        if oid == Oid::RECORD {
+            return None;
+        }
         let plain = typmod == -1 && collation == Oid::INVALID;
         match (members, opaque, width, lob_size) {
             (None, None, None, None) => {

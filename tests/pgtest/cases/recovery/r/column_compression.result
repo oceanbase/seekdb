@@ -1,0 +1,8 @@
+tbl	pglz
+child	t
+clone	t
+t	f
+tbl	pglz
+child	t
+clone	f
+t	t

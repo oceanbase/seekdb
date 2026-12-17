@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE pk(k int PRIMARY KEY);
+CREATE TABLE fk(k int REFERENCES pk);
+INSERT INTO pk VALUES(1);
+--connect other
+SET lock_timeout='200ms';
+--switch default
+BEGIN;
+INSERT INTO fk VALUES(1);
+--switch other
+--error 55P03
+DELETE FROM pk WHERE k=1;
+--switch default
+COMMIT;
+--switch other
+--error 23503
+DELETE FROM pk WHERE k=1;
+--switch default
+BEGIN;
+DELETE FROM fk WHERE k=1;
+DELETE FROM pk WHERE k=1;
+--switch other
+--error 55P03
+INSERT INTO fk VALUES(1);
+--switch default
+COMMIT;
+--switch other
+--error 23503
+INSERT INTO fk VALUES(1);
+--disconnect other
+--switch default
+SELECT count(*) AS orphans FROM fk;
+DROP TABLE fk,pk;

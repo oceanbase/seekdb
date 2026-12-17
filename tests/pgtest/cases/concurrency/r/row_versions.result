@@ -1,0 +1,12 @@
+label	n
+base	0
+label	n
+winner	2
+id	label	n
+1	base	0
+2	keep	1
+label	n
+winner	2
+id	label	n
+2	keep	1
+1	winner	2

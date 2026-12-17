@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE known (id int);
+CREATE TABLE IF NOT EXISTS known (k int,k int);
+CREATE TABLE IF NOT EXISTS known AS SELECT 8 AS n;
+CREATE SEQUENCE IF NOT EXISTS known;
+CREATE INDEX IF NOT EXISTS known ON known(id);
+--error 42P07
+CREATE TABLE known AS SELECT 9 AS n;
+--error 42P07
+CREATE SEQUENCE known;
+--error 42P07
+CREATE TABLE known(id int);
+--error 42P07
+CREATE INDEX known ON known(id);
+--error 42703
+CREATE TABLE IF NOT EXISTS known AS SELECT missing;
+--error 42703
+CREATE TABLE IF NOT EXISTS known AS SELECT 1 WHERE nonexistent;
+--error 42703
+SELECT missing;
+CREATE SEQUENCE skipped;
+CREATE TABLE IF NOT EXISTS known AS SELECT nextval('skipped') AS id;
+SELECT nextval('skipped') AS first_value;
+DROP SEQUENCE skipped;
+SELECT * FROM known;
+DROP TABLE known;

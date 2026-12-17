@@ -66,7 +66,7 @@ impl BindCase for CaseExpr {
         };
         Ok(Some(Self {
             operand,
-            arms: bound_arms,
+            comparison_type:Default::default(),arms:bound_arms,
             otherwise,
             return_type: None,
             nullable: true,
@@ -139,6 +139,11 @@ impl<'sql> CaseInput<'sql> {
             return Ok(None);
         };
         if let Some(builtins) = catalog.builtins() {
+            if let Some(input) = &mut bound.operand {
+                let values = std::iter::once(&mut *input).chain(bound.arms.iter_mut().map(|arm| &mut arm[0]));
+                crate::overload::common(builtins, values, "CASE")?;
+                bound.comparison_type = crate::type_rules::postgres_text_comparison(input).unwrap_or_default();
+            }
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
             let result = crate::overload::common(builtins, values, "CASE")?;

@@ -1,0 +1,23 @@
+relname	indclass
+pair	3124 1978
+scaled	1978 3124
+total	3124
+relname	indclass
+pair	3124 1978
+scaled	1978 3124
+total	3124
+relname	attnum	atttypid
+pair	1	20
+pair	2	23
+scaled	1	23
+scaled	2	20
+total	1	20
+id	x	y	z
+1	1	2	1
+2	3	4	2
+3	2147483647	3	3
+id	x	y	z
+1	1	2	1
+2	3	4	2
+3	2147483647	3	3
+relname

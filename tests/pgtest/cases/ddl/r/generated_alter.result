@@ -1,0 +1,15 @@
+Warnings:
+NOTICE	00000	column "x" of relation "calc" is not a generated column, skipping
+x	y	amount
+1	4	2
+2	6	3
+x	y	amount
+1	4	5
+2	6	7
+y	amount
+3	4
+6	7
+amount
+4
+7
+9

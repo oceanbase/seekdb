@@ -171,7 +171,7 @@ impl TransactionDirectory {
         let mut entry = recent.or_else(|| self.active.remove(&id)).unwrap_or_else(|| Box::new(TxEntry::new(id)));
         entry.part = part;
         entry.end_scn = end_scn;
-        entry.visibility.publish(outcome);
+        entry.visibility.publish(outcome, entry.end_scn);
         assert!(self.decided.insert(id, entry).is_none());
     }
 

@@ -16,32 +16,53 @@
 use super::{Ddl, DropBehavior};
 use catalog::TableName;
 
-impl<S: catalog_storage::SchemaChange> Ddl<S> {
-    pub fn create_view(&self, name: TableName<'_>, query: query::Query<'_>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_create_view(name, query)?))
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn create_view(
+        &self,
+        name: TableName<'_>,
+        query: query::Query<'_>,
+        replace: bool,
+        options: &[catalog::RelationOption<'_>],
+    ) -> error::Result<()> {
+        self.execute(|catalog| {
+            let change = catalog.stage_create_view(name, query, replace, options)?;
+            self.rebuild_record_indexes(self.project_records(&catalog, change)?)
+        })
+    }
+
+    pub fn alter_view(
+        &self,
+        name: TableName<'_>,
+        change: catalog::ViewChange<'_>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
+    }
+
+    pub fn change_insert_rule(
+        &self,
+        view: TableName<'_>,
+        rule: &str,
+        target: Option<TableName<'_>>,
+        update: bool,
+    ) -> error::Result<()> {
+        self.execute(|catalog| {
+            match target {
+                Some(table) => catalog.stage_insert_rule(view, rule, table, update)?,
+                None => catalog.drop_rule(view, rule)?,
+            }
+            Ok(())
+        })
     }
 
     pub fn drop_views(
         &self,
-        mut names: Vec<TableName<'_>>,
+        names: Vec<TableName<'_>>,
         if_exists: bool,
         behavior: DropBehavior,
-    ) -> error::Result<()> {
-        names.sort_unstable_by_key(|n| (n.schema, n.table));
-        names.dedup_by_key(|n| (n.schema, n.table));
-        self.execute(|catalog| {
-            let mut roots = Vec::new();
-            for name in names {
-                match catalog.lock_view_for_drop(name) {
-                    Err(catalog::Error::TableNotFound | catalog::Error::SchemaNotFound)
-                        if if_exists =>
-                    {
-                        continue
-                    }
-                    root => roots.push(root?),
-                }
-            }
-            self.delete_objects(&catalog, &roots, behavior, &mut [])
+        path: catalog::SearchPath<'_>,
+    ) -> error::Result<Vec<String>> {
+        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
+            catalog.lock_view_for_drop(name)
         })
     }
 }

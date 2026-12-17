@@ -1,0 +1,20 @@
+fn	tgtype	tgdeferrable	tginitdeferred
+"RI_FKey_check_ins"	5	t	t
+"RI_FKey_check_upd"	17	t	t
+"RI_FKey_cascade_upd"	17	f	f
+"RI_FKey_noaction_del"	9	t	t
+pid
+1
+99
+pid
+4
+99
+id
+4
+fn	tgdeferrable	tginitdeferred
+"RI_FKey_check_ins"	f	f
+"RI_FKey_check_upd"	f	f
+"RI_FKey_cascade_upd"	f	f
+"RI_FKey_noaction_del"	f	f
+count
+0

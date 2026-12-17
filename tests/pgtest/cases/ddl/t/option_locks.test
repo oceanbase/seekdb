@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE lock_parent(id int PRIMARY KEY, label text);
+CREATE TABLE lock_child(id int PRIMARY KEY, pid int);
+CREATE VIEW labels AS SELECT label FROM lock_parent;
+BEGIN;
+ALTER TABLE lock_parent SET (toast.autovacuum_enabled = off, fillfactor = 75);
+SELECT c.relkind, c.reloptions, l.mode FROM pg_class c JOIN pg_locks l ON c.oid=l.relation
+ WHERE l.pid=pg_backend_pid() AND (c.oid='lock_parent'::regclass OR c.oid=(SELECT reltoastrelid FROM pg_class WHERE oid='lock_parent'::regclass)) ORDER BY 1;
+ROLLBACK;
+SELECT count(*) AS changed FROM pg_class WHERE reloptions IS NOT NULL AND (oid='lock_parent'::regclass OR oid=(SELECT reltoastrelid FROM pg_class WHERE oid='lock_parent'::regclass));
+--error 22023
+ALTER TABLE labels SET (fillfactor=80);
+--error 22023
+ALTER VIEW labels SET (autovacuum_enabled=true);
+BEGIN;
+ALTER VIEW labels SET (security_barrier=off);
+SELECT reloptions FROM pg_class WHERE oid='labels'::regclass;
+SELECT mode FROM pg_locks WHERE relation='labels'::regclass AND pid=pg_backend_pid();
+ALTER TABLE labels RESET (security_barrier);
+SELECT reloptions IS NULL AS reset FROM pg_class WHERE oid='labels'::regclass;
+COMMIT;
+BEGIN;
+ALTER TABLE lock_child ADD CONSTRAINT fk FOREIGN KEY (pid) REFERENCES lock_parent(id) NOT VALID;
+SELECT relation::regclass AS idx, mode FROM pg_locks WHERE relation IN ('lock_parent_pkey'::regclass,'lock_child_pkey'::regclass) AND pid=pg_backend_pid();
+COMMIT;
+BEGIN;
+ALTER TABLE lock_child VALIDATE CONSTRAINT fk;
+SELECT relation::regclass AS idx, mode FROM pg_locks WHERE relation IN ('lock_parent_pkey'::regclass,'lock_child_pkey'::regclass) AND pid=pg_backend_pid() ORDER BY 1;
+COMMIT;
+DROP VIEW labels;
+DROP TABLE lock_child, lock_parent;

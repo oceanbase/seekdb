@@ -80,25 +80,31 @@ impl CheckpointStore {
         Ok(recycled)
     }
 
+    /// Return whether physical work was attempted. Blocked tablets wait for the
+    /// next maintenance pass rather than repeatedly waking the worker.
     pub(super) fn reclaim_retired(
         &self,
         engine: &Engine,
         tablets: &TabletStore,
-        tablet: TabletId,
-        retired_scn: u64,
+        candidates: &[(u64, TabletId)],
         budget: NonZeroUsize,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let selected = self.pin_selection()?;
-        // An older checkpoint can still replay the tablet's creation.
-        if retired_scn <= *selected.selected_scn
-            && engine
-                .can_release_tablet(tablet)
-                .map_err(Error::transaction)?
-        {
-            tablets
-                .remove_retired_tablet(tablet, budget)
-                .map_err(Error::Tablet)?;
+        let mut ready = std::collections::BTreeMap::new();
+        for &(version, id) in candidates {
+            if version <= *selected.selected_scn
+                && engine.prepare_retirement(id, version).map_err(Error::transaction)?
+            {
+                ready.insert(id, version);
+            }
         }
-        Ok(())
+        if ready.is_empty() {
+            return Ok(false);
+        }
+        let ids: Vec<_> = ready.keys().copied().collect();
+        for id in tablets.remove_retired_tablets(&ids, budget).map_err(Error::Tablet)? {
+            engine.finish_retirement(id, ready[&id]).map_err(Error::transaction)?;
+        }
+        Ok(true)
     }
 }

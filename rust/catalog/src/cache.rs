@@ -196,12 +196,7 @@ fn oversized_records_bypass_admission() {
     let key = b"large";
     let large = cache
         .load(&snapshot, root, key, || {
-            Ok(Some(Database {
-                oid: Oid(42),
-                datname: "a".repeat(SLOT_BYTES),
-                datdba: Oid(10),
-                datallowconn: 1,
-            }))
+            Ok(Some(Database::new(Oid(42), "a".repeat(SLOT_BYTES))))
         })
         .unwrap();
     assert_eq!(large.unwrap().datname.len(), SLOT_BYTES);
@@ -227,12 +222,7 @@ fn colliding_keys_evict_without_cross_database_hits() {
         .map(|db| DatabaseId(db).root(Class::DEF.oid))
         .find(|tablet| slot(*tablet, &first) == slot(local, &first))
         .unwrap();
-    let present = Some(Database {
-        oid: Oid(5),
-        datname: "local".into(),
-        datdba: Oid(10),
-        datallowconn: 1,
-    });
+    let present = Some(Database::new(Oid(5), "local".into()));
     let absent: Option<Database> = None;
     assert_eq!(
         cache

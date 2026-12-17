@@ -1,0 +1,25 @@
+opcname	visible
+int4_ops	t
+int4_ops	t
+visible	missing	missing_family	missing_dictionary
+t	NULL	NULL	NULL
+quoted	options	remaining
+public."X"	ADMIN, SET	{NULL,b}
+datname	spcname	builtin	has_size
+test	pg_default	t	t
+datname	usename	state
+test	root	active
+stats
+0
+signature	source_found
+show_me(integer)	t
+proname	lanname
+show_me	sql
+relid	parentrelid	isleaf	level
+psql_root	NULL	f	0
+psql_child	psql_root	t	1
+relname	parts	has_size
+psql_child	1	t
+psql_root	2	t
+source_found
+t

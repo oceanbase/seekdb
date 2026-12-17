@@ -1,0 +1,41 @@
+code	v	x
+1	2	9
+6	7	9
+code	v	x
+1	2	9
+4	99	12
+code	v	x
+21	8	12
+code	v	updated
+1	2	9
+4	99	12
+6	7	9
+8	60000	5
+21	8	12
+relname	atttypid
+changes	20
+firstp	20
+lastp	20
+middlep	20
+code	updated
+1	9
+4	12
+6	9
+8	5
+21	12
+code
+4
+code	updated
+1	9
+4	12
+6	9
+8	5
+21	12
+relname
+k	v	a
+1	2	5
+2	NULL	15
+k	v	a	b
+1	7	3	8
+1	2	5	8
+1	2	5	8

@@ -1,0 +1,67 @@
+--disable_query_log
+CREATE ROLE locker;
+CREATE TABLE root_t(a int);
+CREATE TABLE child_t(b int) INHERITS(root_t);
+CREATE VIEW locks_v AS SELECT * FROM root_t;
+CREATE VIEW locks_iv WITH (security_invoker=true) AS SELECT * FROM root_t;
+GRANT SELECT(a) ON root_t TO locker;
+SET ROLE locker;
+BEGIN;
+--error 42501
+LOCK TABLE root_t IN ACCESS SHARE MODE;
+ROLLBACK;
+RESET ROLE;
+GRANT SELECT ON root_t TO locker;
+SET ROLE locker;
+BEGIN;
+LOCK root_t * IN ACCESS SHARE MODE;
+--error 42501
+LOCK child_t IN ACCESS SHARE MODE;
+ROLLBACK;
+BEGIN;
+--error 42501
+LOCK ONLY root_t IN ROW SHARE MODE;
+ROLLBACK;
+RESET ROLE;
+GRANT INSERT ON root_t TO locker;
+SET ROLE locker;
+BEGIN;
+LOCK root_t IN ROW EXCLUSIVE MODE;
+--error 42501
+LOCK root_t IN SHARE UPDATE EXCLUSIVE MODE;
+ROLLBACK;
+RESET ROLE;
+GRANT UPDATE ON locks_v,locks_iv TO locker;
+--connect other
+BEGIN;
+LOCK TABLE child_t;
+--switch default
+BEGIN;
+LOCK ONLY root_t NOWAIT;
+--error 55P03
+LOCK root_t NOWAIT;
+ROLLBACK;
+SET ROLE locker;
+BEGIN;
+--error 55P03
+LOCK locks_v NOWAIT;
+ROLLBACK;
+--switch other
+ROLLBACK;
+--disconnect other
+--switch default
+BEGIN;
+LOCK locks_v;
+ROLLBACK;
+BEGIN;
+--error 42501
+LOCK locks_iv;
+ROLLBACK;
+RESET ROLE;
+BEGIN;
+LOCK ONLY root_t, child_t IN SHARE MODE NOWAIT;
+COMMIT;
+DROP VIEW locks_iv,locks_v;
+DROP TABLE child_t,root_t;
+DROP ROLE locker;
+--echo lock permissions verified

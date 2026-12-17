@@ -24,7 +24,7 @@ use std::{
 
 use super::{
     Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind,
-    ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, OperationHandle, Outcome, Result,
+    ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, Outcome, Result,
     SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, TransactionOperation, TxId,
 };
 
@@ -48,7 +48,6 @@ pub(super) enum WaitEnd {
 
 struct WaitEdge {
     holder: TxId,
-    waiter_operation: Arc<OperationHandle>,
     released: Arc<LockReleaseSignal>,
     cancelled: AtomicBool,
 }
@@ -101,10 +100,16 @@ impl LockReleaseSignal {
     }
 }
 
+struct ObjectWait {
+    tx: TxId,
+    claims: Vec<(LockObject, ObjectLockMode)>,
+    since: std::time::SystemTime,
+}
+
 // Process-local wait graph and object-lock queue, protected by the transaction State lock.
 #[derive(Default)]
 pub(super) struct LockWaits {
-    object_lock_waiters: BTreeMap<(u8, u64), (TxId, Vec<(LockObject, ObjectLockMode)>)>,
+    object_lock_waiters: BTreeMap<(u8, u64), ObjectWait>,
     object_lock_ticket: u64,
     object_locks_changed: Arc<LockReleaseSignal>,
     schema_lock_waiters: BTreeSet<TxId>,
@@ -192,9 +197,9 @@ impl LockWaits {
         object: LockObject,
         mode: ObjectLockMode,
     ) -> bool {
-        self.object_lock_waiters.values().any(|(owner, locks)| {
-            *owner != tx
-                && locks
+        self.object_lock_waiters.values().any(|wait| {
+            wait.tx != tx
+                && wait.claims
                     .iter()
                     .any(|&(target, requested)| target == object && !requested.compatible(mode))
         })
@@ -209,7 +214,6 @@ impl LockWaits {
         });
         let edge = Arc::new(WaitEdge {
             holder,
-            waiter_operation: Arc::clone(&tx.operation),
             released,
             cancelled: AtomicBool::new(false),
         });
@@ -243,11 +247,12 @@ impl State {
         if let Some(edge) = waits.waiting_edge(id) {
             owners.push(edge.holder);
         }
-        if let Some((order, (_, requests))) = waits
+        if let Some((order, wait)) = waits
             .object_lock_waiters
             .iter()
-            .find(|(_, (tx, _))| *tx == id)
+            .find(|(_, wait)| wait.tx == id)
         {
+            let requests = &wait.claims;
             let conflicts = |held: &[(LockObject, ObjectLockMode)]| {
                 requests.iter().any(|&(obj, mode)| {
                     held.iter()
@@ -260,15 +265,31 @@ impl State {
                     owners.push(owner);
                 }
             }
-            for (_, (owner, earlier)) in waits.object_lock_waiters.range(..*order) {
-                if *owner != id && conflicts(earlier) {
-                    owners.push(*owner);
+            for (_, earlier) in waits.object_lock_waiters.range(..*order) {
+                if earlier.tx != id && conflicts(&earlier.claims) {
+                    owners.push(earlier.tx);
                 }
             }
         }
     }
 
     fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
+        // Without queued object locks the live wait graph consists of acyclic
+        // chains. Follow the single blocker without allocating a traversal set.
+        if self.live.lock_waits.objects_idle() {
+            let mut id = first;
+            while id != target {
+                if let Some(child) = self.suspended_child(id) {
+                    id = child;
+                } else if let Some(edge) = self.live.lock_waits.waiting_edge(id) {
+                    id = edge.holder;
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         let mut pending = vec![first];
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -283,33 +304,55 @@ impl State {
         false
     }
 
-    fn deadlock_victim(
-        &self,
-        waiter: TxId,
-        mut holder: TxId,
-    ) -> Option<(TxId, Option<Arc<WaitEdge>>)> {
-        let mut victim = (waiter, None);
-        // Registered edges are acyclic. Transaction IDs follow admission order.
-        while holder != waiter {
-            if let Some(child) = self.suspended_child(holder) {
-                // The parent runs no statement while the child is active.
-                // A SQL worker can only unwind a transaction with a real wait.
-                holder = child;
-                continue;
-            }
-            let edge = self.live.lock_waits.waiting_edge(holder)?;
-            if holder > victim.0 {
-                victim = (holder, Some(Arc::clone(&edge)));
-            }
-            holder = edge.holder;
-        }
-        Some(victim)
-    }
-
     fn suspended_child(&self, parent: TxId) -> Option<TxId> {
         let child = self.transactions.get(&parent)?.workspace().suspended_on?;
         (self.transactions.get(&child)?.outcome() == Outcome::Active).then_some(child)
     }
+}
+
+impl super::Snapshot {
+    pub fn lock_activity(&self) -> Result<super::LockSnapshot> {
+        let state = self.handles.reader.state.read().unwrap();
+        state.running()?;
+        let mut snapshot = super::LockSnapshot::default();
+        for (&id, entry) in state.transactions.active_entries() {
+            let workspace = entry.workspace();
+            let client_id = workspace.client_id;
+            if client_id == 0 || entry.outcome() != Outcome::Active {
+                continue;
+            }
+            snapshot.owners.push((id, client_id));
+            let mut record = |object, mode, fast_path, waiting_since| {
+                snapshot.objects.push(super::LockActivity {
+                    id, client_id, object, mode, fast_path, waiting_since,
+                });
+            };
+            if let Some(key) = std::num::NonZeroU64::new(workspace.first_relation.load(Ordering::Acquire)) {
+                let object = LockObject { kind: ObjectLockKind::Table, id: key };
+                record(object, ObjectLockMode::AccessShare, true, None);
+            }
+            if let Some(locks) = state.live.transient_object_locks.get(&id) {
+                for &(object, mode) in locks {
+                    record(object, mode, false, None);
+                }
+            }
+        }
+        for wait in state.live.lock_waits.object_lock_waiters.values() {
+            let Some(entry) = state.transactions.get(&wait.tx) else { continue };
+            let client_id = entry.workspace().client_id;
+            if client_id == 0 || entry.outcome() != Outcome::Active {
+                continue;
+            }
+            for &(object, mode) in &wait.claims {
+                snapshot.objects.push(super::LockActivity {
+                    id: wait.tx, client_id, object, mode, fast_path: false,
+                    waiting_since: Some(wait.since),
+                });
+            }
+        }
+        Ok(snapshot)
+    }
+
 }
 
 impl Engine {
@@ -431,56 +474,26 @@ impl Engine {
     ) -> Result<Option<LockRelease>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        loop {
-            let mut state = self.reader.state.write().unwrap();
-            if state.suspended_child(tx.id).is_some() {
-                return Err(TxFailure::Conflict.into());
-            }
-            let Some(holder) = find_blocker(&state)? else {
-                return Ok(None);
-            };
-            if let Some(edge) = state.live.lock_waits.waiting_edge(tx.id) {
-                return if edge.holder == holder {
-                    Ok(Some(LockRelease(edge)))
-                } else {
-                    Err(Error::Outcome(TxFailure::Conflict))
-                };
-            }
-            match state.deadlock_victim(tx.id, holder) {
-                None if !state.live.lock_waits.objects_idle()
-                    && state.reaches_waiter(tx.id, holder) =>
-                {
-                    drop(state);
-                    self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
-                    return Err(Error::Outcome(TxFailure::Deadlock));
-                }
-                None => return Ok(Some(state.live.lock_waits.register(tx, holder))),
-                Some((victim, None)) => {
-                    drop(state);
-                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
-                    return Err(TxFailure::Deadlock.into());
-                }
-                Some((victim, Some(edge))) => {
-                    // The waiting transaction ordinarily has no operation in flight.
-                    // Do not wait for its operation lock while holding the state lock.
-                    let mut operation = edge
-                        .waiter_operation
-                        .state
-                        .try_lock()
-                        .map_err(|_| Error::Outcome(TxFailure::Conflict))?;
-                    if !matches!(
-                        *operation,
-                        TransactionOperation::Idle | TransactionOperation::Unmodified(_)
-                    ) {
-                        return Err(Error::Outcome(TxFailure::Conflict));
-                    }
-                    drop(state);
-                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
-                    *operation = TransactionOperation::DeadlockVictim;
-                    // The abort might have changed the keys and the wait graph.
-                }
-            }
+        let mut state = self.reader.state.write().unwrap();
+        if state.suspended_child(tx.id).is_some() {
+            return Err(TxFailure::Conflict.into());
         }
+        let Some(holder) = find_blocker(&state)? else {
+            return Ok(None);
+        };
+        if let Some(edge) = state.live.lock_waits.waiting_edge(tx.id) {
+            return if edge.holder == holder {
+                Ok(Some(LockRelease(edge)))
+            } else {
+                Err(Error::Outcome(TxFailure::Conflict))
+            };
+        }
+        if state.reaches_waiter(tx.id, holder) {
+            drop(state);
+            self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
+            return Err(TxFailure::Deadlock.into());
+        }
+        Ok(Some(state.live.lock_waits.register(tx, holder)))
     }
 
     // The shared state guard excludes a conflicting grant or queue change.
@@ -588,8 +601,8 @@ impl Engine {
                     && waits
                         .object_lock_waiters
                         .range(..order)
-                        .any(|(_, (other, waiting))| {
-                            *other != tx.id
+                        .any(|(_, wait)| {
+                            wait.tx != tx.id
                                 && locks.iter().any(|&(object, mode)| {
                                     let already_held = durable.is_none()
                                         && state
@@ -602,7 +615,7 @@ impl Engine {
                                                 })
                                             });
                                     !already_held
-                                        && waiting.iter().any(|&(target, requested)| {
+                                        && wait.claims.iter().any(|&(target, requested)| {
                                             target == object && !mode.compatible(requested)
                                         })
                                 })
@@ -650,10 +663,10 @@ impl Engine {
                         .lock_waits
                         .object_lock_waiters
                         .range(..order)
-                        .any(|(_, (other, earlier))| {
-                            *other != tx.id
-                                && conflicts(earlier)
-                                && state.reaches_waiter(tx.id, *other)
+                        .any(|(_, earlier)| {
+                            earlier.tx != tx.id
+                                && conflicts(&earlier.claims)
+                                && state.reaches_waiter(tx.id, earlier.tx)
                         });
                 if cycle {
                     drop(state);
@@ -667,7 +680,11 @@ impl Engine {
                         .checked_add(1)
                         .ok_or(Error::Exhausted)?;
                     let claims = if release { Vec::new() } else { locks.clone() };
-                    waits.object_lock_waiters.insert(order, (tx.id, claims));
+                    waits.object_lock_waiters.insert(order, ObjectWait {
+                        tx: tx.id,
+                        claims,
+                        since: std::time::SystemTime::now(),
+                    });
                     ticket = Some(order);
                 }
                 Ok(Some(Arc::clone(&waits.object_locks_changed)))

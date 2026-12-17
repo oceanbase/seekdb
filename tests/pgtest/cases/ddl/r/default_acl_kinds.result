@@ -1,0 +1,10 @@
+schema_access	seq_access
+t	t
+denied	allowed
+f	t
+private_access	shared_access
+f	t
+answer	first_value
+5	1
+c
+red

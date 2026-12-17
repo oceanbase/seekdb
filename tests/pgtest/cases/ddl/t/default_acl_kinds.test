@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE ROLE author_role;
+CREATE ROLE reader;
+GRANT CREATE ON DATABASE test TO author_role;
+SET ROLE author_role;
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO reader;
+CREATE SCHEMA work;
+--error 0LP01
+ALTER DEFAULT PRIVILEGES IN SCHEMA work GRANT USAGE ON SCHEMAS TO reader;
+ALTER DEFAULT PRIVILEGES IN SCHEMA work GRANT USAGE ON SEQUENCES TO reader;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+CREATE FUNCTION work.denied(k int) RETURNS int LANGUAGE SQL AS 'SELECT k+1';
+CREATE TYPE work.private_color AS ENUM ('blue');
+ALTER DEFAULT PRIVILEGES IN SCHEMA work GRANT EXECUTE ON FUNCTIONS TO reader;
+ALTER DEFAULT PRIVILEGES IN SCHEMA work GRANT USAGE ON TYPES TO reader;
+CREATE FUNCTION work.allowed(k int) RETURNS int LANGUAGE SQL AS 'SELECT k+1';
+CREATE TYPE work.shared_color AS ENUM ('red');
+CREATE SEQUENCE work.counter;
+RESET ROLE;
+--kill
+--start
+SET ROLE reader;
+SELECT has_schema_privilege('work','USAGE') AS schema_access,
+has_sequence_privilege('work.counter','USAGE') AS seq_access;
+SELECT has_function_privilege('work.denied(int)','EXECUTE') AS denied,
+has_function_privilege('work.allowed(int)','EXECUTE') AS allowed;
+SELECT has_type_privilege('work.private_color','USAGE') AS private_access,
+has_type_privilege('work.shared_color','USAGE') AS shared_access;
+--error 42501
+SELECT work.denied(4);
+SELECT work.allowed(4) AS answer, nextval('work.counter') AS first_value;
+--error 42501
+CREATE TABLE forbidden(c work.private_color);
+CREATE TABLE permitted(c work.shared_color);
+INSERT INTO permitted VALUES ('red');
+SELECT c FROM permitted;
+RESET ROLE;
+DROP OWNED BY reader;
+DROP ROLE reader;
+DROP OWNED BY author_role;
+DROP ROLE author_role;

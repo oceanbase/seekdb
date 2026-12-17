@@ -18,6 +18,27 @@ use ::sql_types::SqlType;
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
+    /// Ordered subscript/value pairs for one target. Preserving the rest
+    /// of the array is part of the write, not a user SELECT reference.
+    ArrayElements(Vec<[Expr; 2]>),
+}
+
+impl AssignmentValue {
+    pub fn expressions(&self) -> &[Expr] {
+        match self {
+            Self::Default => &[],
+            Self::Scalar(expr) => std::slice::from_ref(expr),
+            Self::ArrayElements(changes) => changes.as_flattened(),
+        }
+    }
+
+    pub fn expressions_mut(&mut self) -> &mut [Expr] {
+        match self {
+            Self::Default => &mut [],
+            Self::Scalar(expr) => std::slice::from_mut(expr),
+            Self::ArrayElements(changes) => changes.as_flattened_mut(),
+        }
+    }
 }
 
 pub struct Assignment {

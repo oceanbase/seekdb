@@ -17,6 +17,50 @@
 use crate::SqlType;
 use std::cmp::Ordering;
 
+pub mod acl;
+
+/// PostgreSQL date output style shared by stored definitions and diagnostics.
+#[derive(Clone, Copy)]
+pub enum DateStyle {
+    Iso,
+    German,
+    Numeric { separator: char, day_first: bool },
+}
+
+impl DateStyle {
+    pub fn parse(style: &str) -> Self {
+        match style.split_once(", ") {
+            Some(("German", _)) => Self::German,
+            Some((format @ ("Postgres" | "SQL"), order)) => Self::Numeric {
+                separator: if format == "SQL" { '/' } else { '-' },
+                day_first: order == "DMY",
+            },
+            _ => Self::Iso,
+        }
+    }
+
+    pub fn format(self, iso: String) -> String {
+        let Some((year, rest)) = iso.split_once('-') else { return iso };
+        let Some((month, day)) = rest.split_once('-') else { return iso };
+        match self {
+            Self::Iso => iso,
+            Self::German => format!("{day}.{month}.{year}"),
+            Self::Numeric { separator: sep, day_first: true } => format!("{day}{sep}{month}{sep}{year}"),
+            Self::Numeric { separator: sep, day_first: false } => format!("{month}{sep}{day}{sep}{year}"),
+        }
+    }
+}
+
+pub mod identifier;
+pub mod record;
+mod money;
+mod point;
+mod float;
+pub use float::FloatText;
+pub use point::{Geometry, Point, PointError};
+mod network;
+pub use network::Network;
+pub use money::Money;
 pub mod routines;
 
 /// A catalog object number, interpreted within a catalog and database.
@@ -28,7 +72,6 @@ impl Oid {
     pub const INVALID: Self = Self(0);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
-    pub(crate) const RECORD: Self = Self(2249);
 }
 
 impl From<Oid> for i64 {
@@ -82,18 +125,133 @@ types! {
     REGPROC = 24, "regproc", 4;
     TEXT = 25, "text", -1;
     OID = 26, "oid", 4;
+    TID = 27, "tid", 6;
+    XID = 28, "xid", 4;
+    XID8 = 5069, "xid8", 8;
+    PG_LSN = 3220, "pg_lsn", 8;
+    CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
+    JSON = 114, "json", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
+    POINT = 600, "point", 16;
+    CIDR = 650, "cidr", -1;
+    INET = 869, "inet", -1;
+    CIDR_ARRAY = 651, "_cidr", -1;
+    INET_ARRAY = 1041, "_inet", -1;
+    LSEG = 601, "lseg", 32;
+    PATH = 602, "path", -1;
+    BOX = 603, "box", 32;
+    POLYGON = 604, "polygon", -1;
     FLOAT4 = 700, "float4", 4;
     FLOAT8 = 701, "float8", 8;
+    MONEY = 790, "money", 8;
+    CHAR_ARRAY = 1002, "_char", -1;
+    INT2_ARRAY = 1005, "_int2", -1;
+    OID_ARRAY = 1028, "_oid", -1;
+    NAME_ARRAY = 1003, "_name", -1;
+    ACLITEM = 1033, "aclitem", 16;
+    ACLITEM_ARRAY = 1034, "_aclitem", -1;
+    RECORD = 2249, "record", -1;
+    VOID = 2278, "void", 4;
+    TRIGGER = 2279, "trigger", 4;
+    ANYELEMENT = 2283, "anyelement", 4;
+    ANYNONARRAY = 2776, "anynonarray", 4;
+    ANYCOMPATIBLE = 5077, "anycompatible", 4;
+    ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
+    CSTRING = 2275, "cstring", -2;
+    ANYARRAY = 2277, "anyarray", -1;
     INT4_ARRAY = 1007, "_int4", -1;
+    FLOAT4_ARRAY = 1021, "_float4", -1;
+    FLOAT8_ARRAY = 1022, "_float8", -1;
+    TEXT_ARRAY = 1009, "_text", -1;
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
+    DATE = 1082, "date", 4;
+    TIMESTAMP = 1114, "timestamp", 8;
+    TIMESTAMPTZ = 1184, "timestamptz", 8;
+    INTERVAL = 1186, "interval", 16;
     UNKNOWN = 705, "unknown", -2;
+    REGPROCEDURE = 2202, "regprocedure", 4;
+    REGOPERATOR = 2204, "regoperator", 4;
+    REGCLASS = 2205, "regclass", 4;
+    REGCLASS_ARRAY = 2210, "_regclass", -1;
+    REGROLE = 4096, "regrole", 4;
+    REGNAMESPACE = 4089, "regnamespace", 4;
     REGTYPE = 2206, "regtype", 4;
     ANY = 2276, "any", 4;
     NUMERIC = 1700, "numeric", -1;
 }
+
+/// The signed scalar carrier preserves unsigned WAL order by flipping the high bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lsn(pub u64);
+
+impl Lsn {
+    pub fn parse(text: &str) -> Option<Self> {
+        fn half(raw: &str) -> Option<u64> {
+            if !(1..=8).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u64::from_str_radix(raw, 16).ok()
+        }
+        let (high, low) = text.split_once('/')?;
+        Some(Self(half(high)? << 32 | half(low)?))
+    }
+
+    pub fn packed(self) -> i64 {
+        self.0 as i64 ^ i64::MIN
+    }
+
+    pub fn unpack(value: i64) -> Self {
+        Self((value ^ i64::MIN) as u64)
+    }
+}
+
+impl std::fmt::Display for Lsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:X}/{:08X}", self.0 >> 32, self.0 as u32)
+    }
+}
+
+/// PostgreSQL's tid has a 32-bit block number and a 16-bit offset.
+/// Its scalar slot keeps the two fields in block-major order.
+#[derive(Clone, Copy, Debug)]
+pub struct TupleId {
+    block: u32,
+    offset: u16,
+}
+
+impl TupleId {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (block, offset) = text.trim().strip_prefix('(')?.strip_suffix(')')?.split_once(',')?;
+        let block = block.trim_start().parse::<i64>().ok()?;
+        let offset = offset.trim_start().parse::<u16>().ok()?;
+        if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&block) {
+            return None;
+        }
+        Some(Self { block: block as u32, offset })
+    }
+
+    pub fn packed(self) -> i64 {
+        (i64::from(self.block) << 16) | i64::from(self.offset)
+    }
+
+    pub fn unpack(value: i64) -> Option<Self> {
+        Some(Self { block: (value >> 16).try_into().ok()?, offset: value as u16 })
+    }
+}
+
+impl std::fmt::Display for TupleId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({},{})", self.block, self.offset)
+    }
+}
+/// Seed and bind the same bytewise collations (OID, name and provider).
+pub const COLLATIONS: &[(Oid, &str, &str)] = &[
+    (Oid(100), "default", "d"),
+    (Oid(950), "C", "c"),
+    (Oid(951), "POSIX", "c"),
+];
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
 pub fn parse_boolean(input: &str) -> Option<bool> {
@@ -109,8 +267,36 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 }
 
 impl Oid {
+    pub fn array_type(self) -> Option<Self> {
+        Self::BUILTINS.iter().copied().find(|ty| {
+            !matches!(*ty, Self::INT2_VECTOR | Self::OID_VECTOR) && ty.array_element() == Some(self)
+        })
+    }
+
+    pub fn storage(self) -> &'static str {
+        match self {
+            Self::NUMERIC | Self::INET | Self::CIDR => "m",
+            Self::INT2_VECTOR | Self::OID_VECTOR => "p",
+            _ if self.len_bytes() == -1 => "x",
+            _ => "p",
+        }
+    }
+
     pub const fn pseudo(self) -> bool {
-        matches!(self, Self::UNKNOWN | Self::ANY)
+        matches!(
+            self,
+            Self::UNKNOWN
+                | Self::CSTRING
+                | Self::ANY
+                | Self::ANYARRAY
+                | Self::RECORD
+                | Self::VOID
+                | Self::TRIGGER
+                | Self::ANYELEMENT
+                | Self::ANYNONARRAY
+                | Self::ANYCOMPATIBLE
+                | Self::ANYCOMPATIBLEARRAY
+        )
     }
 
     pub const fn display_name(self) -> &'static str {
@@ -121,7 +307,20 @@ impl Oid {
             Self::INT2 => "smallint",
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
+            Self::INT2_ARRAY => "smallint[]",
+            Self::OID_ARRAY => "oid[]",
+            Self::REGCLASS_ARRAY => "regclass[]",
+            Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
+            Self::INET_ARRAY => "inet[]",
+            Self::CIDR_ARRAY => "cidr[]",
+            Self::FLOAT4_ARRAY => "real[]",
+            Self::FLOAT8_ARRAY => "double precision[]",
+            Self::TEXT_ARRAY => "text[]",
+            Self::NAME_ARRAY => "name[]",
+            Self::ACLITEM_ARRAY => "aclitem[]",
+            Self::TIMESTAMP => "timestamp without time zone",
+            Self::TIMESTAMPTZ => "timestamp with time zone",
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
@@ -132,27 +331,46 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::ANY => "P",
+            Self::CSTRING | Self::ANY | Self::ANYARRAY | Self::RECORD | Self::VOID | Self::TRIGGER | Self::ANYELEMENT | Self::ANYNONARRAY | Self::ANYCOMPATIBLE | Self::ANYCOMPATIBLEARRAY => "P",
+            Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::INTERVAL => "T",
+            Self::INET | Self::CIDR => "I",
             Self::UNKNOWN => "X",
+            Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
-            Self::BYTEA => "U",
+            Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
-            Self::INT2_VECTOR | Self::OID_VECTOR | Self::INT4_ARRAY => "A",
+            Self::INT2_VECTOR
+            | Self::OID_VECTOR
+            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
+            | Self::INT2_ARRAY
+            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
+            | Self::CHAR_ARRAY
+            | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
     }
 
     pub const fn preferred(self) -> bool {
-        matches!(self, Self::BOOL | Self::TEXT | Self::OID | Self::FLOAT8)
+        matches!(
+            self,
+            Self::BOOL
+                | Self::TEXT
+                | Self::OID
+                | Self::INET
+                | Self::FLOAT8
+                | Self::TIMESTAMPTZ
+                | Self::INTERVAL
+        )
     }
 
     /// Catalog defaults are applied only when binding an unmodified name.
     pub const fn default_collation(self) -> Oid {
         match self {
-            Self::NAME => Oid::C_COLLATION,
-            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE => Oid::DEFAULT_COLLATION,
+            Self::NAME | Self::NAME_ARRAY => Oid::C_COLLATION,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
             _ => Oid::INVALID,
         }
     }
@@ -217,6 +435,10 @@ macro_rules! operators {
     };
 }
 operators! {
+    DATE, DATE: Eq(1093,1086,date_eq), Ne(1094,1091,date_ne), Lt(1095,1087,date_lt), Le(1096,1088,date_le), Gt(1097,1089,date_gt), Ge(1098,1090,date_ge);
+    TIMESTAMPTZ, TIMESTAMPTZ: Eq(1320,1152,timestamptz_eq), Ne(1321,1153,timestamptz_ne), Lt(1322,1154,timestamptz_lt), Le(1323,1155,timestamptz_le), Gt(1324,1157,timestamptz_gt), Ge(1325,1156,timestamptz_ge);
+    TIMESTAMP, TIMESTAMP: Eq(2060,2052,timestamp_eq), Ne(2061,2053,timestamp_ne), Lt(2062,2054,timestamp_lt), Le(2063,2055,timestamp_le), Gt(2064,2057,timestamp_gt), Ge(2065,2056,timestamp_ge);
+    ANYARRAY, ANYARRAY: Eq(1070,744,array_eq), Ne(1071,390,array_ne);
     FLOAT4, FLOAT4: Eq(620,287,float4eq), Ne(621,288,float4ne), Lt(622,289,float4lt), Gt(623,291,float4gt), Le(624,290,float4le), Ge(625,292,float4ge);
     FLOAT8, FLOAT8: Eq(670,293,float8eq), Ne(671,294,float8ne), Lt(672,295,float8lt), Le(673,296,float8le), Gt(674,297,float8gt), Ge(675,298,float8ge);
     FLOAT4, FLOAT8: Eq(1120,299,float48eq), Ne(1121,300,float48ne), Lt(1122,301,float48lt), Gt(1123,303,float48gt), Le(1124,302,float48le), Ge(1125,304,float48ge);
@@ -226,10 +448,14 @@ operators! {
     BYTEA, BYTEA: Eq(1955,1948,byteaeq), Ne(1956,1953,byteane), Lt(1957,1949,bytealt), Le(1958,1950,byteale), Gt(1959,1951,byteagt), Ge(1960,1952,byteage);
     CHAR, CHAR: Eq(92,61,chareq), Ne(630,70,charne), Lt(631,1246,charlt), Le(632,72,charle), Gt(633,73,chargt), Ge(634,74,charge);
     NAME, NAME: Eq(93,62,nameeq), Ne(643,659,namene), Lt(660,655,namelt), Le(661,656,namele), Gt(662,657,namegt), Ge(663,658,namege);
+    MONEY, MONEY: Eq(900,888,cash_eq), Ne(901,889,cash_ne), Lt(902,890,cash_lt), Le(904,891,cash_le), Gt(903,892,cash_gt), Ge(905,893,cash_ge);
     INT8, INT8: Eq(410,467,int8eq), Ne(411,468,int8ne), Lt(412,469,int8lt), Le(414,471,int8le), Gt(413,470,int8gt), Ge(415,472,int8ge);
     INT2, INT2: Eq(94,63,int2eq), Ne(519,145,int2ne), Lt(95,64,int2lt), Le(522,148,int2le), Gt(520,146,int2gt), Ge(524,151,int2ge);
     INT4, INT4: Eq(96,65,int4eq), Ne(518,144,int4ne), Lt(97,66,int4lt), Le(523,149,int4le), Gt(521,147,int4gt), Ge(525,150,int4ge);
     TEXT, TEXT: Eq(98,67,texteq), Ne(531,157,textne), Lt(664,740,text_lt), Le(665,741,text_le), Gt(666,742,text_gt), Ge(667,743,text_ge);
+    XID, XID: Eq(352,68,xideq), Ne(3315,3308,xidneq);
+    PG_LSN, PG_LSN: Eq(3222,3233,pg_lsn_eq), Ne(3223,3236,pg_lsn_ne), Lt(3224,3231,pg_lsn_lt), Le(3226,3232,pg_lsn_le), Gt(3225,3235,pg_lsn_gt), Ge(3227,3234,pg_lsn_ge);
+    XID8, XID8: Eq(5068,5084,xid8eq), Ne(5072,5085,xid8ne), Lt(5073,5034,xid8lt), Le(5075,5036,xid8le), Gt(5074,5035,xid8gt), Ge(5076,5037,xid8ge);
     OID, OID: Eq(607,184,oideq), Ne(608,185,oidne), Lt(609,716,oidlt), Le(611,717,oidle), Gt(610,1638,oidgt), Ge(612,1639,oidge);
     BPCHAR, BPCHAR: Eq(1054,1048,bpchareq), Ne(1057,1053,bpcharne), Lt(1058,1049,bpcharlt), Le(1059,1050,bpcharle), Gt(1060,1051,bpchargt), Ge(1061,1052,bpcharge);
     INT8, INT2: Eq(1868,1856,int82eq), Ne(1869,1857,int82ne), Lt(1870,1858,int82lt), Le(1872,1860,int82le), Gt(1871,1859,int82gt), Ge(1873,1861,int82ge);
@@ -240,43 +466,5 @@ operators! {
     INT4, INT2: Eq(533,159,int42eq), Ne(539,165,int42ne), Lt(535,161,int42lt), Le(541,167,int42le), Gt(537,163,int42gt), Ge(543,169,int42ge);
 }
 
-/// Session functions shared by SQL dispatch and the pg_proc seed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionFunction {
-    BackendPid,
-    CurrentSetting,
-    SetConfig,
-    IsBlocked,
-}
-
-pub struct Procedure {
-    pub function: SessionFunction,
-    pub oid: Oid,
-    pub name: &'static str,
-    pub args: &'static [Oid],
-    pub result: Oid,
-}
-
-pub const SESSION_PROCEDURES: &[Procedure] = &[
-    Procedure {
-        function: SessionFunction::BackendPid,
-        oid: Oid(2026), name: "pg_backend_pid", args: &[], result: Oid::INT4,
-    },
-    Procedure {
-        function: SessionFunction::CurrentSetting,
-        oid: Oid(2077), name: "current_setting", args: &[Oid::TEXT], result: Oid::TEXT,
-    },
-    Procedure {
-        function: SessionFunction::CurrentSetting,
-        oid: Oid(3294), name: "current_setting", args: &[Oid::TEXT, Oid::BOOL], result: Oid::TEXT,
-    },
-    Procedure {
-        function: SessionFunction::SetConfig,
-        oid: Oid(2078), name: "set_config", args: &[Oid::TEXT, Oid::TEXT, Oid::BOOL], result: Oid::TEXT,
-    },
-    Procedure {
-        function: SessionFunction::IsBlocked,
-        oid: Oid(3378), name: "pg_isolation_test_session_is_blocked",
-        args: &[Oid::INT4, Oid::INT4_ARRAY], result: Oid::BOOL,
-    },
-];
+mod array;
+pub use array::{Array, decode_text_array, encode_text_array};

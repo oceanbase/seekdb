@@ -1,0 +1,8 @@
+nextval
+1
+last_value	is_called
+99	f
+nextval
+99
+last_value	is_called
+99	t

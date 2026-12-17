@@ -1,0 +1,23 @@
+calc	unnamed
+13	8
+proname	analyzed	parsed	definition
+calc	t	t	CREATE OR REPLACE FUNCTION public.calc(x integer, y integer DEFAULT 9)
+ RETURNS integer
+ LANGUAGE sql
+BEGIN ATOMIC
+ SELECT (x + y);
+END
+
+unnamed	t	t	CREATE OR REPLACE FUNCTION public.unnamed(integer DEFAULT 7)
+ RETURNS integer
+ LANGUAGE sql
+RETURN ($1 + 1)
+
+calc	unnamed
+12	8
+typed
+(1)
+parsed
+(2)
+constant_pair
+(3)

@@ -111,8 +111,8 @@ fn opaque_rows_have_identity_without_anonymous_record_support() -> error::Result
     let opaque = resolver.resolve_type(oid, -1, Oid::INVALID)?;
     assert_eq!(opaque.oid(), oid);
     assert!(!opaque.supports_value());
-    assert_eq!(resolver.type_oid(None, "record")?, None);
-    assert!(resolver.resolve_type(Oid(2249), -1, Oid::INVALID).is_err());
+    assert_eq!(resolver.type_oid(None, "record")?, Some(Oid::RECORD));
+    assert!(!resolver.resolve_type(Oid::RECORD, -1, Oid::INVALID)?.supports_value());
 
     // Exercise an unimplemented extension typmod, unlike the known numeric
     // encoding above. Its raw bits are meaningful only to that extension.
@@ -205,7 +205,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         writer.insert(&EnumMember {
             oid: running,
             enumtypid: oid,
-            enumsortorder: 1.5,
+            enumsortorder: 1.5.into(),
             enumlabel: "running".into(),
         })?;
         let changed = engine.catalog_snapshot(&tx)?;
@@ -261,7 +261,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
         })?
         .unwrap()
         .open()?;
-    let read = engine.read(relation.leaf().base.tablet, &now, None)?;
+    let read = engine.read(relation.leaf()?.base.tablet, &now, None)?;
     let sort_order_type = &relation.codec().layout().column(2).unwrap().sql_type;
     let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
     let mut orders = Vec::new();
@@ -374,11 +374,12 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<(
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
     let changes = engine.catalog_transaction(&tx);
     let edit = db.edit(&changes, &view);
-    let roots = edit.new_tablets(1)?;
+    let relations = edit.new_relations(1)?;
+    let roots = relations.iter().map(|r| r.tablet()).collect::<Vec<_>>();
     engine.stage_roots(&tx, &roots)?;
     let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
     engine.stage_layout(&tx, roots[0], Some(&layout))?;
-    edit.stage_create_table("items".into(), (&schema).into(), &roots)?;
+    edit.stage_create_table("items".into(), (&schema).into(), &relations)?;
     engine.commit(&tx)?;
 
     let before = engine.snapshot(None)?;
@@ -414,7 +415,7 @@ fn restored_columns_keep_storage_limits_and_dropped_history() -> error::Result<(
     engine.stage_tablet_write_revision(&tx, roots[0], table.table().revision)?;
     let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
     engine.stage_layout(&tx, roots[0], Some(&layout))?;
-    edit.stage_table(table, TableChange::Columns { not_null: &[] })?;
+    edit.stage_table(table, TableChange::Columns { not_null: &[], primary_name: None })?;
     engine.commit(&tx)?;
     let after = engine.snapshot(None)?;
     let table = db.find_table(&after, "items")?.unwrap();

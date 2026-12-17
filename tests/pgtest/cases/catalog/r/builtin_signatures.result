@@ -1,0 +1,35 @@
+oid	proname	pronargs	proargtypes	provariadic	prorettype	provolatile	proisstrict
+3	heap_tableam_handler	1	2281	0	269	v	t
+330	bthandler	1	2281	0	325	v	t
+331	hashhandler	1	2281	0	325	v	t
+1283	quote_literal	1	25	0	25	i	t
+1285	quote_literal	1	2283	0	25	s	t
+2024	timestamp	1	1082	0	1114	i	t
+2027	timestamp	1	1184	0	1114	s	t
+2168	pg_database_size	1	19	0	20	v	t
+2322	pg_tablespace_size	1	26	0	20	v	t
+2323	pg_tablespace_size	1	19	0	20	v	t
+2324	pg_database_size	1	26	0	20	v	t
+3059	concat_ws	2	25 2276	2276	25	s	f
+3167	array_remove	2	5078 5077	0	5078	i	f
+3423	pg_partition_tree	1	2205	0	2249	v	t
+3539	format	2	25 2276	2276	25	s	f
+3540	format	1	25	0	25	s	f
+oid	args
+3059	text, VARIADIC "any"
+3167	anycompatiblearray, anycompatible
+3539	text, VARIADIC "any"
+3540	text
+oid	castsource	casttarget	castcontext	castmethod
+10049	24	2202	i	b
+10050	2202	24	i	b
+10051	26	2202	i	b
+10052	2202	26	i	b
+10055	23	2202	i	b
+10057	2202	23	a	b
+10067	26	2204	i	b
+10068	2204	26	i	b
+10071	23	2204	i	b
+10073	2204	23	a	b
+proname	proisstrict	provolatile
+plpgsql_call_handler	f	v

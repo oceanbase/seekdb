@@ -45,13 +45,14 @@ const CRATES: &[Crate] = &[
             member("parser").used_and_exposed_by(&["binding"]),
         ]),
     member("ddl").used_by(&["sql"]),
-    member("catalog").used_by(&["sql", "ddl"]),
+    member("catalog").used_by(&["sql"]).used_and_exposed_by(&["ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
     member("engine").used_by(&["sql", "kv"])
         .private(&[
             member("storage"),
             member("transaction"),
+            member("memtable").used_by(&["transaction"]),
             member("wal").used_and_exposed_by(&["transaction"]),
         ]),
     member("kv").used_by(&["server"]),
@@ -72,22 +73,22 @@ const CRATES: &[Crate] = &[
         .used_by(&["kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
-        .used_by(&["executor", "optimizer", "rewrite", "row_store", "sql"])
-        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format"]),
+        .used_by(&["executor", "optimizer", "rewrite", "sql"])
+        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
     member("row_format")
         .used_by(&["sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
-        .used_by(&["catalog", "ddl", "server"])
-        .used_and_exposed_by(&["codegen", "executor", "row_format", "row_store", "scalar", "sql"]),
+        .used_by(&["ddl", "server"])
+        .used_and_exposed_by(&["catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
-        .used_by(&["rewrite", "row_store", "server"])
+        .used_by(&["row_store", "server"])
         .used_and_exposed_by(&[
             "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
-            "parser", "query", "row_format", "scalar", "sql", "values",
+            "parser", "query", "rewrite", "row_format", "scalar", "sql", "values",
         ]),
     member("charset")
         .used_by(&[
@@ -122,7 +123,7 @@ const CRATES: &[Crate] = &[
     member("file_io")
         .used_by(&["engine", "kv", "logger", "wal"])
         .used_and_exposed_by(&["storage"]),
-    member("json").used_by(&["binding"]),
+    member("json").used_by(&["binding", "scalar"]),
     member("logger").used_by(&["engine", "server", "variable_types"]),
     member("math"),
     member("number_parser"),

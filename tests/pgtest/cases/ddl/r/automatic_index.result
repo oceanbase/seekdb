@@ -1,0 +1,20 @@
+relname
+sample_expr_idx
+sample_i_t_idx
+sample_i_t_idx1
+sample_i_t_idx2
+relname
+sample_expr_idx
+sample_i_t_idx
+sample_i_t_idx1
+sample_i_t_idx2
+relname	atttypid
+part_1_b_idx	1700
+part_2_b_idx	1700
+root_i_b_idx	1700
+relname	atttypid
+part_1_b_idx	1700
+part_2_b_idx	1700
+root_i_b_idx	1700
+a	b
+11	1.2

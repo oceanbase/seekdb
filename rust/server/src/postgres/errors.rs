@@ -70,6 +70,7 @@ fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
     info.severity_nonlocalized = Some(severity.into());
     info.detail = diagnostic.detail.take();
     info.hint = diagnostic.hint.take();
+    info.where_context = diagnostic.context.take();
     info.position = diagnostic.position.map(|offset| offset.to_string());
     info.schema = diagnostic.schema.take();
     info.table = diagnostic.table.take();

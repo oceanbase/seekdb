@@ -1,0 +1,21 @@
+i	label
+4	old
+10	new
+NULL	old
+NULL	NULL
+i	label	n
+4	old	10
+10	new	0
+10	new	10
+NULL	old	10
+NULL	NULL	10
+i	label	n
+4	old	10
+10	new	0
+10	new	10
+10	NULL	0
+10	NULL	0
+NULL	old	10
+NULL	NULL	10
+a	b
+hi	NULL

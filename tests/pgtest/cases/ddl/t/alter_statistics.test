@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE sample (a int, b name, d float8, e float4);
+CREATE INDEX sample_mix ON sample (a, (d + e), b);
+--error 22023
+ALTER INDEX sample_mix ALTER COLUMN 0 SET STATISTICS 100;
+--error 0A000
+ALTER INDEX sample_mix ALTER COLUMN 1 SET STATISTICS 100;
+--error 42703
+ALTER INDEX sample_mix ALTER COLUMN 4 SET STATISTICS 100;
+--error 0A000
+ALTER TABLE sample ALTER 1 SET STATISTICS 10;
+--error 22023
+ALTER TABLE sample ALTER d SET STATISTICS -2;
+ALTER INDEX sample_mix ALTER COLUMN 2 SET STATISTICS 42;
+ALTER TABLE sample ADD COLUMN y int, ALTER y SET STATISTICS 0;
+ALTER TABLE sample ALTER a SET STATISTICS 12345;
+--error 42703
+ALTER TABLE sample ADD COLUMN z int, ALTER missing SET STATISTICS 5;
+BEGIN;
+ALTER TABLE sample ALTER a SET STATISTICS 100;
+ALTER INDEX sample_mix ALTER expr SET STATISTICS DEFAULT;
+ROLLBACK;
+--kill
+--start
+SELECT attname,attstattarget FROM pg_attribute WHERE attrelid='sample'::regclass AND attnum>0 ORDER BY attnum;
+SELECT attname,atttypid,attstattarget FROM pg_attribute WHERE attrelid='sample_mix'::regclass AND attnum>0 ORDER BY attnum;
+ALTER TABLE sample ALTER a SET STATISTICS DEFAULT, ALTER y SET STATISTICS -1;
+ALTER INDEX sample_mix ALTER expr SET STATISTICS -1;
+SELECT count(attstattarget) FROM pg_attribute WHERE attrelid IN ('sample'::regclass,'sample_mix'::regclass);
+DROP TABLE sample;

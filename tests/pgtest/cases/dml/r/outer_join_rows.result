@@ -1,0 +1,24 @@
+k	a	k	b
+1	a	NULL	NULL
+2	b	2	c
+2	b	2	d
+NULL	n	NULL	NULL
+NULL	NULL	3	e
+NULL	NULL	NULL	f
+k	a	b
+1	a	NULL
+2	b	c
+2	b	d
+NULL	n	NULL
+3	NULL	e
+NULL	NULL	f
+a	b
+NULL	e
+NULL	f
+a	b
+NULL	c
+NULL	d
+NULL	e
+NULL	f
+count
+0

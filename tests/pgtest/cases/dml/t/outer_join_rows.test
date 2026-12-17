@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE left_items(k int, a text);
+CREATE TABLE right_items(k int, b text);
+INSERT INTO left_items VALUES(1,'a'),(2,'b'),(NULL,'n');
+INSERT INTO right_items VALUES(2,'c'),(2,'d'),(3,'e'),(NULL,'f');
+SELECT l.k, l.a, r.k, r.b FROM left_items l FULL JOIN right_items r USING(k) ORDER BY 2,4;
+SELECT k,a,b FROM left_items FULL JOIN right_items USING(k) ORDER BY 2,3;
+SELECT a,b FROM left_items l FULL JOIN right_items r ON l.k=r.k WHERE a IS NULL ORDER BY 2;
+TRUNCATE left_items;
+SELECT a,b FROM left_items l FULL JOIN right_items r ON l.k=r.k ORDER BY 2;
+TRUNCATE right_items;
+SELECT count(*) FROM left_items l FULL JOIN right_items r ON l.k=r.k;
+DROP TABLE left_items, right_items;

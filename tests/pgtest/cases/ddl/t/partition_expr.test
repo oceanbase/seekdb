@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE events (gone int, id int, k int) PARTITION BY RANGE (id, (k+1));
+ALTER TABLE events DROP COLUMN gone;
+CREATE TABLE early PARTITION OF events FOR VALUES FROM (0, MINVALUE) TO (1, (2+2));
+CREATE TABLE late (k int, id int);
+INSERT INTO late VALUES (3,1);
+ALTER TABLE events ATTACH PARTITION late FOR VALUES FROM (1, 4) TO (1, MAXVALUE);
+CREATE TABLE rest PARTITION OF events DEFAULT;
+SELECT partattrs, pg_get_expr(partexprs,partrelid) AS expr, pg_get_partkeydef(partrelid) AS keydef FROM pg_partitioned_table WHERE partrelid='events'::regclass;
+SELECT relname,pg_get_expr(relpartbound,oid) AS bound FROM pg_class WHERE relname IN ('early','late','rest') ORDER BY relname;
+INSERT INTO events VALUES (0,0),(1,2),(2,9),(NULL,3),(0,NULL);
+INSERT INTO late VALUES (6,1);
+--error 23514
+INSERT INTO late VALUES (0,1);
+--error 23514
+INSERT INTO early VALUES (1,3);
+SELECT * FROM early ORDER BY id;
+SELECT * FROM late ORDER BY k;
+SELECT * FROM rest ORDER BY id NULLS LAST;
+--kill
+--start
+ALTER TABLE events RENAME COLUMN k TO code;
+SELECT pg_get_partkeydef('events'::regclass);
+--error 42P16
+ALTER TABLE events DROP COLUMN code;
+--error 42P16
+ALTER TABLE events ALTER COLUMN code TYPE bigint;
+BEGIN;
+ALTER TABLE events DETACH PARTITION late;
+INSERT INTO late VALUES (1,1);
+ROLLBACK;
+--error 23514
+INSERT INTO late VALUES (1,1);
+INSERT INTO events VALUES (1,10);
+SELECT * FROM late ORDER BY code;
+DROP TABLE events;
+CREATE TABLE e (v int) PARTITION BY LIST (abs(v));
+CREATE TABLE pos PARTITION OF e FOR VALUES IN (abs(-2), (1+1), 3);
+INSERT INTO e VALUES (-2),(2),(3);
+SELECT pg_get_partkeydef('e'::regclass), pg_get_expr(relpartbound,oid) AS bound FROM pg_class WHERE relname='pos';
+SELECT * FROM pos ORDER BY v;
+DROP TABLE e;

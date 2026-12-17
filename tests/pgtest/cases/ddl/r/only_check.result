@@ -1,0 +1,10 @@
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "i"
+rel	conislocal	coninhcount	definition
+c	f	1	CHECK (i > 0 AND i <= 10)
+g	f	1	CHECK (i > 0 AND i <= 10)
+pb	t	0	CHECK (i > 0 AND i <= 10)
+rel	conislocal	coninhcount
+c	t	0
+g	f	1
+leaf	t	0

@@ -1,0 +1,68 @@
+--disable_query_log
+CREATE TABLE root(a int) PARTITION BY LIST(a);
+CREATE TABLE old_parent(a int);
+CREATE TABLE old_child() INHERITS (old_parent);
+--error 42809
+ALTER TABLE root ATTACH PARTITION old_parent FOR VALUES IN (1);
+--error 42809
+ALTER TABLE root ATTACH PARTITION old_child FOR VALUES IN (1);
+--error 42809
+ALTER TABLE root INHERIT old_parent;
+--error 42809
+ALTER TABLE old_parent INHERIT root;
+--error 42809
+ALTER TABLE old_parent ATTACH PARTITION old_child FOR VALUES IN (1);
+--error 42809
+ALTER TABLE root SET (fillfactor=90);
+--error 42P01
+ALTER TABLE root ATTACH PARTITION absent FOR VALUES IN (1);
+CREATE TYPE key_row AS (a int);
+CREATE TABLE owned OF key_row;
+--error 42809
+ALTER TABLE root ATTACH PARTITION owned FOR VALUES IN (1);
+ALTER TABLE owned NOT OF;
+ALTER TABLE root ATTACH PARTITION owned FOR VALUES IN (1);
+--error 42809
+ALTER TABLE owned NO INHERIT old_parent;
+--error 23514
+INSERT INTO owned VALUES(2);
+INSERT INTO old_child VALUES(2);
+SELECT * FROM old_parent;
+SELECT * FROM root;
+DROP TABLE root, old_child, old_parent;
+DROP TYPE key_row;
+CREATE TABLE required(a int NOT NULL) PARTITION BY LIST(a);
+CREATE TABLE local_only(a int NOT NULL NO INHERIT);
+--error 42804
+ALTER TABLE required ATTACH PARTITION local_only FOR VALUES IN (1);
+DROP TABLE required, local_only;
+CREATE TABLE outer_table(a int,b char(4)) PARTITION BY LIST(a);
+CREATE TABLE nested(LIKE outer_table) PARTITION BY LIST(b);
+CREATE TABLE letters PARTITION OF nested FOR VALUES IN ('ab');
+--error 42P17
+CREATE TABLE conflict PARTITION OF nested FOR VALUES IN ('ab  ');
+INSERT INTO nested VALUES(1,'ab  '),(2,'ab');
+--error 23514
+ALTER TABLE outer_table ATTACH PARTITION nested FOR VALUES IN (1);
+DELETE FROM nested WHERE a=2;
+ALTER TABLE outer_table ATTACH PARTITION nested FOR VALUES IN (1);
+--kill
+--start
+SELECT tableoid::regclass,a FROM outer_table;
+--error 23514
+INSERT INTO letters VALUES(2,'ab');
+DROP TABLE outer_table;
+CREATE TABLE words(k int, tag char(2) COLLATE "C") PARTITION BY LIST (k);
+CREATE TABLE word_batch(k int, tag char(1));
+ALTER TABLE word_batch ALTER tag TYPE char(2) COLLATE "POSIX";
+--error 42P21
+ALTER TABLE words ATTACH PARTITION word_batch FOR VALUES IN (1);
+ALTER TABLE word_batch ALTER tag TYPE char(2) COLLATE "C" USING tag;
+ALTER TABLE words ATTACH PARTITION word_batch FOR VALUES IN (1);
+--error 42809
+ALTER TABLE words ATTACH PARTITION word_batch FOR VALUES IN (1);
+--error 42P07
+ALTER TABLE words ATTACH PARTITION words FOR VALUES IN (2);
+INSERT INTO words VALUES(1,'ab');
+SELECT tableoid::regclass,tag FROM words;
+DROP TABLE words;

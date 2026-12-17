@@ -1,0 +1,31 @@
+oid	typname	typelem	typarray	typcategory
+2205	regclass	0	2210	N
+2210	_regclass	2205	0	A
+refs
+{-,pg_class,refs_a,NULL,-}
+refs
+[-1:0]={refs_a,refs_b}
+refs
+{refs_a,refs_b}
+refs
+{}
+tabname	conname	convalidated	conislocal	coninhcount
+refs_a	refs_a_a_not_null	t	t	0
+tabname	conname	convalidated	conislocal	coninhcount
+refs_a	refs_a_a_not_null	t	t	0
+refs_b	refs_b_x_not_null	t	t	0
+refs
+{pg_class,-}
+refs
+{refs_c,refs_b}
+tabname	conname	convalidated	conislocal	coninhcount
+refs_b	refs_b_x_not_null	t	t	0
+refs_c	refs_a_a_not_null	t	t	0
+id	items	first_item	label
+1	{refs_c,refs_b}	refs_c	{refs_c,refs_b}
+2	NULL	NULL	NULL
+3	{refs_b,pg_class}	refs_b	{refs_b,pg_class}
+id	items
+1	{refs_c,refs_b}
+2	NULL
+3	{refs_b,refs_c}

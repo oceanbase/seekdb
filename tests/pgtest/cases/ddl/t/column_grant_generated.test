@@ -1,0 +1,28 @@
+--disable_query_log
+create table computed(k int primary key,hidden int,p int generated always as (hidden+2) stored, v int generated always as (hidden+3) virtual);
+insert into computed(k,hidden) values (1,10);
+create role indexer;
+create role poster;
+grant select(k,p,v) on computed to indexer;
+set role indexer;
+select k,p,v from computed;
+--error 42501
+select hidden from computed;
+--error 42501
+select sum(hidden) over () from computed;
+--error 42501
+select count(*) over (partition by hidden) from computed;
+reset role;
+grant select on computed to poster with grant option;
+set role poster;
+grant select(hidden) on computed to indexer;
+reset role;
+set role indexer;
+select hidden from computed;
+reset role;
+set role poster;
+revoke select(hidden) on computed from indexer;
+reset role;
+select attname,attacl from pg_attribute where attrelid='computed'::regclass and attnum>0 order by attnum;
+drop table computed;
+drop role indexer,poster;

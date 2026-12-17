@@ -1,0 +1,21 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE coords(x int, y int) PARTITION BY LIST ((coords));
+CREATE TABLE first_pair PARTITION OF coords FOR VALUES IN ('(1,2)');
+CREATE TABLE rest PARTITION OF coords DEFAULT;
+INSERT INTO coords VALUES (1,2),(3,4);
+BEGIN;
+SELECT * FROM coords WHERE coords = '(1,2)'::coords;
+--switch waiter
+--send
+ALTER TABLE coords ADD COLUMN z int;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT * FROM coords WHERE coords = '(1,2,)'::coords;
+EXPLAIN (COSTS OFF) SELECT * FROM coords WHERE coords = '(3,4,)'::coords;
+--disconnect waiter
+--disconnect observer
+DROP TABLE coords;

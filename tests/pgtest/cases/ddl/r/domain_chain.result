@@ -1,0 +1,18 @@
+typname	typbasetype	typtypmod	typdefault	parsed
+blank_price	small_price	-1	NULL::integer	NULL::integer
+custom_price	small_price	-1	16	16
+price	integer	-1	7	7
+small_price	price	-1	7	7
+id	a	b	c
+1	7	NULL	16
+n
+7
+Warnings:
+NOTICE	00000	drop cascades to constraint clamped_check
+Warnings:
+NOTICE	00000	drop cascades to constraint clamped_check
+id	n
+1	7
+5	3
+p
+(23)

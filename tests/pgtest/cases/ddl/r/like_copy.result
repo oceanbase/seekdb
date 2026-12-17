@@ -1,0 +1,18 @@
+conname	contype	conkey
+dest_b_key	u	{3}
+dest_pkey	p	{2,3}
+pos	c	{3}
+req	n	{3}
+src_a_not_null	n	{2}
+attname	attidentity	attgenerated	attnotnull
+a			t
+b			t
+c			f
+description
+bb
+x	a	b	c	z
+5	1	3	4	7
+6	2	9	10	11
+a	b	c
+1	3	55
+2	3	56

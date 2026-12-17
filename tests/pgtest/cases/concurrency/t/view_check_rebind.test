@@ -1,0 +1,42 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE wc(k int PRIMARY KEY);
+CREATE VIEW wc_positive AS SELECT k FROM wc WHERE k>0;
+--switch waiter
+INSERT INTO wc_positive VALUES (-1);
+--switch default
+BEGIN;
+ALTER VIEW wc_positive SET (check_option=local);
+--switch waiter
+--error 44000
+--send
+INSERT INTO wc_positive VALUES (-2);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT check_option FROM information_schema.views WHERE table_name='wc_positive';
+--switch default
+BEGIN;
+ALTER VIEW wc_positive RESET (check_option);
+INSERT INTO wc_positive VALUES (-3);
+--switch waiter
+--error 44000
+--send
+INSERT INTO wc_positive VALUES (-4);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--disconnect waiter
+--disconnect observer
+--switch default
+--kill
+--start
+--error 44000
+INSERT INTO wc_positive VALUES (-5);
+CREATE OR REPLACE VIEW wc_positive AS SELECT k FROM wc WHERE k>0;
+INSERT INTO wc_positive VALUES (-6);
+SELECT k FROM wc ORDER BY k;
+DROP VIEW wc_positive;
+DROP TABLE wc;

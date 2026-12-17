@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE ROLE first_grantor;
+CREATE ROLE second_grantor;
+CREATE ROLE leaf;
+CREATE SEQUENCE shared_seq;
+--error 0LP01
+GRANT SELECT ON SEQUENCE shared_seq TO PUBLIC WITH GRANT OPTION;
+GRANT USAGE ON SEQUENCE shared_seq TO first_grantor, second_grantor WITH GRANT OPTION;
+SET ROLE first_grantor;
+GRANT USAGE ON shared_seq TO leaf WITH GRANT OPTION;
+RESET ROLE;
+SET ROLE leaf;
+--error 0LP01
+GRANT USAGE ON shared_seq TO first_grantor WITH GRANT OPTION;
+RESET ROLE;
+SET ROLE second_grantor;
+GRANT USAGE ON shared_seq TO leaf;
+RESET ROLE;
+REVOKE USAGE ON shared_seq FROM first_grantor CASCADE;
+SET ROLE leaf;
+SELECT nextval('shared_seq');
+RESET ROLE;
+REVOKE USAGE ON shared_seq FROM second_grantor CASCADE;
+SET ROLE leaf;
+--error 42501
+SELECT nextval('shared_seq');
+RESET ROLE;
+SELECT count(*) AS remaining FROM pg_shdepend WHERE objid='shared_seq'::regclass AND deptype='a';
+DROP ROLE first_grantor;
+DROP ROLE second_grantor;
+DROP ROLE leaf;
+DROP SEQUENCE shared_seq;

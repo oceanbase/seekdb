@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE ROLE col_reader;
+CREATE ROLE col_writer;
+CREATE TABLE accounts(id int PRIMARY KEY, balance int, note text);
+INSERT INTO accounts VALUES (1,100,'a'),(2,200,'b');
+--error 0LP01
+GRANT DELETE(id) ON accounts TO col_reader;
+--error 42703
+GRANT SELECT(id,missing) ON accounts TO col_reader;
+GRANT SELECT(id),UPDATE(balance),INSERT(note) ON accounts TO col_reader;
+GRANT ALL (id) ON TABLE accounts TO col_writer;
+SELECT attname,attacl FROM pg_attribute WHERE attrelid='accounts'::regclass AND attnum>0 ORDER BY attnum;
+SELECT objsubid,count(*) AS edges FROM pg_shdepend WHERE objid='accounts'::regclass AND deptype='a' GROUP BY objsubid ORDER BY objsubid;
+SET ROLE col_reader;
+SELECT count(*) AS n FROM accounts;
+SELECT id FROM accounts ORDER BY id;
+SELECT id FROM accounts WHERE id=1;
+SELECT id FROM accounts WHERE id=2;
+--error 42501
+SELECT * FROM accounts;
+--error 42501
+SELECT 1 FROM accounts WHERE balance=100;
+--error 42501
+SELECT id FROM accounts ORDER BY note;
+--error 42501
+SELECT sum(balance) FROM accounts;
+--error 42501
+SELECT a.id FROM accounts a JOIN accounts b ON a.id=b.balance;
+--error 42501
+SELECT id FROM accounts a JOIN accounts b USING (id,balance);
+--error 42501
+SELECT id FROM accounts WHERE false AND balance=0;
+--error 42501
+COPY accounts(balance) TO STDOUT;
+--error 42501
+COPY accounts(id) FROM STDIN;
+UPDATE accounts SET balance=id+10 WHERE id=1;
+--error 42501
+UPDATE accounts SET balance=balance+1;
+--error 42501
+UPDATE accounts SET note='hidden';
+--error 42501
+INSERT INTO accounts(id,note) VALUES (3,'x');
+--error 42501
+DELETE FROM accounts;
+RESET ROLE;
+SELECT id,balance,note FROM accounts ORDER BY id;
+GRANT DELETE, SELECT(balance) ON accounts TO col_reader;
+SET ROLE col_reader;
+--error 42501
+DELETE FROM accounts WHERE note='a';
+DELETE FROM accounts WHERE balance=11;
+RESET ROLE;
+REVOKE SELECT ON accounts FROM col_reader;
+SET ROLE col_reader;
+--error 42501
+SELECT count(*) FROM accounts;
+RESET ROLE;
+SELECT id FROM accounts;
+DROP TABLE accounts;
+DROP ROLE col_reader,col_writer;

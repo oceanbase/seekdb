@@ -1,0 +1,17 @@
+--disable_query_log
+create table vv(id int primary key, b text default 'Unspecified');
+create view vv_a as select id,upper(b) as label from vv;
+create view vv_b as select id,b,id as alias from vv;
+insert into vv_a(id) values(3);
+update vv_a set id=4 where id=3;
+delete from vv_a where id=4;
+insert into vv_b(id,b) values(3,'third');
+--error 42601
+update vv_b set id=3,alias=-3 where id=3;
+update vv_b set alias=-3 where id=3;
+select * from vv;
+delete from vv_b where alias=-3;
+insert into vv_b(alias,b) values(3,'back');
+select * from vv;
+drop view vv_b,vv_a;
+drop table vv;

@@ -22,11 +22,14 @@ use crate::namespace::LookupError;
 use sql_error::{Diagnostic, SqlState};
 
 fn diagnostic(error: &error::Error) -> &Diagnostic {
-    error.downcast_ref().expect("expected SQL diagnostic")
+    error
+        .downcast_ref()
+        .or_else(|| error.downcast_ref::<sql_error::LocatedDiagnostic>().map(|e| &e.diagnostic))
+        .expect("expected SQL diagnostic")
 }
 
 fn missing_column(error: &error::Error, expected: &[u8], scope: ColumnScope) -> bool {
-    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(name, at))
+    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(name, at, _))
         if name == expected && *at == scope)
 }
 
@@ -774,7 +777,7 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     assert!(matches!(bound.projection[0].expression, Expr::Literal(_)));
-    assert!(matches!(bound.limit.unwrap().count.expression, Expr::Parameter(_)));
+    assert!(matches!(bound.limit.unwrap().count.unwrap().expression, Expr::Parameter(_)));
 
     let sql = b"SELECT ?";
     let parsed = parse_query(sql);
@@ -2558,10 +2561,11 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     };
     assert!(matches!(operation.left, Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))));
     let limit = query.limit.unwrap();
-    assert!(matches!(limit.count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
+    let count = limit.count.unwrap();
+    assert!(matches!(count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
     assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
-    assert!(limit.count.cast_signed && offset.cast_signed);
+    assert!(count.cast_signed && offset.cast_signed);
 }
 
 #[test]
@@ -2621,7 +2625,7 @@ fn checks_group_positions_and_having_visibility() {
         let parsed = parse_query(sql);
         assert!(matches!(
             bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location)) if *location == scope)
+            Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location, _)) if *location == scope)
         ));
     }
 }
@@ -3083,11 +3087,11 @@ fn keeps_row_width_for_compared_subquery_results() {
     let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
         panic!("expected two row operands");
     };
-    assert!(matches!(left, Expr::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(left, Expr::Subquery { width: 2, kind: query::SubqueryKind::Scalar, .. }));
     assert!(matches!(
         right,
         Expr::Quantified { query, any: true }
-            if matches!(query.as_ref(), Expr::Subquery { width: 2, set: true, .. })
+            if matches!(query.as_ref(), Expr::Subquery { width: 2, kind: query::SubqueryKind::Set, .. })
     ));
 }
 

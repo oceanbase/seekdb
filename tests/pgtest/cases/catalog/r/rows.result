@@ -5,6 +5,12 @@ v	message
 3	a
 3	b
 attnum	attname
+-6	tableoid
+-5	cmax
+-4	xmax
+-3	cmin
+-2	xmin
+-1	ctid
 1	v
 2	message
 v	message
@@ -14,3 +20,16 @@ v	message
 n
 -7
 12
+n
+1
+2
+3
+4
+5
+n
+1
+2
+3
+4
+5
+6

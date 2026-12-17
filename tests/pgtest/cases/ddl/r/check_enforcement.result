@@ -1,0 +1,20 @@
+rel	conname	conenforced	convalidated	definition
+base_ck	high	t	f	CHECK (n < 20) NOT VALID
+base_ck	pos	f	f	CHECK (n > 0) NOT ENFORCED
+derived_ck	high	t	t	CHECK (n < 20)
+derived_ck	pos	f	f	CHECK (n > 0) NOT ENFORCED
+copied_ck	high	t	t	CHECK (n < 20)
+copied_ck	pos	f	f	CHECK (n > 0) NOT ENFORCED
+rel	convalidated
+base_ck	f
+derived_ck	f
+rel	convalidated
+base_ck	t
+derived_ck	t
+n
+-1
+-1
+Warnings:
+NOTICE	00000	drop cascades to table derived_ck
+conenforced	convalidated
+t	t

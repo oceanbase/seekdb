@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE src (a int PRIMARY KEY, b varchar(5) DEFAULT 'start');
+CREATE VIEW src_view AS SELECT a AS k, b AS label, a + 1 AS more FROM src;
+CREATE TABLE plain (LIKE src_view);
+CREATE TABLE opts (LIKE src_view INCLUDING ALL);
+INSERT INTO plain VALUES (1, 'hello', 2);
+INSERT INTO opts(k) VALUES (1),(1);
+SELECT * FROM plain;
+SELECT count(*) AS rows_copied FROM opts WHERE label IS NULL AND more IS NULL;
+SELECT attname, format_type(atttypid,atttypmod) AS ty FROM pg_attribute WHERE attrelid='opts'::regclass AND attnum>0 ORDER BY attnum;
+DROP VIEW src_view;
+DROP TABLE src;
+--kill
+--start
+SELECT * FROM plain;
+DROP TABLE plain, opts;

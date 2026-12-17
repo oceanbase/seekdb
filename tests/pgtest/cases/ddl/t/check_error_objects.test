@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE SCHEMA ck;
+CREATE TABLE ck.x(k int);
+INSERT INTO ck.x VALUES(-1);
+--error 23514
+ALTER TABLE ck.x ADD CONSTRAINT pos CHECK(k>0);
+--echo add [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+ALTER TABLE ck.x ADD CONSTRAINT pos CHECK(k>0) NOT VALID;
+--error 23514
+ALTER TABLE ck.x VALIDATE CONSTRAINT pos;
+--echo validate [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+--error 23514
+INSERT INTO ck.x VALUES(-2);
+--echo insert [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+ALTER TABLE ck.x ALTER CONSTRAINT pos NOT ENFORCED;
+--error 23514
+ALTER TABLE ck.x ALTER CONSTRAINT pos ENFORCED;
+--echo enable [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+ALTER TABLE ck.x ALTER COLUMN k TYPE bigint;
+--error 23514
+ALTER TABLE ck.x ALTER CONSTRAINT pos ENFORCED;
+--echo rewrite [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+DROP TABLE ck.x;
+CREATE SCHEMA other_ck;
+CREATE TABLE ck.root(k int,CONSTRAINT nonneg CHECK(k>=0) NOT ENFORCED) PARTITION BY LIST(k);
+CREATE TABLE other_ck.leaf PARTITION OF ck.root FOR VALUES IN (-1);
+INSERT INTO ck.root VALUES(-1);
+--error 23514
+ALTER TABLE ck.root ALTER CONSTRAINT nonneg ENFORCED;
+--echo leaf [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+DROP TABLE ck.root;
+DROP SCHEMA other_ck;
+DROP SCHEMA ck;

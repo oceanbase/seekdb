@@ -1,0 +1,9 @@
+--disable_query_log
+SELECT 'col_'||i||' bool' AS ddl FROM generate_series(1,3) AS g(i);
+SELECT array_to_string(array_agg('c'||i||' bool'), ',') AS columns_sql FROM generate_series(1,4) AS g(i);
+SELECT array_agg(i) AS ids, 'n='||count(*) AS summary FROM generate_series(1,3) AS g(i);
+SELECT array_agg(i) IS NULL AS empty_result FROM generate_series(2,1) AS g(i);
+CREATE TABLE labels(id int PRIMARY KEY, k int, v text);
+INSERT INTO labels VALUES (1,1,'NULL'),(2,1,NULL),(3,2,'a,b'),(4,2,'a"b');
+SELECT k+1 AS grp, array_agg(v) AS elements, array_to_string(array_agg(v), '|') AS joined FROM labels GROUP BY k ORDER BY grp;
+DROP TABLE labels;

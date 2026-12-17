@@ -49,6 +49,8 @@ impl Default for SqlMode {
 }
 
 impl SqlMode {
+    pub(crate) fn with_standard_strings(self) -> Self { Self(self.0 | (1 << 20)) }
+
     pub(crate) fn with_pipes_as_concat(self) -> Self {
         Self(self.0 | (1 << 1))
     }
@@ -118,20 +120,21 @@ impl SqlMode {
 pub(crate) struct CompileSettings {
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
+    pub date_order: crate::temporal::DateOrder,
 }
 
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
             sql_mode: SqlMode::default(),
-            connection_collation: TextCollation::DEFAULT,
+            connection_collation: TextCollation::DEFAULT,date_order:crate::temporal::DateOrder::Mdy,
         }
     }
 }
 
 impl CompileSettings {
     pub fn same_plan_inputs(self, previous: Self) -> bool {
-        self.connection_collation == previous.connection_collation
+        self.date_order==previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
     }
 
@@ -140,6 +143,9 @@ impl CompileSettings {
         context.no_backslash_escapes = self.sql_mode.has(20);
         context.connection_collation = self.connection_collation;
         context.cast_default_collation = context.connection_collation;
+
+
+        context.temporal_converter = Some(self.date_order.converter());
         context
     }
 }

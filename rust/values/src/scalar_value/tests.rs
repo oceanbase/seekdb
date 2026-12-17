@@ -197,6 +197,8 @@ fn catalog_identity_survives_owned_and_borrowed_scalar_reads() {
         (Oid::OID, i64::from(u32::MAX)),
         (Oid::REGTYPE, 23),
         (Oid::REGPROC, 100),
+        (Oid::REGPROCEDURE, 2202),
+        (Oid::REGOPERATOR, 2204),
         (Oid::INT4, -1),
     ] {
         let t = builtin.sql_type();

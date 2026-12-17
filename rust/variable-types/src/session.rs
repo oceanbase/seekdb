@@ -1,0 +1,408 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{Snapshot, Isolation, Key, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    Global,
+    Database,
+    Role,
+    DatabaseRole,
+    Client,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Database => "database",
+            Self::Role => "user",
+            Self::DatabaseRole => "database user",
+            Self::Client => "client",
+        }
+    }
+}
+
+// The name and OID must move together. A local RESET masks a session
+// assignment until transaction end, including after a savepoint rollback.
+#[derive(Clone, Default)]
+struct RoleSetting {
+    session: Option<(u32, Value, bool)>,
+    local: Option<Option<(u32, Value, bool)>>,
+}
+
+impl RoleSetting {
+    fn get(&self) -> Option<&(u32, Value, bool)> {
+        self.local.as_ref().unwrap_or(&self.session).as_ref()
+    }
+
+    fn assign(&mut self, role: Option<(u32, String, bool)>, local: bool) {
+        let value = role.map(|(oid, name, superuser)| (oid, Value::Text(name.into()), superuser));
+        if local {
+            self.local = Some(value);
+        } else {
+            self.local = None;
+            self.session = value;
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Overrides {
+    session: BTreeMap<Key, Value>,
+    local: BTreeMap<Key, Value>,
+    authorization: RoleSetting,
+    role: RoleSetting,
+}
+
+/// Only modified values are copied, on the first change after a savepoint.
+/// RESET removes an override, so it restores the login value and its source.
+#[derive(Clone)]
+pub struct SessionSettings {
+    inherited: Arc<Snapshot>,
+    defaults: BTreeMap<Key, (Source, Value)>,
+    values: Arc<Overrides>,
+    before: Option<Arc<Overrides>>,
+    savepoints: Vec<(Vec<u8>, Arc<Overrides>)>,
+    path: OnceLock<Vec<String>>,
+    report_pending: bool,
+    reported: BTreeMap<Key, String>,
+}
+
+impl SessionSettings {
+    pub fn inherit(global: Arc<Snapshot>) -> Self {
+        Self {
+            inherited: global,
+            defaults: BTreeMap::new(),
+            values: Arc::default(),
+            before: None,
+            savepoints: Vec::new(),
+            path: OnceLock::new(),
+            report_pending: true,
+            reported: BTreeMap::new(),
+        }
+    }
+
+    /// Only reformat reportable settings after a change or scope exit.
+    pub fn take_reports(&mut self) -> Vec<(&'static str, String)> {
+        if !std::mem::take(&mut self.report_pending) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        for key in Key::all().filter(|key| key.report()) {
+            let text = key.show(
+                self.get(key)
+                    .unwrap_or_else(|| self.inherited.effective.get(key)),
+            );
+            if self.reported.get(&key) != Some(&text) {
+                self.reported.insert(key, text.clone());
+                changes.push((key.name(), text));
+            }
+        }
+        changes
+    }
+
+    /// A partial DateStyle assignment retains the other part of the current value.
+    pub fn parse(&self, key: Key, text: &str) -> std::io::Result<Value> {
+        key.parse_with(text, self.get(key).unwrap_or_else(|| key.default_value()))
+    }
+
+    pub fn apply_default(&mut self, source: Source, key: Key, value: Value) {
+        assert!(key.session());
+        self.report_pending |= key.report();
+        if self
+            .defaults
+            .get(&key)
+            .is_none_or(|(old, _)| source >= *old)
+        {
+            self.defaults.insert(key, (source, value));
+            if key == Key::SearchPath {
+                self.path.take();
+            }
+        }
+    }
+
+    pub fn source(&self, key: Key, global: &Snapshot) -> &'static str {
+        if !key.session() {
+            global.source(key)
+        } else if self.values.local.contains_key(&key) || self.values.session.contains_key(&key) {
+            "session"
+        } else if let Some((source, _)) = self.defaults.get(&key) {
+            source.name()
+        } else {
+            self.inherited.source(key)
+        }
+    }
+
+    pub fn reset_value(&self, key: Key) -> &Value {
+        self.defaults
+            .get(&key)
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| self.inherited.effective.get(key))
+    }
+
+    pub fn configured(&self, key: Key) -> bool {
+        self.values.local.contains_key(&key)
+            || self.values.session.contains_key(&key)
+            || self.defaults.contains_key(&key)
+            || self.inherited.effective.find(key).is_some()
+    }
+
+    pub fn get(&self, key: Key) -> Option<&Value> {
+        let key = match key {
+            Key::TransactionIsolation if !self.configured(key) => Key::DefaultIsolation,
+            Key::TransactionReadOnly if !self.configured(key) => Key::DefaultReadOnly,
+            _ => key,
+        };
+        match key {
+            Key::Role => return self.values.role.get().map(|(_, name, _)| name),
+            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name),
+            Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
+            _ => {}
+        }
+        key.session().then(|| {
+            self.values
+                .local
+                .get(&key)
+                .or_else(|| self.values.session.get(&key))
+                .unwrap_or_else(|| self.reset_value(key))
+        })
+    }
+
+    pub fn boolean(&self, key: Key) -> bool {
+        let Some(Value::Bool(value)) = self.get(key) else {
+            unreachable!()
+        };
+        *value
+    }
+
+    pub fn isolation(&self) -> Isolation {
+        let Some(Value::Isolation(value)) = self.get(Key::TransactionIsolation) else {
+            unreachable!()
+        };
+        *value
+    }
+
+    pub fn search_path(&self) -> &[String] {
+        self.path.get_or_init(|| {
+            let Some(Value::Text(path)) = self.get(Key::SearchPath) else {
+                unreachable!()
+            };
+            parse_path(path).expect("validated search_path")
+        })
+    }
+
+    fn edit(&mut self, transaction: bool) -> &mut Overrides {
+        if transaction && self.before.is_none() {
+            self.before = Some(self.values.clone());
+        }
+        Arc::make_mut(&mut self.values)
+    }
+
+    pub fn assign(&mut self, key: Key, value: Option<Value>, local: bool, transaction: bool) {
+        assert!(key.session());
+        self.report_pending |= key.report();
+        if local && !transaction {
+            return;
+        }
+        if key == Key::SearchPath {
+            self.path.take();
+        }
+        let value = if local {
+            Some(value.unwrap_or_else(|| self.reset_value(key).clone()))
+        } else {
+            value
+        };
+        let changes = self.edit(transaction);
+        let target = if local {
+            &mut changes.local
+        } else {
+            changes.local.remove(&key);
+            &mut changes.session
+        };
+        if let Some(value) = value {
+            target.insert(key, value);
+        } else {
+            target.remove(&key);
+        }
+    }
+
+    pub fn current_role(&self) -> u32 {
+        self.values.role.get().map_or_else(|| self.session_role(), |(oid, _, _)| *oid)
+    }
+
+    pub fn session_role(&self) -> u32 {
+        self.values.authorization.get().map_or(10, |(oid, _, _)| *oid)
+    }
+
+    pub fn superuser(&self) -> bool {
+        self.values.role.get().or(self.values.authorization.get()).is_none_or(|(_, _, flag)| *flag)
+    }
+
+    pub fn session_superuser(&self) -> bool {
+        self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
+    }
+
+    pub fn session_user(&self) -> &str {
+        match self.get(Key::SessionAuthorization) {
+            Some(Value::Text(name)) => name,
+            _ => "root",
+        }
+    }
+
+    pub fn current_user(&self) -> &str {
+        match self.get(Key::Role) {
+            Some(Value::Text(name)) => name,
+            _ => self.session_user(),
+        }
+    }
+
+    /// Identity changes follow the GUC transaction and savepoint stack,
+    /// but only the SQL role resolver can set them.
+    pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String, bool)>, local: bool, transaction: bool) {
+        if local && !transaction {
+            return;
+        }
+        self.report_pending = true;
+        let values = self.edit(transaction);
+        if authorization {
+            values.role.assign(None, local);
+            values.authorization.assign(role, local);
+        } else {
+            values.role.assign(role, local);
+        }
+    }
+
+    pub fn reset_all(&mut self, transaction: bool) {
+        self.report_pending = true;
+        self.path.take();
+        let values = self.edit(transaction);
+        values.local.clear();
+        values.session.retain(|key, _| !key.session());
+    }
+
+    pub fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.values.clone()));
+    }
+
+    pub fn last_savepoint(&self) -> Option<&[u8]> {
+        self.savepoints.last().map(|(name, _)| name.as_slice())
+    }
+
+    pub fn rollback_to(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i + 1);
+            self.restore_savepoint();
+        }
+    }
+
+    pub fn restore_savepoint(&mut self) {
+        if let Some((_, values)) = self.savepoints.last() {
+            self.values = values.clone();
+            self.report_pending = true;
+            self.path.take();
+        }
+    }
+
+    pub fn release(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i);
+        }
+    }
+
+    pub fn finish(&mut self, commit: bool) {
+        self.savepoints.clear();
+        if let Some(old) = self.before.take() {
+            self.report_pending = true;
+            if !commit {
+                self.values = old;
+            } else if !self.values.local.is_empty() || self.values.role.local.is_some() || self.values.authorization.local.is_some() {
+                let values = Arc::make_mut(&mut self.values);
+                values.local.clear();
+                values.role.local = None;
+                values.authorization.local = None;
+            }
+            self.path.take();
+        }
+    }
+}
+
+pub(crate) fn parse_path(mut input: &str) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    input = input.trim();
+    while !input.is_empty() {
+        let name = if let Some(rest) = input.strip_prefix('"') {
+            input = rest;
+            let mut name = String::new();
+            loop {
+                let (part, rest) = input.split_once('"')?;
+                name.push_str(part);
+                input = rest;
+                if let Some(rest) = input.strip_prefix('"') {
+                    name.push('"');
+                    input = rest;
+                } else {
+                    break;
+                }
+            }
+            name
+        } else {
+            let end = input
+                .find(|c: char| c == ',' || c.is_whitespace())
+                .unwrap_or(input.len());
+            let (name, rest) = input.split_at(end);
+            if name.is_empty() {
+                return None;
+            }
+            input = rest;
+            name.to_ascii_lowercase()
+        };
+        names.push(name);
+        input = input.trim_start();
+        if input.is_empty() {
+            break;
+        }
+        input = input.strip_prefix(',')?.trim_start();
+        if input.is_empty() {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registered_variable_inherits_and_is_owned_by_each_session() {
+        let key = Key::TransactionReadOnly;
+        let mut global = Arc::new(Snapshot::default());
+        let mut first = SessionSettings::inherit(Arc::clone(&global));
+        Arc::make_mut(&mut global)
+            .effective
+            .set(key, key.parse("on").unwrap());
+        let second = SessionSettings::inherit(global);
+
+        assert!(!first.boolean(key));
+        assert!(second.boolean(key));
+        first.assign(Key::Autocommit, Some(Value::Bool(false)), false, false);
+        assert!(!first.boolean(Key::Autocommit));
+        assert!(second.boolean(Key::Autocommit));
+        assert!(first.get(Key::Port).is_none());
+    }
+}

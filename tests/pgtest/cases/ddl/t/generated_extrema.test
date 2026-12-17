@@ -1,0 +1,63 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+SELECT greatest(1,2,3),least(1,2,3),greatest(NULL, 3, NULL),least(NULL,NULL) IS NULL AS empty;
+SELECT greatest('b','a'),least('b','a'),greatest(2.25,3),least(-1.5,-3);
+SELECT greatest(1::smallint,2::bigint), pg_typeof(greatest(1::smallint,2::bigint)),pg_typeof(least(NULL,NULL));
+CREATE TABLE bounds(a int,b int,lo int GENERATED ALWAYS AS (least(a,b)) STORED, hi int GENERATED ALWAYS AS (greatest(a,b)));
+INSERT INTO bounds(a,b) VALUES (3,8),(12,-2),(5,NULL),(NULL,NULL);
+SELECT * FROM bounds ORDER BY a;
+SELECT pg_get_expr(adbin,adrelid) FROM pg_attrdef WHERE adrelid='bounds'::regclass ORDER BY adnum;
+--kill
+--start
+UPDATE bounds SET a=1 WHERE a=12;
+SELECT * FROM bounds ORDER BY a;
+--error 42804
+SELECT least(12,false);
+DROP TABLE bounds;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left generated expression metadata
+}
+SELECT GREATEST(1), LEAST(7), greatest(false,true), least(false,true);
+--error 22012
+SELECT greatest(1,2,1/0);
+--error 42601
+SELECT least();
+--error 42883
+SELECT "greatest"(1,2);
+--error 42883
+SELECT pg_catalog.greatest(1,2);
+CREATE FUNCTION public.greatest(int,int) RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT $1+$2 $$;
+SELECT public.greatest(3,4) AS qualified,"greatest"(3,4) AS quoted,greatest(3,4) AS keyword;
+DROP FUNCTION public.greatest(int,int);
+CREATE DOMAIN vpositive AS int CHECK (VALUE > 0);
+CREATE TABLE vcheck(x vpositive, y vpositive);
+INSERT INTO vcheck VALUES (2,3);
+SELECT greatest(x,y), pg_typeof(greatest(x,y)), least(x,0), pg_typeof(least(x,0)) FROM vcheck;
+DROP TABLE vcheck;
+DROP DOMAIN vpositive;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left named function or domain metadata
+}
+CREATE TABLE extrema_objects(k int PRIMARY KEY, a int DEFAULT least(10,20), b int, CHECK(greatest(a,b) < 100));
+CREATE INDEX extrema_idx ON extrema_objects((least(a,b)));
+CREATE VIEW extrema_view AS SELECT k, greatest(a,b) AS topval, least(a,b) AS botval FROM extrema_objects;
+INSERT INTO extrema_objects(k,b) VALUES(1,20),(2,NULL);
+--error 23514
+INSERT INTO extrema_objects(k,b) VALUES(3,110);
+SELECT * FROM extrema_view ORDER BY k;
+--kill
+--start
+BEGIN;
+UPDATE extrema_objects SET a=80 WHERE k=1;
+SELECT * FROM extrema_view ORDER BY k;
+ROLLBACK;
+SELECT * FROM extrema_view ORDER BY k;
+DROP VIEW extrema_view;
+DROP TABLE extrema_objects;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left expression dependencies
+}

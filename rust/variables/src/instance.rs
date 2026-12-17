@@ -38,6 +38,12 @@ fn parse_inputs(values: &Values) -> io::Result<FileValues> {
 
 type ChangeHandler = Box<dyn Fn(&Settings, &Settings) + Send + Sync>;
 
+enum Update<'a> {
+    Bootstrap(&'a [Change]),
+    Set(&'a [Change]),
+    ResetAll,
+}
+
 pub struct Config {
     on_change: Option<ChangeHandler>,
     path: PathBuf,
@@ -139,20 +145,32 @@ impl Config {
         let key = Key::DataDirectory;
         if current.has_override(key) && current.file_value(key).is_none() {
             let value = Input::Text(current.effective.text(key).to_owned());
-            self.apply(&[Change::new(key, Some(value))], true)?;
+            self.apply(Update::Bootstrap(&[Change::new(key, Some(value))]))?;
         }
         Ok(())
     }
 
     pub fn update(&self, changes: &[Change]) -> io::Result<()> {
-        self.apply(changes, false)
+        self.apply(Update::Set(changes))
     }
 
-    fn apply(&self, changes: &[Change], startup: bool) -> io::Result<()> {
+    pub fn reset_all(&self) -> io::Result<()> {
+        self.apply(Update::ResetAll)
+    }
+
+    fn apply(&self, update: Update<'_>) -> io::Result<()> {
         let _writer = self.writer.lock().expect("configuration writer lock");
         let current = self.snapshot();
         // Preserve unrelated edits and validate the entire batch before publication.
         let mut file = parse(&fs::read_to_string(&self.path)?)?;
+        let startup = matches!(update, Update::Bootstrap(_));
+        let changes = match update {
+            Update::Set(changes) | Update::Bootstrap(changes) => changes,
+            Update::ResetAll => {
+                file.retain(|key, _| key.require_writable(false).is_err());
+                &[]
+            }
+        };
         for change in changes {
             let key = change.key;
             key.require_writable(startup)?;
@@ -184,6 +202,10 @@ struct Entry<'a> {
 }
 
 impl Configuration for Config {
+    fn reset_all(&self) -> io::Result<()> {
+        self.reset_all()
+    }
+
     fn snapshot(&self) -> Arc<Snapshot> {
         self.snapshot()
     }
@@ -220,13 +242,7 @@ fn entries(text: &str) -> impl Iterator<Item = Entry<'_>> {
             } else {
                 Input::Text(decoded.clone())
             };
-            let value = input.parse(key).map_err(|error| {
-                if key.is_collation() {
-                    format!("{error}. Only C is supported. Migrate legacy databases before changing this setting")
-                } else {
-                    error.to_string()
-                }
-            })?;
+            let value = input.parse(key).map_err(|error| error.to_string())?;
             if !seen.insert(key) {
                 return Err("duplicate configuration key".to_owned());
             }
@@ -455,10 +471,7 @@ mod tests {
         let config = Config::open(&path, Values::from([(Key::Port, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[Change::new(
-                Key::Port,
-                Some(Input::Text("2883".to_owned())),
-            )])
+            .update(&[Change::new(Key::Port, Some(Input::Text("2883".to_owned())))])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);

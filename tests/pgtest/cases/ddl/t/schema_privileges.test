@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE ROLE visitor;
+CREATE SCHEMA restricted;
+CREATE TABLE restricted.payload(v int);
+INSERT INTO restricted.payload VALUES (9);
+GRANT SELECT ON restricted.payload TO visitor;
+--connect (other,,,,test)
+SET ROLE visitor;
+--error 42501
+CREATE SCHEMA private_schema;
+--error 42501
+SELECT v FROM restricted.payload;
+SET search_path = restricted, public;
+--error 42P01
+SELECT v FROM payload;
+--switch default
+GRANT USAGE ON SCHEMA restricted TO visitor;
+--switch other
+SELECT v FROM payload;
+--error 42501
+CREATE TABLE restricted.not_allowed(v int);
+--switch default
+GRANT CREATE ON SCHEMA restricted TO visitor;
+--switch other
+CREATE TABLE allowed(v int);
+SELECT nspname FROM pg_namespace JOIN pg_class ON pg_namespace.oid=relnamespace WHERE relname='allowed';
+--switch default
+BEGIN;
+REVOKE USAGE ON SCHEMA restricted FROM visitor;
+--switch other
+SELECT v FROM payload;
+--switch default
+COMMIT;
+--switch other
+--error 42501
+SELECT v FROM restricted.payload;
+--error 42P01
+SELECT v FROM payload;
+--switch default
+--disconnect other
+--error 0LP01
+GRANT SELECT ON SCHEMA restricted TO visitor;
+--error 3F000
+GRANT USAGE ON SCHEMA absent TO visitor;
+DROP OWNED BY visitor;
+DROP ROLE visitor;
+DROP SCHEMA restricted CASCADE;

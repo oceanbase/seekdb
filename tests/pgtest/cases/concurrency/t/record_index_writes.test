@@ -1,0 +1,38 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TYPE reading AS (n numeric);
+CREATE TABLE observations(v numeric);
+CREATE FUNCTION to_reading(v numeric) RETURNS reading IMMUTABLE LANGUAGE sql AS $$SELECT ROW(v)::public.reading$$;
+CREATE UNIQUE INDEX only_once ON observations (((to_reading(v)).n));
+--switch waiter
+INSERT INTO observations VALUES(1.1);
+--switch default
+BEGIN;
+ALTER TYPE reading ALTER ATTRIBUTE n TYPE bigint;
+--switch waiter
+--send
+INSERT INTO observations VALUES(1.2);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+SELECT count(*) AS after_abort FROM observations;
+DELETE FROM observations WHERE v=1.2;
+--switch default
+BEGIN;
+ALTER TYPE reading ALTER ATTRIBUTE n TYPE bigint;
+--switch waiter
+--error 23505
+--send
+INSERT INTO observations VALUES(1.2);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS after_commit FROM observations;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE observations;
+DROP FUNCTION to_reading;
+DROP TYPE reading;

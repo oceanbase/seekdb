@@ -1,0 +1,16 @@
+rolname	rolinherit	rolcanlogin
+clerk	f	f
+supervisor	t	t
+rolname	rolinherit	rolcanlogin
+clerk	t	t
+supervisor	f	t
+old_reader	new_writer
+f	t
+old_reader	new_writer
+t	f
+txn_writer
+t
+txn_writer
+f
+atomic
+t

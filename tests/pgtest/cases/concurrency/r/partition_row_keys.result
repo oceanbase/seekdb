@@ -1,0 +1,7 @@
+x	y
+1	2
+x	y	z
+1	2	NULL
+QUERY PLAN
+Seq Scan on rest coords
+  Filter: ((coords.*)::coords = '(3,4,)'::coords)

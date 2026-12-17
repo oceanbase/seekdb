@@ -1,0 +1,14 @@
+k	v
+1	42
+k	v
+1	42
+k	v
+1	43
+Warnings:
+NOTICE	00000	drop cascades to view row_view
+v
+11
+v
+12
+Warnings:
+NOTICE	00000	drop cascades to view lookup_rows

@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE extended_columns (id int PRIMARY KEY);
+INSERT INTO extended_columns VALUES(1);
+ALTER TABLE extended_columns ADD COLUMN g polygon, ADD COLUMN l lseg, ADD COLUMN p path, ADD COLUMN b box;
+ALTER TABLE extended_columns ADD COLUMN d timestamp, ADD COLUMN span interval, ADD COLUMN x float4[], ADD COLUMN y float8[];
+INSERT INTO extended_columns VALUES (2,'(1,2,3,4)','[(1,2),(3,4)]','[(1,2),(3,4)]','(2,1,3,-1)','epoch','01:00:10','{1.5,2.0}','{1.0,NULL,2.5}');
+--kill
+--start
+SELECT * FROM extended_columns ORDER BY id;
+SET DateStyle='Postgres, DMY';
+SET IntervalStyle='postgres_verbose';
+SELECT d,span,x[1] AS f4,y[3] AS f8 FROM extended_columns WHERE id = 2;
+SET DateStyle='Postgres, MDY';
+SELECT '2004-01-02 03:04:05.12'::timestamp AS t;
+--error 22P02
+INSERT INTO extended_columns(id,l) VALUES (3,'(1,2)');
+DROP TABLE extended_columns;

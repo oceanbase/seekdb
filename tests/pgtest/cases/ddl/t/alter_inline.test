@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE inline_empty();
+INSERT INTO inline_empty DEFAULT VALUES;
+ALTER TABLE inline_empty ADD id int DEFAULT 1 CONSTRAINT inline_pk PRIMARY KEY UNIQUE;
+SELECT * FROM inline_empty;
+--error 23505
+INSERT INTO inline_empty DEFAULT VALUES;
+--error 42P16
+ALTER TABLE inline_empty ADD second int PRIMARY KEY;
+INSERT INTO inline_empty VALUES (2);
+--error 23505
+ALTER TABLE inline_empty ADD same int DEFAULT 2 UNIQUE;
+--error 23514
+ALTER TABLE inline_empty ADD score int DEFAULT 2 CONSTRAINT above_id CHECK (score > id);
+ALTER TABLE inline_empty ADD score int NOT NULL DEFAULT 3 CONSTRAINT above_id CHECK (score > id), ADD code int CONSTRAINT code_key UNIQUE UNIQUE;
+ALTER TABLE inline_empty ADD IF NOT EXISTS score int UNIQUE CHECK(score < 0);
+SELECT conname,contype FROM pg_constraint JOIN pg_class ON conrelid=pg_class.oid WHERE relname='inline_empty' ORDER BY conname;
+--kill
+--start
+SELECT * FROM inline_empty ORDER BY id;
+--error 23514
+UPDATE inline_empty SET score=2;
+UPDATE inline_empty SET code=1 WHERE id=1;
+--error 23505
+UPDATE inline_empty SET code=1 WHERE id=2;
+SELECT * FROM inline_empty ORDER BY id;
+DROP TABLE inline_empty;
+CREATE TABLE inline_root(k int) PARTITION BY RANGE(k);
+CREATE TABLE inline_leaf PARTITION OF inline_root FOR VALUES FROM (0) TO (10);
+INSERT INTO inline_root VALUES (1);
+ALTER TABLE inline_root ADD v int DEFAULT 2 CONSTRAINT in_range CHECK (v>k);
+--error 23514
+INSERT INTO inline_leaf VALUES (3,2);
+SELECT * FROM inline_root;
+DROP TABLE inline_root;

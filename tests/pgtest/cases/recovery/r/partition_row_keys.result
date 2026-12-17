@@ -1,0 +1,13 @@
+k	v
+1	2
+QUERY PLAN
+Seq Scan on first_point points
+  Filter: ((points.*)::points = '(1,2,)'::points)
+tableoid	k	v	z
+rest	1	2	0
+first_point	1	2	NULL
+first_point	1	2	NULL
+rest	2	3	NULL
+k	z
+1	NULL
+1	NULL

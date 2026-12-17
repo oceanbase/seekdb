@@ -1,0 +1,55 @@
+--disable_query_log
+create table wa(a int primary key, b int default 10, t text default 'secret');
+create view w1 as select b as y, a as x from wa where a<b;
+create view w2 as select x as i from w1 where x>0 with check option;
+--error 44000
+insert into w2 values(10);
+--echo [$pg_error_detail]
+--error 23502
+insert into w2 values(null);
+--echo [$pg_error_detail]
+--error 44000
+insert into w2 values(-1);
+--echo [$pg_error_detail]
+insert into w2 values(3);
+--error 44000
+update w2 set i=11;
+--echo [$pg_error_detail]
+alter view w2 set(check_option=local);
+insert into w2 values(10);
+alter view w1 set(check_option=local);
+--error 44000
+insert into w2 values(12);
+--echo [$pg_error_detail]
+--error 23505
+insert into w2 values(3);
+--echo [$pg_error_detail]
+select * from wa order by 1;
+create role wt_user;
+grant insert on w2 to wt_user;
+set role wt_user;
+--error 44000
+insert into w2 values(15);
+--echo [$pg_error_detail]
+reset role;
+drop view w2,w1;
+drop role wt_user;
+drop table wa;
+create table wr(id int primary key, n int not null check(n>0));
+insert into wr values (1,1);
+create view wrv as select * from wr where n<10 with check option;
+--error 23505
+insert into wrv values (1,20);
+--error 23514
+insert into wrv values (2,-1);
+--error 23502
+insert into wrv values (3,null);
+--error 44000
+insert into wrv select i, i from generate_series(5,12) g(i);
+select * from wr order by id;
+insert into wrv values (3,1),(5,8);
+--error 44000
+update wrv set n=n+2;
+select * from wr order by id;
+drop view wrv;
+drop table wr;

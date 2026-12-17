@@ -1,0 +1,24 @@
+k	val
+2	21
+4	41
+k	doubled
+2	42
+val
+41
+val
+2
+k	doubled
+2	42
+k	doubled
+0	202
+2	42
+k	doubled
+2	42
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+relname
+constant
+rulename
+_RETURN
+Warnings:
+NOTICE	00000	drop cascades to table shadow.data

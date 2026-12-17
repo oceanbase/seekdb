@@ -1,0 +1,21 @@
+--disable_query_log
+create table avbase(id int primary key, k int, items int[]);
+create view av as select k as a, items as b from avbase where k=any(items) with check option;
+--kill
+--start
+insert into avbase values(1,1,array[1,2,3]),(2,4,array[1,2,3]);
+update av set b[2]=-b[2] where a=1;
+select * from avbase order by id;
+--error 44000
+update av set b[1]=-b[1] where a=1;
+--echo [$pg_error_detail]
+update av set a=a+1, b[a]=a+1 where a=1;
+select * from avbase order by id;
+create view avx as select b as v,a as i,a+1 as j from av;
+update avx set v[j]=v[1]+j where i=2;
+--error 44000
+update avx set v[1]=i+1 where i=2;
+--echo [$pg_error_detail]
+select * from avbase order by id;
+drop view avx,av;
+drop table avbase;

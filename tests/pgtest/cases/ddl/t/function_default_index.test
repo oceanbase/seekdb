@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE FUNCTION scale_key(n int, factor int DEFAULT 1) RETURNS int IMMUTABLE LANGUAGE sql AS $$SELECT n * factor$$;
+CREATE TABLE sample(n int);
+CREATE UNIQUE INDEX sample_key ON sample(scale_key(n));
+INSERT INTO sample VALUES(1),(2);
+--error 23505
+CREATE OR REPLACE FUNCTION scale_key(n int, factor int DEFAULT 0) RETURNS int IMMUTABLE LANGUAGE sql AS $$SELECT n * factor$$;
+SELECT n, scale_key(n) AS k FROM sample ORDER BY n;
+CREATE OR REPLACE FUNCTION scale_key(n int, factor int DEFAULT 2) RETURNS int IMMUTABLE LANGUAGE sql AS $$SELECT n * factor$$;
+--kill
+--start
+--error 23505
+INSERT INTO sample VALUES(2);
+SELECT n, scale_key(n) AS k FROM sample ORDER BY n;
+DROP TABLE sample;
+DROP FUNCTION scale_key(int,int);
+CREATE FUNCTION chosen(n int, cutoff int DEFAULT 2) RETURNS boolean IMMUTABLE LANGUAGE sql AS $$SELECT n >= cutoff$$;
+CREATE TABLE samples (n int, k int);
+CREATE UNIQUE INDEX selected_rows ON samples(k) WHERE chosen(n);
+INSERT INTO samples VALUES(1,1),(2,1);
+--error 23505
+CREATE OR REPLACE FUNCTION chosen(n int, cutoff int DEFAULT 1) RETURNS boolean IMMUTABLE LANGUAGE sql AS $$SELECT n >= cutoff$$;
+SELECT n, chosen(n) FROM samples ORDER BY n;
+BEGIN;
+CREATE OR REPLACE FUNCTION chosen(n int, cutoff int DEFAULT 3) RETURNS boolean IMMUTABLE LANGUAGE sql AS $$SELECT n >= cutoff$$;
+INSERT INTO samples VALUES(2,1);
+SELECT count(*) FROM samples;
+ROLLBACK;
+--error 23505
+INSERT INTO samples VALUES(2,1);
+SELECT n, chosen(n) FROM samples ORDER BY n;
+DROP TABLE samples;
+DROP FUNCTION chosen(int,int);

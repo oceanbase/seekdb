@@ -1,0 +1,18 @@
+--disable_query_log
+SELECT 'Alpha' ~ ANY(ARRAY['^z', 'ph']) AS matched, 'Alpha' ~* ALL(ARRAY['^a', 'a$']) AS both, 'Alpha' !~ SOME(ARRAY['^A', 'p$']) AS negative;
+SELECT ('a' ~ ANY(ARRAY['b',NULL])) IS NULL AS unknown_any, ('a' ~ ALL(ARRAY[NULL,'a'])) IS NULL AS unknown_all;
+SELECT 'a' ~ ANY(ARRAY[NULL,'a']) AS positive, 'a' ~ ALL(ARRAY[NULL,'b']) AS negative;
+SELECT NULL::text ~ ANY('{}'::text[]) AS empty_any, NULL::text ~ ALL('{}'::text[]) AS empty_all, ('x' ~ ANY(NULL::text[])) IS NULL AS null_array;
+SELECT 'a' ~ ANY(ARRAY['a','[']) AS short_circuit;
+--error 2201B
+SELECT 'a' ~ ANY(ARRAY['b','[']);
+SELECT ARRAY['a,b',NULL,'NULL',''] AS quoted, 2 = ANY(ARRAY[1,2,3]) AS included;
+CREATE TABLE patterns(id int, subject text, pattern text);
+INSERT INTO patterns VALUES(1,'rose','^r'),(2,'blue','^g'),(3,'red',NULL),(4,'X,Y','x,y');
+CREATE VIEW matches AS SELECT id FROM patterns WHERE subject ~* ANY(ARRAY[pattern, 'red']);
+SELECT id FROM matches ORDER BY id;
+--kill
+--start
+SELECT id FROM matches ORDER BY id;
+DROP VIEW matches;
+DROP TABLE patterns;

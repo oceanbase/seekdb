@@ -1,0 +1,51 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE DOMAIN score AS int CONSTRAINT ceiling CHECK (value < 100);
+CREATE DOMAIN grade AS score;
+CREATE TABLE exams(a score, b grade);
+INSERT INTO exams VALUES(1,-1),(2,NULL);
+--error 23514
+ALTER DOMAIN score ADD CONSTRAINT positive CHECK (value > 0);
+ALTER DOMAIN score ADD CONSTRAINT positive CHECK (value > 0) NOT VALID;
+--error 42710
+ALTER DOMAIN score ADD CONSTRAINT positive CHECK (value > 0);
+--error 23514
+INSERT INTO exams VALUES(0,3);
+--error 23514
+UPDATE exams SET b = 0;
+--error 23514
+SELECT 0::grade;
+--error 23514
+ALTER DOMAIN score VALIDATE CONSTRAINT positive;
+--kill
+--start
+SELECT conname,convalidated,pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_type t ON c.contypid=t.oid WHERE t.typname='score' ORDER BY conname;
+DELETE FROM exams WHERE b = -1;
+ALTER DOMAIN score VALIDATE CONSTRAINT positive;
+ALTER DOMAIN score VALIDATE CONSTRAINT positive;
+--error 42704
+ALTER DOMAIN score VALIDATE CONSTRAINT missing;
+--error 23514
+ALTER DOMAIN score ADD CHECK (value IS NOT NULL);
+BEGIN;
+ALTER DOMAIN score DROP CONSTRAINT positive;
+INSERT INTO exams VALUES(0,0);
+ROLLBACK;
+--error 23514
+INSERT INTO exams VALUES(1,0);
+ALTER DOMAIN score DROP CONSTRAINT positive;
+ALTER DOMAIN score ADD CHECK (value IS NOT NULL) NOT VALID;
+--error 23514
+SELECT NULL::score;
+--error 23514
+SELECT 100::grade;
+ALTER DOMAIN score DROP CONSTRAINT score_check;
+SELECT a,b FROM exams;
+DROP TABLE exams;
+DROP DOMAIN grade;
+DROP DOMAIN score;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left domain metadata
+}

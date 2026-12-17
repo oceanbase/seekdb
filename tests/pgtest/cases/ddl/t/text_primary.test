@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE notes(code text, tag int);
+INSERT INTO notes VALUES ('abc',1),('xyz',2);
+ALTER TABLE notes ADD CONSTRAINT notes_key PRIMARY KEY(code);
+SELECT code,tag FROM notes ORDER BY code;
+--error 23505
+INSERT INTO notes VALUES ('xyz',3);
+--error 23502
+INSERT INTO notes VALUES (NULL,3);
+CREATE TABLE copy_notes (LIKE notes INCLUDING INDEXES);
+--error 42P16
+CREATE TABLE bad_copy (LIKE notes INCLUDING INDEXES, PRIMARY KEY(tag));
+--kill
+--start
+INSERT INTO copy_notes VALUES ('abc',4);
+--error 23505
+INSERT INTO copy_notes VALUES ('abc',5);
+SELECT code,tag FROM copy_notes;
+DROP TABLE notes,copy_notes;

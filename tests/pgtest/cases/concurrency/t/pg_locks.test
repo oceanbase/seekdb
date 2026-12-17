@@ -1,0 +1,27 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE lock_sample (n int);
+CREATE INDEX lock_sample_id ON lock_sample(n);
+BEGIN;
+SAVEPOINT before_rename;
+ALTER INDEX lock_sample_id RENAME TO lock_sample_new;
+SELECT relation::regclass, mode FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'relation' AND relation::regclass::text LIKE 'lock_sample%' ORDER BY relation::regclass::text COLLATE "C";
+ROLLBACK TO before_rename;
+SELECT count(*) AS held FROM pg_locks WHERE pid = pg_backend_pid() AND relation = 'lock_sample_id'::regclass;
+LOCK TABLE lock_sample IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+BEGIN;
+--send
+LOCK TABLE lock_sample IN SHARE MODE;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SELECT mode, granted, waitstart IS NOT NULL AS waiting FROM pg_locks WHERE relation = 'lock_sample'::regclass ORDER BY mode;
+--switch default
+ROLLBACK;
+--switch waiter
+--reap
+COMMIT;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE lock_sample;

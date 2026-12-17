@@ -1,0 +1,22 @@
+attname	attgenerated	atttypid
+units		23
+price		23
+total	s	20
+doubled	v	20
+units	price	total	doubled
+2	3	6	4
+4	6	24	8
+units	price	total	doubled
+2	7	14	4
+4	6	24	8
+units	price	total	doubled
+2	7	14	4
+4	6	24	8
+5	10000	50000	10
+combined
+45
+910
+x
+40000
+v
+3

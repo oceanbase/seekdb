@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE ROLE owner_a;
+CREATE ROLE owner_b;
+CREATE ROLE assistant_role;
+CREATE ROLE delegate;
+GRANT owner_a TO assistant_role WITH INHERIT TRUE, SET FALSE;
+GRANT owner_b TO assistant_role WITH INHERIT FALSE, SET TRUE;
+CREATE DATABASE remote_db;
+--connect (remote,,,,remote_db)
+SET ROLE owner_a;
+CREATE TABLE local_item(a int);
+INSERT INTO local_item VALUES(42);
+RESET ROLE;
+--switch default
+SET ROLE owner_a;
+CREATE TABLE local_item(a int GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+GRANT SELECT ON local_item TO delegate;
+RESET ROLE;
+--error 2BP01
+DROP OWNED BY SESSION_USER;
+--error 2BP01
+REASSIGN OWNED BY root TO owner_a;
+--error 42704
+DROP OWNED BY owner_a, missing_source;
+SET ROLE assistant_role;
+--error 42501
+DROP OWNED BY owner_a, owner_b;
+--error 42501
+REASSIGN OWNED BY owner_b TO owner_a;
+--error 42501
+REASSIGN OWNED BY owner_a TO delegate;
+REASSIGN OWNED BY owner_a TO owner_b;
+RESET ROLE;
+SELECT relname,relowner::regrole AS owner_name FROM pg_class WHERE relname IN ('local_item','local_item_a_seq') ORDER BY relname;
+ALTER TABLE local_item OWNER TO owner_a;
+SELECT relname,relowner::regrole AS owner_name FROM pg_class WHERE relname IN ('local_item','local_item_a_seq') ORDER BY relname;
+SELECT relacl FROM pg_class WHERE relname='local_item';
+DROP OWNED BY owner_a;
+--error 2BP01
+DROP ROLE owner_a;
+--switch remote
+SELECT relowner::regrole AS remote_owner FROM pg_class WHERE relname='local_item';
+SELECT a FROM local_item;
+DROP OWNED BY owner_a;
+--disconnect remote
+--switch default
+DROP ROLE owner_a, owner_b, assistant_role, delegate;
+DROP DATABASE remote_db;

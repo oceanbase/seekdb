@@ -14,7 +14,7 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use query::BoundWrite;
+use query::{Assignment, AssignmentValue, BoundWrite};
 use crate::type_rules::bind_assignment;
 use crate::{
     BoundInsertSource, Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
@@ -76,6 +76,20 @@ pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
     })
 }
 
+// One assignment per subscripted column. Preserve the order of edits and
+// leave whole-column duplicates to the command's own diagnostic.
+fn append_assignment(row: &mut Vec<Assignment>, mut item: Assignment) {
+    if let AssignmentValue::ArrayElements(edits) = &mut item.value {
+        if let Some(prior) = row.iter_mut().find(|a| a.column == item.column) {
+            if let AssignmentValue::ArrayElements(previous) = &mut prior.value {
+                previous.append(edits);
+                return;
+            }
+        }
+    }
+    row.push(item);
+}
+
 impl WriteTarget<'_> {
     pub fn bind<'sql, C: CatalogSnapshot + ParameterFacts>(
         &self,
@@ -89,7 +103,11 @@ impl WriteTarget<'_> {
             .map_err(crate::namespace::finish_lookup)
     }
 
-    fn finish(&self, bound: Option<BoundStatement<'_>>, catalog: &impl CatalogSnapshot) -> error::Result<Option<BoundWrite>> {
+    fn finish(
+        &self,
+        bound: Option<BoundStatement<'_>>,
+        catalog: &impl CatalogSnapshot,
+    ) -> error::Result<Option<BoundWrite>> {
         let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<Predicate>>| match filter {
             Some(filter) => Some(filter),
@@ -101,14 +119,6 @@ impl WriteTarget<'_> {
                 let Some(BoundInsertSource::Rows(input)) = insert.source else {
                     return Ok(None);
                 };
-                if input
-                    .column_order
-                    .iter()
-                    .copied()
-                    .ne(0..insert.columns.len())
-                {
-                    return Ok(None);
-                }
                 let mut rows = Vec::with_capacity(input.rows.len());
                 for values in input.rows {
                     let assignments = match values {
@@ -117,11 +127,10 @@ impl WriteTarget<'_> {
                         InsertRow::Error { error, .. } => return Err(error),
                     };
                     let mut row = Vec::with_capacity(assignments.len());
-                    for (column, value) in insert.columns.iter().zip(assignments) {
-                        row.push(bind_assignment(
-                            catalog, crate::CatalogColumnId(column.id),
-                            column.column_type.sql_type.clone(), value,
-                        )?);
+                    for (&position, value) in input.column_order.iter().zip(assignments) {
+                        let column = &insert.columns[position];
+                        let item=bind_assignment(catalog,crate::CatalogColumnId(column.id),column.column_type.sql_type.clone(),value)?;
+                        append_assignment(&mut row, item);
                     }
                     rows.push(row);
                 }
@@ -134,7 +143,7 @@ impl WriteTarget<'_> {
                 let mut assignments = Vec::with_capacity(update.assignments.len());
                 for assignment in update.assignments {
                     let Some(id) = assignment.target.catalog_id() else {return Ok(None)};
-                    assignments.push(bind_assignment(
+                    append_assignment(&mut assignments, bind_assignment(
                         catalog, id, assignment.target.column_type.sql_type, assignment.value,
                     )?);
                 }

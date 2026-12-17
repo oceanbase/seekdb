@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE ROLE grantor_role;
+CREATE ROLE reader_role;
+CREATE TABLE ledger(id int);
+GRANT ALL PRIVILEGES ON TABLE ledger TO grantor_role WITH GRANT OPTION;
+SET ROLE grantor_role;
+GRANT SELECT ON ledger TO reader_role;
+RESET ROLE;
+SELECT relacl FROM pg_class WHERE relname='ledger';
+--error 2BP01
+REVOKE GRANT OPTION FOR SELECT ON ledger FROM grantor_role RESTRICT;
+REVOKE GRANT OPTION FOR SELECT ON ledger FROM grantor_role CASCADE;
+SELECT has_table_privilege('reader_role','ledger','select') AS can_read, has_table_privilege('grantor_role','ledger','select with grant option') AS can_grant;
+GRANT SELECT ON ledger TO reader_role;
+ALTER TABLE ledger OWNER TO grantor_role;
+SELECT relacl FROM pg_class WHERE relname='ledger';
+SELECT count(*) AS dependents FROM pg_shdepend WHERE objid='ledger'::regclass AND deptype='a';
+SET ROLE grantor_role;
+REVOKE SELECT ON ledger FROM reader_role;
+GRANT SELECT ON ledger TO PUBLIC;
+RESET ROLE;
+SELECT has_table_privilege('public','ledger','select') AS everyone, has_table_privilege('reader_role','ledger','select,insert') AS either;
+--error 22023
+SELECT has_table_privilege('ledger','usage');
+--error 0LP01
+GRANT USAGE ON ledger TO reader_role;
+DROP ROLE reader_role;
+DROP TABLE ledger;
+DROP ROLE grantor_role;

@@ -1,0 +1,15 @@
+--disable_query_log
+select 1 | 2 & 4 as grouped,1 | (2 & 4) as nested,(-3) & 7 as mask,(-8) | 2 as signed,null::int & 3 as missing;
+select pg_typeof(7::smallint & 3::smallint) as short,pg_typeof(8::int | 1::smallint) as medium,pg_typeof(9::bigint & 2) as wide;
+select 2147483648::bigint | 7 as large, 7 operator(pg_catalog.&) 2 as explicit_op, int2and(7::smallint,5::smallint) as named;
+create table bit_base(id int primary key, flags int);
+insert into bit_base values(1,28),(2,16),(3,8),(4,null);
+create view bit_view as select id,flags,flags & 4 != 0 as writable from bit_base where flags & 16 != 0;
+--kill
+--start
+select * from bit_view order by id;
+update bit_view set flags=flags | 4 where not writable;
+select * from bit_base order by id;
+select * from bit_view order by id;
+drop view bit_view;
+drop table bit_base;

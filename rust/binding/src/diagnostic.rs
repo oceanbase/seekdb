@@ -15,7 +15,7 @@
 //! Client diagnostics shared by binding rules.
 use sql_error::{Diagnostic, SqlState};
 
-pub(crate) fn undefined_table(name: &[u8]) -> error::Error {
+pub(crate) fn undefined_table(name: &[u8]) -> Diagnostic {
     Diagnostic::error(
         SqlState::UNDEFINED_TABLE,
         format!(
@@ -23,7 +23,6 @@ pub(crate) fn undefined_table(name: &[u8]) -> error::Error {
             String::from_utf8_lossy(name)
         ),
     )
-    .into()
 }
 
 pub(crate) fn duplicate_column(name: &[u8]) -> error::Error {
@@ -48,13 +47,25 @@ pub(crate) fn duplicate_table(name: &[u8]) -> error::Error {
     .into()
 }
 
-pub(crate) fn insert_width(targets: usize, expressions: usize) -> error::Error {
+pub(crate) fn unknown_column(name: &[u8]) -> Diagnostic {
+    Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+        format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)))
+}
+
+pub(crate) fn missing_target(table: &[u8], field: &parser::Node) -> error::Error {
+    Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+        format!(r#"column "{}" of relation "{}" does not exist"#,
+            String::from_utf8_lossy(field.as_text()), String::from_utf8_lossy(table)))
+        .at_offset(field.span().start).into()
+}
+
+pub(crate) fn insert_width(targets: usize, expressions: usize) -> Diagnostic {
     let message = if targets > expressions {
         "INSERT has more target columns than expressions"
     } else {
         "INSERT has more expressions than target columns"
     };
-    Diagnostic::error(SqlState::SYNTAX_ERROR, message).into()
+    Diagnostic::error(SqlState::SYNTAX_ERROR, message)
 }
 
 pub(crate) fn invalid_span() -> error::Error {
@@ -91,13 +102,12 @@ pub(crate) fn query_width() -> error::Error {
     .into()
 }
 
-pub(crate) fn generated_column(table: &[u8], column: &[u8]) -> error::Error {
-    let mut report = Diagnostic::error(
-        SqlState::GENERATED_ALWAYS,
-        "cannot insert a non-DEFAULT value into a generated column",
-    );
-    report.table = Some(String::from_utf8_lossy(table).into_owned());
-    report.column = Some(String::from_utf8_lossy(column).into_owned());
+pub(crate) fn generated_insert(table: &[u8], column: &[u8], catalog_types: bool) -> error::Error {
+    let mut report = sql_error::generated_column(column, true);
+    if !catalog_types {
+        report.table = Some(String::from_utf8_lossy(table).into_owned());
+        report.column = Some(String::from_utf8_lossy(column).into_owned());
+    }
     report.into()
 }
 
@@ -117,4 +127,63 @@ pub(crate) fn unsupported_relation(name: &[u8], message: &'static str) -> error:
     let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message);
     report.table = Some(String::from_utf8_lossy(name).into_owned());
     report.into()
+}
+
+/// Stored expressions have their own source, so positions within them do not
+/// refer to offsets in the enclosing utility statement.
+pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>) -> error::Error {
+    use crate::namespace::LookupError;
+    let Some(name) = LookupError::missing(&error) else {
+        return crate::namespace::finish_lookup(error);
+    };
+    let mut report = unknown_column(name);
+    report.hint = column_hint(name, tables);
+    report.into()
+}
+
+pub(crate) fn column_hint(name: &[u8], tables: &crate::Scope<'_>) -> Option<String> {
+    let input = std::str::from_utf8(name).ok()?;
+    let mut best = 3.min(name.len() / 2);
+    let mut matches = Vec::new();
+    for table in tables {
+        for column in &table.columns {
+            if column.visibility != crate::ColumnVisibility::Visible || column.name.is_empty() {
+                continue;
+            }
+            let Ok(actual) = std::str::from_utf8(&column.name) else { continue };
+            let Some(distance) = edit_distance(input, actual, best) else { continue };
+            if distance < best {
+                best = distance;
+                matches.clear();
+            }
+            if matches.len() < 3 {
+                let relation = String::from_utf8_lossy(table.relation.visible_name());
+                matches.push(format!(r#""{relation}.{actual}""#));
+            }
+        }
+    }
+    match matches.as_slice() {
+        [first] => Some(format!("Perhaps you meant to reference the column {first}.")),
+        [first, second] => Some(format!("Perhaps you meant to reference the column {first} or the column {second}.")),
+        _ => None,
+    }
+}
+
+fn edit_distance(input: &str, actual: &str, limit: usize) -> Option<usize> {
+    let len = input.chars().count();
+    if len.abs_diff(actual.chars().count()) > limit {
+        return None;
+    }
+    let mut row: Vec<_> = (0..=len).collect();
+    for (i, right) in actual.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, left) in input.chars().enumerate() {
+            let next = (row[j].min(row[j + 1]) + 1).min(diagonal + usize::from(left != right));
+            diagonal = std::mem::replace(&mut row[j + 1], next);
+        }
+        if row.iter().all(|cost| *cost > limit) {
+            return None;
+        }
+    }
+    (row[len] <= limit).then_some(row[len])
 }

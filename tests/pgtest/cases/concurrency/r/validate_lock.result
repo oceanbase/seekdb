@@ -1,0 +1,22 @@
+id	n
+1	2
+conname	convalidated
+positive	f
+upper_n	f
+id	n	extra
+1	2	4
+2	3	4
+conname	convalidated
+positive	t
+upper_n	f
+relname	convalidated
+east	f
+readings	f
+west	f
+k	n
+1	2
+10	3
+relname	convalidated
+east	t
+readings	t
+west	t

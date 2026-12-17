@@ -1,0 +1,41 @@
+opcname	opcintype	opcmethod	opcdefault
+reverse_order	23	403	f
+amopstrategy	amopopr
+1	521
+2	525
+3	96
+4	523
+5	97
+amprocnum	amproc
+1	backwards
+pg_get_partkeydef
+RANGE (k reverse_order)
+high_constraint
+((k IS NOT NULL) AND (k <= 100) AND (k > 50))
+k
+75
+100
+k
+1
+50
+k
+0
+50
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+remaining
+0
+remaining
+0
+k
+0
+50
+Warnings:
+NOTICE	00000	drop cascades to table reverse_keys
+k
+1
+50
+75
+100
+remaining
+1

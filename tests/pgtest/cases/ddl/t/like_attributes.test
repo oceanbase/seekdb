@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE base (k text STORAGE MAIN CONSTRAINT base_nn NOT NULL, payload text COMPRESSION pglz, CHECK (length(k)>0));
+CREATE UNIQUE INDEX original ON base(payload);
+COMMENT ON COLUMN base.k IS 'key column';
+COMMENT ON CONSTRAINT base_nn ON base IS 'required';
+COMMENT ON CONSTRAINT base_k_check ON base IS 'positive length';
+COMMENT ON INDEX original IS 'lookup';
+CREATE TABLE bare (LIKE base);
+CREATE TABLE doc (LIKE base INCLUDING COMMENTS);
+CREATE TABLE full_copy (LIKE base INCLUDING ALL);
+CREATE TABLE subset (LIKE base INCLUDING ALL EXCLUDING STORAGE EXCLUDING COMPRESSION EXCLUDING COMMENTS);
+SELECT attrelid::regclass AS tbl,attstorage, col_description(attrelid,attnum) IS NOT NULL AS documented
+FROM pg_attribute WHERE attname='k' AND attrelid IN ('bare'::regclass,'doc'::regclass,'full_copy'::regclass,'subset'::regclass)
+ORDER BY attrelid::regclass::text;
+SELECT conrelid::regclass AS tbl,conname,obj_description(oid,'pg_constraint') AS label
+FROM pg_constraint WHERE conrelid IN ('doc'::regclass,'full_copy'::regclass) ORDER BY conrelid::regclass::text,conname;
+SELECT relname,obj_description(oid,'pg_class') AS label FROM pg_class WHERE relname='full_copy_payload_idx';
+SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
+WHERE attname='payload' AND attrelid IN ('bare'::regclass,'doc'::regclass,'full_copy'::regclass,'subset'::regclass)
+ORDER BY attrelid::regclass::text;
+DROP TABLE base;
+INSERT INTO full_copy VALUES ('a','abc');
+--error 23505
+INSERT INTO full_copy VALUES ('b','abc');
+--error 23514
+INSERT INTO full_copy VALUES ('','def');
+DROP TABLE bare,doc,full_copy,subset;

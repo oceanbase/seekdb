@@ -23,7 +23,7 @@ use tempfile::{tempdir, TempDir};
 use transaction::{
     BaseRow, ChangeCheckpoint, ChangePoll, ChangeStream, CommitProgress, Dml, EffectKind, Engine,
     Error, InsertBase, Isolation, Mutation, Outcome, Recovery, RowData, SnapshotId, StorageEffect,
-    TabletId, Transaction,
+    TabletId, TabletPublication, Transaction,
 };
 use wal::{BaseInfo, RecoveryLog, Stream};
 
@@ -91,6 +91,64 @@ fn write(
     let result = engine.write_statement_batch(tx, &stmt, tablet, rows);
     engine.end_statement(tx, &stmt, result.is_err())?;
     result
+}
+
+#[test]
+fn pinned_decisions_are_stable_at_an_applied_boundary() {
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    for commit in [false, true] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+        let pin = engine.reader().pin_pending_transaction(tx.id(), 1).unwrap();
+        let before = engine.decision_boundary().unwrap();
+        assert_eq!(pin.outcome_at(before), Outcome::Active);
+        let expected = if commit {
+            Outcome::Committed { version: engine.commit(&tx).unwrap() }
+        } else {
+            engine.abort(&tx).unwrap();
+            Outcome::Aborted
+        };
+        let after = engine.decision_boundary().unwrap();
+        assert!(after.scn() > before.scn());
+        assert_eq!(pin.outcome_at(before), Outcome::Active);
+        assert_eq!(pin.outcome_at(after), expected);
+    }
+}
+
+#[test]
+fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(20);
+    let commit = |id, key: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, id, &[Mutation::insert(key, b"v")]).unwrap();
+        engine.commit(&tx).unwrap();
+        wal.applied_tail().unwrap()
+    };
+    let start = commit(TabletId(21), b"other").prev_scn;
+    let root = |position: BaseInfo| TabletPublication {
+        tablet,
+        from_exclusive: start,
+        through: position.prev_scn,
+        replay_lsn: position.curr_lsn,
+    };
+    let old = root(commit(tablet, b"a"));
+    let current = root(commit(tablet, b"b"));
+    let evict = |proof| engine.evict_installed_tablet_rows(proof, NonZeroUsize::MAX);
+    assert_eq!(evict(current), Ok((2, false)));
+    assert_eq!(evict(old), Ok((0, false)));
+
+    // An earlier cutoff alone does not imply that the entire range is covered.
+    let overlapping = TabletPublication { from_exclusive: 0, ..old };
+    assert_eq!(evict(overlapping), Err(Error::PhysicalMergeRequired));
+    let snapshot = engine.snapshot(None).unwrap();
+    assert!(matches!(
+        snapshot.pin_physical(tablet, Some(old)),
+        Err(Error::PhysicalMergeRequired)
+    ));
+    snapshot.pin_physical(tablet, Some(current)).unwrap();
 }
 
 #[test]
@@ -681,32 +739,39 @@ fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_v
 }
 
 #[test]
-fn closing_a_lock_cycle_releases_the_surviving_writer() {
+fn closing_a_lock_cycle_aborts_the_requester_regardless_of_age() {
+    for requester_is_older in [false, true] {
+        check_lock_cycle(requester_is_older);
+    }
+}
+
+fn check_lock_cycle(requester_is_older: bool) {
     let (dir, engine) = new_engine();
     let table = TabletId(1);
     let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let second = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    write(&engine, &first, table, &[Mutation::put(b"a", b"first")]).unwrap();
-    write(&engine, &second, table, &[Mutation::put(b"b", b"second")]).unwrap();
-    let a = engine.begin_statement(&first).unwrap();
-    let b = engine.begin_statement(&second).unwrap();
+    let (waiter, requester) = if requester_is_older { (second, first) } else { (first, second) };
+    write(&engine, &waiter, table, &[Mutation::put(b"a", b"first")]).unwrap();
+    write(&engine, &requester, table, &[Mutation::put(b"b", b"second")]).unwrap();
+    let a = engine.begin_statement(&waiter).unwrap();
+    let b = engine.begin_statement(&requester).unwrap();
     let waiting = engine
-        .watch_statement_write_blocker(&first, &a, table, &[b"b"])
+        .watch_statement_write_blocker(&waiter, &a, table, &[b"b"])
         .unwrap()
         .unwrap();
     assert!(!waiting.is_ready());
     assert!(matches!(
-        engine.watch_statement_write_blocker(&second, &b, table, &[b"a"]),
+        engine.watch_statement_write_blocker(&requester, &b, table, &[b"a"]),
         Err(Error::Outcome(TxFailure::Deadlock))
     ));
     assert!(waiting.is_ready());
-    assert_eq!(engine.transaction_outcome(&second), Ok(Outcome::Aborted));
+    assert_eq!(engine.transaction_outcome(&requester), Ok(Outcome::Aborted));
     engine
-        .write_statement_batch(&first, &a, table, &[Mutation::put(b"b", b"winner")])
+        .write_statement_batch(&waiter, &a, table, &[Mutation::put(b"b", b"winner")])
         .unwrap();
-    engine.end_statement(&first, &a, false).unwrap();
-    engine.commit(&first).unwrap();
-    drop((waiting, a, b, first, second, engine));
+    engine.end_statement(&waiter, &a, false).unwrap();
+    engine.commit(&waiter).unwrap();
+    drop((waiting, a, b, waiter, requester, engine));
     let engine = recover(Stream::open(dir.path()).unwrap());
     assert_eq!(
         engine
@@ -715,4 +780,191 @@ fn closing_a_lock_cycle_releases_the_surviving_writer() {
             .unwrap(),
         [Some(b"first".to_vec()), Some(b"winner".to_vec())]
     );
+}
+
+#[test]
+fn overlapping_freezes_keep_their_writer_cut_and_one_ordered_key_stream() {
+    use std::ops::Bound::Unbounded;
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    let tablet = TabletId(41);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let keys = (0..180_u16).map(u16::to_be_bytes).collect::<Vec<_>>();
+    let batch = |start: usize, value: &'static [u8]| {
+        keys.iter().skip(start).step_by(2)
+            .map(|key| Mutation::put(key, value)).collect::<Vec<_>>()
+    };
+    write(&engine, &writer, tablet, &batch(0, b"first")).unwrap();
+    let point = engine.savepoint(&writer).unwrap();
+    let (_, first) = engine.freeze_for_publication(tablet, 0).unwrap();
+    write(&engine, &writer, tablet, &batch(1, b"second")).unwrap();
+    write(&engine, &writer, tablet, &[Mutation::put(&keys[0], b"replace")]).unwrap();
+    let (_, second) = engine.freeze_for_publication(tablet, 0).unwrap();
+    let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    assert_eq!(write(&engine, &other, tablet, &[Mutation::put(&keys[2], b"busy")]),
+        Err(Error::Outcome(TxFailure::Conflict)));
+    engine.rollback_to(&writer, &point).unwrap();
+    write(&engine, &other, tablet, &batch(1, b"third")).unwrap();
+    engine.commit(&other).unwrap();
+    let before = engine.snapshot(None).unwrap();
+    engine.commit(&writer).unwrap();
+    let collect = |rows: transaction::FrozenRows| rows.map(|row| {
+        let row = row.unwrap();
+        (row.key.to_vec(), row.data.payload().to_vec())
+    }).collect::<Vec<_>>();
+    let old = collect(first);
+    assert_eq!(old.len(), 90);
+    assert!(old.iter().zip(keys.iter().step_by(2)).all(|((key, val), expected)| key == expected && val == b"first"));
+    let both = collect(second);
+    assert_eq!(both.len(), 181);
+    assert_eq!(both[0].1, b"replace");
+    assert_eq!(both[1].1, b"first");
+    assert_eq!(both[2].1, b"second");
+    assert!(both.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    let scan = |snapshot: transaction::Snapshot, reverse| {
+        snapshot.pin_physical(tablet, None).unwrap().scan_changes(transaction::ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse, limit: 150,
+        }).unwrap()
+    };
+    assert_eq!(scan(before, false).len(), 90);
+    let latest = scan(engine.snapshot(None).unwrap(), true);
+    assert_eq!(latest.len(), 150);
+    for (i, row) in latest.iter().enumerate() {
+        assert_eq!(row.key, keys[179-i]);
+        assert_eq!(row.value.as_deref().unwrap(), if i % 2 == 0 { b"third" } else { b"first" });
+    }
+}
+
+#[test]
+fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
+    let (_dir, engine) = new_engine();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&tx).unwrap();
+    let tablet = TabletId(23);
+    let result = engine.insert_statement_batch(
+        &tx,
+        &statement,
+        tablet,
+        &[Mutation::insert(b"existing", b"fail")],
+        empty_base(&[BaseRow::Present]),
+    );
+    assert_eq!(result, Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 })));
+    engine.end_statement(&tx, &statement, true).unwrap();
+    engine.abort(&tx).unwrap();
+    assert!(engine.tablets_for_publication().unwrap().is_empty());
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
+}
+
+#[test]
+fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    let id = TabletId(24);
+    let keys = (0..128_u8).map(|i| [i]).collect::<Vec<_>>();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let rows = keys.iter().map(|k| Mutation::put(k, k)).collect::<Vec<_>>();
+    write(&engine, &tx, id, &rows).unwrap();
+    engine.commit(&tx).unwrap();
+    let before = engine.snapshot(None).unwrap();
+    drop(engine.freeze_for_publication(id, 0).unwrap());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, id, &[Mutation::put(&[5], b"new")]).unwrap();
+    engine.commit(&tx).unwrap();
+    drop(engine.freeze_for_publication(id, 0).unwrap());
+    let after = engine.snapshot(None).unwrap();
+    for (snapshot, changed) in [(&before, false), (&after, true)] {
+        let lease = snapshot.pin_physical(id, None).unwrap();
+        let mut inputs = [[0_u8], [1], [5], [5], [6], [73], [74], [127], [129]];
+        for _ in 0..2 {
+            let keys = inputs.iter().map(|k| &k[..]).collect::<Vec<_>>();
+            let expected = inputs.iter().map(|k| match k[0] {
+                129 => None,
+                5 if changed => Some(b"new".to_vec()),
+                _ => Some(k.to_vec()),
+            }).collect::<Vec<_>>();
+            assert_eq!(engine.reader().read_batch(snapshot, id, &keys).unwrap(), expected);
+            let overlay = lease.read_changes(&keys).unwrap().into_iter()
+                .map(|change| change.and_then(|c| c.value)).collect::<Vec<_>>();
+            assert_eq!(overlay, expected);
+            inputs.reverse();
+        }
+    }
+}
+
+#[test]
+fn installed_root_can_resume_eviction_while_later_wal_is_pending() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(31);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"v")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let (cut, rows) = engine.freeze_for_publication(tablet, 0).unwrap();
+    assert_eq!(rows.count(), 1);
+    let position = cut.applied_position();
+    let installed = TabletPublication {
+        tablet, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let gap = wal.submit_for_apply(b"hold application", 0).unwrap().wait().unwrap();
+    let ahead = TabletPublication { through: gap.position().scn, ..installed };
+    assert_eq!(
+        engine.evict_installed_tablet_rows(ahead, NonZeroUsize::MAX),
+        Err(Error::Wal(wal::Error::ApplyPending)),
+    );
+    let (removed, more) = engine.evict_installed_tablet_rows(installed, NonZeroUsize::MAX).unwrap();
+    assert_eq!((removed, more), (1, false));
+    gap.mark_applied().unwrap();
+}
+
+#[test]
+fn freeze_with_an_apply_gap_keeps_earlier_redo_and_defers_only_uncovered_tablets() {
+    use transaction::FrozenRowVersion;
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    engine.set_memory_budget(0);
+    let (ready, crossing, later) = (TabletId(41), TabletId(42), TabletId(43));
+    let before = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &before, ready, &[Mutation::put(b"a", b"ready")]).unwrap();
+    let first = engine.commit(&before).unwrap();
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, crossing, &[Mutation::put(b"b", b"kept")]).unwrap();
+    let save = engine.savepoint(&writer).unwrap();
+    write(&engine, &writer, crossing, &[Mutation::put(b"c", b"discarded")]).unwrap();
+    engine.rollback_to(&writer, &save).unwrap();
+    let cut = engine.decision_boundary().unwrap();
+    engine.set_memory_budget(256 << 20);
+    let private = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &private, ready, &[Mutation::put(b"private", b"buffered")]).unwrap();
+    assert_eq!(engine.decision_boundary().unwrap().scn(), cut.scn());
+    engine.set_memory_budget(0);
+    // Leave one durable receipt outstanding while the next two decisions publish.
+    let gap = wal.submit_for_apply(b"hold application", 0).unwrap().wait().unwrap();
+    let commit = engine.commit(&writer).unwrap();
+    assert!(commit > cut.scn());
+    let after = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &after, later, &[Mutation::put(b"d", b"late")]).unwrap();
+    let last = engine.commit(&after).unwrap();
+    assert_eq!(engine.decision_boundary().unwrap().scn(), cut.scn());
+
+    let mut group = engine.freeze_memtables(&[(ready, 0), (crossing, 0), (later, 0)]).unwrap().into_iter();
+    let mut stable = group.next().unwrap().unwrap();
+    let mut pending = group.next().unwrap().unwrap();
+    assert!(group.next().unwrap().is_none());
+    gap.mark_applied().unwrap();
+    engine.commit(&private).unwrap();
+    assert_eq!(stable.boundary.applied_position().prev_scn, cut.scn());
+    assert_eq!(pending.boundary.applied_position().prev_scn, cut.scn());
+    assert_eq!(stable.rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: first });
+    assert!(stable.rows.next().is_none());
+    let row = pending.rows.next().unwrap().unwrap();
+    assert_eq!(row.key.as_ref(), b"b");
+    assert_eq!(row.data.payload(), b"kept");
+    assert_eq!(row.version, FrozenRowVersion::Pending { transaction: writer.id(), sequence: 1 });
+    assert!(pending.rows.next().is_none());
+    let pin = engine.reader().pin_pending_transaction(writer.id(), 1).unwrap();
+    assert_eq!(pin.outcome_at(cut), Outcome::Active);
+    assert_eq!(pin.outcome_at(engine.decision_boundary().unwrap()), Outcome::Committed { version: commit });
+    let (_, mut rows) = engine.freeze_for_publication(later, 0).unwrap();
+    assert_eq!(rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: last });
 }

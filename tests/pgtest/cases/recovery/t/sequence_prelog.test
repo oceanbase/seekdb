@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE SEQUENCE s CACHE 4;
+SELECT last_value, is_called, page_lsn <= pg_current_wal_lsn() AS durable, pg_typeof(page_lsn) AS kind
+FROM pg_get_sequence_data('s');
+SELECT * FROM s;
+SELECT nextval('s');
+SELECT * FROM s;
+--let $lsn = `SELECT page_lsn FROM pg_get_sequence_data('s')`
+BEGIN;
+SELECT nextval('s') FROM generate_series(1,4);
+ROLLBACK;
+SELECT * FROM s;
+--eval SELECT page_lsn = '$lsn'::pg_lsn AS same_record FROM pg_get_sequence_data('s')
+--kill
+--start
+SELECT * FROM s;
+SELECT nextval('s');
+SELECT * FROM s;
+SELECT setval('s',8,false);
+SELECT * FROM s;
+--eval SELECT page_lsn > '$lsn'::pg_lsn AS new_record FROM pg_get_sequence_data('s')
+SELECT nextval('s');
+SELECT * FROM s;
+BEGIN;
+ALTER SEQUENCE s RESTART WITH 200;
+SELECT last_value,is_called FROM pg_get_sequence_data('s');
+ROLLBACK;
+SELECT * FROM s;
+DROP SEQUENCE s;
+CREATE SEQUENCE rollover;
+SELECT nextval('rollover');
+--let $first = `SELECT page_lsn FROM pg_get_sequence_data('rollover')`
+SELECT max(nextval('rollover')) AS last_reserved FROM generate_series(1,32);
+SELECT * FROM rollover;
+--eval SELECT page_lsn = '$first'::pg_lsn AS previous_record FROM pg_get_sequence_data('rollover')
+SELECT nextval('rollover');
+SELECT * FROM rollover;
+--eval SELECT page_lsn > '$first'::pg_lsn AS renewed FROM pg_get_sequence_data('rollover')
+DROP SEQUENCE rollover;

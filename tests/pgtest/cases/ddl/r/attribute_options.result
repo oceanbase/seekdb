@@ -1,0 +1,7 @@
+attname	attstattarget	opt
+a	30	n_distinct=20
+a	30	n_distinct_inherited=-0.5
+count
+0
+count
+3

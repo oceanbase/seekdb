@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE FUNCTION backwards(int4,int4) RETURNS int LANGUAGE SQL IMMUTABLE AS 'SELECT CASE WHEN $1 = $2 THEN 0 WHEN $1 > $2 THEN -1 ELSE 1 END';
+CREATE OPERATOR CLASS reverse_order FOR TYPE int4 USING btree AS OPERATOR 1 > (int4,int4), OPERATOR 2 >= (int4,int4), OPERATOR 3 = (int4,int4), OPERATOR 4 <= (int4,int4), OPERATOR 5 < (int4,int4), FUNCTION 1 backwards(int4,int4);
+SELECT opcname, opcintype, opcmethod, opcdefault FROM pg_opclass WHERE opcname='reverse_order';
+SELECT amopstrategy,amopopr FROM pg_amop JOIN pg_opfamily ON amopfamily=pg_opfamily.oid WHERE opfname='reverse_order' ORDER BY amopstrategy;
+SELECT amprocnum,amproc FROM pg_amproc JOIN pg_opfamily ON amprocfamily=pg_opfamily.oid WHERE opfname='reverse_order';
+CREATE TABLE reverse_keys (k int) PARTITION BY RANGE(k reverse_order);
+SELECT pg_get_partkeydef('reverse_keys'::regclass);
+CREATE TABLE high_half PARTITION OF reverse_keys FOR VALUES FROM (100) TO (50);
+CREATE TABLE low_half PARTITION OF reverse_keys FOR VALUES FROM (50) TO (0);
+SELECT pg_get_partition_constraintdef('high_half'::regclass) AS high_constraint;
+--error 42P17
+CREATE TABLE invalid_half PARTITION OF reverse_keys FOR VALUES FROM (101) TO (45);
+INSERT INTO reverse_keys VALUES(100),(75),(50),(1);
+SELECT k FROM high_half ORDER BY k;
+SELECT k FROM low_half ORDER BY k;
+--error 23514
+INSERT INTO reverse_keys VALUES(0);
+--error 2BP01
+DROP FUNCTION backwards(int4,int4);
+--error 2BP01
+DROP OPERATOR CLASS reverse_order USING btree;
+CREATE TABLE forward_keys(k int) PARTITION BY RANGE(k);
+CREATE TABLE forward_leaf PARTITION OF forward_keys FOR VALUES FROM (0) TO (100);
+INSERT INTO forward_keys VALUES (0), (50);
+--error 23514
+INSERT INTO forward_keys VALUES (100);
+SELECT k FROM forward_leaf ORDER BY k;
+BEGIN;
+DROP FUNCTION backwards(int4,int4) CASCADE;
+SELECT count(*) AS remaining FROM pg_opclass WHERE opcname='reverse_order';
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('reverse_keys','high_half','low_half');
+SELECT k FROM forward_keys ORDER BY k;
+ROLLBACK;
+DROP TABLE forward_keys;
+BEGIN;
+DROP OPERATOR CLASS reverse_order USING btree CASCADE;
+ROLLBACK;
+SELECT k FROM reverse_keys ORDER BY k;
+DROP TABLE reverse_keys;
+DROP OPERATOR CLASS reverse_order USING btree;
+SELECT count(*) AS remaining FROM pg_opfamily WHERE opfname='reverse_order';
+DROP OPERATOR FAMILY reverse_order USING btree;
+DROP FUNCTION backwards(int4,int4);

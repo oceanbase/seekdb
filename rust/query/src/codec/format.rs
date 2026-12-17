@@ -18,7 +18,10 @@ use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use std::io::{self, Write};
 
-pub(super) fn write(bytes: &mut Vec<u8>, tree: &super::Query<'_>) -> serde_json::Result<()> {
+pub(super) fn write(
+    bytes: &mut Vec<u8>,
+    tree: &(impl Serialize + ?Sized),
+) -> serde_json::Result<()> {
     tree.serialize(&mut Serializer::with_formatter(bytes, Bounded { depth: 0 }))
 }
 

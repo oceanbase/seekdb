@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod records;
-pub(crate) use crate::memtable::{RedoRange, RedoStart};
+pub(crate) use crate::redo::{RedoRange, RedoStart};
 pub use records::{CheckpointDirectory, CheckpointRecords, RestoredCheckpoint, PageSource};
 pub(crate) use records::Pages;
 pub(crate) use records::{PAGE_BITS, page_range};
@@ -54,6 +54,7 @@ const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 pub struct Checkpoint {
     pub(crate) owner: Arc<()>,
     pub(crate) generation: u64,
+    pub(crate) read_floor: u64,
     pub(crate) required_publications: Arc<[TabletPublication]>,
     live_tablets: Vec<TabletId>,
     position: BaseInfo,
@@ -65,6 +66,7 @@ pub struct Checkpoint {
 pub(crate) struct FrozenCheckpoint {
     owner: Arc<()>,
     generation: u64,
+    read_floor: u64,
     position: BaseInfo,
     state: FrozenState,
     prior: Vec<Arc<Vec<u8>>>,
@@ -208,7 +210,7 @@ impl CommittedTablet {
     }
 }
 
-/// Fixed membership over the shared resident index. New writes remain
+/// Fixed membership over sealed tablet indexes. New writes remain
 /// visible to live readers but cannot enter this publication.
 pub struct FrozenMemtable {
     pub boundary: TabletFreezeBoundary,
@@ -333,7 +335,7 @@ impl State {
                 dependencies.insert(tablet, prior);
             }
         }
-        for (tablet, generations) in self.redo.iter() {
+        for (tablet, outstanding) in self.redo.iter() {
             if self.retired_tablets.get(&tablet).is_some_and(|&version| held_floor >= version) {
                 continue;
             }
@@ -350,7 +352,7 @@ impl State {
                 return Err(Error::CheckpointRowsPending);
             }
             let (through, lsn) = root.map_or((0, 0), |r| (r.through, r.replay_lsn));
-            let Some(range) = generations.remaining(through, lsn) else { continue };
+            let Some(range) = outstanding.remaining(through, lsn) else { continue };
             if range.first.lsn == 0 || range.first.lsn >= position.curr_lsn || range.last_scn > position.prev_scn {
                 return Err(Error::CheckpointRowsPending);
             }
@@ -454,7 +456,7 @@ impl FrozenCheckpoint {
             retained_history_floor: state.retained_history_floor,
             checkpoint_read_floor: (held_floor < state.durable_read_floor()).then_some(held_floor),
         };
-        Ok(Self { owner, generation, position, state, transactions_cut, prior })
+        Ok(Self { owner, generation, read_floor: held_floor, position, state, transactions_cut, prior })
     }
 
     /// Encode the complete recovery image, including undecided transactions.
@@ -485,7 +487,7 @@ impl Checkpoint {
     }
 
     fn encode(frozen: FrozenCheckpoint, native: bool, mut record: impl FnMut(RecordSection, std::ops::Range<usize>, &[u8])) -> Self {
-        let FrozenCheckpoint { owner, generation, position, state, .. } = frozen;
+        let FrozenCheckpoint { owner, generation, read_floor, position, state, .. } = frozen;
         let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
         let redo_range = state.redo_range;
@@ -672,7 +674,7 @@ impl Checkpoint {
         let checksum = crc64(&image);
         put_number(&mut image, checksum);
         Self {
-            owner, generation, required_publications, position, redo_range, image,
+            owner, generation, read_floor, required_publications, position, redo_range, image,
             live_tablets: state.live_tablets,
         }
     }
@@ -1003,7 +1005,7 @@ fn decode_transaction(reader: &mut Decoder<'_>, id: u64, latest: u64, scn: u64) 
     };
     if outcome != Outcome::Active {
         entry.end_scn = NonZeroU64::new(version);
-        entry.visibility.publish(outcome);
+        entry.visibility.publish(outcome, entry.end_scn);
     }
     if entry.part == 0 && entry.sequence != 0 {
         return Err(Error::InvalidCheckpoint);

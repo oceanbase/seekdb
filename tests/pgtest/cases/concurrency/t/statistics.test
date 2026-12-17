@@ -1,0 +1,18 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE t(a int,b int);
+BEGIN;
+CREATE STATISTICS s ON a, b FROM t;
+--switch observer
+SELECT count(*) AS before_commit FROM pg_statistic_ext;
+--switch waiter
+--send
+ALTER TABLE t DROP COLUMN b;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch observer
+SELECT count(*) AS after_drop FROM pg_statistic_ext;
+--switch default
+DROP TABLE t;

@@ -18,21 +18,56 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
-use values::{RowAccess, ScalarValue};
-use sql_types::RowLayout;
 use scalar::{Error, EvalContext};
+use sql_types::RowLayout;
+use values::{RowAccess, ScalarValue};
 
-use crate::memory::MemoryBudget;
+use crate::memory::{row_bytes, MemoryBudget};
+use crate::plan::IndexSearch;
+
+impl<'a> Inputs<'a> {
+    fn new(parameters: &'a [ScalarValue]) -> Self {
+        Self { parameters, scan_slots: None }
+    }
+}
+
+fn qualify(
+    row: &[ScalarValue],
+    condition: &crate::plan::JoinCondition,
+    parameters: &[ScalarValue],
+    eval: EvalContext<'_>,
+) -> Result<bool, Error> {
+    let parent = eval.outer.unwrap_or_default()
+        .get(..condition.parent_width).ok_or(Error::MissingInput)?;
+    for expr in &condition.predicates {
+        let value = expr.evaluate_with_borrowed_input(
+            |slot, declaration| {
+                let input = if slot.0 < parent.len() {
+                    &parent[slot.0]
+                } else {
+                    row.get(slot.0 - parent.len()).ok_or(Error::MissingInput)?
+                };
+                Ok(input.view(declaration)?)
+            },
+            parameters,
+            eval,
+        )?;
+        if value.truth()? != scalar::Truth::True {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 use crate::operators::Sort;
 use crate::projection::{filter, Project};
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{
-    with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader,
-    ReadInterruption, Scan, ScanBounds, StatementReader,
+    with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader, ReadInterruption, Scan,
+    ScanBounds, StatementReader,
 };
 
-pub(super) type Pull<'a, E> =
-    dyn FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> + 'a;
+pub(super) type Pull<'a, E> = dyn FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> + 'a;
 pub(super) type Run<'a, E> = dyn FnMut(&mut Pull<'_, E>) -> Result<(), E> + 'a;
 
 pub(super) fn collect_rows<E: From<Error>>(
@@ -66,6 +101,22 @@ pub(super) fn limited<E>(
     Ok(rows)
 }
 
+// Pull skipped rows in bounded batches without counting them towards
+// LIMIT or requesting any rows beyond the end of the requested range.
+fn page<E>(
+    child: &mut Pull<'_, E>,
+    skip: &mut u64,
+    remaining: &mut u64,
+    max: NonZeroUsize,
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+    while *skip != 0 {
+        if limited(child, skip, max)?.is_none() {
+            return Ok(None);
+        }
+    }
+    limited(child, remaining, max)
+}
+
 fn send_rows<E>(
     mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
@@ -85,10 +136,7 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
     }
 
     /// Pull up to `max_rows` owned rows. EOF or an error closes the stream.
-    pub fn next_batch(
-        &mut self,
-        max_rows: NonZeroUsize,
-    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+    pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
         let Some(root) = &mut self.root else {
             return Ok(None);
         };
@@ -113,18 +161,12 @@ pub fn execute<R: StatementReader>(
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
     let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    let eval = EvalContext {
-        control: control.execution(),
-        ..eval
-    };
+    let eval = EvalContext { control: control.execution(), ..eval };
     let ordered = crate::projection::needs_row_order(&plan.root);
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(
         &plan.root,
-        Inputs {
-            parameters,
-            scan_slots: slots.as_deref(),
-        },
+        Inputs { parameters, scan_slots: slots.as_deref() },
         reader,
         control,
         eval,
@@ -132,17 +174,9 @@ pub fn execute<R: StatementReader>(
         &mut |root| {
             if ordered {
                 let mut ordered_pull = |max| collect_rows(max, |_| root(NonZeroUsize::MIN));
-                consume(QueryBatches {
-                    layout: &plan.output,
-                    root: Some(&mut ordered_pull),
-                    control,
-                })
+                consume(QueryBatches { layout: &plan.output, root: Some(&mut ordered_pull), control })
             } else {
-                consume(QueryBatches {
-                    layout: &plan.output,
-                    root: Some(root),
-                    control,
-                })
+                consume(QueryBatches { layout: &plan.output, root: Some(root), control })
             }
         },
     )
@@ -165,7 +199,183 @@ fn instantiate<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
+    let (applied, projection) = match node {
+        PhysicalNode::Projection { input, expressions } => (&**input, Some(Project::new(expressions))),
+        _ => (node, None),
+    };
+    let (applied, filters) = match applied {
+        PhysicalNode::Filter { input, predicates } => (&**input, predicates.as_slice()),
+        _ => (applied, &[][..]),
+    };
+    if let PhysicalNode::ScalarApply { outer, probes } = applied {
+        // Each invocation owns its snapshot and its optional key sets.
+        // Keep the first scan lazy even for an unused CASE branch.
+        let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let lookups: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
+            probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+        return instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+            run(&mut |max| {
+                collect_rows(max, |request| {
+                    let Some(batch) = child(request)? else { return Ok(None) };
+                    let mut output = Vec::new();
+                    for left in batch {
+                        // Treat each subquery as a lazy slot. CASE and COALESCE
+                        // must not evaluate a branch the expression never reads.
+                        let slots: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+                        let get = |slot: usize| -> Result<&ScalarValue, Error> {
+                            if let Some(value) = left.get(slot) {
+                                return Ok(value);
+                            }
+                            let index = slot - left.len();
+                            let cell = slots.get(index).ok_or(scalar::Error::MissingInput)?;
+                            if let Some((value, _)) = constants[index].get() {
+                                return Ok(value);
+                            }
+                            let value = cell.get_or_init(|| {
+                                let parent = left
+                                    .get(probes[index].outer_skip..)
+                                    .ok_or(scalar::Error::MissingInput)?;
+                                if let crate::plan::ProbeKind::FirstInteger { key, inner, output } =
+                                    &probes[index].kind
+                                {
+                                    let PhysicalNode::Scan { table, .. } = &probes[index].input else {
+                                        return Err(R::invalid_row());
+                                    };
+                                    return inner::first_integer(
+                                        &lookups[index],
+                                        reader,
+                                        table,
+                                        || key.evaluate_with_values(parent, params, eval),
+                                        *inner,
+                                        *output,
+                                        control,
+                                        memory,
+                                    );
+                                }
+                                if let crate::plan::ProbeKind::IntegerExists { outer, inner } =
+                                    probes[index].kind
+                                {
+                                    let PhysicalNode::Scan { table, .. } = &probes[index].input else {
+                                        return Err(R::invalid_row());
+                                    };
+                                    return inner::exists(
+                                        &memberships[index],
+                                        reader,
+                                        table,
+                                        parent.get(outer.0),
+                                        inner,
+                                        control,
+                                        memory,
+                                    );
+                                }
+                                let context = EvalContext { outer: Some(parent), ..eval };
+                                let value =
+                                    evaluate_probe(&probes[index], params, reader, control, context, memory)?;
+                                if probes[index].independent {
+                                    let mut reservation = memory.reserve();
+                                    reservation
+                                        .grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+                                    constants[index].get_or_init(|| (value.clone(), reservation));
+                                }
+                                Ok(value)
+                            });
+                            value.as_ref().map_err(|_| Error::InvalidRow)
+                        };
+                        let row = (|| -> Result<_, Error> {
+                            for filter in filters {
+                                let result = filter.evaluate_with_borrowed_input(
+                                    |slot, ty| Ok(get(slot.0)?.view(ty)?),
+                                    params,
+                                    eval,
+                                )?;
+                                if result.truth()? != scalar::Truth::True {
+                                    return Ok(None);
+                                }
+                            }
+                            match &projection {
+                                Some(project) => project.project_slots(get, params, eval).map(Some),
+                                None => (0..left.len() + probes.len())
+                                    .map(|slot| get(slot).cloned())
+                                    .collect::<Result<Vec<_>, _>>()
+                                    .map(Some),
+                            }
+                        })();
+                        // The borrowed input interface can only carry scalar errors.
+                        // Return the original storage or SQL error at this boundary.
+                        if row.is_err() {
+                            for slot in slots {
+                                if let Some(Err(error)) = slot.into_inner() {
+                                    return Err(error);
+                                }
+                            }
+                        }
+                        if let Some(row) = row? {
+                            output.push(row);
+                        }
+                    }
+                    Ok(Some(output))
+                })
+            })
+        });
+    }
+    // Do not read beyond a directly enclosing LIMIT. Filters, ordering and
+    // DISTINCT between the nodes must see the complete input.
+    let (append, mut remaining, mut skip) = match node {
+        PhysicalNode::Limit { input, count, offset } if *count != 0 => (&**input, *count, *offset),
+        _ => (node, u64::MAX, 0),
+    };
+    if let PhysicalNode::Append { children } = append {
+        let mut children = children.iter();
+        let mut rows = Vec::new().into_iter();
+        let mut reservation = memory.reserve();
+        return send_rows(
+            Scan(|| loop {
+                if let Some(row) = rows.next() {
+                    return Ok(Some(row));
+                }
+                if remaining == 0 {
+                    return Ok(None);
+                }
+                let Some(child) = children.next() else { return Ok(None) };
+                reservation.resize(0)?;
+                let mut buffer = Vec::new();
+                instantiate(child, inputs, reader, control, eval, memory, &mut |source| {
+                    while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
+                        check()?;
+                        for row in batch {
+                            reservation.grow(row_bytes(&row))?;
+                            buffer.push(row);
+                        }
+                    }
+                    Ok(())
+                })?;
+                rows = buffer.into_iter();
+            }),
+            run,
+        );
+    }
     match node {
+        PhysicalNode::ScalarApply { .. } => unreachable!(),
+        PhysicalNode::BindOuter { input } => {
+            let outer = eval.outer.ok_or(Error::MissingInput)?;
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                run(&mut |max| {
+                    Ok(child(max)?.map(|rows| rows.into_iter().map(|r| [outer, &r].concat()).collect()))
+                })
+            })
+        }
+        PhysicalNode::FunctionScan { function, ordinality } => {
+            let mut rows = function_rows(function, *ordinality, params, eval)?;
+            send_rows(
+                Scan(|| {
+                    check()?;
+                    Ok(rows.next())
+                }),
+                run,
+            )
+        }
+        PhysicalNode::Append { .. } => unreachable!(),
         PhysicalNode::Filter { input, predicates } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
@@ -201,9 +411,7 @@ fn instantiate<R: StatementReader>(
                     check()?;
                     rows.next()
                         .map(|row| {
-                            row.iter()
-                                .map(|e| e.evaluate_without_row(params, eval))
-                                .collect::<Result<_, _>>()
+                            row.iter().map(|e| e.evaluate_without_row(params, eval)).collect::<Result<_, _>>()
                         })
                         .transpose()
                         .map_err(R::Error::from)
@@ -233,67 +441,172 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::NestedLoop { outer, inner, probe } => {
+        PhysicalNode::NestedLoop { outer, inner, condition, .. } if condition.lateral => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                let storage = reader.prepare(inner)?;
-                let layout = R::layout(&storage);
-                crate::nested_loop::join(child, *probe, |key| {
-                    let bounds = match key {
-                        None => ScanBounds::Full,
-                        Some(key) => ScanBounds::PrimaryKey(
-                            key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
-                        ),
+                crate::nested_loop::join_where(
+                    child,
+                    None,
+                    |left, _| {
+                        let context = EvalContext { outer: Some(left), ..eval };
+                        let inner::Prepared::Rows { values, _memory, .. } =
+                            inner::prepare(inner, params, reader, control, context, memory)?
+                        else { return Err(R::invalid_row()) };
+                        let mut rows = values.into_iter();
+                        Ok(Scan(move || {
+                            let _hold = &_memory;
+                            control.check()?;
+                            Ok(rows.next())
+                        }))
+                    },
+                    memory,
+                    run,
+                    condition.output,
+                    |row| qualify(row, condition, params, eval),
+                )
+            })
+        }
+        PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
+            instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+                let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
+                    storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
+                } else {
+                    storage
+                };
+                let layout = storage.layout::<R>();
+                if let Some(width) = condition.left_nulls {
+                    let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                    let null_width = match condition.output {
+                        crate::plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
+                        crate::plan::JoinOutput::Matches => None,
+                        crate::plan::JoinOutput::Anti => return Err(R::invalid_row()),
                     };
-                    let mut cursor = reader.scan(&storage, bounds)?;
-                    Ok(Scan(move || {
+                    return crate::nested_loop::preserve_right(child, || {
                         control.check()?;
-                        cursor.advance()?.map(|row| row.into_row_values(layout)
-                            .map_err(|e| R::Error::from(Error::from(e)))).transpose()
-                    }))
-                }, memory, run)
+                        cursor.advance()?.map(|row| {
+                            row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                        }).transpose()
+                    }, memory, run, width, null_width, |row| {
+                        control.check()?;
+                        Ok(qualify(row, condition, params, eval)?)
+                    });
+                }
+                crate::nested_loop::join_where(
+                    child,
+                    *probe,
+                    |left, key| {
+                        let bounds = match key {
+                            None => ScanBounds::Full,
+                            Some(key) => ScanBounds::PrimaryKey(
+                                key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
+                            ),
+                        };
+                        let mut cursor = storage.scan(reader, bounds, Some((left, params, eval)))?;
+                        Ok(Scan(move || {
+                            control.check()?;
+                            cursor
+                                .advance()?
+                                .map(|row| {
+                                    row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                                })
+                                .transpose()
+                        }))
+                    },
+                    memory,
+                    run,
+                    condition.output,
+                    |row| qualify(row, condition, params, eval),
+                )
             })
         }
         PhysicalNode::SubqueryFilter { outer, inner, predicates, test } => {
             use crate::plan::SubqueryTest;
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                let storage = reader.prepare(inner)?;
+                let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                let mut membership = match test {
+                    SubqueryTest::Exists { membership, .. } | SubqueryTest::Quantified { membership, .. } => {
+                        *membership
+                    }
+                };
+                let mut keys = None;
+                let mut decision = None;
                 run(&mut |max| {
                     collect_rows(max, |request| {
                         let Some(batch) = child(request)? else { return Ok(None) };
                         let mut selected = Vec::new();
                         for left in batch {
-                            let mut rows = reader.scan(&storage, ScanBounds::Full)?;
+                            if let Some((outer, inner)) = membership.take() {
+                                keys = storage
+                                    .integer_keys(reader, inner, control, memory)?
+                                    .map(|keys| (outer, keys));
+                            }
+                            if let Some((slot, set)) = &keys {
+                                let found = left
+                                    .get(slot.0)
+                                    .ok_or(Error::MissingInput)?
+                                    .as_i64()
+                                    .map_err(Error::from)?
+                                    .is_some_and(|k| set.contains(k));
+                                if found != matches!(test, SubqueryTest::Exists { negated: true, .. }) {
+                                    selected.push(left);
+                                }
+                                continue;
+                            }
+                            if let Some(accept) = decision {
+                                if accept {
+                                    selected.push(left);
+                                }
+                                continue;
+                            }
+                            let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
                             let accept = 'probe: loop {
                                 check()?;
                                 let Some(right) = rows.advance()? else {
                                     break match test {
-                                        SubqueryTest::Exists { negated } => *negated,
+                                        SubqueryTest::Exists { negated, .. } => *negated,
                                         SubqueryTest::Quantified { any, .. } => !*any,
                                     };
                                 };
                                 let matches = |expr: &scalar::PhysicalExpr| -> Result<bool, Error> {
-                                    let value = expr.evaluate_with_borrowed_input(|slot, declaration| {
-                                        if let Some(value) = left.get(slot.0) {
-                                            Ok(value.view(declaration)?)
-                                        } else {
-                                            Ok(right.value(slot.0 - left.len(), declaration)?)
-                                        }
-                                    }, params, eval)?;
+                                    let value = expr.evaluate_with_borrowed_input(
+                                        |slot, declaration| {
+                                            if let Some(value) = left.get(slot.0) {
+                                                Ok(value.view(declaration)?)
+                                            } else {
+                                                Ok(right.value(slot.0 - left.len(), declaration)?)
+                                            }
+                                        },
+                                        params,
+                                        eval,
+                                    )?;
                                     Ok(value.truth()? == scalar::Truth::True)
                                 };
                                 for predicate in predicates {
-                                    if !matches(predicate)? { continue 'probe; }
+                                    if !matches(predicate)? {
+                                        continue 'probe;
+                                    }
                                 }
                                 match test {
-                                    SubqueryTest::Exists { negated } => break !*negated,
-                                    SubqueryTest::Quantified { comparison, any } => {
+                                    SubqueryTest::Exists { negated, .. } => break !*negated,
+                                    SubqueryTest::Quantified { comparison, any, .. } => {
                                         // WHERE treats UNKNOWN as a failed test. ANY continues,
                                         // whereas ALL can already reject the outer row.
                                         let pass = matches(comparison)?;
-                                        if pass == *any { break pass; }
+                                        if pass == *any {
+                                            break pass;
+                                        }
                                     }
                                 }
                             };
+                            if matches!(test, SubqueryTest::Exists { .. }) {
+                                let mut independent = true;
+                                for p in predicates {
+                                    p.visit_inputs(&mut |slot| independent &= slot.0 >= left.len());
+                                }
+                                if independent {
+                                    decision = Some(accept);
+                                }
+                            }
                             if accept {
                                 selected.push(left);
                             }
@@ -318,30 +631,25 @@ fn instantiate<R: StatementReader>(
                 crate::groups::distinct(child, keys, input_layout, memory, run)
             })
         }
-        PhysicalNode::Aggregate {
-            input,
-            input_layout,
-            keys,
-            expressions,
-        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
-        }),
-        PhysicalNode::RowNumber {
-            input,
-            input_layout,
-            partition,
-            output,
-        } => instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-            crate::groups::row_number(child, partition, input_layout, *output, memory, run)
-        }),
-        PhysicalNode::Limit { input, count: 0 } => {
+        PhysicalNode::Aggregate { input, input_layout, keys, expressions } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
+            })
+        }
+        PhysicalNode::RowNumber { input, input_layout, partition, output } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                crate::groups::row_number(child, partition, input_layout, *output, memory, run)
+            })
+        }
+        PhysicalNode::Limit { input, count: 0, .. } => {
             validate_tables(input, reader)?;
             run(&mut |_| Ok(None))
         }
-        PhysicalNode::Limit { input, count } => {
+        PhysicalNode::Limit { input, count, offset } => {
+            let mut skip = *offset;
             let mut remaining = *count;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                run(&mut |max| limited(child, &mut remaining, max))
+                run(&mut |max| page(child, &mut skip, &mut remaining, max))
             })
         }
     }
@@ -356,22 +664,36 @@ fn validate_tables<R: StatementReader>(
         node = input;
     }
     match node {
-        PhysicalNode::Scan {
-            access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_),
-            ..
+        PhysicalNode::Append { children } => {
+            for child in children {
+                validate_tables(child, reader)?;
+            }
         }
+        PhysicalNode::FunctionScan { .. } => {}
+        PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
         | PhysicalNode::OneRow
         | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;
         }
-        PhysicalNode::IndexNestedLoopJoin(join) => {
-            validate_tables(&join.outer, reader)?;
-            reader.prepare(&join.inner.table)?;
+        PhysicalNode::ScalarApply { outer, probes } => {
+            validate_tables(outer, reader)?;
+            for probe in probes {
+                validate_tables(&probe.input, reader)?;
+            }
         }
         PhysicalNode::NestedLoop { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             validate_tables(outer, reader)?;
-            reader.prepare(inner)?;
+            match inner {
+                crate::plan::Inner::Table(table) => {
+                    reader.prepare(table)?;
+                }
+                crate::plan::Inner::Query(plan) => validate_tables(&plan.root, reader)?,
+            }
+        }
+        PhysicalNode::IndexNestedLoopJoin(join) => {
+            validate_tables(&join.outer, reader)?;
+            reader.prepare(&join.inner.table)?;
         }
         _ => unreachable!("unary inputs have been traversed"),
     }
@@ -382,15 +704,19 @@ fn index_rows<'a, R: IndexReader>(
     reader: &'a R,
     table: &'a R::Storage,
     index: &'a R::Probe,
-    key: &ScalarValue,
+    key: &IndexSearch,
     control: ExecContext<'a>,
 ) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
-    let mut keys = reader.lookup(table, index, key)?;
+    let mut keys = match key {
+        IndexSearch::Point(v) if v.is_null() => None,
+        IndexSearch::SignedRange { lower, upper } if lower > upper => None,
+        _ => Some(reader.lookup(table, index, key)?),
+    };
     let layout = R::layout(table);
     Ok(Scan(move || loop {
         control.check()?;
-        let Some(key) = keys.next().transpose()? else {
+        let Some(key) = keys.as_mut().and_then(Iterator::next).transpose()? else {
             return Ok(None);
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
@@ -449,6 +775,13 @@ fn scan<R: StatementReader>(
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
+            if let IndexSearch::Tuple(bounds) = key {
+                let mut rows = reader.tuple_rows(&storage, &probe, bounds, &mut || Ok(control.check()?))?;
+                return send_rows(Scan(move || {
+                    control.check()?;
+                    rows.next().transpose()
+                }), run);
+            }
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }
@@ -484,9 +817,9 @@ fn retrieval_rows<E>(
     mut source: impl BatchSource<Row = ScalarValue, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    run(&mut |max| Ok(source.next_batch(max)?.map(|batch| {
-        batch.into_iter().map(|value| vec![value]).collect()
-    })))
+    run(&mut |max| {
+        Ok(source.next_batch(max)?.map(|batch| batch.into_iter().map(|value| vec![value]).collect()))
+    })
 }
 
 fn join_rows<R: StatementReader>(
@@ -498,23 +831,86 @@ fn join_rows<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(
-        &join.outer,
-        inputs,
-        reader,
-        control,
-        eval,
-        memory,
-        &mut |outer| {
-            let inner = reader.prepare(&join.inner.table)?;
-            let index = reader.prepare_index(&inner, &join.inner.index)?;
-            crate::nested_loop::join(
-                outer,
-                Some(join.outer_slot),
-                |key| index_rows(reader, &inner, &index, key.ok_or_else(R::invalid_row)?, control),
-                memory,
-                run,
-            )
-        },
-    )
+    instantiate(&join.outer, inputs, reader, control, eval, memory, &mut |outer| {
+        let inner = reader.prepare(&join.inner.table)?;
+        let index = reader.prepare_index(&inner, &join.inner.index)?;
+        crate::nested_loop::join_where(
+            outer,
+            Some(join.outer_slot),
+            |_, key| {
+                index_rows(
+                    reader,
+                    &inner,
+                    &index,
+                    &IndexSearch::Point(key.ok_or_else(R::invalid_row)?.clone()),
+                    control,
+                )
+            },
+            memory,
+            run,
+            join.condition.output,
+            |row| qualify(row, &join.condition, inputs.parameters, eval),
+        )
+    })
+}
+mod inner;
+
+fn evaluate_probe<R: StatementReader>(
+    probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
+    parameters: &[ScalarValue],
+    reader: &R,
+    control: ExecContext<'_>,
+    context: EvalContext<'_>,
+    memory: &MemoryBudget,
+) -> Result<ScalarValue, R::Error> {
+    use crate::plan::ProbeKind;
+    let mut result = None;
+    let mut elements = Vec::new();
+    let mut reservation = memory.reserve();
+    instantiate(&probe.input, Inputs::new(parameters), reader, control, context, memory, &mut |inner| {
+        if matches!(probe.kind, ProbeKind::Exists) {
+            result = Some(ScalarValue::bigint(inner(NonZeroUsize::MIN)?.is_some().into()));
+            return Ok(());
+        }
+        while let Some(batch) = inner(NonZeroUsize::MIN)? {
+            for mut right in batch {
+                control.check()?;
+                let value = right.pop().ok_or(scalar::Error::InvalidRow)?;
+                if matches!(probe.kind, ProbeKind::Array) {
+                    let element = if let Some(bytes) = value.as_bytes().map_err(Error::from)? {
+                        reservation.grow(bytes.len())?;
+                        Some(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?.to_owned())
+                    } else {
+                        None
+                    };
+                    reservation.grow(std::mem::size_of::<Option<String>>())?;
+                    elements.push(element);
+                } else if result.replace(value).is_some() {
+                    return Err(scalar::Error::SubqueryCardinality.into());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(if matches!(probe.kind, ProbeKind::Array) {
+        scalar::text_array(elements)
+    } else {
+        result.unwrap_or(ScalarValue::NULL)
+    })
+}
+
+fn function_rows(
+    function: &scalar::PhysicalExpr,
+    ordinality: bool,
+    parameters: &[ScalarValue],
+    eval: EvalContext<'_>,
+) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
+    let rows = function.evaluate_set(parameters, eval)?;
+    if !ordinality {
+        return Ok(rows);
+    }
+    Ok(Box::new((1_i64..).zip(rows).map(|(number, mut row)| {
+        row.push(ScalarValue::bigint(number));
+        row
+    })))
 }

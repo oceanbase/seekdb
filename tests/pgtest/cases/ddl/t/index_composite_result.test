@@ -1,0 +1,73 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TYPE bucket AS (a numeric, b text);
+CREATE TABLE items(n numeric, t text);
+INSERT INTO items VALUES(1.00,'a'),(2,'b'),(NULL,NULL);
+CREATE UNIQUE INDEX items_idx ON items((ROW(n,t)::bucket));
+SELECT a.attname, a.atttypid::regtype AS type_name, a.attstorage FROM pg_attribute a WHERE attrelid='items_idx'::regclass AND attnum>0;
+SELECT opcname FROM pg_opclass JOIN pg_index ON pg_opclass.oid=indclass[0] WHERE indexrelid='items_idx'::regclass;
+--error 23505
+INSERT INTO items VALUES(1,'a');
+--error 23505
+INSERT INTO items VALUES(NULL,NULL);
+INSERT INTO items VALUES(1.001,'a'),(1.00,'ab');
+--kill
+--start
+--error 23505
+UPDATE items SET n=1.0, t='a' WHERE n=2;
+--error 0A000
+ALTER TYPE bucket ALTER ATTRIBUTE b TYPE varchar;
+SELECT * FROM items ORDER BY n,t;
+DROP INDEX items_idx;
+CREATE FUNCTION bucket_key(n numeric, t text) RETURNS bucket IMMUTABLE LANGUAGE SQL AS $$ SELECT ROW(n,t)::public.bucket $$;
+CREATE UNIQUE INDEX items_func ON items (bucket_key(n,t));
+SELECT attname,atttypid::regtype AS type_name FROM pg_attribute WHERE attrelid='items_func'::regclass AND attnum>0;
+--error 0A000
+ALTER TYPE bucket ALTER ATTRIBUTE b TYPE varchar;
+--error 2BP01
+DROP FUNCTION bucket_key(numeric,text);
+BEGIN;
+DROP INDEX items_func;
+INSERT INTO items VALUES(1,'a');
+--error 23505
+CREATE UNIQUE INDEX conflict ON items((ROW(n,t)::bucket));
+ROLLBACK;
+--error 23505
+INSERT INTO items VALUES(1.0000,'a');
+DELETE FROM items WHERE n=1.00 AND t='a';
+INSERT INTO items VALUES(1,'a');
+--kill
+--start
+SELECT * FROM items ORDER BY n,t;
+DROP TABLE items;
+DROP FUNCTION bucket_key(numeric,text);
+DROP TYPE bucket;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left composite expression index metadata
+}
+CREATE TYPE pair_key AS (n numeric, t text);
+CREATE TABLE ordering (id int, v pair_key) PARTITION BY RANGE(v);
+CREATE TABLE negative PARTITION OF ordering FOR VALUES FROM (MINVALUE) TO ('(0,a)'::pair_key);
+CREATE TABLE small PARTITION OF ordering FOR VALUES FROM ('(0,a)'::pair_key) TO ('(2.00,z)'::pair_key);
+CREATE TABLE large PARTITION OF ordering FOR VALUES FROM ('(2,z)'::pair_key) TO (MAXVALUE);
+INSERT INTO ordering VALUES (1,'(-10,z)'),(2,'(-2,x)'),(3,'(0,)'),(4,'(2.000,z)'),(5,'(1.20,x)'),(6,'(10,a)'),(7,'(,x)');
+SELECT id FROM negative ORDER BY id;
+SELECT id FROM small ORDER BY id;
+SELECT id FROM large ORDER BY id;
+DROP TABLE ordering;
+CREATE TABLE pairs (k int, n numeric, s text);
+INSERT INTO pairs VALUES (1,-1.00,'a'),(2,0,'x'),(3,-1,'a');
+CREATE UNIQUE INDEX partial_pair ON pairs((ROW(n,s)::pair_key)) WHERE k<3;
+--error 23505
+UPDATE pairs SET k=0 WHERE k=3;
+--error 23505
+INSERT INTO pairs VALUES (0,0.0,'x');
+SELECT * FROM pairs ORDER BY k;
+DROP TABLE pairs;
+DROP TYPE pair_key;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left composite range or partial index metadata
+}

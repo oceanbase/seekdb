@@ -33,12 +33,22 @@ pub enum RelationLockMode {
 }
 
 pub struct RelationLock<'a> {
-    pub relation: crate::TableNameSyntax<'a>,
+    targets: &'a [Node],
     pub mode: RelationLockMode,
     pub nowait: bool,
 }
 
+impl<'a> RelationLock<'a> {
+    pub fn targets(&self) -> impl Iterator<Item = (crate::TableNameSyntax<'a>, bool)> + '_ {
+        self.targets.iter().map(|n| (crate::TableNameSyntax::from_relation(n), n.value != 0))
+    }
+}
+
 impl Node {
+    pub fn local_identity(&self) -> bool {
+        matches!(self.kind, Kind::PgSetRole | Kind::PgSetAuthorization) && self.value != 0
+    }
+
     pub fn relation_lock(&self) -> Option<RelationLock<'_>> {
         if self.kind != Kind::LockRelation {
             return None;
@@ -49,9 +59,9 @@ impl Node {
             Share, ShareRowExclusive, Exclusive, AccessExclusive,
         ];
         Some(RelationLock {
-            relation: crate::TableNameSyntax::from_relation(&self.children[0]),
-            mode: modes[self.value as usize],
-            nowait: self.children[1].value != 0,
+            targets: &self.children,
+            mode: modes[(self.value >> 1) as usize],
+            nowait: self.value & 1 != 0,
         })
     }
 }
@@ -83,6 +93,15 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
+    pub fn begin_read_only(&self) -> Option<bool> {
+        if self.kind != Kind::Begin { return None; }
+        match self.children.as_slice() {
+            [access] if access.kind == Kind::ReadOnly => Some(true),
+            [access] if access.kind == Kind::ReadWrite => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn transaction_settings(&self) -> Option<TransactionSetting> {
         (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
     }

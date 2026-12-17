@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, TryLockError},
 };
 
-use transaction::{FrozenRowVersion, Outcome, Reader, TabletId};
+use transaction::{DecisionBoundary, Engine, FrozenRowVersion, Outcome, Reader, TabletId};
 
 use super::{PinnedTable, Error, TabletStore, metadata::Key, sstable_manifest::Change};
 
@@ -34,6 +34,7 @@ const MAX_RUNS: usize = 12;
 pub(crate) struct HistoryPlan {
     view: Arc<super::TabletView>,
     inputs: std::ops::Range<usize>,
+    boundary: DecisionBoundary,
 }
 
 impl HistoryPlan {
@@ -46,7 +47,7 @@ impl HistoryPlan {
 
 // Size tiers are derived from existing references. Prefer the cheapest
 // comparable adjacent runs. Bound read amplification even with skewed sizes.
-fn select_inputs(view: &super::TabletView, advance: bool, sweep: bool)
+fn select_inputs(view: &super::TabletView, boundary: DecisionBoundary, advance: bool, sweep: bool)
     -> Result<Option<std::ops::Range<usize>>, Error>
 {
     let tables = &view.tables;
@@ -56,7 +57,7 @@ fn select_inputs(view: &super::TabletView, advance: bool, sweep: bool)
     let group = size_group(tables, advance, sweep);
     for (index, table) in tables.iter().enumerate() {
         for id in table.pending_transactions() {
-            if !matches!(table.transaction_outcome(id).map_err(Error::transaction)?, Outcome::Active) {
+            if !matches!(table.outcome_at(id, boundary).map_err(Error::transaction)?, Outcome::Active) {
                 return Ok(group.filter(|range| range.contains(&index)).or(Some(index..index + 1)));
             }
         }
@@ -113,16 +114,17 @@ impl TabletStore {
 
     /// Pin the generation used to estimate work. Recheck it under the
     /// publisher latch, since a concurrent flush may change the input range.
-    pub fn plan_history(&self, reader: &Reader, tablet: TabletId, sweep: bool) -> Result<Option<HistoryPlan>, Error> {
+    pub fn plan_history(&self, engine: &Engine, tablet: TabletId, sweep: bool) -> Result<Option<HistoryPlan>, Error> {
         let view = match self.tables.pin(tablet) {
             Ok(view) => view,
             Err(Error::UnregisteredTablet(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let advance = reader.oldest_readable_version().map_err(Error::transaction)?
-            .min(view.published_through()) > view.history_floor;
-        let Some(inputs) = select_inputs(&view, advance, sweep)? else { return Ok(None) };
-        Ok(Some(HistoryPlan { view, inputs }))
+        let boundary = engine.decision_boundary().map_err(Error::transaction)?;
+        let advance = engine.reader().oldest_readable_version().map_err(Error::transaction)?
+            .min(view.flushed_through()) > view.history_floor;
+        let Some(inputs) = select_inputs(&view, boundary, advance, sweep)? else { return Ok(None) };
+        Ok(Some(HistoryPlan { view, inputs, boundary }))
     }
 
     pub fn try_compact_history(
@@ -130,13 +132,13 @@ impl TabletStore {
         engine: &transaction::Engine,
         tablet: TabletId,
     ) -> Result<usize, Error> {
-        match self.plan_history(engine.reader(), tablet, false)? {
-            Some(plan) => self.execute_history(engine, plan),
+        match self.plan_history(engine, tablet, false)? {
+            Some(plan) => self.execute_history(engine.reader(), plan),
             None => Ok(0),
         }
     }
 
-    pub fn execute_history(&self, engine: &transaction::Engine, plan: HistoryPlan) -> Result<usize, Error> {
+    pub fn execute_history(&self, reader: &Reader, plan: HistoryPlan) -> Result<usize, Error> {
         let tablet = plan.tablet();
         let guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
@@ -144,30 +146,12 @@ impl TabletStore {
             Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
         };
         let work = || {
-            let HistoryPlan { view: mut physical, inputs } = plan;
-            if !compatible(&self.tables.pin(tablet)?, &physical) { return Ok(0); }
-            for table in &physical.tables[inputs.clone()] {
-                let mut needs_flush = false;
-                for id in table.pending_transactions() {
-                    if matches!(table.transaction_outcome(id).map_err(Error::transaction)?,
-                        Outcome::Committed { version } if version > physical.published_through()) {
-                        needs_flush = true;
-                        break;
-                    }
-                }
-                if needs_flush {
-                    // A concurrent flush may already have published the commit.
-                    if let Some(installed) = self.flush_locked(engine, tablet)? {
-                        installed.evict(engine, NonZeroUsize::new(256).unwrap())?;
-                    }
-                    physical = self.tables.pin(tablet)?;
-                    break;
-                }
-            }
+            let HistoryPlan { view, inputs, boundary } = plan;
+            if !compatible(&self.tables.pin(tablet)?, &view) { return Ok(0); }
             // Encoding and block I/O may take seconds. The view pins all
             // sources while unrelated publishers on this stripe make progress.
             drop(guard);
-            self.rewrite_history(engine.reader(), physical, None, Some(inputs))
+            self.rewrite_history(reader, view, boundary, None, Some(inputs))
         };
         match work() {
             // Tablet GC may have completed between root selection and locking.
@@ -176,65 +160,89 @@ impl TabletStore {
         }
     }
 
-    /// The caller has verified that the selected transaction checkpoint includes
-    /// the retirement and that readable snapshots no longer need this tablet.
-    /// A published empty shell keeps retries discoverable until this finishes.
-    pub fn remove_retired_tablet(
+    /// The caller pins checkpoint selection and excludes readers and publishers.
+    /// Remove roots together, then clean up auxiliary metadata under the durable
+    /// tombstones. A missing root and marker mean an earlier attempt finished.
+    pub(crate) fn remove_retired_tablets(
         &self,
-        tablet: TabletId,
+        ids: &[TabletId],
         budget: NonZeroUsize,
-    ) -> Result<bool, Error> {
-        let _guard = self.lock_publisher(tablet)?;
-        let tombstone = Key::Retired.for_tablet(tablet);
-        if let Some(old) = self.tables.pin_existing(tablet)? {
-            let had_tables = !old.tables.is_empty();
-            self.tables.publish(Change::Retire(old))?;
-            if had_tables {
-                return Ok(false);
+    ) -> Result<Vec<TabletId>, Error> {
+        let _guards = self.lock_publishers(ids.iter().copied())?;
+        let roots = self.tables.pin_batch(ids)?;
+        let mut changes = Vec::new();
+        let mut cleanup = Vec::new();
+        for (&id, root) in ids.iter().zip(roots) {
+            if let Some(old) = root {
+                let had_tables = !old.tables.is_empty();
+                changes.push(Change::Retire(old));
+                if had_tables {
+                    continue;
+                }
             }
+            cleanup.push(id);
         }
+        if !changes.is_empty() {
+            self.tables.publish_group(changes)?;
+            self.retirement_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&tombstone)?.is_none() {
-            return Ok(true);
-        }
-        let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
-        let mut records = snapshot.scan_keys(range)?;
+        let mut remaining = budget.get();
         let mut keys = Vec::new();
-        for _ in 0..budget.get().min(256) {
-            let Some(key) = records.next().transpose()? else { break };
-            keys.push(key);
-        }
-        let more = records.next().transpose()?.is_some();
-        let mut write = self.store.begin()?;
-        for key in keys {
-            write.delete(&key)?;
-        }
-        if !more {
-            for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
-                write.delete(&key.for_tablet(tablet))?;
+        let mut finished = Vec::new();
+        for id in cleanup {
+            if snapshot.get(&Key::Retired.for_tablet(id))?.is_some() {
+                let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(id));
+                let mut records = snapshot.scan_keys(range)?;
+                for _ in 0..remaining.min(256) {
+                    let Some(key) = records.next().transpose()? else { break };
+                    keys.push(key);
+                    remaining -= 1;
+                }
+                if records.next().transpose()?.is_some() {
+                    continue;
+                }
+                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                    keys.push(key.for_tablet(id).to_vec());
+                }
             }
+            finished.push(id);
         }
-        write.commit()?;
-        Ok(!more)
+        if !keys.is_empty() {
+            let mut write = self.store.begin()?;
+            for key in keys {
+                write.delete(&key)?;
+            }
+            write.commit()?;
+        }
+        Ok(finished)
     }
 
     /// Rewrite one whole tablet while preserving the current snapshot anchors.
     /// Select the replacement roots and history floor atomically.
-    pub fn compact_history(&self, reader: &Reader, tablet: TabletId) -> Result<usize, Error> {
+    pub fn compact_history(&self, engine: &Engine, tablet: TabletId) -> Result<usize, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.rewrite_history(reader, self.tables.pin(tablet)?, None, None)
+        self.rewrite_all(engine, tablet, None)
     }
 
     /// Materialize the baseline anchors in the same rewrite that selects the cutoff.
-    pub fn install_major_baseline(&self, reader: &Reader, tablet: TabletId, version: u64) -> Result<(), Error> {
+    pub fn install_major_baseline(&self, engine: &Engine, tablet: TabletId, version: u64) -> Result<(), Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.rewrite_history(reader, self.tables.pin(tablet)?, Some(version), None).map(|_| ())
+        self.rewrite_all(engine, tablet, Some(version)).map(|_| ())
+    }
+
+    fn rewrite_all(&self, engine: &Engine, tablet: TabletId, baseline: Option<u64>) -> Result<usize, Error> {
+        let view = self.tables.pin(tablet)?;
+        let boundary = engine.decision_boundary().map_err(Error::transaction)?;
+        self.rewrite_history(engine.reader(), view, boundary, baseline, None)
     }
 
     fn rewrite_history(
         &self,
         reader: &Reader,
         physical: Arc<super::TabletView>,
+        boundary: DecisionBoundary,
         baseline: Option<u64>,
         inputs: Option<std::ops::Range<usize>>,
     ) -> Result<usize, Error> {
@@ -242,14 +250,14 @@ impl TabletStore {
         if let Some(version) = baseline {
             if version == 0 { return Err(Error::InvalidExport); }
             if installed >= version { return Ok(0); }
-            if physical.published_through() < version { return Err(Error::CutoffPending); }
+            if physical.flushed_through() < version { return Err(Error::CutoffPending); }
             physical.check_history(version)?;
         }
         if physical.coverage.is_none() {
             return Ok(0);
         }
         let floor = reader.oldest_readable_version().map_err(Error::transaction)?
-            .min(physical.published_through())
+            .min(physical.flushed_through())
             .max(physical.history_floor);
         let background = inputs.is_some();
         let range = inputs.unwrap_or(0..physical.tables.len());
@@ -260,13 +268,12 @@ impl TabletStore {
         for table in &selected.tables {
             for id in table.pending_transactions() {
                 if let std::collections::btree_map::Entry::Vacant(slot) = outcomes.entry(id) {
-                    let outcome = table.transaction_outcome(id).map_err(Error::transaction)?;
-                    slot.insert(matches!(outcome, Outcome::Active)
-                        || matches!(outcome, Outcome::Committed { version } if version > physical.published_through()));
+                    let outcome = table.outcome_at(id, boundary).map_err(Error::transaction)?;
+                    slot.insert(outcome);
                 }
             }
         }
-        let resolved = outcomes.values().any(|&keep_pending| !keep_pending);
+        let resolved = outcomes.values().any(|&outcome| outcome != Outcome::Active);
         if baseline.is_none() && !resolved && floor <= physical.history_floor
             && selected.tables.len() < FAN_IN && (!background || selected.tables.len() < 2) {
             return Ok(0);
@@ -280,15 +287,14 @@ impl TabletStore {
         let mut removed = 0;
         writer.merge_ranges::<MergeError>(
             &selected.tables,
-            physical.published_through(),
+            boundary.scn(),
             |writer, lower, upper| {
                 let mut previous = None;
                 let mut anchor_kept = false;
                 let mut major_anchor_kept = false;
                 let rows = selected.disk_rows(selected.key_range(lower, upper), false);
-                for entry in rows.sequenced() {
+                for entry in rows.sequenced(&outcomes) {
                     let (sequence, row) = entry.map_err(MergeError)?;
-                    if row.version > physical.published_through() { continue; }
                     if previous.as_ref() != Some(&row.key) {
                         anchor_kept = false;
                         major_anchor_kept = false;
@@ -314,12 +320,12 @@ impl TabletStore {
             },
         ).map_err(|err| err.0)?;
         let mut replacement = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
-        if outcomes.values().any(|&keep_pending| keep_pending) {
+        if outcomes.values().any(|&outcome| outcome == Outcome::Active) {
             let mut pending_writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
             let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.pending_rows().filter_map(|row| match row {
                     Ok(row) => match row.version {
-                        FrozenRowVersion::Pending { transaction, sequence } if outcomes[&transaction] =>
+                        FrozenRowVersion::Pending { transaction, sequence } if outcomes[&transaction] == Outcome::Active =>
                             Some(Ok(((row.key, transaction, Reverse(sequence)), row.data))),
                         _ => None,
                     },

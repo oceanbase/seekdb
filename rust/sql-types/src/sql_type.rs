@@ -48,7 +48,12 @@ impl SqlType {
 
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
-        self.is_null() || self.builtin().is_some() || self.is_named_enum()
+        self.is_null()
+            || self.builtin().is_some_and(|oid| oid != Oid::RECORD)
+            || self.is_named_enum()
+            || self.is_composite()
+            || self.record_element().is_some()
+            || (self.is_domain() && self.base_type().supports_value())
     }
 
     /// Width and sign of the integer carrier used by scalar and column
@@ -58,7 +63,8 @@ impl SqlType {
             Some(Oid::BOOL) => Some(IntegerWidth::I8),
             Some(Oid::INT2) => Some(IntegerWidth::I16),
             Some(Oid::INT4) => Some(IntegerWidth::I32),
-            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGTYPE) => Some(IntegerWidth::I64),
+            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE
+                | Oid::XID | Oid::XID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
             _ => None,
         }
     }
@@ -123,14 +129,18 @@ impl SqlType {
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT4_ARRAY
+                | Oid::INT4_ARRAY | Oid::INT2_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY
+                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
+                | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
+                | Oid::INET | Oid::CIDR | Oid::POINT | Oid::BOX | Oid::LSEG | Oid::PATH
+                | Oid::POLYGON | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
         ) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {
         self.is_binary_string() && !self.is_lob()
     }
     pub fn is_text(&self) -> bool {
-        self.is_char() || self.is_varchar() || self.is_text_lob()
+        self.is_char() || self.is_varchar() || self.is_text_lob() || self.is_composite() || self.record_element().is_some()
     }
     pub fn is_text_lob(&self) -> bool {
         self.oid() == Oid::TEXT && self.is_lob()

@@ -1,0 +1,301 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::WriteKind;
+use catalog_types::Table;
+use query::{Assignment, AssignmentValue, BoundWrite, CatalogColumnId, Expr};
+use sql_error::{Diagnostic, SqlState};
+use std::collections::BTreeSet;
+
+/// One layer of an automatic view write. The caller's permissions refer to
+/// this view's attribute numbers. Only after binding and checking those
+/// numbers can we replace them with columns of the immediate source.
+pub(crate) struct WriteView {
+    name: String,
+    check: Option<catalog::ViewCheckOption>,
+    pub metadata: Table,
+    mapping: catalog::ViewMapping,
+    defaults: Vec<(usize, Expr)>,
+    access: Option<catalog::ColumnAccess>,
+}
+
+impl WriteView {
+    pub fn denied(name: &str, kind: &WriteKind, detail: &str) -> error::Error {
+        let (verb, action, event) = match kind {
+            WriteKind::Insert => ("insert into", "inserting into", "INSERT"),
+            WriteKind::Update => ("update", "updating", "UPDATE"),
+            WriteKind::Delete => ("delete from", "deleting from", "DELETE"),
+        };
+        let mut report = Diagnostic::error(
+            SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            format!(r#"cannot {verb} view "{name}""#),
+        );
+        report.detail = Some(detail.into());
+        report.hint = Some(format!("To enable {action} the view, provide an INSTEAD OF {event} trigger or an unconditional ON {event} DO INSTEAD rule."));
+        report.into()
+    }
+
+    pub fn new(
+        view: &catalog::ResolvedRelation<'_, '_>,
+        kind: &WriteKind,
+        mapping: catalog::ViewMapping,
+        access: Option<catalog::ColumnAccess>,
+    ) -> error::Result<Self> {
+        let metadata = crate::rows::view_metadata(view)?;
+        if metadata.columns.len() != mapping.columns.len() {
+            return Err(catalog::Error::InvalidCatalog.into());
+        }
+        let defaults = if matches!(kind, WriteKind::Delete) {
+            Vec::new()
+        } else {
+            view.view_defaults()?
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, value)| value.map(|v| (slot, v)))
+                .collect()
+        };
+        Ok(Self {
+            name: view.name().table.into(),
+            check: view.view_check_option(),
+            metadata,
+            mapping,
+            defaults,
+            access,
+        })
+    }
+
+    pub fn target(&self, id: u64, insert: bool) -> error::Result<u64> {
+        let slot = id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize;
+        let field = self
+            .mapping
+            .columns
+            .get(slot)
+            .ok_or(catalog::Error::InvalidCatalog)?;
+        match field.target {
+            Ok(id) => Ok(id),
+            Err(reason) => {
+                let name = std::str::from_utf8(&self.metadata.columns[slot].name)?;
+                let verb = if insert { "insert into" } else { "update" };
+                let mut report = Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    format!(r#"cannot {verb} column "{name}" of view "{}""#, self.name),
+                );
+                report.detail = Some(reason.into());
+                Err(report.into())
+            }
+        }
+    }
+
+    fn assignments(
+        &self,
+        destination: &Table,
+        row: &mut Vec<Assignment>,
+        insert: bool,
+        calls: &mut BTreeSet<catalog::Oid>,
+    ) -> error::Result<()> {
+        for (slot, expr) in &self.defaults {
+            let column = &self.metadata.columns[*slot];
+            match row.iter_mut().find(|a| a.column.0 == column.id) {
+                Some(item) if matches!(item.value, AssignmentValue::Default) => {
+                    item.value = AssignmentValue::Scalar(expr.clone());
+                }
+                None if insert => row.push(Assignment {
+                    column: CatalogColumnId(column.id),
+                    target_type: column.column_type.sql_type.clone(),
+                    value: AssignmentValue::Scalar(expr.clone()),
+                }),
+                _ => continue,
+            }
+            calls.extend(expr.called_functions());
+        }
+
+        let mut assigned = BTreeSet::new();
+        for assignment in row {
+            let id = self.target(assignment.column.0, insert)?;
+            if !assigned.insert(id) {
+                return Err(super::duplicate_assignment(destination, id));
+            }
+            // UPDATE resolves DEFAULT on the named view. INSERT leaves an
+            // unresolved default for the next layer, including identities.
+            if !insert && matches!(assignment.value, AssignmentValue::Default) {
+                assignment.value = AssignmentValue::Scalar(Expr::Null);
+            }
+            let column = destination
+                .columns
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or(catalog::Error::InvalidCatalog)?;
+            if column.generated && !matches!(assignment.value, AssignmentValue::Default) {
+                return Err(sql_error::generated_column(&column.name, insert).into());
+            }
+            assignment.column = CatalogColumnId(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn project(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        destination: &Table,
+        write: &mut BoundWrite,
+        checks: &mut ViewChecks,
+    ) -> error::Result<()> {
+        let mut calls = BTreeSet::new();
+        let mut invalid = false;
+        let mut replace = |var: query::Var, levels: usize| {
+            let field = var
+                .catalog_id()
+                .and_then(|id| id.0.checked_sub(1))
+                .and_then(|slot| self.mapping.columns.get(slot as usize))
+                .filter(|_| levels == 0 && var.relation.0 == 0);
+            let Some(field) = field else {
+                invalid = true;
+                return None;
+            };
+            calls.extend(field.expression.called_functions());
+            Some(field.expression.clone())
+        };
+        // An outer check is still expressed in this view's column space.
+        // Its replacement must precede adding this layer's own predicate.
+        for (_, conditions) in &mut checks.pending {
+            for expr in conditions {
+                expr.substitute_columns(&mut replace);
+            }
+        }
+        if !matches!(write, BoundWrite::Insert(_)) {
+            let filter = match write {
+                BoundWrite::Update {
+                    assignments,
+                    filter,
+                } => {
+                    for assignment in assignments {
+                        for expr in assignment.value.expressions_mut() {
+                            expr.substitute_columns(&mut replace);
+                        }
+                    }
+                    filter
+                }
+                BoundWrite::Delete { filter } => filter,
+                BoundWrite::Insert(_) => unreachable!(),
+            };
+            for predicate in filter.iter_mut() {
+                predicate.substitute_columns(&mut replace);
+            }
+        }
+        if invalid {
+            return Err(sql_error::unsupported());
+        }
+        if !matches!(write, BoundWrite::Delete { .. }) {
+            checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
+            if (checks.cascade || self.check.is_some()) && !self.mapping.filter.is_empty() {
+                let conditions = self
+                    .mapping
+                    .filter
+                    .iter()
+                    .cloned()
+                    .map(|p| Expr::Predicate(Box::new(p)))
+                    .collect();
+                checks.pending.push((self.name.clone(), conditions));
+            }
+        }
+        match write {
+            BoundWrite::Insert(rows) => {
+                for row in rows {
+                    self.assignments(destination, row, true, &mut calls)?;
+                }
+            }
+            BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
+                for predicate in &self.mapping.filter {
+                    predicate.any_operand(|expr| {
+                        calls.extend(expr.called_functions());
+                        false
+                    });
+                }
+                filter.splice(..0, self.mapping.filter.iter().cloned());
+                if let BoundWrite::Update { assignments, .. } = write {
+                    self.assignments(destination, assignments, false, &mut calls)?;
+                }
+            }
+        }
+        if let Some(access) = &self.access {
+            super::check_write_columns(access, write)?;
+        }
+        for oid in calls {
+            resolver.require_execute(oid)?;
+        }
+        Ok(())
+    }
+}
+
+/// Traverse the view chain from the named target to the base. A cascaded
+/// option also covers lower views without an option or a local predicate.
+#[derive(Default)]
+pub(super) struct ViewChecks {
+    cascade: bool,
+    pending: Vec<(String, Vec<Expr>)>,
+}
+
+pub(crate) struct ViewCheck {
+    pub name: String,
+    conditions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+}
+
+impl ViewCheck {
+    pub fn accepts(
+        &self,
+        row: &[values::ScalarValue],
+        eval: scalar::EvalContext<'_>,
+    ) -> error::Result<bool> {
+        for condition in &self.conditions {
+            // Unlike a table CHECK, membership in a view requires TRUE.
+            let result = condition.evaluate_with_context(row, eval)?;
+            if result.truth().map_err(scalar::Error::from)? != values::Truth::True {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl ViewChecks {
+    pub(super) fn compile(
+        self,
+        columns: &[super::WriteColumn],
+        virtuals: &query::VirtualColumns,
+        resolver: catalog::Resolver<'_, '_>,
+    ) -> error::Result<Vec<ViewCheck>> {
+        if self.pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let slots: Vec<_> = columns.iter().map(|c| c.id).collect();
+        // PostgreSQL reports the innermost failing view first.
+        self.pending
+            .into_iter()
+            .rev()
+            .map(|(name, expressions)| {
+                let conditions = expressions
+                    .into_iter()
+                    .map(|mut expr| {
+                        virtuals.expand_row(&mut expr);
+                        for oid in expr.called_functions() {
+                            resolver.require_execute(oid)?;
+                        }
+                        Ok(codegen::row_expression(&expr, &slots)?)
+                    })
+                    .collect::<error::Result<_>>()?;
+                Ok(ViewCheck { name, conditions })
+            })
+            .collect()
+    }
+}

@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE ROLE task_runner;
+CREATE TABLE operations(i int);
+--delimiter //
+CREATE FUNCTION after_operation() RETURNS trigger AS $$
+BEGIN
+ RETURN NULL;
+END;
+$$ LANGUAGE plpgsql//
+--delimiter ;
+SET ROLE task_runner;
+--error 42501
+CREATE TRIGGER after_op AFTER INSERT ON operations FOR EACH STATEMENT EXECUTE FUNCTION after_operation();
+RESET ROLE;
+GRANT TRIGGER, MAINTAIN ON operations TO task_runner;
+SET ROLE task_runner;
+CREATE TRIGGER after_op AFTER INSERT ON operations FOR EACH STATEMENT EXECUTE FUNCTION after_operation();
+ANALYZE operations;
+--error 42501
+DROP TRIGGER after_op ON operations;
+RESET ROLE;
+SELECT tgname FROM pg_trigger WHERE tgrelid='operations'::regclass;
+DROP TRIGGER after_op ON operations;
+CREATE VIEW displayed AS SELECT i FROM operations;
+CREATE VIEW caller WITH (security_invoker=true) AS SELECT i FROM operations;
+GRANT INSERT, SELECT ON displayed, caller TO task_runner;
+SET ROLE task_runner;
+INSERT INTO displayed VALUES(3);
+SELECT * FROM displayed;
+--error 42501
+INSERT INTO caller VALUES(4);
+--error 42501
+SELECT * FROM caller;
+RESET ROLE;
+SELECT * FROM operations;
+DROP VIEW displayed, caller;
+DROP TABLE operations;
+DROP FUNCTION after_operation();
+DROP ROLE task_runner;

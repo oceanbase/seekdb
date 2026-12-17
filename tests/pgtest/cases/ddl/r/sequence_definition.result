@@ -1,0 +1,16 @@
+id
+1
+description
+ticket counter
+seqtypid
+23
+seqtypid
+21
+description
+ticket counter
+Warnings:
+NOTICE	00000	drop cascades to default value for column id of table tickets
+remaining
+0
+missing
+1

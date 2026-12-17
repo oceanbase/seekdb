@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE metrics(x int, y text);
+CREATE TYPE metric_pair AS (a int, b text);
+CREATE TYPE metric_wrapper AS (a int, b metric_pair);
+CREATE STATISTICS pair_stats (mcv) ON (row(x, y)::metric_pair), x FROM metrics;
+--error 0A000
+ALTER TYPE metric_pair ALTER ATTRIBUTE b TYPE varchar;
+DROP STATISTICS pair_stats;
+CREATE STATISTICS nested_stats (mcv) ON (row(x, row(x, y)::metric_pair)::metric_wrapper), x FROM metrics;
+--error 0A000
+ALTER TYPE metric_pair ALTER ATTRIBUTE b TYPE varchar;
+SELECT stxname FROM pg_statistic_ext;
+DROP STATISTICS nested_stats;
+DROP TYPE metric_wrapper;
+ALTER TYPE metric_pair ALTER ATTRIBUTE b TYPE varchar;
+SELECT atttypid::regtype AS field_type FROM pg_attribute WHERE attrelid='metric_pair'::regclass AND attname='b';
+DROP TYPE metric_pair;
+DROP TABLE metrics;

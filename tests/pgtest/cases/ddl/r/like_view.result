@@ -1,0 +1,10 @@
+k	label	more
+1	hello	2
+rows_copied
+2
+attname	ty
+k	integer
+label	character varying(5)
+more	integer
+k	label	more
+1	hello	2

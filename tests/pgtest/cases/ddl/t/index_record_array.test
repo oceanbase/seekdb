@@ -1,0 +1,53 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TYPE pair AS (a int, b text);
+CREATE TABLE grouped (x int, y text);
+INSERT INTO grouped VALUES(1,'alpha'),(2,'beta');
+SELECT ARRAY[ROW(x,y)::pair] AS records FROM grouped ORDER BY x;
+SELECT ARRAY[ROW(7,'a,b')::pair,NULL] AS records;
+--error 42804
+SELECT ARRAY[ROW(1,'one')::pair,2];
+CREATE STATISTICS pair_stats (mcv) ON (array[row(x,y)::pair]), x FROM grouped;
+--error 0A000
+ALTER TYPE pair ALTER ATTRIBUTE b TYPE varchar;
+DROP STATISTICS pair_stats;
+--delimiter //
+CREATE FUNCTION pairs(x int, y text) RETURNS pair[] LANGUAGE plpgsql IMMUTABLE AS $$ begin return array[row(x, y)::public.pair]; end; $$//
+--delimiter ;
+SELECT pairs(1,'a');
+CREATE UNIQUE INDEX group_key ON grouped(pairs(x,y));
+SELECT attname,atttypid::regtype AS type_name FROM pg_attribute WHERE attrelid='group_key'::regclass AND attnum>0;
+SELECT opcname FROM pg_opclass JOIN pg_index ON pg_opclass.oid=indclass[0] WHERE indexrelid='group_key'::regclass;
+--kill
+--start
+--error 23505
+INSERT INTO grouped VALUES(1,'alpha');
+--error 0A000
+ALTER TYPE pair ALTER ATTRIBUTE b TYPE varchar;
+SELECT * FROM grouped ORDER BY x;
+DROP INDEX group_key;
+DROP FUNCTION pairs(int,text);
+DROP TABLE grouped;
+DROP TYPE pair;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left record array dependencies
+}
+CREATE TYPE bucket AS (n numeric,b text);
+CREATE TABLE groups_arr (id int,n numeric,t text);
+CREATE UNIQUE INDEX by_group ON groups_arr ((CASE WHEN id=1 THEN ARRAY[ROW(n,t)::bucket] WHEN id=2 THEN ARRAY[ROW(n,t)::bucket,NULL] ELSE ARRAY[ROW(n,t)::bucket,ROW(0,'')::bucket] END));
+INSERT INTO groups_arr VALUES (1,1.00,'x'),(2,1,'x'),(3,1.0,'x');
+--kill
+--start
+--error 23505
+INSERT INTO groups_arr VALUES (2,1.0,'x');
+--error 23505
+INSERT INTO groups_arr VALUES (3,1.00,'x');
+SELECT id,n,t FROM groups_arr ORDER BY id;
+DROP TABLE groups_arr;
+DROP TYPE bucket;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left composite array expression metadata
+}

@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TYPE measure AS (n numeric);
+CREATE FUNCTION reading(v numeric) RETURNS measure IMMUTABLE LANGUAGE sql AS $$SELECT ROW(v)::public.measure$$;
+CREATE TABLE seen(id int, v numeric);
+CREATE UNIQUE INDEX positive ON seen(id) WHERE (reading(v)).n > 1.8;
+INSERT INTO seen VALUES(1,1.6),(2,1.7);
+ALTER TYPE measure ALTER ATTRIBUTE n TYPE bigint;
+--kill
+--start
+--error 23505
+INSERT INTO seen VALUES(1,2.3);
+SELECT id, (reading(v)).n AS n FROM seen ORDER BY id;
+DROP TABLE seen;
+DROP FUNCTION reading;
+DROP TYPE measure;

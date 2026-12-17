@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE base_ck (n int, CONSTRAINT pos CHECK(n>0) NOT ENFORCED);
+ALTER TABLE base_ck ADD CONSTRAINT high CHECK(n<20) NOT VALID;
+INSERT INTO base_ck VALUES(-1);
+--error 23514
+INSERT INTO base_ck VALUES(23);
+CREATE TABLE derived_ck () INHERITS(base_ck);
+CREATE TABLE copied_ck (LIKE base_ck INCLUDING CONSTRAINTS);
+SELECT conrelid::regclass AS rel,conname,conenforced,convalidated,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conname IN ('pos','high') ORDER BY conrelid,conname;
+--error 55000
+ALTER TABLE base_ck VALIDATE CONSTRAINT pos;
+INSERT INTO derived_ck VALUES(-2);
+INSERT INTO copied_ck VALUES(-3);
+ALTER TABLE base_ck ADD CONSTRAINT minimum CHECK(n>=-1) NOT VALID;
+--error 23514
+ALTER TABLE base_ck VALIDATE CONSTRAINT minimum;
+SELECT conrelid::regclass AS rel,convalidated FROM pg_constraint WHERE conname='minimum' ORDER BY conrelid;
+ALTER TABLE base_ck ADD CONSTRAINT local_min CHECK(n>=-1) NO INHERIT NOT VALID;
+ALTER TABLE base_ck VALIDATE CONSTRAINT local_min;
+DELETE FROM derived_ck WHERE n=-2;
+ALTER TABLE base_ck VALIDATE CONSTRAINT minimum;
+--kill
+--start
+SELECT conrelid::regclass AS rel,convalidated FROM pg_constraint WHERE conname='minimum' ORDER BY conrelid;
+INSERT INTO derived_ck VALUES(-1);
+SELECT n FROM base_ck ORDER BY n;
+DROP TABLE base_ck CASCADE;
+DROP TABLE copied_ck;
+CREATE TABLE born_empty (n int, CONSTRAINT positive CHECK(n>0) NOT VALID);
+SELECT conenforced,convalidated FROM pg_constraint WHERE conname='positive';
+DROP TABLE born_empty;

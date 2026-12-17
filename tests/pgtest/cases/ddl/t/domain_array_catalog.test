@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TYPE color AS ENUM ('red','blue');
+CREATE DOMAIN myint AS int;
+CREATE DOMAIN color_list AS color[];
+CREATE DOMAIN int_list AS myint[];
+CREATE DOMAIN palette AS color_list;
+--kill
+--start
+SELECT typname,typbasetype='color[]'::regtype AS colors,typbasetype='myint[]'::regtype AS ints,typbasetype='color_list'::regtype AS nested FROM pg_type WHERE typname IN ('color_list','int_list','palette') ORDER BY typname;
+--error 2BP01
+DROP TYPE color;
+--error 2BP01
+DROP DOMAIN myint;
+--error 2BP01
+DROP DOMAIN color_list;
+DROP DOMAIN palette;
+DROP DOMAIN color_list;
+DROP DOMAIN int_list;
+DROP DOMAIN myint;
+DROP TYPE color;
+CREATE ROLE array_user;
+GRANT CREATE ON SCHEMA public TO array_user;
+CREATE TYPE hue AS ENUM ('red','blue');
+CREATE DOMAIN hues AS hue[];
+REVOKE USAGE ON TYPE hue FROM PUBLIC;
+SET ROLE array_user;
+--error 42501
+CREATE DOMAIN restricted AS hue[];
+CREATE DOMAIN inherited AS hues;
+RESET ROLE;
+GRANT USAGE ON TYPE hue TO array_user;
+SET ROLE array_user;
+CREATE DOMAIN granted AS hue[];
+RESET ROLE;
+SELECT typname,typbasetype='hue[]'::regtype AS direct FROM pg_type WHERE typname IN ('restricted','inherited','granted') ORDER BY typname;
+DROP DOMAIN granted;
+DROP DOMAIN inherited;
+DROP DOMAIN hues;
+DROP TYPE hue;
+REVOKE CREATE ON SCHEMA public FROM array_user;
+DROP ROLE array_user;

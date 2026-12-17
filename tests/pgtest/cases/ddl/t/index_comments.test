@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE inventory(id int CONSTRAINT item_key UNIQUE);
+COMMENT ON INDEX item_key IS 'physical';
+COMMENT ON CONSTRAINT item_key ON inventory IS 'logical';
+ALTER TABLE inventory RENAME CONSTRAINT item_key TO stock_key;
+--kill
+--start
+SELECT obj_description(oid,'pg_class') AS index_comment FROM pg_class WHERE relname='stock_key';
+SELECT obj_description(oid,'pg_constraint') AS constraint_comment FROM pg_constraint WHERE conname='stock_key';
+BEGIN;
+COMMENT ON INDEX stock_key IS NULL;
+COMMENT ON CONSTRAINT stock_key ON inventory IS 'changed';
+SELECT description FROM pg_description WHERE description IN ('physical','changed','logical') ORDER BY description;
+ROLLBACK;
+SELECT description FROM pg_description WHERE description IN ('physical','changed','logical') ORDER BY description;
+ALTER TABLE inventory DROP CONSTRAINT stock_key;
+--kill
+--start
+SELECT count(*) AS remaining FROM pg_description WHERE description IN ('physical','changed','logical');
+DROP TABLE inventory;

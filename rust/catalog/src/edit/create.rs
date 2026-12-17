@@ -14,40 +14,32 @@
 
 use super::*;
 
-pub use catalog_types::change::{InlineIndex, TableDefinition};
-
 impl CatalogEdit<'_> {
     pub fn require_vacant_table(&self, name: TableName<'_>) -> Result<(), Error> {
+        if name.schema == "pg_catalog" {
+            return Err(Error::ProtectedCreation(name.schema.into(), name.table.into()));
+        }
+        self.require_vacant_name(name)
+    }
+
+    pub(super) fn require_vacant_name(&self, name: TableName<'_>) -> Result<(), Error> {
         check_name(name.table)?;
         let r = self.writer().read;
-        let ns = self.lock_namespace(r, name.schema, false)?;
-        if r.class(name.table, ns.oid)?.is_some() {
+        let ns = self.relation_namespace(r, name.schema)?;
+        self.require_schema_create(ns, name.schema)?;
+        if r.class(name.table, ns)?.is_some() {
             return Err(Error::TableExists);
-        }
-        if r.lookup::<TypeDefinition>(Oid(2704), &qualified(name.table, ns.oid))?.is_some() {
-            return Err(Error::TypeExists);
         }
         Ok(())
     }
 
-    pub fn stage_create_table(
+    pub fn stage_composite(
         &self,
         name: TableName<'_>,
-        definition: TableDefinition<'_>,
-        tablets: &[TabletId],
+        schema: &VersionedColumns,
     ) -> Result<(), Error> {
-        let TableDefinition {
-            schema,
-            primary_name,
-            indexes,
-            not_null,
-        } = definition;
-        let [tablet, roots @ ..] = tablets else {
-            return Err(Error::InvalidCatalog);
-        };
-        if indexes.len() != roots.len() {
-            return Err(Error::InvalidCatalog);
-        }
+        self.require_vacant_table(name)?;
+        self.validate_and_lock_columns(None, schema)?;
         let w = self.writer();
         let mut class = Class::relation(
             w.oid()?,
@@ -55,7 +47,59 @@ impl CatalogEdit<'_> {
             w.read
                 .namespace(name.schema)?
                 .ok_or(Error::SchemaNotFound)?,
-            w.read.db.local_tablet(*tablet)?,
+            LocalTabletId(0),
+            "c",
+            w.oid()?,
+            schema.columns.len(),
+        );
+        class.relowner = self.actor;
+        w.insert_relation(&class)?;
+        self.attributes(&class, schema, &[])
+    }
+
+    pub fn stage_create_table(
+        &self,
+        name: TableName<'_>,
+        definition: TableDefinition<'_>,
+        tablets: &[NewRelation],
+    ) -> Result<(), Error> {
+        self.insert_table(name, definition, tablets, None)
+    }
+    pub(super) fn insert_table(
+        &self,
+        name: TableName<'_>,
+        definition: TableDefinition<'_>,
+        tablets: &[NewRelation],
+        parent: Option<(&Class, &crate::partition::Bound, &[NotNullName])>,
+    ) -> Result<(), Error> {
+        let TableDefinition {
+            options,
+            unlogged,
+            schema,
+            primary_name,
+            indexes,
+            not_null,
+        } = definition;
+        self.validate_and_lock_columns(None, schema)?;
+        let [base, roots @ ..] = tablets else {
+            return Err(Error::InvalidCatalog);
+        };
+        if indexes.len() != roots.len() {
+            return Err(Error::InvalidCatalog);
+        }
+        let w = self.writer();
+        // Reserve the new relation's identity through commit as well as
+        // its namespace entry, including before any subsequent table DML.
+        self.catalog.lock_relation(
+            self.tx, base.oid, catalog_storage::ObjectLockMode::AccessExclusive, false,
+        )?;
+        let mut class = Class::relation(
+            base.oid,
+            name.table,
+            w.read
+                .namespace(name.schema)?
+                .ok_or(Error::SchemaNotFound)?,
+            w.read.db.local_tablet(base.tablet)?,
             "r",
             w.oid()?,
             schema
@@ -64,51 +108,28 @@ impl CatalogEdit<'_> {
                 .filter(|c| c.definition.visible)
                 .count(),
         );
+        class.relowner = self.actor;
+        class.reloptions = options::apply(None, options)?;
+        class._generation = schema.generation.into();
+        if temporary_schema(name.schema) {
+            class.relpersistence = "t".into();
+        } else if unlogged {
+            class.relpersistence = "u".into();
+        }
+        if let Some((owner, bound, _)) = parent {
+            w.inherit(owner, &mut class, bound)?;
+        }
         let primary = schema.primary_key().is_some();
         class.relhasindex = (primary || !indexes.is_empty()).into();
+        w.reconcile_toast(&mut class, schema, false)?;
         w.insert_relation(&class)?;
-        w.attributes(
-            self.catalog.resolver(self.snapshot),
-            &class,
-            schema,
-            not_null,
-        )?;
+        self.write_attributes(&class, schema, not_null, parent.map(|(_, _, names)| names))?;
         if primary {
             w.add_primary(&class, schema, primary_name)?;
         }
         for (index, tablet) in indexes.iter().zip(roots) {
-            let column = schema
-                .columns
-                .iter()
-                .filter(|c| c.definition.visible)
-                .nth(index.slot)
-                .ok_or(Error::InvalidCatalog)?;
-            let name = std::str::from_utf8(&index.name).map_err(|_| Error::InvalidCatalog)?;
-            let name = w.object_name(
-                &class,
-                name,
-                index.generated,
-                if index.unique {
-                    NameScope::Both
-                } else {
-                    NameScope::Relation
-                },
-            )?;
-            let role = if index.unique {
-                IndexRole::Constraint
-            } else {
-                IndexRole::Ordinary
-            };
-            let relation = Class::relation(
-                w.oid()?,
-                &name,
-                class.relnamespace,
-                w.read.db.local_tablet(*tablet)?,
-                "i",
-                Oid::INVALID,
-                1,
-            );
-            w.add_index(&class, relation, role, index.slot + 1, column)?;
+            let index = w.define_inline_index(&class, schema, index, *tablet)?;
+            w.insert_column_index(&class, schema, &index, index.unique)?;
         }
         Ok(())
     }
@@ -116,19 +137,24 @@ impl CatalogEdit<'_> {
 
 impl Writer<'_> {
     pub(super) fn insert_relation(self, class: &Class) -> Result<(), Error> {
-        self.insert(class)?;
-        self.insert(&class.row_type())?;
-        let relation = ObjectAddress::relation(class.oid);
+        use super::type_name::TypeOrigin;
+        // CREATE TYPE owns a companion pg_class row. Only its type gets
+        // default grants. CREATE TABLE has the opposite arrangement.
+        let origin = if class.relkind == "c" {
+            self.change_owned(None, Some(class))?;
+            TypeOrigin::Declared
+        } else {
+            self.insert_with_defaults(class, class.relnamespace)?;
+            TypeOrigin::Internal
+        };
+        self.insert_type_pair(class.row_type(), origin)?;
+        let edge = class.row_type_dependency();
         self.record_dependency(
-            relation,
+            edge.referenced,
             ObjectAddress::namespace(class.relnamespace),
             DependencyKind::Normal,
         )?;
-        self.record_dependency(
-            ObjectAddress::type_definition(class.reltype),
-            relation,
-            DependencyKind::Internal,
-        )?;
+        self.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         Ok(())
     }
 }

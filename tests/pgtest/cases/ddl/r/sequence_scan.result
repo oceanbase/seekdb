@@ -1,0 +1,26 @@
+last_value	log_cnt	is_called
+21	0	f
+nextval
+21
+last_value	is_called
+23	t
+nextval
+22
+last_value	is_called
+23	t
+last_value	is_called
+5	f
+nextval
+5
+last_value	is_called
+7	t
+last_value	is_called
+23	t
+last_value	is_called
+23	t
+setval
+100
+last_value	is_called
+100	f
+last_value	is_called
+100	f

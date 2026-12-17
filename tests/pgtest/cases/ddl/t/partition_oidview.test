@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE measurements(k int primary key);
+INSERT INTO measurements VALUES(1);
+CREATE VIEW src AS SELECT tableoid AS origin FROM measurements;
+SELECT pg_get_viewdef('src'::regclass) AS definition;
+SELECT origin::regclass AS source_table FROM src;
+--error 2BP01
+DROP TABLE measurements;
+DROP VIEW src;
+DROP TABLE measurements;

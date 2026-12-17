@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE USER alice;
+CREATE ROLE bob;
+SET ROLE bob;
+BEGIN;
+SET LOCAL SESSION AUTHORIZATION alice;
+SELECT current_user AS who, session_user AS login;
+SAVEPOINT restricted;
+--error 42501
+SET ROLE bob;
+ROLLBACK TO restricted;
+SET LOCAL SESSION AUTHORIZATION DEFAULT;
+SELECT current_user AS who, session_user AS login;
+ROLLBACK TO restricted;
+SELECT current_user AS who, session_user AS login;
+COMMIT;
+SELECT current_user AS who, session_user AS login;
+BEGIN;
+SET LOCAL ROLE alice;
+SELECT current_user AS who, session_user AS login;
+ROLLBACK;
+SELECT current_user AS who, session_user AS login;
+RESET ROLE;
+DROP USER alice;
+DROP ROLE bob;

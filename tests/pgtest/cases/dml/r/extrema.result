@@ -1,0 +1,8 @@
+Warnings:
+NOTICE	00000	drop cascades to column discard of table extrema
+g	lo	hi	first_tag	last_tag
+1	-6	9	alpha	zz
+2	NULL	NULL	NULL	NULL
+3	42	42	test	test
+lo	hi
+NULL	NULL

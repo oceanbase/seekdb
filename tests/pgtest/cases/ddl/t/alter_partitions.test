@@ -1,0 +1,65 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+CREATE TABLE changes(z int,k int,v int) PARTITION BY RANGE(k);
+CREATE TABLE firstp PARTITION OF changes FOR VALUES FROM(MINVALUE) TO(5);
+CREATE TABLE lastp PARTITION OF changes DEFAULT;
+INSERT INTO changes VALUES(3,1,2),(8,6,7);
+--error 42P16
+ALTER TABLE changes ALTER COLUMN k TYPE bigint;
+--error 42P16
+ALTER TABLE changes DROP COLUMN k;
+ALTER TABLE changes RENAME COLUMN k TO code;
+ALTER TABLE changes ADD COLUMN x int NOT NULL DEFAULT 9, DROP COLUMN z;
+--error 42P16
+ALTER TABLE changes DROP COLUMN code;
+SELECT * FROM changes ORDER BY code;
+CREATE INDEX ix ON firstp(v);
+ALTER TABLE changes ALTER COLUMN x SET DEFAULT 12, ALTER COLUMN v TYPE bigint;
+INSERT INTO changes(code,v) VALUES(4,99);
+SELECT * FROM firstp ORDER BY code;
+--error 23514
+INSERT INTO firstp VALUES(5,12,12);
+CREATE TABLE middlep PARTITION OF changes FOR VALUES FROM(20) TO(30);
+INSERT INTO changes(code,v) VALUES(21,8);
+SELECT * FROM middlep;
+ALTER TABLE changes RENAME COLUMN x TO updated;
+INSERT INTO changes VALUES(8,60000,5);
+--error 22003
+ALTER TABLE changes ALTER COLUMN v TYPE smallint, ADD COLUMN other int DEFAULT 3;
+--kill
+--start
+SELECT * FROM changes ORDER BY code;
+SELECT c.relname,a.atttypid FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname IN ('changes','firstp','middlep','lastp') AND a.attname='v' ORDER BY c.relname;
+BEGIN;
+ALTER TABLE changes DROP COLUMN v;
+SELECT * FROM changes ORDER BY code;
+ROLLBACK;
+SELECT code FROM firstp WHERE v=99;
+CREATE VIEW projected AS SELECT v FROM changes;
+--error 2BP01
+ALTER TABLE changes DROP COLUMN v;
+ALTER TABLE changes DROP COLUMN v CASCADE;
+SELECT * FROM changes ORDER BY code;
+SELECT relname FROM pg_class WHERE relname IN ('projected','ix');
+DROP TABLE changes;
+CREATE TABLE p(k int, v int) PARTITION BY LIST(k);
+ALTER TABLE p ADD COLUMN a int DEFAULT 15;
+CREATE TABLE s(k int,v int DEFAULT 2,a int DEFAULT 5);
+INSERT INTO s(k) VALUES(1);
+ALTER TABLE p ATTACH PARTITION s FOR VALUES IN (1);
+CREATE TABLE t PARTITION OF p DEFAULT;
+INSERT INTO p(k) VALUES(2);
+--error 23502
+ALTER TABLE p ALTER COLUMN v SET NOT NULL;
+SELECT * FROM p ORDER BY k;
+ALTER TABLE p ADD COLUMN b int DEFAULT 8;
+INSERT INTO s(k) VALUES(1);
+ALTER TABLE p ALTER COLUMN v SET DEFAULT 7, ALTER COLUMN a SET DEFAULT 3;
+INSERT INTO s(k) VALUES(1);
+SELECT * FROM s ORDER BY a;
+DROP TABLE p;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die recursive ALTER left catalog rows
+}

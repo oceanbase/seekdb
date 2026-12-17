@@ -1,0 +1,17 @@
+id	p
+2	urgent
+1	later
+4	defer
+3	NULL
+id	p
+1	urgent
+2	urgent
+3	NULL
+4	defer
+attlen	attstorage
+4	p
+id
+1
+2
+3
+4

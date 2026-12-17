@@ -1,0 +1,49 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE prices (id int, amount numeric) PARTITION BY RANGE (amount);
+CREATE TABLE low PARTITION OF prices FOR VALUES FROM (MINVALUE) TO (-10.05);
+CREATE TABLE mid PARTITION OF prices FOR VALUES FROM (-10.050) TO (2.30);
+CREATE TABLE high PARTITION OF prices FOR VALUES FROM (2.3) TO (100000000000000000000.1234);
+--error 42P17
+CREATE TABLE dup PARTITION OF prices FOR VALUES FROM (2.2999) TO (2.301);
+--error 42P17
+CREATE TABLE empty_range PARTITION OF prices FOR VALUES FROM (2.30) TO (2.300);
+INSERT INTO prices VALUES (1,-10.051),(2,-10.05),(3,2.2999),(4,2.30),(5,99999999999999999999.9999);
+--error 23514
+INSERT INTO prices VALUES (6,NULL);
+--error 23514
+INSERT INTO prices VALUES (7,100000000000000000000.1234);
+SELECT id FROM low;
+SELECT id FROM mid ORDER BY id;
+SELECT id FROM high ORDER BY id;
+SELECT id FROM prices WHERE amount=2.3000;
+CREATE TABLE labels (n numeric) PARTITION BY LIST(n);
+CREATE TABLE ones PARTITION OF labels FOR VALUES IN (1.00,1,-1.0,NULL);
+--error 42P17
+CREATE TABLE overlap PARTITION OF labels FOR VALUES IN (1.000);
+CREATE TABLE others PARTITION OF labels DEFAULT;
+INSERT INTO labels VALUES(1.0),(1),(-1.00),(NULL),(1.0001);
+--kill
+--start
+SELECT id,amount FROM prices ORDER BY id;
+SELECT relname,pg_get_expr(relpartbound,oid) AS bound FROM pg_class WHERE relname IN ('low','mid','high','ones') ORDER BY relname;
+SELECT pg_get_partition_constraintdef('mid'::regclass) AS constraint_def;
+SELECT n FROM ones ORDER BY n, n::text;
+SELECT n FROM others;
+BEGIN;
+UPDATE prices SET amount=2.300 WHERE id=2;
+SELECT id FROM high ORDER BY id;
+ROLLBACK;
+SELECT id FROM mid ORDER BY id;
+CREATE TABLE exact_keys (n numeric(12,3), k int) PARTITION BY RANGE(n,k);
+CREATE TABLE segment PARTITION OF exact_keys FOR VALUES FROM (1.0,5) TO (1.00,12);
+INSERT INTO exact_keys VALUES(1,5),(1,11);
+--error 23514
+INSERT INTO exact_keys VALUES(1.0,12);
+SELECT k FROM segment ORDER BY k;
+DROP TABLE exact_keys,labels,prices;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left numeric partition metadata
+}

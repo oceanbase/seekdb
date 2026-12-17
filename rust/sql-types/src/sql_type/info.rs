@@ -107,6 +107,17 @@ impl EnumMembers {
 
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
+    Composite {
+        oid: Oid,
+    },
+    RecordArray {
+        oid: Oid,
+        element: Oid,
+    },
+    Domain {
+        oid: Oid,
+        base: SqlType,
+    },
     NamedEnum {
         oid: Oid,
         members: EnumMembers,
@@ -130,6 +141,48 @@ impl SqlType {
 
     pub fn type_info(&self) -> Option<&TypeInfo> {
         self.0.definition()
+    }
+
+    pub fn composite(oid: Oid) -> Option<Self> {
+        user_defined(oid).then(|| Self::shared(TypeInfo::Composite { oid }))
+    }
+
+    pub fn is_composite(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Composite { .. }))
+    }
+
+    pub fn record_array(oid: Oid, element: Oid) -> Option<Self> {
+        (user_defined(oid) && user_defined(element) && oid != element)
+            .then(|| Self::shared(TypeInfo::RecordArray { oid, element }))
+    }
+
+    pub fn record_element(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::RecordArray { element, .. }) => Some(*element),
+            _ => None,
+        }
+    }
+
+    pub fn domain(oid: Oid, base: Self) -> Option<Self> {
+        // A domain may name an array without a local value codec. Keep
+        // its base identity for catalog lookup and dependency tracking.
+        let valid_base = base.builtin().is_some()
+            || matches!(base.type_info(), Some(
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::Opaque { .. }
+            ));
+        (user_defined(oid) && oid != base.oid() && valid_base)
+            .then(|| Self::shared(TypeInfo::Domain { oid, base }))
+    }
+
+    pub fn is_domain(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Domain { .. }))
+    }
+
+    pub fn base_type(&self) -> &Self {
+        match self.type_info() {
+            Some(TypeInfo::Domain { base, .. }) => base,
+            _ => self,
+        }
     }
 
     pub fn opaque(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {

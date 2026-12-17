@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE measured(id int primary key, label text);
+CREATE INDEX measured_label ON measured(label);
+INSERT INTO measured VALUES(1,'a'),(2,'b');
+SELECT reltuples,pg_typeof(reltuples) FROM pg_class WHERE oid='measured'::regclass;
+--enable_command_tag ONCE
+VACUUM measured;
+SELECT reltuples FROM pg_class WHERE oid='measured'::regclass;
+ANALYZE measured(label);
+--error 42703
+ANALYZE measured(missing);
+--error 42703
+VACUUM ANALYZE measured("lost.name");
+BEGIN;
+DELETE FROM measured WHERE id=2;
+ANALYZE measured;
+SELECT reltuples FROM pg_class WHERE oid='measured'::regclass;
+SELECT mode FROM pg_locks WHERE pid=pg_backend_pid() AND relation='measured'::regclass AND mode='ShareUpdateExclusiveLock';
+ROLLBACK;
+SELECT reltuples FROM pg_class WHERE oid='measured'::regclass;
+BEGIN;
+--error 25001
+VACUUM measured;
+ROLLBACK;
+--connect reader
+--switch reader
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+BEGIN;
+SELECT * FROM measured ORDER BY id;
+--switch default
+DELETE FROM measured WHERE id=2;
+VACUUM ANALYZE measured;
+--switch reader
+SELECT * FROM measured ORDER BY id;
+COMMIT;
+--switch default
+--disconnect reader
+--kill
+--start
+SELECT reltuples FROM pg_class WHERE oid='measured'::regclass;
+SELECT * FROM measured ORDER BY id;
+DROP TABLE measured;

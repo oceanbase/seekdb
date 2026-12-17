@@ -49,7 +49,7 @@ use std::{
     num::NonZeroUsize,
     ops::Bound,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering as AtomicOrdering}},
 };
 
 use metadata::Key;
@@ -177,8 +177,10 @@ impl TabletStore {
 }
 
 pub(crate) struct TabletStore {
+    pub(crate) memory: transaction::TabletMemory,
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
+    retirement_epoch: AtomicU64,
     tables: sstable_manifest::Store,
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
@@ -336,6 +338,12 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Encoded bytes in this pinned generation, including SSTable indexes
+    /// and overflow blocks. Excludes the in-memory overlay and free space.
+    pub fn sstable_bytes(&self) -> u64 {
+        self.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
+    }
+
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
 
     /// Resolve point reads in request order against the pinned transaction and root.
@@ -600,7 +608,6 @@ impl TabletRead {
             return Ok(None);
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
-            let upper = upper.min(self.physical.published_through());
             if upper == 0 { return Ok(None); }
             return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
                 .next().transpose();
@@ -853,7 +860,9 @@ impl TabletStore {
         )?;
         Ok(Self {
             store,
+            memory: Default::default(),
             recovery_publisher: Mutex::new(()),
+            retirement_epoch: AtomicU64::new(0),
             layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
@@ -1044,16 +1053,16 @@ impl TabletStore {
         snapshot: &transaction::Snapshot,
     ) -> Result<TabletRead, Error> {
         self.pin_read_with(snapshot, || {
-            let physical = match self.tables.pin(tablet) {
-                Err(Error::UnregisteredTablet(_)) if snapshot.owns_pending_tablet(tablet) => {
-                    // The only rows so far are in the creating transaction's overlay.
-                    Arc::new(TabletView {
-                        tablet, tables: Vec::new(), coverage: None, history_floor: 0,
-                        backfill: None, attempt: None, major_baseline: None,
-                    })
+            let physical = self.tables.pin_with_private(tablet, || {
+                if !snapshot.owns_unpublished_tablet(tablet).map_err(Error::transaction)? {
+                    return Ok(None);
                 }
-                result => result?,
-            };
+                // The only rows so far are in the creating transaction's overlay.
+                Ok(Some(Arc::new(TabletView {
+                    tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+                    backfill: None, attempt: None, major_baseline: None,
+                })))
+            })?;
             Ok((physical, ()))
         }).map(|(read, ())| read)
     }
@@ -1071,15 +1080,40 @@ impl TabletStore {
         Ok(read)
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pin_read_during(
+        &self, id: TabletId, snapshot: &transaction::Snapshot, action: impl FnOnce(),
+    ) -> Result<TabletRead, Error> {
+        let mut action = Some(action);
+        self.pin_read_with(snapshot, || {
+            let root = self.tables.pin(id)?;
+            if let Some(action) = action.take() {
+                action();
+            }
+            Ok((root, ()))
+        }).map(|(read, ())| read)
+    }
+
     fn pin_read_with<T>(
         &self,
         snapshot: &transaction::Snapshot,
         mut pin: impl FnMut() -> Result<(Arc<TabletView>, T), Error>,
     ) -> Result<(TabletRead, T), Error> {
+        // A root can disappear between the physical lookup and lease registration.
+        // Once registered, the lease prevents the transaction owner from forgetting
+        // the retirement. Retry only if removal raced with this lookup.
+        let mut epoch = self.retirement_epoch.load(AtomicOrdering::Acquire);
         let (mut physical, mut metadata) = pin()?;
         loop {
             match physical.pin_overlay(snapshot) {
                 Ok(overlay) => {
+                    let current = self.retirement_epoch.load(AtomicOrdering::Acquire);
+                    if current != epoch {
+                        drop(overlay);
+                        epoch = current;
+                        (physical, metadata) = pin()?;
+                        continue;
+                    }
                     return Ok((TabletRead {
                         columns: None,
                         physical,
@@ -1135,7 +1169,7 @@ impl TabletView {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        let through = self.published_through();
+        let through = self.flushed_through();
         if self.tablet.0 == 0
             || self.coverage.is_some_and(|root| {
                 root.tablet != self.tablet || root.from_exclusive != 0 || root.through == 0 || root.replay_lsn == 0
@@ -1197,7 +1231,7 @@ impl TabletView {
                 continue;
             }
             if let Some(PhysicalRow { data: FrozenTabletData::Value(value), .. }) =
-                self.read_version_at(&key, self.published_through())?
+                self.read_version_at(&key, self.flushed_through())?
             {
                 split_rows.push(transaction::project_column_row(&value, &key_columns)
                     .map_err(Error::transaction)?);
@@ -1243,7 +1277,8 @@ impl TabletView {
             .map_err(Error::transaction)
     }
 
-    fn published_through(&self) -> u64 {
+    /// Durable redo coverage. A resolved row can commit later than its flush.
+    fn flushed_through(&self) -> u64 {
         self.coverage.map_or(0, |root| root.through)
     }
 

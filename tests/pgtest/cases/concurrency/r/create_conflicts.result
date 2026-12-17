@@ -5,6 +5,8 @@ id	v
 typname
 contested
 CREATE TABLE
+Warnings:
+NOTICE	42P07	relation "contested" already exists, skipping
 id
 2
 relname

@@ -27,6 +27,8 @@ impl Session {
         target: TableReference<'_>,
         columns: &[parser::Node],
         query: QuerySource<'_>,
+        replace: bool,
+        options: &[catalog::RelationOption<'_>],
     ) -> error::Result<()> {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
@@ -60,6 +62,6 @@ impl Session {
                 .into());
             }
         }
-        ddl.create_view(name, tree)
+        ddl.create_view(name, tree, replace, options)
     }
 }

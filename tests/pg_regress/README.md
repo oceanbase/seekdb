@@ -68,6 +68,22 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
   --dbname test
 ```
 
+### Standalone psql commands
+
+Run the single local case with the PostgreSQL 19 client on a fresh instance.
+The expected output uses the default database `test` and role `root`.
+
+```bash
+./tests/pg_regress/run.sh --schedule psql \
+  --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
+  --pg-bin-dir build/pg19-client/bin
+```
+
+The case compares catalog listings, function and view definitions, CSV data,
+expanded output, query buffers, bindings and pipeline results. It rolls back
+its fixtures before reconnecting. Input and expected output live under
+`local/`. The schedule runs only when explicitly selected.
+
 ## Outputs and exit codes
 
 Each run writes `summary.json`, `pg_regress.log`, `results/`, and (on diffs) `regression.diffs` under `--output-dir` (or `<run-dir>/pg_<suite>_output`, or `build/pg_regress_runtime/` by default).

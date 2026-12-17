@@ -1,0 +1,126 @@
+--disable_query_log
+SHOW TimeZone;
+SHOW DateStyle;
+SHOW IntervalStyle;
+SELECT name, vartype, setting, enumvals FROM pg_settings WHERE name='IntervalStyle';
+SET IntervalStyle TO POSTGRES_VERBOSE;
+BEGIN;
+SET LOCAL IntervalStyle TO 'ISO_8601';
+SHOW IntervalStyle;
+ROLLBACK;
+SELECT current_setting('intervalstyle');
+SET IntervalStyle TO sql_standard;
+--error 22023
+SET IntervalStyle TO invalid_style;
+SHOW IntervalStyle;
+RESET IntervalStyle;
+SHOW IntervalStyle;
+SHOW client_encoding;
+SHOW default_transaction_isolation;
+SELECT min_val, max_val, boot_val, reset_val FROM pg_settings WHERE name='lock_timeout';
+SELECT enumvals FROM pg_settings WHERE name='default_transaction_isolation';
+SET TIME ZONE 'Asia/Shanghai';
+BEGIN;
+SET LOCAL TimeZone TO 'UTC';
+SELECT current_setting('TimeZone');
+SAVEPOINT s;
+SET TimeZone = 'Europe/London';
+RELEASE s;
+ROLLBACK;
+SHOW TIME ZONE;
+RESET TimeZone;
+SET DateStyle = 'SQL', 'DMY';
+SHOW DateStyle;
+SELECT DATE '2024-05-06' AS d;
+SET DateStyle TO ISO;
+SHOW DateStyle;
+SELECT DATE '06/05/2024' AS d;
+RESET DateStyle;
+SELECT DATE '06/05/2024' AS d;
+--error 22008
+SELECT DATE '2024-02-30';
+--error 22023
+SET TimeZone='Unknown/Nowhere';
+--error 22023
+SET client_encoding = 'bogus';
+--error 22023
+SET statement_timeout = '-1';
+--error 22023
+SET lock_timeout = '10TB';
+SET client_encoding TO 'UTF-8';
+SET NAMES 'UTF8';
+--error 0A000
+SET standard_conforming_strings=off;
+SET statement_timeout = '2min';
+SELECT name, setting, unit, source FROM pg_settings WHERE name='statement_timeout';
+BEGIN;
+SET LOCAL statement_timeout = '1.5s';
+SHOW statement_timeout;
+SAVEPOINT s;
+SET LOCAL statement_timeout TO DEFAULT;
+SHOW statement_timeout;
+ROLLBACK TO s;
+SHOW statement_timeout;
+COMMIT;
+SHOW statement_timeout;
+SELECT set_config('statement_timeout',NULL,false);
+SHOW statement_timeout;
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+SET default_transaction_isolation='read committed';
+SET default_transaction_read_only=on;
+SHOW transaction_isolation;
+SELECT current_setting('transaction_read_only');
+SELECT setting FROM pg_settings WHERE name='transaction_isolation';
+COMMIT;
+SHOW transaction_read_only;
+SELECT set_config('application_name','local',true), current_setting('application_name');
+SHOW application_name;
+--error 42704
+SELECT set_config('application_name','discard',false), current_setting('unknown');
+SHOW application_name;
+--error 22004
+SELECT set_config(NULL,'invalid',false);
+--error 22023
+SET application_name = 'a','b';
+--error 55P02
+SET server_version='10';
+SET application_name='first';
+BEGIN;
+SET LOCAL application_name='second';
+SET application_name FROM CURRENT;
+COMMIT;
+SHOW application_name;
+RESET ALL;
+SHOW default_transaction_isolation;
+CREATE TABLE limits (id INT PRIMARY KEY, n INT);
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SHOW transaction_read_only;
+SHOW transaction_isolation;
+--error 25006
+INSERT INTO limits VALUES (1,0);
+ROLLBACK;
+BEGIN;
+SET LOCAL transaction_read_only=on;
+--error 25006
+INSERT INTO limits VALUES (1,0);
+ROLLBACK;
+INSERT INTO limits VALUES (1,0);
+BEGIN;
+UPDATE limits SET n=2 WHERE id=1;
+--connect waiter
+SET lock_timeout='50ms';
+--error 55P03
+UPDATE limits SET n=3 WHERE id=1;
+SET lock_timeout = 0;
+SET statement_timeout='50ms';
+--error 57014
+UPDATE limits SET n=3 WHERE id=1;
+--switch default
+ROLLBACK;
+SET default_transaction_read_only=on;
+--error 25006
+DELETE FROM limits;
+RESET default_transaction_read_only;
+DROP TABLE limits;

@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE SCHEMA ids;
+CREATE TABLE ids.records (id serial PRIMARY KEY, small smallserial, big bigserial, label text);
+SELECT attname,atttypid::regtype AS type,attnotnull,atthasdef,attidentity='' AS plain FROM pg_attribute WHERE attrelid='ids.records'::regclass AND attnum>0 ORDER BY attnum;
+SELECT seqrelid::regclass AS name,seqtypid::regtype AS type FROM pg_sequence ORDER BY seqtypid;
+SELECT d.objid::regclass AS name,d.refobjsubid,d.deptype FROM pg_depend d WHERE d.refobjid='ids.records'::regclass AND d.classid='pg_class'::regclass AND d.deptype='a' ORDER BY d.refobjsubid;
+INSERT INTO ids.records(label) VALUES ('one'),('two');
+INSERT INTO ids.records VALUES(10,7,20,'ten');
+SELECT * FROM ids.records ORDER BY id;
+--error 2BP01
+DROP SEQUENCE ids.records_id_seq;
+ALTER TABLE ids.records ADD extra serial8;
+SELECT extra FROM ids.records ORDER BY extra;
+--kill
+--start
+INSERT INTO ids.records(label) VALUES('three');
+SELECT * FROM ids.records WHERE id=3;
+ALTER TABLE ids.records ALTER small DROP DEFAULT;
+SELECT nextval('ids.records_small_seq') AS n;
+ALTER TABLE ids.records DROP COLUMN small;
+ALTER TABLE ids.records RENAME COLUMN id TO rid;
+ALTER TABLE ids.records RENAME TO archive;
+SELECT seqrelid::regclass AS name FROM pg_sequence ORDER BY 1;
+DROP SEQUENCE ids.records_big_seq CASCADE;
+INSERT INTO ids.archive(big,label) VALUES(80,'four');
+SELECT rid,big,label,extra FROM ids.archive WHERE rid=4;
+DROP TABLE ids.archive;
+SELECT count(*) FROM pg_sequence;
+CREATE TABLE ids.aliases(a serial2,b serial4,c serial8);
+INSERT INTO ids.aliases DEFAULT VALUES;
+SELECT * FROM ids.aliases;
+DROP SCHEMA ids CASCADE;
+SELECT count(*) FROM pg_sequence;
+CREATE TABLE stuff_id_seq(k int);
+CREATE TABLE stuff(id serial PRIMARY KEY);
+INSERT INTO stuff DEFAULT VALUES;
+BEGIN;
+ALTER TABLE stuff ADD n serial;
+INSERT INTO stuff DEFAULT VALUES;
+ROLLBACK;
+SELECT relname FROM pg_class WHERE relname IN ('stuff_id_seq','stuff_id_seq1','stuff_n_seq') ORDER BY 1;
+INSERT INTO stuff DEFAULT VALUES;
+SELECT * FROM stuff ORDER BY id;
+DROP TABLE stuff,stuff_id_seq;
+CREATE TABLE rows_before(k int);
+INSERT INTO rows_before VALUES(1),(2);
+ALTER TABLE rows_before ADD pk serial PRIMARY KEY;
+INSERT INTO rows_before(k) VALUES(3);
+SELECT pk FROM rows_before ORDER BY pk;
+DROP TABLE rows_before;

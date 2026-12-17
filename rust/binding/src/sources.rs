@@ -276,6 +276,7 @@ impl JoinRow {
                 .map(|column| column.value.clone()),
             || name.to_vec(),
             ColumnScope::From,
+            None,
         )
     }
 
@@ -382,7 +383,7 @@ impl<'sql> SourceInput<'sql> {
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Values(rows)));
                         } else if let Some(table) = node.as_generator_table()
-                            .filter(|table| table.alias.is_some() || context.generated_source_sequence.is_some())
+                            .filter(|table| table.function_source || table.alias.is_some() || context.generated_source_sequence.is_some())
                         {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -591,11 +592,22 @@ impl<'sql> SourceInput<'sql> {
                     if rows.is_some() {
                         return Ok(None);
                     }
-                    let Some(input) = generator_argument(table.argument, context) else {
+                    let input = if table.function_source {
+                        OperandInput::read(table.argument, context)
+                    } else {
+                        generator_argument(table.argument, context)
+                    };
+                    let Some(input) = input else { return Ok(None) };
+                    // PostgreSQL function arguments can refer to preceding FROM items.
+                    let previous = if table.function_source { scope.as_slice() } else { &[] };
+                    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
+                    let Some(argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
-                    let Some(argument) = input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog)? else {
-                        return Ok(None);
+                    let sql_type = if table.function_source {
+                        argument.sql_type().ok_or_else(sql_error::unsupported)?
+                    } else {
+                        sql_types::postgres::Oid::INT8.sql_type()
                     };
                     let (alias, generated_id) = if let Some(alias) = table.alias {
                         let alias = alias.as_text();
@@ -604,12 +616,37 @@ impl<'sql> SourceInput<'sql> {
                         }
                         check_table_alias(&scope, &[], alias, context)?;
                         (Cow::Borrowed(alias), None)
+                    } else if table.function_source {
+                        (Cow::Borrowed(table.name), None)
                     } else {
                         let Some((id, name)) = context.generated_source_sequence.and_then(|sequence| {
                             allocate_scoped_source_name(GeneratedSourceKind::Function, sequence, &scope)
                         }) else { return Ok(None) };
                         (Cow::Owned(name), Some(id))
                     };
+                    let fields = argument.output_fields();
+                    let width = fields.len().max(1) + usize::from(table.ordinality);
+                    if table.columns.len() > width { return Err(sql_error::unsupported()); }
+                    let mut columns = Vec::with_capacity(width);
+                    for i in 0..width {
+                        let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };
+                        let (name, ty) = if table.ordinality && i + 1 == width {
+                            (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
+                        } else {
+                            fields.get(i).map_or((default, sql_type.clone()),
+                                |(name, ty)| (name.as_bytes(), ty.sql_type()))
+                        };
+                        columns.push(Column {
+                            width:catalog_types::ColumnWidth::Default,
+                            id: i as u64,
+                            name: table.columns.get(i).map_or(name, |col| col.as_text()).to_vec(),
+                            visibility: ColumnVisibility::Visible,
+                            generated: false,
+                            not_null_for_read: false,
+                            auto_increment: false,
+                            column_type:crate::overload::column_type(ty,true)?,
+                        });
+                    }
                     let relation = RelationIndex(scope.len());
                     scope.push(ScopedTable {
                         id: relation,
@@ -617,21 +654,9 @@ impl<'sql> SourceInput<'sql> {
                             argument,
                             alias,
                             name: table.name,
-                            generated_id,
+                            generated_id,function_source:table.function_source,ordinality:table.ordinality,
                         },
-                        columns: vec![Column {
-                            id: 0,
-                            name: b"COLUMN_VALUE".to_vec(),
-                            visibility: ColumnVisibility::Visible,
-                            generated: false,
-                            not_null_for_read: false,
-                            auto_increment: false,
-                            column_type: ::sql_types::ColumnDesc::new(
-                                ::sql_types::Oid::INT8.sql_type(),
-                                true,
-                            ),
-                            width: catalog_types::ColumnWidth::declared(20, 0),
-                        }],
+                        columns,
                         has_triggers: false,
                         null_extended: false,
                     });
@@ -1151,8 +1176,12 @@ impl<'sql> JoinInput<'sql> {
                     });
                 }
             }
-            let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys,
-                |left, right| parameters.identifier_names_equal(left, right));
+            let columns = if kind == JoinKind::Anti {
+                left_row.columns
+            } else {
+                merge_columns(left_row.columns, right_row.columns, kind, &keys,
+                    |left, right| parameters.identifier_names_equal(left, right))
+            };
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1190,6 +1219,7 @@ impl<'sql> JoinInput<'sql> {
             JoinKind::Left => query::JoinKind::Left,
             JoinKind::Right => query::JoinKind::Right,
             JoinKind::Full => query::JoinKind::Full,
+            JoinKind::Anti => query::JoinKind::Anti,
         };
         Ok(Some(Source::Join {
             kind,

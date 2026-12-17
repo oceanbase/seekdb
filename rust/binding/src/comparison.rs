@@ -98,14 +98,14 @@ fn resolve_inputs<'a>(
 pub(crate) fn operand_type(ty: Oid) -> Oid {
     match ty {
         Oid::VARCHAR => Oid::TEXT,
-        Oid::REGPROC => Oid::OID,
+        Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
         _ => ty,
     }
 }
 
 fn common_type(left: Oid, right: Oid) -> Option<Oid> {
     let integer = |oid| matches!(oid, Oid::INT2 | Oid::INT4 | Oid::INT8);
-    let identity = |oid| matches!(oid, Oid::OID | Oid::REGPROC);
+    let identity = |oid| matches!(oid, Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR);
     if identity(left) && (identity(right) || integer(right)) || integer(left) && identity(right) {
         return Some(Oid::OID);
     }

@@ -1,0 +1,18 @@
+id
+1
+2
+id
+1
+2
+3
+id	next_id
+Warnings:
+NOTICE	00000	drop cascades to view items
+k	next_id
+2	3
+3	4
+Warnings:
+NOTICE	42P07	relation "dest" already exists, skipping
+k	next_id
+2	3
+3	4

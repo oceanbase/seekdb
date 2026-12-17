@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE readers;
+CREATE ROLE manager_a;
+CREATE ROLE manager_b;
+CREATE ROLE worker_role;
+CREATE ROLE leaf_role;
+GRANT readers TO manager_a, manager_b WITH ADMIN OPTION;
+GRANT readers TO worker_role WITH ADMIN OPTION GRANTED BY manager_a;
+--error 0LP01
+GRANT readers TO manager_a WITH ADMIN OPTION GRANTED BY worker_role;
+--error 0LP01
+GRANT readers TO readers;
+--error 0LP01
+GRANT worker_role TO readers;
+GRANT readers TO worker_role WITH ADMIN OPTION GRANTED BY manager_b;
+GRANT readers TO leaf_role GRANTED BY worker_role;
+--error 2BP01
+REVOKE ADMIN OPTION FOR readers FROM manager_a;
+BEGIN;
+REVOKE readers FROM manager_a CASCADE;
+SELECT member::regrole, grantor::regrole, admin_option FROM pg_auth_members WHERE roleid='readers'::regrole ORDER BY member;
+ROLLBACK;
+SELECT count(*) AS before_revoke FROM pg_auth_members WHERE roleid='readers'::regrole;
+--kill
+--start
+REVOKE readers FROM manager_a CASCADE;
+--error 2BP01
+DROP ROLE manager_b;
+--error 2BP01
+REVOKE readers FROM manager_b RESTRICT;
+REVOKE ADMIN OPTION FOR readers FROM manager_b CASCADE;
+SELECT member::regrole, admin_option FROM pg_auth_members WHERE roleid='readers'::regrole;
+SELECT count(*) AS dependencies FROM pg_shdepend WHERE classid='pg_auth_members'::regclass;
+DROP ROLE readers, manager_b, manager_a, leaf_role, worker_role;

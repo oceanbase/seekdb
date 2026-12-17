@@ -30,6 +30,43 @@ impl Resolver<'_, '_> {
         Ok(row)
     }
 
+    /// Check the declaration before asking for a storage codec. PostgreSQL
+    /// checks contained types first, including the subtype of a range.
+    pub fn check_virtual_type(self, oid: Oid, name: &[u8]) -> Result<()> {
+        if oid.is_builtin() {
+            return Ok(());
+        }
+        let mut name = String::from_utf8_lossy(name).into_owned();
+        let mut current = oid;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            if !seen.insert(current) {
+                return Err(Error::InvalidCatalog);
+            }
+            let ty = self.reader.require::<TypeDefinition>(current)?;
+            let inner = match ty.typtype.as_str() {
+                "d" => return Err(Error::VirtualDomain(name)),
+                "r" => self.reader.require::<RangeDefinition>(current)?.rngsubtype,
+                "m" => self.multirange_owner(current)?.ok_or(Error::InvalidCatalog)?,
+                "c" => {
+                    // Every user type is rejected. Only the first offending
+                    // field can determine the reported column and reason.
+                    let field = self.reader.attributes(ty.typrelid)?.into_iter()
+                        .find(|a| a.attisdropped == 0 && !a.atttypid.is_builtin());
+                    let Some(field) = field else { break };
+                    name = field.attname;
+                    field.atttypid
+                }
+                _ => ty.typelem,
+            };
+            if inner == Oid::INVALID || inner.is_builtin() {
+                break;
+            }
+            current = inner;
+        }
+        Err(Error::VirtualType(name))
+    }
+
     /// A complete declaration supplies the actual collation. In particular
     /// an indeterminate expression collation (0) must stay indeterminate.
     pub fn resolve_type(self, oid: Oid, typmod: i32, collation: Oid) -> Result<SqlType> {
@@ -42,6 +79,26 @@ impl Resolver<'_, '_> {
         }
         let ty = if oid.is_builtin() {
             SqlType::from_catalog(oid, typmod, collation)
+        } else if row.typtype == "c" && oid >= Oid(FIRST) {
+            if typmod != -1 || collation != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            SqlType::composite(oid)
+        } else if row.typtype == "d" {
+            if typmod != -1 {
+                return Err(Error::InvalidCatalog);
+            }
+            let domains = self.reader.domain_chain(row)?;
+            let inner = domains.last().ok_or(Error::InvalidCatalog)?;
+            let base = self.resolve_type(inner.typbasetype, inner.typtypmod.try_into()?, collation)?;
+            SqlType::domain(oid, base)
+        } else if row.typelem != Oid::INVALID
+            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "c"
+        {
+            if typmod != -1 || collation != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            SqlType::record_array(oid, row.typelem)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -89,7 +146,10 @@ impl TypeDefinition {
                 return Err(Error::InvalidCatalog);
             }
         } else if self.typtype == "c" {
-            if reader.require::<Class>(self.typrelid)?.row_type() != *self {
+            let mut expected = reader.require::<Class>(self.typrelid)?.row_type();
+            expected.typarray = self.typarray;
+            expected.typacl.clone_from(&self.typacl);
+            if expected != *self {
                 return Err(Error::InvalidCatalog);
             }
         } else {
@@ -117,7 +177,7 @@ impl Collation {
         if self.collnamespace != PG_CATALOG
             || self.collencoding != -1
             || self.collisdeterministic != 1
-            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider)| {
+            || !sql_types::postgres::COLLATIONS.iter().any(|&(oid, name, provider)| {
                 self.oid == oid && self.collname == name && self.collprovider == provider
             })
         {
@@ -145,7 +205,7 @@ impl Reader<'_> {
     /// newly inserted positions that differ from the order of their OIDs.
     pub(crate) fn enum_members(self, oid: Oid) -> Result<Vec<EnumMember>> {
         let members = self.children::<EnumMember>(EnumMember::ORDER_INDEX, oid)?;
-        if !members.is_sorted_by(|a, b| a.enumsortorder < b.enumsortorder)
+        if !members.is_sorted_by(|a, b| a.enumsortorder.value() < b.enumsortorder.value())
             || members
                 .iter()
                 .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST))

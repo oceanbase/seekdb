@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE nums(k int, v int) PARTITION BY LIST(k);
+CREATE TABLE sub PARTITION OF nums FOR VALUES IN (1) PARTITION BY LIST(v);
+CREATE TABLE leaf PARTITION OF sub DEFAULT;
+CREATE TABLE tmp(v int, k int);
+INSERT INTO tmp VALUES (13,2),(13,2);
+CREATE UNIQUE INDEX uq ON nums(k,v) WHERE v>0;
+--error 23505
+ALTER TABLE nums ATTACH PARTITION tmp FOR VALUES IN (2);
+SELECT relname,relispartition FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+DELETE FROM tmp;
+INSERT INTO tmp VALUES (13,2),(0,2),(0,2);
+ALTER TABLE nums ATTACH PARTITION tmp FOR VALUES IN (2);
+--error 23505
+INSERT INTO nums VALUES (2,13);
+INSERT INTO nums VALUES (1,13),(1,0),(1,0);
+--error 23505
+INSERT INTO nums VALUES (1,13);
+--error 23505
+CREATE UNIQUE INDEX dup ON nums(k,v);
+SELECT relname,relkind,pg_get_indexdef(oid,0,true) FROM pg_class WHERE relnamespace=2200 ORDER BY relname;
+DROP INDEX uq;
+DROP TABLE nums;

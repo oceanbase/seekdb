@@ -1,0 +1,19 @@
+id
+5
+id
+5
+id
+5
+Warnings:
+NOTICE	00000	truncate cascades to table "tc"
+NOTICE	00000	truncate cascades to table "tg"
+count
+0
+id
+6
+id
+5
+x
+1
+count
+0

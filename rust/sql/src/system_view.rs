@@ -12,150 +12,100 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::num::NonZeroUsize;
-use std::sync::LazyLock;
-
-use crate::rows::Access;
-
-use catalog_types::{Column, ColumnWidth, ColumnVisibility, FulltextIndex, Table};
-use executor::{
-    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
-    PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
-};
-use executor::plan::{AnnSearch, FulltextSearch};
-use values::{Row, RowAccess, ScalarValue};
+use crate::SelectColumn;
+#[cfg(test)]
+use catalog::SystemView;
+use catalog_types::{Column, ColumnVisibility};
 use sql_types::{ColumnDesc, Oid, RowLayout};
-use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use variables::{instance::Configuration, Key, SessionSettings, Value as Setting};
+use values::ScalarValue;
+use variables::instance::Configuration;
 
-use crate::rows::NoIndex;
-use crate::session::QueryRows;
+/// Store connection identity only. Activity flags are updated without taking
+/// the registry lock, and the registry never holds a database admission guard.
+#[derive(Default)]
+pub(crate) struct Backends(std::sync::Mutex<std::collections::BTreeMap<i32, Backend>>);
 
-const PG_CATALOG: &[u8] = b"pg_catalog";
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Relation {
-    Settings,
-    FileSettings,
+struct Backend {
+    database: (sql_types::postgres::Oid, String),
+    user: (sql_types::postgres::Oid, String),
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl Relation {
-    fn name(self) -> &'static [u8] {
-        match self {
-            Self::Settings => b"pg_settings",
-            Self::FileSettings => b"pg_file_settings",
-        }
+impl Backends {
+    pub(crate) fn register(
+        &self,
+        pid: i32,
+        connection: &catalog::Connection,
+        user: &str,
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        // The server currently authenticates only the bootstrap role.
+        self.0.lock().unwrap().insert(pid, Backend {
+            database: (connection.catalog().database_oid(), connection.name().to_owned()),
+            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            active,
+        });
     }
 
-    fn fields(self) -> &'static [&'static [u8]] {
-        match self {
-            Self::Settings => &[
-                b"name",
-                b"setting",
-                b"context",
-                b"vartype",
-                b"source",
-                b"pending_restart",
-            ],
-            Self::FileSettings => &[
-                b"sourcefile",
-                b"sourceline",
-                b"seqno",
-                b"name",
-                b"setting",
-                b"applied",
-                b"error",
-            ],
-        }
+    pub(crate) fn remove(&self, pid: i32) {
+        self.0.lock().unwrap().remove(&pid);
     }
 
-    fn field_type(self, slot: usize) -> ColumnDesc {
-        let ty = match self.fields()[slot] {
-            b"pending_restart" | b"applied" => Oid::BOOL.sql_type(),
-            b"sourceline" | b"seqno" => Oid::INT4.sql_type(),
-            _ => Oid::TEXT.sql_type(),
-        };
-        let nullable = self == Self::FileSettings && matches!(self.fields()[slot], b"setting" | b"error");
-        ColumnDesc::new(ty, nullable)
-    }
-
-    fn layout(self) -> &'static RowLayout {
-        static SETTINGS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Settings));
-        static FILE_SETTINGS: LazyLock<RowLayout> =
-            LazyLock::new(|| row_layout(Relation::FileSettings));
-        match self {
-            Self::Settings => &SETTINGS,
-            Self::FileSettings => &FILE_SETTINGS,
-        }
+    pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
+        self.0.lock().unwrap().iter().map(|(&pid, backend)| {
+            let active = backend.active.load(std::sync::atomic::Ordering::Relaxed);
+            vec![
+                ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
+                ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
+                text(if active { "active" } else { "idle" }), text("client backend"),
+            ]
+        }).collect()
     }
 }
 
-pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
-    if source.schema.is_some_and(|schema| schema != PG_CATALOG) {
-        return None;
-    }
-    [Relation::Settings, Relation::FileSettings]
-        .into_iter()
-        .find(|relation| source.name == relation.name())
+pub(crate) fn columns(fields: &[(&str, Oid, bool)]) -> Vec<Column> {
+    fields
+        .iter()
+        .enumerate()
+        .map(|(slot, &(name, builtin, nullable))| Column {
+            id: slot as u64 + 1,
+            name: name.as_bytes().to_vec(),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: !nullable,
+            auto_increment: false,
+            generated: false,
+            column_type: ColumnDesc::new(builtin.sql_type(), nullable),
+            width: catalog_types::ColumnWidth::Default,
+        })
+        .collect()
+}
+
+pub(crate) fn layout(fields: &[(&str, Oid, bool)]) -> RowLayout {
+    RowLayout::new(
+        fields.iter().map(|&(_, oid, nullable)| ColumnDesc::new(oid.sql_type(), nullable)).collect(),
+    )
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
-    ScalarValue::text(value.as_ref().into(), charset::TextCollation::C)
-        .expect("system strings are UTF-8")
+    ScalarValue::binary(value.as_ref().into())
 }
 
 pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
+
         display_length: None,
         computed: true,
         primary_key: false,
-        descriptor: ColumnDesc::new(ty.sql_type(), false),
+        descriptor: ColumnDesc {
+            sql_type:ty.sql_type(),
+            nullable: false,
+        },
         schema: Vec::new(),
         table: Vec::new(),
         original_table: Vec::new(),
         name: name.to_vec(),
         original_name: Vec::new(),
     }
-}
-
-pub(crate) fn select_plan(
-    access: &Access<'_>,
-    query: QuerySource<'_>,
-    relation: Relation,
-    parameters: crate::catalog::Parameters<'_>,
-) -> error::Result<crate::CompiledQuery<Relation, ()>> {
-    crate::prepare_select(Some(access.resolver()?), PG_CATALOG, query, parameters, || {
-        Ok(View {
-            relation,
-            rows: Vec::new(),
-        })
-    })
-}
-
-pub(crate) fn settings(config: &dyn Configuration, session: &SessionSettings) -> Vec<Vec<ScalarValue>> {
-    let snapshot = config.snapshot();
-    Key::all()
-        .map(|key| {
-            let value = session
-                .get(key)
-                .unwrap_or_else(|| snapshot.effective.get(key));
-            let setting = match value {
-                Setting::Bool(true) => text("on"),
-                Setting::Bool(false) => text("off"),
-                Setting::Isolation(level) => {
-                    text(level.name().replace('-', " ").to_ascii_lowercase())
-                }
-                _ => text(value.to_string()),
-            };
-            vec![
-                text(key.name()),
-                setting,
-                text(key.context()),
-                text(key.vartype()),
-                text(session.source(key, &snapshot)),
-                ScalarValue::bigint(i64::from(snapshot.pending_restart(key))),
-            ]
-        })
-        .collect()
 }
 
 pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec<ScalarValue>>> {
@@ -178,216 +128,47 @@ pub(crate) fn file_settings(config: &dyn Configuration) -> error::Result<Vec<Vec
         .collect())
 }
 
-pub(crate) fn select(
-    access: &Access<'_>,
-    query: QuerySource<'_>,
-    relation: Relation,
-    rows: Vec<Vec<ScalarValue>>,
-    types: crate::catalog::Parameters<'_>,
-    parameters: &[ScalarValue],
-) -> error::Result<QueryRows> {
-    let plan = select_plan(access, query, relation, types)?;
-    let view = View { relation, rows };
-    let mut rows = Vec::new();
-    plan.execute(
-        parameters,
-        &view,
-        Default::default(),
-        Default::default(),
-        |mut batches| {
-            while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                rows.extend(batch);
-            }
-            Ok(())
-        },
-    )?;
-    Ok((plan.columns().to_vec(), rows))
-}
-
-struct View {
-    relation: Relation,
-    rows: Vec<Vec<ScalarValue>>,
-}
-
-impl ReadCatalog for View {
-    type Metadata = Relation;
-    type Table = Relation;
-    type Index = ();
-
-    fn lookup_table(
-        &mut self,
-        source: TableReference<'_>,
-    ) -> error::Result<ReadTable<Relation>> {
-        if resolve(source) != Some(self.relation) {
-            return Err(crate::diagnostic::unknown_table());
+pub(crate) fn definition(
+    access: &crate::rows::Access<'_>,
+    key: &ScalarValue,
+    pretty: bool,
+) -> Result<ScalarValue, scalar::Error> {
+    let resolver = access.resolver().map_err(|_| scalar::Error::InvalidRow)?;
+    let oid=match (key.as_i64(),key.as_bytes()){
+        (Ok(Some(id)),_)=>Oid::try_from(id).map_err(|_|scalar::Error::InvalidRow)?,
+        (_,Ok(Some(bytes)))=>{
+            let (schema, table) = parser::postgres_object_name(
+                std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?,
+            )
+            .ok_or(scalar::Error::InvalidText)?;
+            let name = catalog::TableName {
+                schema: schema.as_deref().unwrap_or(""),
+                table: &table,
+            };
+            let Some(relation) = resolver
+                .relation(name)
+                .map_err(|_| scalar::Error::InvalidRow)?
+            else {
+                return Ok(ScalarValue::NULL);
+            };
+            relation.oid()
         }
-        let fields = self.relation.fields();
-        let columns = fields
-            .iter()
-            .enumerate()
-            .map(|(slot, name)| {
-                let ty = self.relation.field_type(slot);
-                Column {
-                    id: slot as u64,
-                    name: name.to_vec(),
-                    visibility: ColumnVisibility::Visible,
-                    not_null_for_read: !ty.nullable,
-                    auto_increment: false,
-                    generated: false,
-                    column_type: ty,
-                    width: ColumnWidth::Default,
-                }
-            })
-            .collect();
-        Ok(ReadTable {
-            handle: self.relation,
-            name: self.relation.name().to_vec(),
-            columns: Table {
-                schema: PG_CATALOG.to_vec(),
-                id: catalog_types::Oid::INVALID,
-                version: std::num::NonZeroU64::MIN,
-                has_triggers: false,
-                columns,
-            },
-            slots: (0..fields.len() as u64).collect(),
-            primary_key: None,
-            ordinary_columns: true,
-            fulltext_columns: false,
-        })
-    }
-
-    fn authorize_select(&mut self, relation: Relation) -> error::Result<Relation> {
-        Ok(relation)
-    }
-
-    fn require_base_storage(&mut self, _: &Relation) -> error::Result<()> {
-        Ok(())
-    }
-    fn fulltext_indexes(&mut self, _: &Relation) -> error::Result<Vec<FulltextIndex>> {
-        Ok(Vec::new())
-    }
-    fn find_index<V>(
-        &mut self,
-        _: &Relation,
-        _: u64,
-        _: impl Fn(&[u8]) -> bool,
-        _: impl FnMut(u64) -> Option<V>,
-    ) -> error::Result<Option<((), V)>> {
-        Ok(None)
-    }
-}
-
-struct ViewCursor<'a> {
-    rows: std::slice::Iter<'a, Vec<ScalarValue>>,
-    layout: &'static RowLayout,
-}
-
-impl Cursor for ViewCursor<'_> {
-    type Error = error::Error;
-
-    fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
-        self.rows
-            .next()
-            .map(|row| Row::new(self.layout, row.clone()).map_err(|_| sql_error::invalid_row()))
-            .transpose()
-    }
-}
-
-fn row_layout(relation: Relation) -> RowLayout {
-    RowLayout::new(
-        (0..relation.fields().len())
-            .map(|slot| relation.field_type(slot))
-            .collect(),
-    )
-}
-
-impl ReadTypes for View {
-    type Table = Relation;
-    type Error = error::Error;
-}
-
-impl ScanReader for View {
-    type Storage = Relation;
-    type Cursor<'a>
-        = ViewCursor<'a>
-    where
-        Self: 'a;
-
-    fn layout(relation: &Relation) -> &RowLayout {
-        relation.layout()
-    }
-
-    fn prepare(&self, relation: &Relation) -> error::Result<Relation> {
-        Ok(*relation)
-    }
-    fn scan<'a>(
-        &'a self,
-        relation: &'a Relation,
-        selection: ScanBounds,
-    ) -> error::Result<ViewCursor<'a>> {
-        if !matches!(selection, ScanBounds::Full) {
-            return Err(sql_error::unsupported());
-        }
-        Ok(ViewCursor {
-            rows: self.rows.iter(),
-            layout: relation.layout(),
-        })
-    }
-}
-
-impl IndexReader for View {
-    type Index = ();
-    type Probe = std::convert::Infallible;
-    fn invalid_row() -> error::Error { sql_error::invalid_row() }
-
-    fn prepare_index(&self, _: &Relation, _: &()) -> error::Result<Self::Probe> {
-        Err(sql_error::unsupported())
-    }
-
-    fn lookup(&self, _: &Relation, _: &Self::Probe, _: &ScalarValue)
-        -> error::Result<impl Iterator<Item = error::Result<i64>> + use<>> {
-        Err::<std::iter::Empty<_>, _>(sql_error::unsupported())
-    }
-}
-
-impl AnnReader for View {
-    fn ann(
-        &self,
-        _: &Relation,
-        _: &AnnSearch,
-    ) -> error::Result<(Vec<u64>, impl CandidateLookup<Error = error::Error>)> {
-        Err::<(Vec<u64>, NoIndex), _>(sql_error::unsupported())
-    }
-}
-
-impl FulltextReader for View {
-    fn fulltext(
-        &self,
-        _: &Relation,
-        _: &FulltextSearch,
-    ) -> error::Result<impl FulltextSource<Error = error::Error>> {
-        Err::<NoIndex, _>(sql_error::unsupported())
-    }
-}
-
-impl PartitionedReader for View {
-    fn worker_unavailable() -> error::Error { sql_error::unsupported() }
-
-    fn snapshot<'a>(
-        &'a self,
-        _: &'a Relation,
-    ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
-        Err::<NoIndex, _>(sql_error::unsupported())
-    }
+        _ => return Err(scalar::Error::TypeMismatch),
+    };
+    Ok(resolver
+        .view_sql(oid, pretty)
+        .map_err(|_| scalar::Error::InvalidRow)?
+        .map_or(ScalarValue::NULL, text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use values::{Row, RowAccess};
 
     #[test]
     fn view_columns_keep_declared_types_independent_of_payloads() {
-        let layout = Relation::FileSettings.layout();
+        let layout = layout(SystemView::FileSettings.fields());
         let setting = layout.column(4).unwrap();
         assert!(setting.nullable);
         assert_eq!(setting.sql_type, Oid::TEXT.sql_type());

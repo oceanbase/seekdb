@@ -1,0 +1,53 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE events(k int) PARTITION BY LIST(k);
+CREATE TABLE recent PARTITION OF events FOR VALUES IN (1);
+CREATE TABLE archived PARTITION OF events FOR VALUES IN (2);
+INSERT INTO events VALUES(1),(2);
+--error 55000
+ALTER TABLE events DETACH PARTITION recent FINALIZE;
+BEGIN;
+--error 25001
+ALTER TABLE events DETACH PARTITION recent CONCURRENTLY;
+ROLLBACK;
+CREATE TABLE fallback PARTITION OF events DEFAULT;
+--error 55000
+ALTER TABLE events DETACH PARTITION recent CONCURRENTLY;
+DROP TABLE fallback;
+BEGIN;
+SELECT k FROM recent;
+--switch waiter
+--send
+ALTER TABLE events DETACH PARTITION recent CONCURRENTLY;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='1s';
+SELECT inhdetachpending FROM pg_inherits WHERE inhrelid='recent'::regclass;
+SELECT k FROM events;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO recent VALUES(3);
+SELECT k FROM recent ORDER BY k;
+SET lock_timeout='250ms';
+--switch default
+BEGIN;
+SELECT k FROM archived;
+--switch waiter
+--error 55P03
+ALTER TABLE events DETACH PARTITION archived CONCURRENTLY;
+--switch default
+COMMIT;
+--disconnect waiter
+--disconnect observer
+SELECT inhdetachpending FROM pg_inherits WHERE inhrelid='archived'::regclass;
+--kill
+--start
+SELECT count(*) AS routed FROM events;
+ALTER TABLE events DETACH PARTITION archived FINALIZE;
+SELECT count(*) AS links FROM pg_inherits WHERE inhparent='events'::regclass;
+DROP TABLE events;
+INSERT INTO archived VALUES(3);
+SELECT k FROM archived ORDER BY k;
+DROP TABLE recent, archived;

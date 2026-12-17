@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE events_base(d date);
+CREATE TABLE events_old () INHERITS(events_base);
+CREATE TABLE events_new () INHERITS(events_base);
+ALTER TABLE events_old ADD CONSTRAINT old_dates CHECK(d BETWEEN '2001-01-01'::date AND '2001-12-31'::date) NOT VALID;
+INSERT INTO events_new VALUES('2003-10-02');
+SET constraint_exclusion TO 'partition';
+SET datestyle TO 'Postgres, MDY';
+EXPLAIN (COSTS OFF) SELECT * FROM events_base WHERE d BETWEEN '2003-10-01'::date AND '2003-10-31'::date;
+BEGIN;
+ALTER TABLE events_old VALIDATE CONSTRAINT old_dates;
+EXPLAIN (COSTS OFF) SELECT * FROM events_base WHERE d BETWEEN '2003-10-01'::date AND '2003-10-31'::date;
+ROLLBACK;
+EXPLAIN (COSTS OFF) SELECT * FROM events_base WHERE d BETWEEN '2003-10-01'::date AND '2003-10-31'::date;
+ALTER TABLE events_old VALIDATE CONSTRAINT old_dates;
+SET constraint_exclusion TO 'off';
+EXPLAIN (COSTS OFF) SELECT * FROM events_base WHERE d BETWEEN '2003-10-01'::date AND '2003-10-31'::date;
+RESET constraint_exclusion;
+ALTER TABLE events_base ADD CHECK(d BETWEEN '2000-01-01'::date AND '2009-12-31'::date) NOT VALID;
+SELECT conname,coninhcount,convalidated,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conrelid='events_old'::regclass ORDER BY conname;
+SELECT count(*) AS matches FROM events_base WHERE d BETWEEN '2003-10-01'::date AND '2003-10-31'::date;
+DROP TABLE events_old,events_new,events_base;

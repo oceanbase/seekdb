@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE DOMAIN tag AS varchar(3) DEFAULT 'abc';
+CREATE DOMAIN subtag AS tag;
+CREATE TABLE tags(id int,t subtag);
+INSERT INTO tags(id) VALUES(1);
+--error 22001
+INSERT INTO tags VALUES(2,'abcd');
+INSERT INTO tags VALUES(3,'abcd'::varchar(3));
+INSERT INTO tags VALUES(4,'测试一  ');
+--error 22001
+INSERT INTO tags VALUES(5,'测试二三');
+--error 22001
+UPDATE tags SET t='xxyz' WHERE id=1;
+SELECT id,t FROM tags ORDER BY id;
+CREATE TABLE old_tags(id int,t text);
+INSERT INTO old_tags VALUES(1,'abcd');
+--error 22001
+ALTER TABLE old_tags ALTER COLUMN t TYPE subtag;
+SELECT id,t FROM old_tags;
+ALTER TABLE old_tags ALTER COLUMN t TYPE subtag USING t::varchar(3);
+--kill
+--start
+SELECT id,t FROM old_tags;
+--error 22001
+INSERT INTO old_tags VALUES(2,'abcd');
+CREATE DOMAIN token AS char(3);
+CREATE TABLE tokens(v token);
+--error 22001
+INSERT INTO tokens VALUES('abcd');
+SELECT count(*) AS remaining FROM tokens;
+DROP TABLE tokens;
+DROP DOMAIN token;
+DROP TABLE tags;
+DROP TABLE old_tags;
+DROP DOMAIN subtag;
+DROP DOMAIN tag;

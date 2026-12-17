@@ -1,0 +1,64 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+SET client_min_messages TO 'warning';
+DROP ROLE IF EXISTS role_member;
+RESET client_min_messages;
+CREATE USER role_member;
+CREATE ROLE role_owner;
+SELECT rolname, rolsuper, rolcanlogin FROM pg_authid WHERE rolname IN ('role_member','role_owner') ORDER BY rolname;
+CREATE TABLE owner_heap (k int);
+CREATE INDEX owner_index ON owner_heap(k);
+CREATE VIEW owner_view AS SELECT k FROM owner_heap;
+BEGIN;
+SAVEPOINT original;
+SET ROLE role_member;
+SELECT current_user AS who, session_user AS login;
+ROLLBACK TO original;
+SELECT current_user AS who, session_user AS login;
+COMMIT;
+SET ROLE role_member;
+--error 42501
+ALTER TABLE owner_heap RENAME TO wrong_name;
+--error 42501
+ALTER INDEX owner_index RENAME TO wrong_name;
+--error 42501
+ALTER VIEW owner_view RENAME TO wrong_name;
+--error 42501
+CREATE ROLE denied;
+RESET ROLE;
+DROP VIEW owner_view;
+ALTER TABLE owner_heap OWNER TO role_owner;
+--error 2BP01
+DROP ROLE role_owner;
+--kill
+--start
+SELECT relname, pg_get_userbyid(relowner) AS owner FROM pg_class WHERE relname IN ('owner_heap','owner_index') ORDER BY relname;
+SELECT t.typname, pg_get_userbyid(t.typowner) AS owner, pg_get_userbyid(a.typowner) AS array_owner
+FROM pg_class c JOIN pg_type t ON c.reltype=t.oid JOIN pg_type a ON t.typarray=a.oid
+WHERE c.relname='owner_heap';
+SET SESSION AUTHORIZATION role_member;
+SELECT current_user AS who, session_user AS login;
+CREATE TABLE owner_parent (k int) PARTITION BY LIST(k);
+--error 42501
+ALTER TABLE owner_parent ATTACH PARTITION owner_heap FOR VALUES IN (1);
+--error 42501
+SET ROLE role_owner;
+RESET SESSION AUTHORIZATION;
+DROP TABLE owner_parent, owner_heap;
+CREATE DATABASE role_other;
+--connect (other,,,,role_other)
+SET ROLE role_member;
+CREATE TABLE owned_elsewhere (a int);
+--disconnect other
+--switch default
+SELECT d.datname, r.rolname FROM pg_shdepend s JOIN pg_database d ON d.oid=s.dbid JOIN pg_authid r ON r.oid=s.refobjid WHERE r.rolname='role_member' AND s.classid=1259;
+--error 2BP01
+DROP ROLE role_member;
+DROP DATABASE role_other;
+DROP USER role_member;
+DROP ROLE role_owner;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die role and owner catalog state leaked
+}

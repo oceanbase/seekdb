@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE coords(id int primary key, p point);
+INSERT INTO coords VALUES (1,'(1.0, 2.5)'),(2,'-3.25,4'),(3,'(1e-300,Inf)'),(4,' ( Nan , -Infinity ) ');
+SELECT id,p FROM coords ORDER BY id;
+--error 22P02
+INSERT INTO coords VALUES(5,'(1 2)');
+--error 22P02
+INSERT INTO coords VALUES(5,'(1,2) bad');
+--error 22003
+INSERT INTO coords VALUES(5,'(3,1e500)');
+DROP TABLE coords;

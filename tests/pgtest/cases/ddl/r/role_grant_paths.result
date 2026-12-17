@@ -1,0 +1,10 @@
+member	grantor	admin_option
+manager_b	root	t
+worker_role	manager_b	t
+leaf_role	worker_role	f
+before_revoke
+5
+member	admin_option
+manager_b	f
+dependencies
+0

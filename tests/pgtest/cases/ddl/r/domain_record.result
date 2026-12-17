@@ -1,0 +1,10 @@
+i	v
+1	(333)
+2	(123)
+typdefault	parsed
+ROW(333)::pair	ROW(333)::pair
+no_tree
+t
+id	points
+1	{(1),NULL,(2)}
+2	{(3)}

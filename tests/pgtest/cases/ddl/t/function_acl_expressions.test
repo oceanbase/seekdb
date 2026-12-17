@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE ROLE invoker_role;
+CREATE FUNCTION plus_one(int) RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT $1+1 $$;
+CREATE VIEW numbered AS SELECT plus_one(5) AS v;
+CREATE TABLE computed(a int, b int GENERATED ALWAYS AS (plus_one(a)) STORED);
+CREATE TABLE guarded(a int CHECK (plus_one(a)>0));
+CREATE TABLE supplied(a int DEFAULT plus_one(8));
+INSERT INTO computed(a) VALUES(41);
+GRANT SELECT ON numbered TO invoker_role;
+GRANT SELECT,INSERT,UPDATE,DELETE ON computed,guarded,supplied TO invoker_role;
+REVOKE EXECUTE ON FUNCTION plus_one(int) FROM PUBLIC;
+SET ROLE invoker_role;
+--error 42501
+SELECT v FROM numbered;
+SELECT a,b FROM computed;
+--error 42501
+INSERT INTO computed(a) VALUES(1);
+--error 42501
+UPDATE computed SET a=1;
+--error 42501
+INSERT INTO guarded VALUES(1);
+--error 42501
+INSERT INTO supplied VALUES(DEFAULT);
+INSERT INTO supplied VALUES(7);
+SELECT a FROM supplied;
+DELETE FROM computed;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION plus_one(int) TO invoker_role;
+SET ROLE invoker_role;
+SELECT v FROM numbered;
+INSERT INTO computed(a) VALUES(1);
+SELECT a,b FROM computed;
+INSERT INTO supplied VALUES(DEFAULT);
+SELECT a FROM supplied ORDER BY a;
+--error 23514
+INSERT INTO guarded VALUES(-2);
+RESET ROLE;
+DROP TABLE computed,guarded,supplied;
+DROP VIEW numbered;
+DROP FUNCTION plus_one(int);
+DROP ROLE invoker_role;

@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE parent (k int PRIMARY KEY);
+CREATE TABLE child (x int PRIMARY KEY, k int GENERATED ALWAYS AS (x+0) STORED,
+                    CONSTRAINT link FOREIGN KEY (k) REFERENCES parent);
+INSERT INTO parent VALUES (1);
+INSERT INTO child (x) VALUES (1);
+--error 23503
+ALTER TABLE child ALTER k SET EXPRESSION AS (x+1);
+SELECT x,k FROM child;
+SELECT convalidated FROM pg_constraint WHERE conname='link';
+INSERT INTO parent VALUES (2);
+ALTER TABLE child ALTER k SET EXPRESSION AS (x+1);
+SELECT x,k FROM child;
+DROP TABLE child,parent;
+CREATE TABLE parent (x int, k int GENERATED ALWAYS AS (x+1) STORED UNIQUE);
+CREATE TABLE child (k int REFERENCES parent(k));
+INSERT INTO parent (x) VALUES (1);
+INSERT INTO child VALUES (2);
+--error 23503
+ALTER TABLE parent ALTER k SET EXPRESSION AS (x+2);
+--kill
+--start
+SELECT x,k FROM parent;
+INSERT INTO child VALUES (2);
+--error 23503
+INSERT INTO child VALUES (3);
+UPDATE parent SET x=x;
+SELECT x,k FROM parent;
+DROP TABLE child,parent;

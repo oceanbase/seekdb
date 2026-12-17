@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE score(id int primary key, "old name" int CONSTRAINT positive CHECK("old name" > 0), n int);
+INSERT INTO score VALUES(1,3,-1);
+ALTER TABLE score ADD CONSTRAINT ok CHECK(n>=0) NOT VALID;
+ALTER TABLE score RENAME COLUMN "old name" TO "current score";
+ALTER TABLE score ALTER "current score" TYPE bigint, ALTER n TYPE bigint, ADD CONSTRAINT cap CHECK("current score" < 5000000000);
+--kill
+--start
+INSERT INTO score VALUES (2,4000000000,7);
+--error 23514
+INSERT INTO score VALUES (3,-1,7);
+--error 23514
+ALTER TABLE score VALIDATE CONSTRAINT ok;
+UPDATE score SET n=8 WHERE id=1;
+ALTER TABLE score VALIDATE CONSTRAINT ok;
+SELECT * FROM score ORDER BY id;
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 22003
+ALTER TABLE score ALTER "current score" TYPE smallint, ALTER n TYPE int;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die failed type change left a stale expression
+}
+DROP TABLE score;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die check type change left dependencies
+}

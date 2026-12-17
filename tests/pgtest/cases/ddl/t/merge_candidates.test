@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE target(k int, v int CHECK (v>0));
+CREATE TABLE incoming(k int, v int);
+INSERT INTO target VALUES(1,1),(1,2),(2,3),(NULL,4);
+INSERT INTO incoming VALUES(1,8),(2,9),(NULL,10),(3,11),(3,12);
+MERGE INTO target t USING incoming s ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES (k,v);
+SELECT k,v FROM target ORDER BY v;
+MERGE INTO target t USING incoming s ON t.k=s.k AND t.v=s.v WHEN NOT MATCHED AND s.k=2 THEN INSERT VALUES(s.k,s.v+10);
+SELECT k,v FROM target ORDER BY v;
+DELETE FROM incoming;
+INSERT INTO incoming VALUES(8,14),(9,-1);
+--error 23514
+MERGE INTO target t USING incoming s ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES (s.k,s.v);
+SELECT count(*) FROM target WHERE k>=8;
+CREATE INDEX lookup_k ON target(k);
+MERGE INTO target t USING incoming s ON t.k=s.k WHEN NOT MATCHED AND s.v>0 THEN INSERT VALUES (s.k,s.v);
+MERGE INTO target t USING incoming s ON t.k=s.k WHEN NOT MATCHED AND s.v>0 THEN INSERT VALUES (s.k,s.v);
+SELECT k,v FROM target WHERE k>=8;
+DROP TABLE target,incoming;
+CREATE TABLE dst(k int PRIMARY KEY, n int);
+INSERT INTO dst VALUES(1,10),(2,20);
+MERGE INTO dst t USING dst s ON t.k=s.k+1 WHEN NOT MATCHED THEN INSERT VALUES(s.k+1,s.n);
+MERGE INTO dst t USING (VALUES(4,40),(5,50)) AS s(k,n) ON t.k=s.k WHEN NOT MATCHED THEN INSERT (k,n) VALUES(s.k,s.n);
+--error 42P01
+MERGE INTO dst t USING (SELECT 1 AS k) s ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES(s.k,t.n);
+--error 23505
+MERGE INTO dst t USING (VALUES(21,120),(21,121)) AS s(k,n) ON t.k=s.k WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.n);
+SELECT k,n FROM dst ORDER BY k;
+DROP TABLE dst;
+CREATE TABLE records(k int PRIMARY KEY, n int GENERATED ALWAYS AS (k+1) STORED);
+INSERT INTO records(k) VALUES (1);
+CREATE FUNCTION mark_records() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE TABLE seen(id int)''; RETURN NULL; END';
+CREATE TRIGGER stamp AFTER INSERT ON records EXECUTE FUNCTION mark_records();
+MERGE INTO records t USING (SELECT 1 AS k) s ON t.k=s.k WHEN NOT MATCHED THEN INSERT(k) VALUES(s.k);
+SELECT relname FROM pg_class WHERE relname='seen';
+--error 42P07
+MERGE INTO records t USING (SELECT 2 AS k) s ON t.k=s.k WHEN NOT MATCHED THEN INSERT(k) VALUES(s.k);
+SELECT * FROM records ORDER BY k;
+DROP TABLE seen;
+MERGE INTO records t USING (SELECT 2 AS k) s ON t.k=s.k WHEN NOT MATCHED THEN INSERT(k) VALUES(s.k);
+SELECT * FROM records ORDER BY k;
+DROP TABLE seen,records;
+DROP FUNCTION mark_records();

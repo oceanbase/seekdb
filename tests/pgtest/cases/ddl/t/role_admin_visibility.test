@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE project;
+CREATE ROLE manager;
+CREATE ROLE assistant_role;
+CREATE ROLE guest_role;
+GRANT project TO manager WITH ADMIN OPTION;
+GRANT manager TO assistant_role WITH INHERIT FALSE;
+SET ROLE assistant_role;
+SELECT pg_has_role('project','MEMBER WITH ADMIN OPTION') AS admin_seen, pg_has_role('project','USAGE') AS inherited;
+--error 42501
+GRANT project TO guest_role;
+RESET ROLE;
+GRANT manager TO assistant_role WITH INHERIT TRUE;
+SET ROLE assistant_role;
+GRANT project TO guest_role;
+RESET ROLE;
+SELECT grantor::regrole AS grantor FROM pg_auth_members WHERE roleid='project'::regrole AND member='guest_role'::regrole;
+DROP ROLE project, manager, assistant_role, guest_role;

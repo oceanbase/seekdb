@@ -16,7 +16,7 @@ use crate::ast;
 pub(crate) use ast::NodeKind as Kind;
 
 pub(crate) fn valid_function_name(name: &str) -> bool {
-    !["any", "some", "value", "unknown", "hybrid_search", "unnest"]
+    !["any", "some", "value", "unknown", "hybrid_search"]
         .iter().any(|invalid| name.eq_ignore_ascii_case(invalid))
 }
 
@@ -262,6 +262,17 @@ impl Node {
             .then(|| crate::expression::variable_name(node).as_bytes())
     }
 
+    pub fn boolean_test(&self) -> Option<(&Self, bool, bool)> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Is { return None; }
+        let test = crate::expression::is_test(node);
+        (test.kind == Kind::Bool).then(|| (
+            crate::expression::predicate_subject(node),
+            test.value != 0,
+            crate::expression::predicate_negated(node),
+        ))
+    }
+
     pub fn null_test(&self) -> Option<(&Self, bool)> {
         let node = self.unparenthesized();
         match node.kind {
@@ -327,6 +338,15 @@ impl Node {
                 crate::expression::membership_expressions(node),
                 crate::expression::predicate_negated(node),
             ))
+    }
+
+    pub fn contains_subquery(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::Select { return true; }
+            pending.extend(&node.children);
+        }
+        false
     }
 
     pub fn scalar_query(&self) -> Option<&Self> {
@@ -459,6 +479,67 @@ impl Node {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
+    /// A NOT MATCHED INSERT consumes one row from the source anti join.
+    /// DEFAULT belongs to the action and must never become a projected NULL.
+    pub(crate) fn merge_insert(
+        target: Self,
+        join: Self,
+        filter: Option<Self>,
+        columns: Vec<Self>,
+        values: Vec<Self>,
+        overriding: u64,
+    ) -> Result<Self, &'static str> {
+        let mut candidates = Box::<Select>::default();
+        candidates.from.push(join);
+        candidates.filter = filter;
+        let mut assignments = Vec::with_capacity(values.len());
+        for value in values {
+            if value.kind == Kind::Default {
+                assignments.push(value);
+            } else {
+                assignments.push(Self::new(Kind::MergeInput, vec![]));
+                candidates.projection.push(Self::projection(value, None));
+            }
+        }
+        // An all-default action still needs one invocation per candidate.
+        if candidates.projection.is_empty() {
+            candidates.projection.push(Self::projection(Self::new(Kind::Null, vec![]), None));
+        }
+        let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
+        let row = Self::new(Kind::ValueVector, assignments);
+        let insert = Self::insert(
+            false, false, Self::table(target, None)?, columns,
+            Self::new(Kind::ValueList, vec![row]), None, Vec::new(), Vec::new(),
+        )?.value(overriding);
+        Ok(Self::new(Kind::Merge, vec![query, insert]))
+    }
+
+    /// Reuse the VALUES assignment path for one row produced by a SELECT.
+    /// Input slots are internal and independent of SQL parameter numbers.
+    pub fn insert_parameter_row(&self, width: usize) -> Option<Self> {
+        let parameter = |slot: usize| {
+            Self::new(Kind::Parameter, vec![]).text(format!("${}", slot + 1)).value(slot as u64)
+        };
+        if self.kind == Kind::Merge {
+            let mut insert = self.children.get(1)?.copy_subtree();
+            let rows = insert.children.iter_mut().find(|n| n.kind == Kind::InsertRows)?;
+            let mut slot = 0;
+            for value in &mut rows.children.first_mut()?.children {
+                if value.kind == Kind::MergeInput {
+                    *value = parameter(slot);
+                    slot += 1;
+                }
+            }
+            return (width == slot.max(1)).then_some(insert);
+        }
+        let slot = self.children.iter().position(|n| n.kind == Kind::InsertQuery)?;
+        let parameters = (0..width).map(parameter).collect();
+        let mut children = self.children.iter().filter(|n| n.kind != Kind::InsertQuery)
+            .map(Self::copy_subtree).collect::<Vec<_>>();
+        children.insert(slot, Self::new(Kind::InsertRows, vec![Self::new(Kind::ValueVector, parameters)]));
+        Some(Self::new(self.kind, children).value(self.value).at(self.start, self.end))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         replace: bool,
@@ -563,7 +644,7 @@ impl Node {
         };
         if parameters.len() > max_parameters
             || (name == "double" && parameters.len() == 1)
-            || (matches!(name, "varchar" | "varbinary") && parameters.is_empty())
+            || (name == "varbinary" && parameters.is_empty())
             || (matches!(name, "bool" | "boolean" | "date" | "json") && !parameters.is_empty())
             || (matches!(
                 name,
@@ -634,6 +715,17 @@ impl Node {
             .text(name.text)
             .value(u64::from(name.quoted))
             .at(name.start, name.end)
+    }
+
+    /// Base-prefixed PostgreSQL literals are integers, including when their
+    /// magnitude needs a numeric slot. Keep the span of the original token.
+    pub(crate) fn radix_integer(
+        radix: u32, digits: &[u8], start: usize, end: usize,
+    ) -> Result<Self, &'static str> {
+        let normalized: Vec<_> = digits.iter().copied().filter(|&b| b != b'_').collect();
+        let magnitude = num_bigint::BigUint::parse_bytes(&normalized, radix)
+            .ok_or("integer digit")?;
+        Self::number(&magnitude.to_string(), start, end)
     }
 
     pub(crate) fn number(text: &str, start: usize, end: usize) -> Result<Self, &'static str> {
@@ -894,6 +986,7 @@ impl Node {
         );
         if timestamp {
             name.text = match kind {
+                Kind::CurrentTimestamp if function == "localtimestamp" => "localtimestamp",
                 Kind::CurrentTimestamp => "now",
                 Kind::CurrentTime => "current_time",
                 _ => function.as_str(),
@@ -987,6 +1080,9 @@ impl Node {
     }
 
     pub(crate) fn select(query: Box<Select>) -> Result<Self, &'static str> {
+        if query.into.as_ref().is_some_and(|into| into.kind == Kind::PgIntoTable) {
+            return Err("INTO is only allowed in a top-level SELECT");
+        }
         if query.into.is_some() && query.into_end.is_some() {
             return Err("one INTO clause");
         }

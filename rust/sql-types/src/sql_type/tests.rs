@@ -378,7 +378,7 @@ fn enum_cache_charge_includes_the_definition_and_label_bytes() {
 
 #[test]
 fn opaque_types_retain_identity_and_reject_reserved_oids() {
-    assert!(SqlType::from_catalog(Oid::RECORD, -1, Oid::INVALID).is_none());
+    assert!(!SqlType::from_catalog(Oid::RECORD, -1, Oid::INVALID).unwrap().supports_value());
     let opaque = SqlType::opaque(Oid(40000), 12345, Oid(123)).unwrap();
     assert_eq!(
         (opaque.oid(), opaque.typmod(), opaque.collation_oid()),
