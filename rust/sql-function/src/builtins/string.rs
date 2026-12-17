@@ -19,11 +19,11 @@ use sql_types::Oid;
 use values::{ScalarValue, ScalarValueView};
 
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(call.text(0)?.to_lowercase())
+    call.text_result(&call.text(0)?.to_lowercase())
 }
 
 pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(call.text(0)?.to_uppercase())
+    call.text_result(&call.text(0)?.to_uppercase())
 }
 
 pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -39,7 +39,7 @@ pub(crate) fn length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
     let mut rest = if call.argument_type(0)?.oid() == Oid::BPCHAR {
         text.trim_end_matches(' ')
     } else {
-        text
+        text.as_ref()
     };
     let mut count = 0;
     while !rest.is_empty() {
@@ -95,9 +95,9 @@ pub(crate) fn concat(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
         return Err(FunctionError::StringTooLong);
     }
     let mut result = String::with_capacity(size);
-    result.push_str(left);
-    result.push_str(right);
-    call.text_result(result)
+    result.push_str(&left);
+    result.push_str(&right);
+    call.text_result(&result)
 }
 
 /// Variadic concat ignores NULLs and uses each argument's own output format.
@@ -118,5 +118,5 @@ pub(crate) fn concat_values(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
             return Err(FunctionError::StringTooLong);
         }
     }
-    call.text_result(result)
+    call.text_result(&result)
 }

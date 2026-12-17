@@ -138,7 +138,7 @@ fn read_setting(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
         .session
         .setting("application_name")
         .ok_or(FunctionError::UnknownSetting)?;
-    call.text_result(value)
+    call.text_result(&value)
 }
 
 fn maybe_setting(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

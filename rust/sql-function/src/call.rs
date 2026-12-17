@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use crate::{FunctionContext, FunctionError, FunctionInfo};
+use charset::{EncodingError, TextCollation};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
+use std::borrow::Cow;
 use values::{ScalarValue, ScalarValueView};
 
 /// The evaluator owns the argument slots and finishes evaluating *all* of
@@ -75,12 +77,14 @@ impl<'call> FunctionCall<'call> {
         Ok(self.value(index)?.view(self.argument_type(index)?)?)
     }
 
-    pub fn text(&self, index: usize) -> Result<&'call str, FunctionError> {
-        let bytes = self
-            .value(index)?
-            .as_bytes()?
-            .ok_or(FunctionError::TypeMismatch)?;
-        std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)
+    pub fn text(&self, index: usize) -> Result<Cow<'call, str>, FunctionError> {
+        let ScalarValueView::Text {
+            bytes, collation, ..
+        } = self.view(index)?
+        else {
+            return Err(FunctionError::TypeMismatch);
+        };
+        decode_text(bytes, collation)
     }
 
     pub fn int4(&self, index: usize) -> Result<i32, FunctionError> {
@@ -103,13 +107,30 @@ impl<'call> FunctionCall<'call> {
         self.info.description.input_collation
     }
 
-    pub fn text_result(&self, text: String) -> Result<ScalarValue, FunctionError> {
-        if text.len() > i32::MAX as usize {
-            return Err(FunctionError::StringTooLong);
-        }
-        Ok(ScalarValue::bytes(
-            self.return_type(),
-            text.into_bytes().into(),
-        )?)
+    pub fn text_result(&self, text: &str) -> Result<ScalarValue, FunctionError> {
+        encode_text(self.return_type(), text)
     }
+}
+
+fn encoding_error(error: EncodingError) -> FunctionError {
+    match error {
+        EncodingError::Capacity => FunctionError::StringTooLong,
+        _ => FunctionError::InvalidText,
+    }
+}
+
+pub(crate) fn decode_text(
+    bytes: &[u8],
+    collation: TextCollation,
+) -> Result<Cow<'_, str>, FunctionError> {
+    collation.charset().decode(bytes).map_err(encoding_error)
+}
+
+pub(crate) fn encode_text(result: &SqlType, text: &str) -> Result<ScalarValue, FunctionError> {
+    let collation = result.text_collation().ok_or(FunctionError::TypeMismatch)?;
+    let bytes = collation.charset().encode(text).map_err(encoding_error)?;
+    if bytes.len() > i32::MAX as usize {
+        return Err(FunctionError::StringTooLong);
+    }
+    Ok(ScalarValue::from_bytes(result, &bytes)?)
 }

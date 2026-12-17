@@ -12,3 +12,6 @@ values = { workspace = true }
 
 [features]
 test-support = []
+
+[lints.clippy]
+disallowed_methods = "deny"

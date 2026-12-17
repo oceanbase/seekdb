@@ -262,6 +262,29 @@ fn character_width_octets_and_textcat_use_their_own_semantics() {
 }
 
 #[test]
+fn text_decoding_rejects_invalid_input_and_keeps_binary_output_intact() {
+    let invalid = ScalarValue::binary([0xff].into());
+    assert_eq!(
+        invoke(procedure::LOWER, &[invalid]),
+        Err(FunctionError::InvalidText)
+    );
+
+    with_context(|context| {
+        let bytea = |input| {
+            convert_value(
+                &context,
+                text(input),
+                &Oid::TEXT.sql_type(),
+                &Oid::BYTEA.sql_type(),
+            )
+        };
+        assert_eq!(bytea(r"\x00Ff"), Ok(ScalarValue::binary([0, 255].into())));
+        assert_eq!(bytea(r"\xF"), Err(FunctionError::InvalidText));
+        assert_eq!(bytea(r"\x中"), Err(FunctionError::InvalidText));
+    });
+}
+
+#[test]
 fn implicit_character_coercion_only_discards_trailing_spaces() {
     for function in [procedure::VARCHAR_TYPMOD, procedure::BPCHAR_TYPMOD] {
         let target = procedure::signature(function)

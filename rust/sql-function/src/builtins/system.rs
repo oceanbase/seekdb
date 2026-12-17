@@ -17,6 +17,7 @@
 use crate::{FunctionCall, FunctionError};
 use sql_session::SettingScope;
 use sql_types::Oid;
+use std::borrow::Cow;
 use values::ScalarValue;
 
 pub(crate) fn pg_typeof(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -38,19 +39,19 @@ fn argument_collation(
 
 pub(crate) fn charset(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match argument_collation(call)? {
-        Some(rule) => call.text_result(rule.charset().sql_name().into()),
+        Some(rule) => call.text_result(rule.charset().sql_name()),
         None => Ok(ScalarValue::NULL),
     }
 }
 
 pub(crate) fn collation(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let rule = argument_collation(call)?;
-    call.text_result(rule.map_or("binary", |rule| rule.sql_name()).into())
+    call.text_result(rule.map_or("binary", |rule| rule.sql_name()))
 }
 
 pub(crate) fn current_schema(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match call.context().services.creation_namespace()? {
-        Some(namespace) => call.text_result(namespace.into()),
+        Some(namespace) => call.text_result(namespace),
         None => Ok(ScalarValue::NULL),
     }
 }
@@ -65,7 +66,7 @@ pub(crate) fn pg_isolation_test_session_is_blocked(
     call: &FunctionCall<'_>,
 ) -> Result<ScalarValue, FunctionError> {
     let client = call.int4(0)? as u32;
-    let owners = backend_ids(call.text(1)?)?;
+    let owners = backend_ids(&call.text(1)?)?;
     Ok(ScalarValue::boolean(
         call.context()
             .services
@@ -104,8 +105,8 @@ pub(crate) fn current_setting_missing_ok(
 }
 
 fn setting(call: &FunctionCall<'_>, missing_ok: bool) -> Result<ScalarValue, FunctionError> {
-    match call.context().session.setting(call.text(0)?) {
-        Some(value) => call.text_result(value),
+    match call.context().session.setting(&call.text(0)?) {
+        Some(value) => call.text_result(&value),
         None if missing_ok => Ok(ScalarValue::NULL),
         None => Err(FunctionError::UnknownSetting),
     }
@@ -116,12 +117,16 @@ pub(crate) fn set_config(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
         return Err(FunctionError::UnknownSetting);
     }
     let name = call.text(0)?;
-    let value = if call.is_null(1)? { "" } else { call.text(1)? };
+    let value = if call.is_null(1)? {
+        Cow::Borrowed("")
+    } else {
+        call.text(1)?
+    };
     let scope = if call.value(2)?.as_i64()?.unwrap_or(0) != 0 {
         SettingScope::Local
     } else {
         SettingScope::Session
     };
-    call.context().session.stage_setting(name, value, scope)?;
+    call.context().session.stage_setting(&name, &value, scope)?;
     setting(call, false)
 }

@@ -1,0 +1,16 @@
+# Decode SQL text through its declared character set. Rust exposes both
+# free functions in std::str and inherent methods on the primitive str.
+disallowed-methods = [
+    "str::from_utf8",
+    "str::from_utf8_mut",
+    "str::from_utf8_unchecked",
+    "str::from_utf8_unchecked_mut",
+    "std::str::from_utf8",
+    "std::str::from_utf8_mut",
+    "std::str::from_utf8_unchecked",
+    "std::str::from_utf8_unchecked_mut",
+    "std::string::String::from_utf8",
+    "std::string::String::from_utf8_unchecked",
+    "std::string::String::from_utf8_lossy",
+    "std::string::String::from_utf8_lossy_owned",
+]

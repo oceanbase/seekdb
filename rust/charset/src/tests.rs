@@ -20,6 +20,8 @@ fn utf8_ranges_and_conversion_are_strict_only_where_scanned() {
     let cs = CharacterSet::Utf8mb4;
     for s in ["", "a\0b", "中😀", "e\u{301}"] {
         let bytes = s.as_bytes();
+        assert_eq!(cs.decode(bytes).unwrap(), s);
+        assert_eq!(cs.encode(s).unwrap(), bytes);
         assert_eq!(cs.char_count(bytes), Ok(s.chars().count()));
         assert!(
             matches!(cs.convert_to(cs, bytes), Ok(Cow::Borrowed(b)) if b.as_ptr() == bytes.as_ptr())
@@ -40,6 +42,7 @@ fn utf8_ranges_and_conversion_are_strict_only_where_scanned() {
         let bytes = [b"A", bad].concat();
         let error = EncodingError::InvalidInput { valid_up_to: 1 };
         assert_eq!(cs.validate(&bytes), Err(error));
+        assert_eq!(cs.decode(&bytes), Err(error));
         assert_eq!(cs.char_count(&bytes), Err(error));
         assert_eq!(cs.convert_to(cs, &bytes), Err(error));
         assert_eq!(

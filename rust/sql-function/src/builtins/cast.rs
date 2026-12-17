@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FunctionCall, FunctionContext, FunctionError};
+use crate::{
+    call::{decode_text, encode_text},
+    FunctionCall, FunctionContext, FunctionError,
+};
+use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
@@ -24,16 +28,20 @@ pub fn cast_integer(
     SqlType::integer(target).ok_or(FunctionError::TypeMismatch)?;
     match value {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
-        ScalarValueView::Text { bytes, .. } => {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|_| FunctionError::InvalidIntegerText)?
-                .trim_ascii();
-            let value = text.parse::<i128>().map_err(|e| match e.kind() {
-                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-                    FunctionError::IntegerDomainOutOfRange
-                }
-                _ => FunctionError::InvalidIntegerText,
-            })?;
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => {
+            let text =
+                decode_text(bytes, collation).map_err(|_| FunctionError::InvalidIntegerText)?;
+            let value = text
+                .trim_ascii()
+                .parse::<i128>()
+                .map_err(|e| match e.kind() {
+                    std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                        FunctionError::IntegerDomainOutOfRange
+                    }
+                    _ => FunctionError::InvalidIntegerText,
+                })?;
             exact_to_integer(target, value, overflow)
         }
         ScalarValueView::Signed { value, .. } => {
@@ -97,14 +105,19 @@ fn decimal_operand(
     }
 }
 
-fn append_text(result: &mut String, bytes: &[u8], source: Oid) -> Result<(), FunctionError> {
+fn append_text(
+    result: &mut String,
+    bytes: &[u8],
+    collation: TextCollation,
+    source: Oid,
+) -> Result<(), FunctionError> {
     if source == Oid::CHAR {
         let [byte] = bytes else {
             return Err(FunctionError::TypeMismatch);
         };
         values::write_postgres_char(result, *byte).map_err(|_| FunctionError::InvalidProgram)?;
     } else {
-        result.push_str(std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?);
+        result.push_str(&decode_text(bytes, collation)?);
     }
     Ok(())
 }
@@ -128,9 +141,11 @@ fn render(
         ScalarValueView::Float32 { value: n, .. } => n.to_string(),
         ScalarValueView::Float64 { value: n, .. } => n.to_string(),
         ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
-        ScalarValueView::Text { bytes, .. } => {
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => {
             let mut result = String::new();
-            append_text(&mut result, bytes, source)?;
+            append_text(&mut result, bytes, collation, source)?;
             result
         }
         ScalarValueView::Binary { bytes, .. } => {
@@ -158,7 +173,9 @@ pub(super) fn append_output(
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
             result.push(if value == 0 { 'f' } else { 't' });
         }
-        ScalarValueView::Text { bytes, .. } => append_text(result, bytes, source)?,
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => append_text(result, bytes, collation, source)?,
         ScalarValueView::NamedEnum { .. } => result.push_str(value.named_enum_label()?),
         ScalarValueView::Float32 { value, .. } => {
             values::write_postgres_float(result, value)
@@ -176,9 +193,11 @@ pub(super) fn append_output(
 fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, FunctionError> {
     let flag = match value {
         ScalarValueView::Signed { value: n, .. } => n != 0,
-        ScalarValueView::Text { bytes, .. } => {
-            let s = std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
-            sql_types::postgres::parse_boolean(s).ok_or(FunctionError::InvalidText)?
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => {
+            let text = decode_text(bytes, collation)?;
+            sql_types::postgres::parse_boolean(&text).ok_or(FunctionError::InvalidText)?
         }
         _ => return Err(FunctionError::TypeMismatch),
     };
@@ -331,7 +350,7 @@ pub fn convert_value(
                     s.extend(std::iter::repeat_n(' ', width - s.chars().count()));
                 }
             }
-            Ok(ScalarValue::bytes(result, s.into_bytes().into())?)
+            encode_text(result, &s)
         }
         Oid::BYTEA => match view {
             ScalarValueView::Signed { value: n, .. }
@@ -341,19 +360,20 @@ pub fn convert_value(
                     n.to_be_bytes()[8 - source.len_bytes() as usize..].into(),
                 ))
             }
-            ScalarValueView::Text { bytes: b, .. } if b.starts_with(b"\\x") => {
-                let mut bytes = vec![];
-                for pair in b[2..].chunks(2) {
-                    if pair.len() != 2 {
-                        return Err(FunctionError::InvalidText);
-                    }
+            ScalarValueView::Text {
+                bytes, collation, ..
+            } if bytes.starts_with(b"\\x") => {
+                let hex = decode_text(&bytes[2..], collation)?;
+                let mut digits = hex.as_ref();
+                let mut bytes = Vec::with_capacity(digits.len() / 2);
+                while !digits.is_empty() {
+                    let (pair, rest) = digits
+                        .split_at_checked(2)
+                        .ok_or(FunctionError::InvalidText)?;
                     bytes.push(
-                        u8::from_str_radix(
-                            std::str::from_utf8(pair).map_err(|_| FunctionError::InvalidText)?,
-                            16,
-                        )
-                        .map_err(|_| FunctionError::InvalidText)?,
+                        u8::from_str_radix(pair, 16).map_err(|_| FunctionError::InvalidText)?,
                     );
+                    digits = rest;
                 }
                 Ok(ScalarValue::binary(bytes.into()))
             }
