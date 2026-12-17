@@ -37,13 +37,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let probes = self.catalog.reference_probes(snapshot.as_ref(), &fk, &parent)?;
         let lookup = row_store::ReferenceLookup::open(probes,
             |tablet| self.storage.read(tablet))?;
+        let mut authorized = false;
         for leaf in child.leaves() {
             let base = self.storage.read(leaf.leaf()?.base.tablet)?;
             let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
             let physical = leaf.leaf_slots(&slots)?;
             while let Some(row) = rows.advance()? {
                 let values = physical.iter().map(|&i| row.values()[i].clone()).collect::<Vec<_>>();
-                if fk.needs_probe(&values, &child.schema_name, &child.name)? && !lookup.contains(&values)? {
+                if !fk.needs_probe(&values, &child.schema_name, &child.name)? { continue; }
+                if !authorized {
+                    self.catalog.authorize_reference(snapshot.as_ref(), &fk, Some(self.actor))?;
+                    authorized = true;
+                }
+                if !lookup.contains(&values)? {
                     return Err(fk.missing_reference(&child, &parent, &slots, values, true).into());
                 }
             }

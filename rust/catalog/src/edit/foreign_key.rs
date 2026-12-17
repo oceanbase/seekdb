@@ -26,6 +26,9 @@ fn attributes(read: Reader<'_>, rel: Oid, names: &[impl AsRef<str>]) -> Result<V
         .iter()
         .map(|name| {
             let name = name.as_ref();
+            if crate::is_system_column(name.as_bytes()) {
+                return Err(Error::ForeignSystemColumn);
+            }
             if !seen.insert(name) {
                 return Err(Error::DuplicateColumn);
             }

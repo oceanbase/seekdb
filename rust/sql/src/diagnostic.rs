@@ -537,7 +537,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 };
                 return Ok(report);
             }
-            Catalog::InvalidForeignKey(_) | Catalog::MissingPrimaryKey(_) | Catalog::ForeignKeyArity => Some(SqlState::INVALID_FOREIGN_KEY),
+            Catalog::ForeignSystemColumn | Catalog::InvalidForeignKey(_) | Catalog::MissingPrimaryKey(_) | Catalog::ForeignKeyArity => Some(SqlState::INVALID_FOREIGN_KEY),
             Catalog::SingleStatisticsColumn => {
                 let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
                 report.detail = Some("Univariate statistics are already built for each individual non-virtual table column.".into());

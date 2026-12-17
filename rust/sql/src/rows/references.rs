@@ -225,6 +225,7 @@ impl References {
             catalog.lock_relation(&writer.engine.catalog_transaction(writer.tx),
                 check.key.parent, ObjectLockMode::RowShare, false)?;
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+            catalog.authorize_reference(&snapshot, &check.key, None)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;
             let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?.into_iter()
                 .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))

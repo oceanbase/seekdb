@@ -63,7 +63,8 @@ fn drop_dependents(
         let object = edge.dependent;
         // A SELECT rule records a column edge instead of a redundant table
         // edge. A whole-table DROP covers every such edge of the same rule.
-        if edge.referenced != root && object.class_id != Rewrite::DEF.oid {
+        if edge.referenced != root && object.class_id != Rewrite::DEF.oid
+            && object.class_id != Constraint::DEF.oid {
             continue;
         }
         let id = object.object_id;
@@ -77,7 +78,14 @@ fn drop_dependents(
             }
             oid if oid == Constraint::DEF.oid => {
                 let constraint = read.require::<Constraint>(id)?;
-                if constraint.contype != "c" || dropping(ObjectAddress::relation(constraint.conrelid)) { continue; }
+                if dropping(ObjectAddress::relation(constraint.conrelid)) || constraint.conrelid == root.object_id {
+                    continue;
+                }
+                match constraint.contype.as_str() {
+                    "c" if edge.referenced == root => {}
+                    "f" if constraint.confrelid == root.object_id && constraint.conparentid == Oid::INVALID => {}
+                    _ => continue,
+                }
                 if constraint.contypid != Oid::INVALID {
                     format!("constraint {}", quote(constraint.conname))
                 } else {

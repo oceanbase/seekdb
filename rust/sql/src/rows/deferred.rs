@@ -239,6 +239,9 @@ impl DeferredChecks {
             let child = catalog.key_relation(&snapshot, fk.child)?;
             let parent = catalog.key_relation(&snapshot, fk.parent)?;
             let slots = fk.slots(&child, false)?;
+            if keys.values().any(|parent_change| !parent_change) {
+                catalog.authorize_reference(&snapshot, &fk, None)?;
+            }
             let probes = catalog.reference_probes(&snapshot, &fk, &parent)?;
             let lookup = row_store::ReferenceLookup::open(probes,
                 |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;

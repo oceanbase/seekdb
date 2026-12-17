@@ -306,6 +306,35 @@ impl DatabaseCatalog<'_> {
         Ok(relation.in_schema(&ns.nspname))
     }
 
+    /// A bulk validation can read both keys as the DDL role. Otherwise
+    /// the RI trigger probes as the parent owner with FOR KEY SHARE.
+    pub fn authorize_reference(
+        &self, snapshot: &dyn catalog_storage::View, key: &ForeignKey, validation: Option<Oid>,
+    ) -> Result<()> {
+        use sql_types::postgres::acl::Privileges;
+        let reader = self.reader(snapshot);
+        let parent = reader.require::<Class>(key.parent)?;
+        if let Some(actor) = validation {
+            let readable = |table: &Class, columns: &[u64]| -> Result<bool> {
+                match reader.column_access(table, actor, Privileges::SELECT, true) {
+                    Ok(None) => Ok(true),
+                    Ok(Some(access)) => Ok(columns.iter().all(|&id| access.allows(id, Privileges::SELECT))),
+                    Err(Error::RelationPermission(..)) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            if readable(&parent, &key.referenced)? && readable(&reader.require::<Class>(key.child)?, &key.columns)? {
+                return Ok(());
+            }
+        }
+        if let Some(access) = reader.column_access(&parent, parent.relowner, Privileges::UPDATE, true)? {
+            for &id in &key.referenced {
+                access.require_select(Some(id))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Bind a logical referenced index once per statement. Each probe
     /// retains its base write target so row locks follow the matched leaf.
     pub fn reference_probes(

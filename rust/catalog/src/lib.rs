@@ -291,6 +291,8 @@ pub enum Error {
     IncludedColumnStatistics(String, String),
     #[error(r#"column "{0}" referenced in foreign key constraint does not exist"#)]
     MissingForeignColumn(String),
+    #[error("system columns cannot be used in foreign keys")]
+    ForeignSystemColumn,
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]
     InvalidForeignKey(String),
     #[error(r#"cannot use a deferrable {0} for referenced table "{1}""#)]
