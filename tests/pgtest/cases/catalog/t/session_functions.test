@@ -2,6 +2,23 @@
 SELECT oid,proname,prorettype,pronargs,proargtypes FROM pg_proc WHERE oid=3378;
 SELECT typname FROM pg_type WHERE oid=1007;
 SELECT set_config('application_name','reader',false);
+SELECT current_setting('missing.session', true) AS missing;
+--error 42704
+SELECT current_setting('missing.session');
+--error 22012
+SELECT set_config('application_name','discarded',false), 1/0;
+SELECT current_setting('application_name') AS preserved;
+SELECT set_config('application_name','one statement',true) AS temporary;
+SELECT current_setting('application_name') AS restored;
+BEGIN;
+SELECT set_config('application_name','outer',false) AS outer_value;
+SAVEPOINT release_test;
+SELECT set_config('application_name','inner',true) AS inner_value;
+RELEASE SAVEPOINT release_test;
+SELECT current_setting('application_name') AS released;
+COMMIT;
+SELECT current_setting('application_name') AS committed;
+SELECT set_config('application_name','reader',false) AS reset_name;
 BEGIN;
 SELECT set_config('application_name',current_setting('application_name') || '/outer',false);
 SAVEPOINT s;
@@ -20,6 +37,10 @@ SELECT current_setting('application_name') = '' AS reset_visible;
 --let $reader = `SELECT pg_backend_pid()`
 --connect peer
 --let $peer = `SELECT pg_backend_pid()`
+SELECT set_config('application_name','peer',false) AS other_connection;
+--switch default
+SELECT current_setting('application_name') = '' AS remains_empty;
+--switch peer
 if ($reader == $peer) {
   --die connections shared a backend PID
 }
@@ -46,4 +67,13 @@ SELECT current_setting('application_name') AS app;
 SELECT DISTINCT set_config('application_name',current_setting('application_name') || 'd',false) IS NOT NULL AS changed
   FROM session_input LIMIT 1;
 SELECT current_setting('application_name') AS app;
+SELECT set_config('application_name','unreachable',false) AS skipped FROM session_input LIMIT 0;
+SELECT current_setting('application_name') AS preserved;
+SELECT set_config('application_name', 'system', false) AS app, current_setting('application_name') AS visible
+  FROM pg_settings WHERE name='port';
+UPDATE session_input SET suffix=set_config('application_name',concat(65::regproc),false) WHERE id=1;
+SELECT suffix,current_setting('application_name') AS app FROM session_input WHERE id=1;
+SELECT 65::regproc AS procedure_name, (65::regproc)::text AS cast_name, concat(65::regproc) AS concat_name;
+SELECT CASE WHEN false THEN current_schema() ELSE NULL END AS no_schema,
+       CASE WHEN false THEN concat(65::regproc) ELSE 'ok' END AS skip_label;
 DROP TABLE session_input;

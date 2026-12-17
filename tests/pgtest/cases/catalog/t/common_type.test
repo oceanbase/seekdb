@@ -48,3 +48,7 @@ SELECT current_setting(42);
 SELECT current_setting('application_name', 1);
 --error 22P02
 SELECT current_setting('application_name','bogus');
+SELECT CASE 1 WHEN 1 THEN 2 ELSE 3 END AS matched, CASE NULL::int4 WHEN NULL THEN 1 END AS unknown_value;
+SELECT CASE 9007199254740993 WHEN 0::float8 THEN 1 WHEN 9007199254740992 THEN 2 ELSE 3 END AS exact_value;
+--error 22012
+SELECT CASE NULL::int4 WHEN 1/0 THEN 1 ELSE 2 END;

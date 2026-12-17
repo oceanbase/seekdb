@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE raw_names(id int PRIMARY KEY, label text);
+CREATE TABLE names(id int PRIMARY KEY, label varchar(8) NOT NULL, n int DEFAULT 7);
+INSERT INTO raw_names VALUES (2,'Bravo'),(3,'Charlie'),(4,NULL);
+INSERT INTO names (id,label) VALUES (1,lower('ALPHA'));
+INSERT INTO names (label,id) SELECT lower(label),id FROM raw_names WHERE id<4;
+SELECT id,label,n FROM names ORDER BY id;
+BEGIN;
+UPDATE names SET label=lower('NEW') WHERE id=1;
+DELETE FROM names WHERE lower(label)='bravo';
+SELECT id,label,n FROM names ORDER BY id;
+ROLLBACK;
+--error 23502
+INSERT INTO names (id,label) SELECT id+10,lower(label) FROM raw_names ORDER BY id;
+--error 22001
+INSERT INTO names (id,label) SELECT 5,lower('TOO-LONG-TO-ASSIGN');
+--error 42883
+INSERT INTO names (id,label) SELECT int4pl(1::bigint,2),lower('missing');
+SELECT id,label,n FROM names ORDER BY id;
+INSERT INTO names (id,label) SELECT id+10,lower(label) FROM names WHERE id=1;
+SELECT id,label FROM names WHERE id>10 ORDER BY id;
+INSERT INTO names(label,id,n) SELECT lower('TWELVE'),'12',NULL;
+--error 42804
+INSERT INTO names(id,label) SELECT '13'::text,lower('THIRTEEN');
+--error 42804
+INSERT INTO names(id,label) SELECT lower('14'),'fourteen';
+SELECT id,label,n IS NULL AS missing FROM names WHERE id>=12;
+DROP TABLE names;
+DROP TABLE raw_names;

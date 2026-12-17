@@ -19,6 +19,10 @@ oid
 id
 8
 search_path
+missing
+active_schema
+NULL
+search_path
 ""
 oid
 1259

@@ -27,7 +27,20 @@ SELECT 9007199254740993 BETWEEN 0::float8 AND 9007199254740992 AS inside_range,
 SELECT 1 BETWEEN 1 AND 2.5 AS mixed_bounds, 1 NOT BETWEEN 1 AND NULL AS unknown_result,
        3 NOT BETWEEN NULL AND 2 AS known_result;
 CREATE VIEW mixed_bounds AS SELECT 1 BETWEEN 1 AND 2.5 AS val;
+SELECT * FROM mixed_bounds;
 DROP VIEW mixed_bounds;
 SELECT 2147483648 = 2147483648::oid AS same_oid, 3::oid = 2147483648 AS different_oid;
 --error 22003
 SELECT 4294967296 = 0::oid;
+BEGIN;
+SELECT set_config('application_name','a',false) AS initial;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) BETWEEN '' AND 'zz' AS inside;
+SELECT current_setting('application_name') AS after_between;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) NOT BETWEEN '' AND 'zz' AS outside;
+SELECT current_setting('application_name') AS after_not_between;
+SELECT length(set_config('application_name',current_setting('application_name') || 'x',false)) BETWEEN 0::float8 AND 4 AS mixed;
+SELECT current_setting('application_name') AS after_mixed;
+SELECT current_setting('application_name') BETWEEN 'z' AND set_config('application_name','skip',false) AS skip_upper;
+SELECT current_setting('application_name') NOT BETWEEN 'z' AND set_config('application_name','skip',false) AS skip_upper;
+SELECT current_setting('application_name') AS after_short_circuit;
+ROLLBACK;

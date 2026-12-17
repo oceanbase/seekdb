@@ -1,3 +1,19 @@
+proname	proisstrict	provolatile
+lower	t	i
+current_schema	t	s
+pg_typeof	f	s
+set_config	f	v
+concat	f	s
+lower_text	upper_text	lower_name	bool_name
+abc	ABC	pg_catalog.lower	pg_catalog.bool
+strict_call	pieces	strict_operator
+t	ab	t
+nested	suffix	addition	direct
+bcd	BC	2	2
+null_type	text_type	promoted
+integer	text	double precision
+explicit_cast
+3
 attname	typname
 k	int2
 n	int8

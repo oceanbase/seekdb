@@ -1,4 +1,18 @@
 --disable_query_log
+SELECT proname,proisstrict,provolatile FROM pg_proc WHERE oid IN (870,1402,1619,2078,3058) ORDER BY oid;
+SELECT lower('ABC') AS lower_text,upper('abc') AS upper_text,870::regproc AS lower_name,2557::regproc AS bool_name;
+--error 42725
+SELECT 'lower'::regproc;
+SELECT lower(NULL::text) IS NULL AS strict_call,concat('a',NULL,'b') AS pieces,'a'||NULL::text IS NULL AS strict_operator;
+SELECT lower(substr('ABCDE',2,3)) AS nested,substr('ABC',2) AS suffix,1+1 AS addition,int4pl(1,1) AS direct;
+SELECT pg_typeof(NULL::int4) AS null_type,pg_typeof('x'::text) AS text_type,pg_typeof(sqrt(9)) AS promoted;
+--error 22012
+SELECT pg_typeof(1/0);
+--error 22012
+SELECT int4pl(NULL::int4,1/0);
+--error 42883
+SELECT int4pl(1::int8,2);
+SELECT int4pl((1::int8)::int4,2) AS explicit_cast;
 CREATE TABLE typed (k pg_catalog.int2 PRIMARY KEY, n int4, v pg_catalog.varchar(8));
 ALTER TABLE typed ADD COLUMN note pg_catalog.text;
 ALTER TABLE typed ALTER COLUMN n TYPE pg_catalog.int8;
@@ -27,7 +41,7 @@ ROLLBACK;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored function call changed on restart
 }
-SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+SELECT * FROM labels;
 DROP VIEW labels;
 SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
 SELECT k,n FROM typed WHERE n>=20 ORDER BY k;

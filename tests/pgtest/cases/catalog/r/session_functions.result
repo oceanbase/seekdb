@@ -4,6 +4,24 @@ typname
 _int4
 set_config
 reader
+missing
+NULL
+preserved
+reader
+temporary
+one statement
+restored
+reader
+outer_value
+outer
+inner_value
+inner
+released
+inner
+committed
+outer
+reset_name
+reader
 set_config
 reader/outer
 set_config
@@ -21,6 +39,10 @@ appreader
 reset
 t
 reset_visible
+t
+other_connection
+peer
+remains_empty
 t
 blocked
 f
@@ -46,3 +68,14 @@ changed
 t
 app
 xxbkkdd
+skipped
+preserved
+xxbkkdd
+app	visible
+system	system
+suffix	app
+int4eq	int4eq
+procedure_name	cast_name	concat_name
+int4eq	int4eq	int4eq
+no_schema	skip_label
+NULL	ok

@@ -17,7 +17,6 @@ ROLLBACK TO before_view;
 SELECT rulename FROM pg_rewrite;
 CREATE VIEW stats(k) AS SELECT id, v+1 AS next_value FROM src WHERE v>0;
 COMMIT;
---let $saved = query_digest("SELECT * FROM pg_rewrite")
 --error 42P07
 CREATE VIEW stats AS SELECT 1 AS n;
 --error 42P07
@@ -38,12 +37,13 @@ CREATE VIEW bad AS SELECT * FROM absent;
 CREATE VIEW bad AS SELECT absent FROM src;
 --error 0A000
 CREATE OR REPLACE VIEW stats AS SELECT 1 AS n;
---error 0A000
-CREATE VIEW session_value AS SELECT current_schema();
 BEGIN;
 DROP VIEW stats;
 SELECT rulename FROM pg_rewrite;
 ROLLBACK;
+CREATE VIEW session_value AS SELECT current_schema() AS bound_schema,pg_typeof(NULL::int4) AS bound_type,lower(substr('ABCD',2,2)) AS label,concat(65::regproc) AS regproc_name;
+SELECT * FROM session_value;
+--let $saved = query_digest("SELECT * FROM pg_rewrite")
 ALTER TABLE src RENAME COLUMN v TO amount;
 ALTER TABLE src RENAME TO renamed;
 ALTER TABLE renamed DROP COLUMN note;
@@ -54,6 +54,12 @@ TRUNCATE TABLE renamed;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored query changed on rename, layout change or restart
 }
+SET search_path TO public, reporting;
+SELECT * FROM reporting.session_value;
+SET search_path TO reporting, public;
+SELECT * FROM session_value;
+DROP VIEW session_value;
+SET search_path TO public;
 SELECT c.relname,a.attname,a.attnum FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid WHERE c.relname='stats' ORDER BY a.attnum;
 --error 0A000
 ALTER TABLE renamed ALTER COLUMN amount TYPE BIGINT;
