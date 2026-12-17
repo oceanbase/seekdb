@@ -108,7 +108,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
 /// every execution. Only parameter and result types survive across DDL.
-/// Literal point plans rebind by OID and catalog revision.
+/// Literal and generic point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
@@ -811,12 +811,26 @@ impl Session {
             return Ok(Reply::Rows);
         }
         let settings = self.compile_settings();
+        let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
+        let generic = mode == "force_generic_plan";
+        let custom = mode == "force_custom_plan";
         self.execute_read(emit, |access, cache| {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
-            let plan = compile_read(access, query, types)?;
+            if let Some((metadata, [value])) = prepared {
+                if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
+                    if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
+                    && PointRead::parameterized(query.source)
+                {
+                    return cache.generic(access, query, metadata, value);
+                }
+            }
+            let mut plan = compile_read(access, query, types)?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
+            if custom && !parameters.is_empty() {
+                plan.specialize_primary_key(&parameters);
+            }
             Ok(ReadExecution::Ordinary(plan, parameters))
         })
     }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Named statements outlive transactions. Plans do not: every execution
+//! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};

@@ -192,6 +192,32 @@ impl<T, I> CompiledQuery<T, I> {
         self.plan.streaming_scan()
     }
 
+    /// Specialize a fresh plan only. A NULL key must retain the executor's
+    /// empty-scan semantics, and the residual filter still sees the parameter.
+    pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
+        use executor::plan::PrimaryKeyOperand;
+        let mut node = &mut self.plan.root;
+        while let PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } = node {
+            node = input;
+        }
+        let PhysicalNode::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
+        let specialize = |operand: &mut PrimaryKeyOperand| {
+            if let PrimaryKeyOperand::Parameter(index) = *operand {
+                if let Some(value) = values.get(index).and_then(|v| v.as_i64().ok().flatten()) {
+                    *operand = PrimaryKeyOperand::Signed(value);
+                }
+            }
+        };
+        match selection {
+            PrimaryKeySelection::Point(key) => specialize(key),
+            PrimaryKeySelection::Range { lower, upper } => {
+                specialize(lower);
+                specialize(upper);
+            }
+            PrimaryKeySelection::Full => {}
+        }
+    }
+
     pub fn primary_point_table(&self) -> Option<&T> {
         if self.expanded {
             return None;

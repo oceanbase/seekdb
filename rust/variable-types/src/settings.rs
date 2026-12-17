@@ -126,6 +126,7 @@ settings! {
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
@@ -234,6 +235,7 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
+            Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,

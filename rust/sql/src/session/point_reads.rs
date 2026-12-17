@@ -24,22 +24,33 @@ use crate::rows::Access;
 
 const MAX_PLANS: usize = 16;
 
+enum Shape {
+    Literal { prefix: Vec<u8>, suffix: Vec<u8>, max_key: u64 },
+    Prepared(Vec<u8>),
+}
+
 struct Entry {
-    prefix: Vec<u8>,
-    suffix: Vec<u8>,
+    shape: Shape,
     settings: CompileSettings,
     table_name: String,
-    max_key: u64,
     plan: Arc<ReadPlan>,
 }
 
 impl Entry {
     fn matches(&self, point: PointRead<'_>, settings: CompileSettings) -> bool {
-        let (prefix, suffix) = point.shape();
-        self.prefix == prefix
-            && self.suffix == suffix
-            && self.settings == settings
-            && self.plan.parameter_type(0) == Some(Expr::signed_integer_type(point.value()))
+        matches!(&self.shape, Shape::Literal { prefix, suffix, .. }
+            if (prefix.as_slice(), suffix.as_slice()) == point.shape() && self.settings == settings)
+    }
+
+    fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
+        let current = access.cached_table(catalog::TableName {
+            schema: "", table: &self.table_name,
+        })?;
+        let Some(table) = current.filter(|table| {
+            !table.has_descendants() && self.plan.primary_point_table().map(|id| id.version) == Some(table.version())
+        }) else { return Ok(false) };
+        access.bind(table);
+        Ok(true)
     }
 
     fn bind(&self, point: PointRead<'_>) -> error::Result<ReadExecution> {
@@ -57,6 +68,48 @@ pub(super) struct PointReads {
 }
 
 impl PointReads {
+    fn insert(&mut self, entry: Entry) {
+        if self.0.len() == MAX_PLANS {
+            self.0.pop_front();
+        }
+        self.0.push_back(entry);
+    }
+
+    // Only a direct column lookup has all its dependencies covered by
+    // the table revision. Other statements still plan from type hints
+    // alone, but must bind their relations again on each snapshot.
+    pub(super) fn generic(
+        &mut self, access: &Access<'_>, query: QuerySource<'_>,
+        metadata: &super::PreparedMetadata, value: &values::ScalarValue,
+    ) -> error::Result<ReadExecution> {
+        let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
+        if let Some(index) = self.0.iter().position(|entry| {
+            matches!(&entry.shape, Shape::Prepared(sql) if sql == query.source)
+                && entry.settings == query.settings && entry.plan.parameter_type(0) == Some(ty)
+        }) {
+            let entry = &self.0[index];
+            if entry.rebind(access)? {
+                metadata.validate_result(entry.plan.columns())?;
+                return Ok(ReadExecution::Point(Arc::clone(&entry.plan), value.clone()));
+            }
+            self.0.remove(index);
+        }
+        let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&metadata.parameters))?;
+        metadata.validate_result(plan.columns())?;
+        if let Some(id) = plan.primary_point_table().filter(|_| {
+            matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
+        }) {
+            let table = access.resolve(id)?;
+            let plan = Arc::new(plan);
+            self.insert(Entry {
+                shape: Shape::Prepared(query.source.to_vec()), settings: query.settings,
+                table_name: table.name.clone(), plan: Arc::clone(&plan),
+            });
+            return Ok(ReadExecution::Point(plan, value.clone()));
+        }
+        Ok(ReadExecution::Ordinary(plan, vec![value.clone()]))
+    }
+
     pub(super) fn contains(
         &self,
         point: PointRead<'_>,
@@ -88,28 +141,20 @@ impl PointReads {
             .iter()
             .position(|entry| entry.matches(point, settings))
         {
-            let entry = &self.entries[index];
-            let current = access.cached_table(catalog::TableName {
-                schema: "", table: &entry.table_name,
-            })?;
-            if let Some(table) = current.filter(|table| {
-                !table.has_descendants() && entry.plan.primary_point_table().map(|id| id.version) == Some(table.version())
-            }) {
-                if point.value() as u64 <= entry.max_key {
-                    access.bind(table);
-                    return entry.bind(point);
-                }
+            let entry = &self.0[index];
+            let Shape::Literal { max_key, .. } = entry.shape else { unreachable!() };
+            if point.value() as u64 > max_key {
                 return compile_literal(access, point, query, settings);
             }
-            self.entries.remove(index);
+            if entry.rebind(access)? {
+                return entry.bind(point);
+            }
+            self.0.remove(index);
         }
 
         if let Some(entry) = compile_template(access, point, settings) {
             let execution = entry.bind(point)?;
-            if self.entries.len() == MAX_PLANS {
-                self.entries.pop_front();
-            }
-            self.entries.push_back(entry);
+            self.insert(entry);
             return Ok(execution);
         }
 
@@ -150,11 +195,9 @@ fn compile_template(
     }
     let (prefix, suffix) = point.shape();
     Some(Entry {
-        prefix: prefix.to_vec(),
-        suffix: suffix.to_vec(),
+        shape: Shape::Literal { prefix: prefix.to_vec(), suffix: suffix.to_vec(), max_key },
         settings,
         table_name: table.name.clone(),
-        max_key,
         plan: Arc::new(plan),
     })
 }
@@ -188,7 +231,55 @@ mod tests {
     use values::ScalarValue;
 
     #[test]
+    fn prepared_keys_follow_mode_and_table_replacement() {
+        use super::super::tests::{query, Instance};
+        use crate::Session;
+        use values::ScalarValue;
+        use variables::instance::Config;
+
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Instance::open(dir.path()).unwrap();
+        let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+        let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+        let create = "CREATE TABLE items (id int PRIMARY KEY, c int)";
+        query(&mut session, create).unwrap();
+        query(&mut session, "INSERT INTO items VALUES (1,10),(2,20)").unwrap();
+        let sql = b"SELECT c FROM items WHERE id=$1";
+        let metadata = session.describe_prepared(sql, &[]).unwrap().unwrap();
+        let read = |session: &mut Session, key| {
+            let mut values = Vec::new();
+            session.query(sql, Some((&metadata, &[key])), false, |_, rows, _| {
+                values.extend(rows.into_iter().map(|row| row[0].as_i64().unwrap().unwrap()));
+                Ok(())
+            }).unwrap();
+            values
+        };
+        query(&mut session, "SET plan_cache_mode = force_custom_plan").unwrap();
+        assert_eq!(read(&mut session, ScalarValue::integer(2)), [20]);
+        assert!(session.point_reads.0.is_empty());
+        query(&mut session, "BEGIN").unwrap();
+        query(&mut session, "SET LOCAL plan_cache_mode = force_generic_plan").unwrap();
+        assert_eq!(read(&mut session, ScalarValue::integer(1)), [10]);
+        let cached = Arc::clone(&session.point_reads.0.front().unwrap().plan);
+        assert_eq!(read(&mut session, ScalarValue::integer(2)), [20]);
+        assert!(read(&mut session, ScalarValue::NULL).is_empty());
+        assert_eq!(session.point_reads.0.len(), 1);
+        assert!(Arc::ptr_eq(&cached, &session.point_reads.0[0].plan));
+        query(&mut session, "COMMIT").unwrap();
+        query(&mut session, "DROP TABLE items").unwrap();
+        query(&mut session, create).unwrap();
+        query(&mut session, "INSERT INTO items VALUES (1,30)").unwrap();
+        assert_eq!(read(&mut session, ScalarValue::integer(1)), [30]);
+        query(&mut session, "SET plan_cache_mode = force_generic_plan").unwrap();
+        assert_eq!(read(&mut session, ScalarValue::integer(1)), [30]);
+        assert!(!Arc::ptr_eq(&cached, &session.point_reads.0[0].plan));
+    }
+
+    #[test]
     fn only_single_integer_point_shapes_are_eligible() {
+        assert!(PointRead::parameterized(b"SELECT c FROM t WHERE id = $1;"));
+        assert!(!PointRead::parameterized(b"SELECT c FROM t WHERE id = $10"));
+        assert!(!PointRead::parameterized(b"SELECT c FROM t WHERE id = $1 OR id = 2"));
         let point = PointRead::recognize(b"select c FROM sbtest1 where id = 42;").unwrap();
         assert_eq!(point.value(), 42);
         assert_eq!(
