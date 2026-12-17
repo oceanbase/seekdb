@@ -1260,7 +1260,9 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx).and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
+                pending.validate(&self.instance, &tx)
+                    .and_then(|()| self.drop_temporary_tables(&tx, &pending.drop_on_commit))
+                    .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {

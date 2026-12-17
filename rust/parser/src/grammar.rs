@@ -3498,6 +3498,7 @@ peg::parser! {
                 inherits:pg_inherits()?
                 options:((value:table_option() ("," _)? { value })*) partition:(pg_partition_key() / partition_option())?
                 storage:pg_relation_options()?
+                on_drop:(enabled(mode.postgres) kw("on") kw("commit") kw("drop"))?
                 query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? query:(kw("as") e:execute_named() { e } / (kw("as") / !(enabled(mode.postgres) kw("with"))) s:select(0) { s })
                     data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (modifier,query,data.unwrap_or(true)) })? {?
                 if aliases.is_some() && query.is_none() { return Err("AS SELECT"); }
@@ -3507,7 +3508,7 @@ peg::parser! {
                     options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
                     query:query.map(|(modifier,query,data)| ddl::TableQuery { query, modifier, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect(), hints:hints.unwrap_or_default() }),
                     temporary:temporary.is_some(), if_not_exists:absent.is_some(),
-                }.into_node().value(unlogged.is_some().into()))
+                }.into_node().value(u64::from(unlogged.is_some()) | (u64::from(on_drop.is_some()) << 1)))
             }
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })

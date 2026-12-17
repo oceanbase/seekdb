@@ -190,6 +190,7 @@ impl Session {
         table: &catalog::Relation,
         event: catalog::TriggerEvent,
         before: bool,
+        pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let tx = writer.tx;
         let mut reports = writer.transitions.iter();
@@ -204,7 +205,7 @@ impl Session {
                 }
                 continue;
             }
-            self.fire_utility_trigger(tx, table, action)?;
+            self.fire_utility_trigger(tx, table, action, pending)?;
         }
         Ok(())
     }
@@ -223,7 +224,7 @@ impl Session {
             if let catalog::TriggerProgram::Block(source) = &action.program {
                 self.run_truncate_block(tx, &table, source, before, &action.arguments, pending)?;
             } else {
-                self.fire_utility_trigger(tx, &table, action)?;
+                self.fire_utility_trigger(tx, &table, action, pending)?;
             }
         }
         Ok(())
@@ -234,6 +235,7 @@ impl Session {
         tx: &engine::Transaction,
         table: &catalog::Relation,
         action: &catalog::StatementTrigger,
+        pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let label = &action.function;
         let catalog::TriggerProgram::Statement(commands) = &action.program else {
@@ -257,7 +259,7 @@ impl Session {
                 }
                 let ddl = self.ddl_context(tx)?.within_statement(table.oid());
                 self.stage_utility(ddl, command, &mut super::Notices::default(), &mut None,
-                    &mut crate::rows::DeferredChecks::default())?;
+                    pending)?;
                 Ok(())
             })();
             if let Err(err) = result {

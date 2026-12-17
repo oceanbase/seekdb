@@ -104,6 +104,10 @@ impl Session {
             let context = self.ddl_context(tx)?.with_notice(&notice);
             if let DdlStatement::CreateTable(table) = command {
                 let child = table.target;
+                if child.schema == Some(b"pg_temp") {
+                    return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
+                        "cannot create temporary relation in non-temporary schema").into());
+                }
                 let mut keys = Vec::new();
                 self.create_table(context, tx, table, notices, Some(&mut keys))?;
                 if !keys.is_empty() {

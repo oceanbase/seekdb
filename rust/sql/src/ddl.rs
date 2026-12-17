@@ -129,6 +129,7 @@ pub(crate) enum DdlStatement<'sql> {
         unlogged: bool,
     },
     CreateAs {
+        on_commit_drop: bool,
         storage: Vec<catalog::RelationOption<'sql>>,
         unlogged: bool,
         target: TableReference<'sql>,
@@ -434,6 +435,7 @@ pub(crate) fn prepare_ddl<'a>(
                     (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
+                    on_commit_drop: false,
                     storage: Vec::new(),
                     inherits: Vec::new(),
                     target,
@@ -500,6 +502,12 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreateTable => {
             let syntax = node.create_table().ok_or_else(sql_error::unsupported)?;
+            if syntax.on_commit_drop && !syntax.temporary
+                && !syntax.name.schema.is_some_and(|schema| schema.as_text() == b"pg_temp")
+            {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                    "ON COMMIT can only be used on temporary tables").into());
+            }
             if let Some(as_query) = syntax.query {
                 if !syntax.options.is_empty()
                     || !syntax.hints.is_empty()
@@ -511,6 +519,7 @@ pub(crate) fn prepare_ddl<'a>(
                     return Err(sql_error::unsupported());
                 }
                 DdlStatement::CreateAs {
+                    on_commit_drop: syntax.on_commit_drop,
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
                     target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,

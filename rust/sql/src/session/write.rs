@@ -540,7 +540,7 @@ impl Session {
             writer.prepare_references(catalog, relation)?;
             self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
             if index == 0 {
-                self.fire_triggers(writer, &table, event, true)?;
+                self.fire_triggers(writer, &table, event, true, pending)?;
             }
             changed += functions.evaluate(|eval| {
                 let result = if index == 0 {
@@ -554,7 +554,7 @@ impl Session {
             writer.fire_after_rows(relation)?;
             self.finish_writes(access, writer, pending)?;
         }
-        self.fire_triggers(writer, &table, event, false)?;
+        self.fire_triggers(writer, &table, event, false, pending)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let project = |image: values::Row, action, system: bool| -> error::Result<values::Row> {
@@ -631,7 +631,7 @@ impl Session {
                 nested.prepare_references(catalog, &child)?;
                 nested.bind_transitions(&child, &child, event)?;
                 self.prepare_row_actions(access, &mut nested, &child, event, None)?;
-                self.fire_triggers(&nested, &child, event, true)?;
+                self.fire_triggers(&nested, &child, event, true, pending)?;
                 child
             } else {
                 catalog.key_relation(&snapshot, action.child())?
@@ -641,7 +641,7 @@ impl Session {
             pending.append(std::mem::take(&mut nested.trigger_checks));
             work.append(nested.take_references());
             if let Some(event) = event {
-                self.fire_triggers(&nested, &child, event, false)?;
+                self.fire_triggers(&nested, &child, event, false, pending)?;
             }
         }
         work.validate(catalog, writer, pending)
@@ -781,7 +781,9 @@ impl Session {
 
         if implicit && result.is_ok() {
             let pending = std::mem::take(&mut self.deferred);
-            if let Err(error) = pending.validate(&instance, &txn, self.search_path()) {
+            if let Err(error) = pending.validate(&instance, &txn)
+                .and_then(|()| self.drop_temporary_tables(&txn, &pending.drop_on_commit))
+            {
                 let _ = engine.abort(&txn);
                 return Err(error);
             }

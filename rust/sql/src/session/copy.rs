@@ -234,7 +234,7 @@ impl Session {
                 let functions = super::functions::Calls::new(session, access);
                 let catalog = session.instance.catalog()?;
                 writer.prepare_references(catalog, table)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, true)?;
+                session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
                 let count = functions.evaluate(|eval| {
                     text::read_rows(&copy, source, |values| {
                         executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
@@ -244,7 +244,7 @@ impl Session {
                 })?;
                 writer.fire_after_rows(table)?;
                 session.finish_writes(access, writer, pending)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, false)?;
+                session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
                 Ok((count, functions.changes()))
             })?;
         self.publish_settings(changes);

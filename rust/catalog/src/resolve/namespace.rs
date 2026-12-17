@@ -386,6 +386,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(TableName { schema, ..name })
     }
 
+    /// Resolve at commit so a rename follows the original object and a
+    /// dropped temporary table never targets a replacement with the same name.
+    pub fn temporary_table_name(self, namespace: &crate::TemporaryNamespace, oid: Oid) -> Result<Option<String>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        let schema = self.reader.require::<Namespace>(class.relnamespace)?;
+        Ok((schema.nspname == namespace.name()).then_some(class.relname))
+    }
+
     /// A referential action already holds a write lock on the child by OID.
     /// Open its own trigger programs using the post-lock catalog snapshot.
     pub fn cascade_target(self, oid: Oid) -> Result<Relation> {

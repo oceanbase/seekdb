@@ -21,7 +21,8 @@ use values::ScalarValue;
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     events: Vec<Event>,
-    savepoints: Vec<(Vec<u8>, usize)>,
+    pub(crate) drop_on_commit: Vec<Oid>,
+    savepoints: Vec<(Vec<u8>, usize, usize)>,
 }
 
 struct Event {
@@ -71,21 +72,23 @@ impl DeferredChecks {
 
     pub(crate) fn append(&mut self, mut statement: Self) {
         self.events.append(&mut statement.events);
+        self.drop_on_commit.append(&mut statement.drop_on_commit);
     }
 
     pub(crate) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.events.len()));
+        self.savepoints.push((name.to_vec(), self.events.len(), self.drop_on_commit.len()));
     }
 
     pub(crate) fn rollback_to(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+        if let Some(i) = self.savepoints.iter().rposition(|(n, ..)| n == name) {
             self.events.truncate(self.savepoints[i].1);
+            self.drop_on_commit.truncate(self.savepoints[i].2);
             self.savepoints.truncate(i + 1);
         }
     }
 
     pub(crate) fn release(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+        if let Some(i) = self.savepoints.iter().rposition(|(n, ..)| n == name) {
             self.savepoints.truncate(i);
         }
     }

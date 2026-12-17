@@ -265,6 +265,26 @@ impl Session {
             .as_role(catalog::Oid(self.settings.current_role())))
     }
 
+    pub(super) fn drop_temporary_tables(&self, tx: &engine::Transaction, ids: &[catalog::Oid]) -> error::Result<()> {
+        if ids.is_empty() { return Ok(()); }
+        let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let resolver = self.instance.catalog()?.resolver(&snapshot);
+        let mut tables = Vec::new();
+        for &oid in ids {
+            if let Some(name) = resolver.temporary_table_name(namespace, oid)? {
+                tables.push(name);
+            }
+        }
+        if !tables.is_empty() {
+            let names = tables.iter().map(|name| catalog::TableName {
+                schema: namespace.name(), table: name.as_str(),
+            }).collect();
+            self.ddl_context(tx)?.drop_tables(names, false, catalog::DropBehavior::Cascade, self.search_path())?;
+        }
+        Ok(())
+    }
+
     fn stage_ddl(
         &mut self,
         command: DdlStatement<'_>,
@@ -336,6 +356,28 @@ impl Session {
             let namespace = self.temporary.get_or_init(Default::default);
             ddl.ensure_temporary_namespace(namespace)?;
         }
+        let drop_target = match &command {
+            CreateTable(table) if table.on_commit_drop => Some((table.target, table.if_not_exists)),
+            CreateAs { target, on_commit_drop: true, if_not_exists, .. } => Some((*target, *if_not_exists)),
+            _ => None,
+        };
+        let lookup = |target| -> error::Result<Option<catalog::Oid>> {
+            let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+            Ok(resolver.relation(table_name(target)?)?.map(|table| table.oid()))
+        };
+        let mut register = None;
+        if let Some((target, if_not_exists)) = drop_target {
+            if !if_not_exists || lookup(target)?.is_none() {
+                register = Some(target);
+            }
+        }
+        let register_drop = |pending: &mut crate::rows::DeferredChecks| -> error::Result<()> {
+            if let Some(target) = register {
+                pending.drop_on_commit.push(lookup(target)?.ok_or_else(sql_error::invalid_row)?);
+            }
+            Ok(())
+        };
         let tag = match command {
             Statistics(command) => self.statistics(&ddl, command, notices)?,
             CreatePublication { name, tables, schemas, options } => {
@@ -602,6 +644,7 @@ impl Session {
                 "ALTER SEQUENCE"
             }
             CreateAs {
+                on_commit_drop: _,
                 storage,
                 target,
                 query,
@@ -612,6 +655,7 @@ impl Session {
             } => {
                 let rows =
                     self.create_as(ddl, target, query, aliases, data, if_not_exists, unlogged, &storage, notices, settings)?;
+                register_drop(pending)?;
                 return Ok(super::Reply::Command("SELECT", Some(rows)));
             }
             CreatePartition {
@@ -813,6 +857,7 @@ impl Session {
             }
             CreateTable(table) => {
                 self.create_table(ddl, tx, table, notices, None)?;
+                register_drop(pending)?;
                 "CREATE TABLE"
             }
             ClusterTable(table, index) => {

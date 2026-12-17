@@ -341,6 +341,7 @@ impl Node {
 }
 
 pub struct CreateTableSyntax<'a> {
+    pub on_commit_drop: bool,
     pub inherits: &'a [Node],
     pub storage: &'a [Node],
     pub unlogged: bool,
@@ -370,7 +371,8 @@ impl Node {
         Some(CreateTableSyntax {
             inherits: list(self, Kind::Inherits),
             storage: list(self, Kind::PgRelationOptions),
-            unlogged: self.value != 0,
+            unlogged: self.value & 1 != 0,
+            on_commit_drop: self.value & 2 != 0,
             name: TableNameSyntax::from_relation(definition.relation),
             elements: definition.elements,
             options: definition.options,
