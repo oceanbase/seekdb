@@ -434,7 +434,7 @@ impl RowCursor {
         };
         if let Some((lo, hi)) = narrow {
             if let Some(data) = crate::sstable::directory::read(item, lo, hi)? {
-                let micro = crate::sstable::Micro::open(&data, &mut scratch, columns)?;
+                let micro = crate::sstable::Micro::open(&data, &mut scratch, columns, bounds)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
                 return Ok(rows);
             }
@@ -451,7 +451,7 @@ impl RowCursor {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
         for position in first..end {
-            let micro = block.projected(position, &mut scratch, columns)?;
+            let micro = block.projected_range(position, &mut scratch, columns, bounds)?;
             self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
         }
         Ok(rows)
