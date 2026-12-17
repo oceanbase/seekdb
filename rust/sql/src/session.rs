@@ -768,10 +768,20 @@ impl Session {
             }
             Statement::Copy(copy) => self.prepare_copy(copy),
             Statement::Ddl(command) => self.ddl(command, &parsed),
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { verbose }) } => {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { analyze: true, buffers, verbose }) } => {
+                self.mode_fixed = true;
+                let implicit = self.autocommit() && self.active.is_none();
+                let (types, values) = execution_parameters(prepared);
+                let rows = self.with_statement(implicit, |session, access, _, control, pending| {
+                    let mut run = explain::Analysis { session, control, pending, values, buffers, reads: 0 };
+                    explain::json_plan(access, query, types, verbose, Some(&mut run))
+                }).map_err(|err| parsed.locate(err))?;
+                self.emit_rows(rows, &mut emit)
+            }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { verbose, .. }) } => {
                 let (types, _) = execution_parameters(prepared);
                 let rows = self.with_read_access(
-                    |access, _| explain::json_plan(access, query, types, verbose),
+                    |access, _| explain::json_plan(access, query, types, verbose, None),
                     |_, _, rows| Ok(rows),
                 ).map_err(|err| parsed.locate(err))?;
                 self.emit_rows(rows, &mut emit)

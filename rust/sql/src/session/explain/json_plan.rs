@@ -14,13 +14,60 @@
 
 //! PostgreSQL JSON plans, derived from the same physical tree as execution.
 use super::{select, system_view, Access, Oid, Parameters, QueryRows};
-use crate::{rows::BindingId, QuerySource};
+use crate::{
+    rows::{BindingId, DeferredChecks},
+    session::{functions, ReadPlan, Session},
+    QuerySource,
+};
 use executor::plan::{
     IndexSearch, Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
+use executor::{ExecContext, PlanMetrics};
 use serde_json::{json, Value};
+use std::num::NonZeroUsize;
+use values::ScalarValue;
 
 type Node = PhysicalNode<BindingId, catalog::Oid>;
+
+pub(in crate::session) struct Analysis<'a> {
+    pub session: &'a Session,
+    pub control: ExecContext<'a>,
+    pub pending: &'a mut DeferredChecks,
+    pub values: &'a [ScalarValue],
+    pub buffers: bool,
+    pub reads: u64,
+}
+
+impl Analysis<'_> {
+    fn run(
+        &mut self,
+        access: &Access<'_>,
+        plan: &ReadPlan,
+        metrics: &PlanMetrics,
+        materialize: bool,
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let checks = Default::default();
+        let functions = functions::Calls::new(self.session, access).with_checks(&checks);
+        let mut rows = Vec::new();
+        let mut retained = 0;
+        let control = self.control.with_metrics(metrics);
+        let start = engine::thread_block_reads();
+        functions.evaluate(|eval| {
+            plan.execute(self.values, access, control, eval, |mut batches| {
+                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                    if materialize {
+                        control.account_rows(&mut retained, &batch)?;
+                        rows.extend(batch);
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        self.reads += engine::thread_block_reads().wrapping_sub(start);
+        self.pending.append(checks.into_inner());
+        Ok(rows)
+    }
+}
 
 pub(in crate::session) fn json_columns() -> Vec<crate::SelectColumn> {
     vec![system_view::column(b"QUERY PLAN", Oid::JSON)]
@@ -31,6 +78,7 @@ pub(in crate::session) fn json_plan(
     query: QuerySource<'_>,
     types: Parameters<'_>,
     verbose: bool,
+    mut analysis: Option<&mut Analysis<'_>>,
 ) -> error::Result<QueryRows> {
     let mut definitions = Vec::new();
     let mut main = if query.node.requires_cte_materialization() {
@@ -41,10 +89,11 @@ pub(in crate::session) fn json_plan(
             access,
             query,
             types,
-            executor::ExecContext::default(),
+            analysis.as_ref().map(|a| a.control).unwrap_or_default(),
             &query.node.required_ctes(),
             |scope, part| {
-                let (plan, columns) = describe(scope, part, types, verbose)?;
+                let (plan, rows) =
+                    describe(scope, part, types, verbose, analysis.as_deref_mut(), true)?;
                 let definition = query
                     .node
                     .materialized_with_clause()
@@ -56,7 +105,7 @@ pub(in crate::session) fn json_plan(
                 plan["Parent Relationship"] = json!("InitPlan");
                 plan["Subplan Name"] = json!(format!("CTE {name}"));
                 definitions.push(plan);
-                Ok((columns, Vec::new()))
+                Ok(rows)
             },
         )?;
         let body = query.node.without_with_clause();
@@ -68,16 +117,29 @@ pub(in crate::session) fn json_plan(
             },
             types,
             verbose,
+            analysis.as_deref_mut(),
+            false,
         )?
         .0
     } else {
-        describe(access, query, types, verbose)?.0
+        describe(
+            access,
+            query,
+            types,
+            verbose,
+            analysis.as_deref_mut(),
+            false,
+        )?
+        .0
     };
     if !definitions.is_empty() {
         if let Some(children) = main["Plans"].as_array_mut() {
             definitions.append(children);
         }
         main["Plans"] = Value::Array(definitions);
+    }
+    if let Some(run) = analysis.filter(|run| run.buffers) {
+        main["Shared Read Blocks"] = json!(run.reads);
     }
     let text = json!([{"Plan": main}]).to_string();
     let result = values::ScalarValue::from_bytes(&Oid::JSON.sql_type(), text.as_bytes())
@@ -90,7 +152,9 @@ fn describe(
     source: QuerySource<'_>,
     types: Parameters<'_>,
     verbose: bool,
-) -> error::Result<(Value, Vec<crate::SelectColumn>)> {
+    analysis: Option<&mut Analysis<'_>>,
+    materialize: bool,
+) -> error::Result<(Value, QueryRows)> {
     let ast = source.node.as_query().ok_or_else(sql_error::unsupported)?;
     let analyzed = select::analyze_select(
         Some(access.resolver()?),
@@ -118,7 +182,12 @@ fn describe(
         None
     };
     let plan = select::plan_select(analyzed)?;
-    let mut root = render(access, plan.root())?;
+    let metrics = PlanMetrics::default();
+    let rows = match analysis {
+        Some(run) => run.run(access, &plan, &metrics, materialize)?,
+        None => Vec::new(),
+    };
+    let mut root = render(access, &metrics, plan.root())?;
     let text = |test: parser::AstExpr<'_>| {
         let span = test.span();
         source
@@ -143,7 +212,8 @@ fn describe(
             .map(|c| String::from_utf8_lossy(&c.name))
             .collect::<Vec<_>>());
     }
-    Ok((root, plan.columns().to_vec()))
+    combine_scan_filters(&mut root);
+    Ok((root, (plan.columns().to_vec(), rows)))
 }
 
 // Follow one query block down to its predicate. On the way back, track
@@ -222,11 +292,45 @@ fn scan(access: &Access<'_>, table: &BindingId, kind: &str) -> error::Result<Val
     Ok(json!({"Node Type": kind, "Relation Name": relation.name.as_str()}))
 }
 
-fn render(access: &Access<'_>, node: &Node) -> error::Result<Value> {
+// PostgreSQL reports the rows that passed a scan filter as Actual Rows.
+// Keep the executor's pre-filter count visible as Rows Removed by Filter.
+fn combine_scan_filters(plan: &mut Value) {
+    if let Some(children) = plan.get_mut("Plans").and_then(Value::as_array_mut) {
+        for child in children {
+            combine_scan_filters(child);
+        }
+    }
+    if plan["Node Type"] != "Filter" || plan["Plans"][0]["Relation Name"].is_null() {
+        return;
+    }
+    let mut scan = plan["Plans"][0].take();
+    if let (Some(input), Some(output)) =
+        (scan["Actual Rows"].as_f64(), plan["Actual Rows"].as_f64())
+    {
+        if scan["Actual Loops"] == plan["Actual Loops"] {
+            scan["Rows Removed by Filter"] = json!(input - output);
+        }
+    }
+    for key in ["Filter", "Output", "Actual Rows", "Actual Loops"] {
+        if !plan[key].is_null() {
+            scan[key] = plan[key].take();
+        }
+    }
+    *plan = scan;
+}
+
+fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Result<Value> {
     use PhysicalNode::*;
+    let measured = |mut plan: Value| {
+        if let Some(stats) = metrics.get(node) {
+            plan["Actual Loops"] = json!(stats.loops);
+            plan["Actual Rows"] = json!(stats.rows as f64 / stats.loops as f64);
+        }
+        Ok(plan)
+    };
     let mut children = Vec::new();
     if let Some(input) = node.unary_input() {
-        children.push(render(access, input)?);
+        children.push(render(access, metrics, input)?);
     }
     let kind = match node {
         OneRow | Images { .. } | Projection { .. } | BindOuter { .. } => "Result",
@@ -243,14 +347,14 @@ fn render(access: &Access<'_>, node: &Node) -> error::Result<Value> {
         Page { .. } | Limit { .. } => "Limit",
         Append { children: branches } => {
             for branch in branches {
-                children.push(render(access, branch)?);
+                children.push(render(access, metrics, branch)?);
             }
             "Append"
         }
         ScalarApply { outer, probes } => {
-            children.push(render(access, outer)?);
+            children.push(render(access, metrics, outer)?);
             for probe in probes {
-                children.push(render(access, &probe.input)?);
+                children.push(render(access, metrics, &probe.input)?);
             }
             "Subquery Scan"
         }
@@ -280,18 +384,18 @@ fn render(access: &Access<'_>, node: &Node) -> error::Result<Value> {
                     out["Index Name"] = json!(std::str::from_utf8(&meta.name)?);
                 }
             }
-            return Ok(out);
+            return measured(out);
         }
         SubqueryFilter { outer, inner, .. } | NestedLoop { outer, inner, .. } => {
-            children.push(render(access, outer)?);
+            children.push(render(access, metrics, outer)?);
             children.push(match inner {
                 Inner::Table(table) => scan(access, table, "Seq Scan")?,
-                Inner::Query(plan) => render(access, &plan.root)?,
+                Inner::Query(plan) => render(access, metrics, &plan.root)?,
             });
             "Nested Loop"
         }
         IndexNestedLoopJoin(join) => {
-            children.push(render(access, &join.outer)?);
+            children.push(render(access, metrics, &join.outer)?);
             children.push(scan(access, &join.inner.table, "Index Scan")?);
             "Nested Loop"
         }
@@ -300,5 +404,5 @@ fn render(access: &Access<'_>, node: &Node) -> error::Result<Value> {
     if !children.is_empty() {
         plan["Plans"] = Value::Array(children);
     }
-    Ok(plan)
+    measured(plan)
 }

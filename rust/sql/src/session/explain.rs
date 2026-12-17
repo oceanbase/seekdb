@@ -15,7 +15,7 @@
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
 mod json_plan;
-pub(super) use json_plan::{json_columns, json_plan};
+pub(super) use json_plan::{Analysis, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};

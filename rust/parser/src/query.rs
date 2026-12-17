@@ -32,7 +32,7 @@ pub enum IdentityOverride {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExplainFormat {
     CostsOff { verbose: bool },
-    Json { verbose: bool },
+    Json { verbose: bool, analyze: bool, buffers: bool },
     Access,
     Extended,
 }
@@ -229,8 +229,12 @@ impl Node {
             (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
                 Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff => Some((query,
                     ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
-                Kind::ExplainPgJson | Kind::ExplainPgVerboseJson => Some((query,
-                    ExplainFormat::Json { verbose: format.kind == Kind::ExplainPgVerboseJson })),
+                Kind::ExplainPgJson | Kind::ExplainPgVerboseJson | Kind::ExplainPgAnalyzeJson
+                | Kind::ExplainPgBuffersJson => Some((query, ExplainFormat::Json {
+                    verbose: format.kind == Kind::ExplainPgVerboseJson,
+                    analyze: matches!(format.kind, Kind::ExplainPgAnalyzeJson | Kind::ExplainPgBuffersJson),
+                    buffers: format.kind == Kind::ExplainPgBuffersJson,
+                })),
                 Kind::ExplainTraditional => Some((query, ExplainFormat::Access)),
                 Kind::ExplainExtended => Some((query, ExplainFormat::Extended)),
                 _ => None,

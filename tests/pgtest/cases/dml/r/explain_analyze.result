@@ -1,0 +1,10 @@
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"id>1","Node Type":"Seq Scan","Relation Name":"filtered","Rows Removed by Filter":1.0}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Node Type":"Result","Parent Relationship":"InitPlan","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"Filter":"id>1","Node Type":"Seq Scan","Relation Name":"filtered","Rows Removed by Filter":1.0}],"Subplan Name":"CTE active"},{"Actual Loops":1,"Actual Rows":1.0,"Filter":"id=2","Node Type":"Filter","Plans":[{"Actual Loops":1,"Actual Rows":2.0,"CTE Name":"active","Node Type":"CTE Scan"}]}]}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}]}}]
+application_name
+executed
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}],"Shared Read Blocks":0}}]

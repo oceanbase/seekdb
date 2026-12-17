@@ -4361,7 +4361,9 @@ peg::parser! {
         rule explain_verbose() = kw("verbose") (kw("on") / kw("true") / "1" _)?
         rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(enabled(mode.postgres) "(" _ kind:(
-                    explain_verbose() "," _ kw("format") kw("json") { Kind::ExplainPgVerboseJson }
+                    kw("analyze") "," _ kw("buffers") "," _ kw("format") kw("json") { Kind::ExplainPgBuffersJson }
+                    / kw("analyze") "," _ kw("format") kw("json") { Kind::ExplainPgAnalyzeJson }
+                    / explain_verbose() "," _ kw("format") kw("json") { Kind::ExplainPgVerboseJson }
                     / kw("format") kw("json") "," _ explain_verbose() { Kind::ExplainPgVerboseJson }
                     / kw("format") kw("json") { Kind::ExplainPgJson }
                     / explain_verbose() "," _ explain_costs_off() { Kind::ExplainVerboseCostsOff }
