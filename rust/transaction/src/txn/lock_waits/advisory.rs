@@ -51,6 +51,7 @@ struct Request {
     tx: TxId,
     key: Key,
     grant: Grant,
+    waiting_since: Option<std::time::SystemTime>,
 }
 
 impl Request {
@@ -90,7 +91,7 @@ impl AdvisoryLocks {
     }
 
     fn grant(&mut self, request: Request) -> Result<()> {
-        let Request { key, grant, tx } = request;
+        let Request { key, grant, tx, .. } = request;
         let count = self
             .grants
             .entry(key)
@@ -164,6 +165,32 @@ impl AdvisoryLocks {
         self.rollback(tx, 0);
     }
 
+    pub(super) fn activity(&self) -> Vec<super::super::AdvisoryActivity> {
+        use super::super::AdvisoryActivity;
+        let mut rows = Vec::new();
+        for (&(database, key), grants) in &self.grants {
+            // The same backend can hold the same mode at both session and
+            // transaction scope. pg_locks reports it once per granted mode.
+            let mut modes = std::collections::BTreeSet::new();
+            for grant in grants.keys() {
+                if modes.insert((grant.client, grant.shared)) {
+                    rows.push(AdvisoryActivity {
+                        database, key, client_id: grant.client,
+                        shared: grant.shared, waiting_since: None,
+                    });
+                }
+            }
+        }
+        rows.extend(self.waiting.iter().map(|request| AdvisoryActivity {
+            database: request.key.0,
+            key: request.key.1,
+            client_id: request.grant.client,
+            shared: request.grant.shared,
+            waiting_since: request.waiting_since,
+        }));
+        rows
+    }
+
     pub(super) fn waiting_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
         self.waiting.iter().map(|request| request.tx)
     }
@@ -225,6 +252,7 @@ impl Engine {
                 let request = Request {
                     tx: tx.id,
                     key: (database, key),
+                    waiting_since: None,
                     grant: Grant {
                         client: entry.workspace().client_id,
                         transaction: (scope == AdvisoryScope::Transaction).then_some(tx.id),
@@ -240,7 +268,10 @@ impl Engine {
                     return Ok(false);
                 }
                 if !queued {
-                    locks.waiting.push_back(request);
+                    locks.waiting.push_back(Request {
+                        waiting_since: Some(std::time::SystemTime::now()),
+                        ..request
+                    });
                     queued = true;
                 }
                 let mut holders = Vec::new();

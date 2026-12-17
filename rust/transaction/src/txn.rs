@@ -115,12 +115,21 @@ pub struct LockActivity {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct AdvisoryActivity {
+    pub database: u32,
+    pub key: AdvisoryKey,
+    pub client_id: u32,
+    pub shared: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
 /// The live owners and their object locks are captured under one state
 /// guard, including transactions that currently hold no relation lock.
 #[derive(Default)]
 pub struct LockSnapshot {
     pub owners: Vec<(TxId, u32)>,
     pub objects: Vec<LockActivity>,
+    pub advisory: Vec<AdvisoryActivity>,
 }
 
 /// An observation of one undecided transaction.

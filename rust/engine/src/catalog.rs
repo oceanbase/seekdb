@@ -56,7 +56,17 @@ impl View for Snapshot {
                 fast_path: lock.fast_path,
                 waiting_since: lock.waiting_since,
             }).collect();
-        Ok(catalog_storage::LockSnapshot { owners, objects })
+        let advisory = snapshot.advisory.into_iter().map(|lock| {
+            let (class_id, object_id, sub_id) = match lock.key {
+                transaction::AdvisoryKey::Single(key) => ((key >> 32) as u32, key as u32, 1),
+                transaction::AdvisoryKey::Pair(a, b) => (a as u32, b as u32, 2),
+            };
+            catalog_storage::AdvisoryLock {
+                database: lock.database, client_id: lock.client_id,
+                class_id, object_id, sub_id, shared: lock.shared, waiting_since: lock.waiting_since,
+            }
+        }).collect();
+        Ok(catalog_storage::LockSnapshot { owners, objects, advisory })
     }
 
     fn version(&self) -> u64 {

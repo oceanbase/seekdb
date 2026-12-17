@@ -358,6 +358,7 @@ impl super::Snapshot {
                 });
             }
         }
+        snapshot.advisory = state.live.lock_waits.advisory.activity();
         Ok(snapshot)
     }
 

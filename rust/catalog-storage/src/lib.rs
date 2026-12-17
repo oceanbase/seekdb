@@ -64,7 +64,18 @@ pub struct RelationLock {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct AdvisoryLock {
+    pub database: u32,
+    pub client_id: u32,
+    pub class_id: u32,
+    pub object_id: u32,
+    pub sub_id: i16,
+    pub shared: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
 pub struct LockSnapshot {
+    pub advisory: Vec<AdvisoryLock>,
     pub owners: Vec<(u64, u32)>,
     pub objects: Vec<RelationLock>,
 }

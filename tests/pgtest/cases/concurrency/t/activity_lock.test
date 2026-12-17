@@ -28,6 +28,12 @@ SELECT pg_try_advisory_xact_lock(1122) AS held;
 SELECT pg_advisory_xact_lock(1122) AS resumed;
 --source include/wait_for_ddl_lock.inc
 SELECT count(*) AS advisory_waiters FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)) AND datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory' AND query LIKE '%pg_advisory_xact_lock(1122)%';
+SELECT count(*) AS paired FROM pg_locks h JOIN pg_locks w
+  ON w.locktype=h.locktype AND w.database IS NOT DISTINCT FROM h.database
+  AND w.classid IS NOT DISTINCT FROM h.classid AND w.objid IS NOT DISTINCT FROM h.objid
+  AND w.objsubid IS NOT DISTINCT FROM h.objsubid
+  WHERE h.pid=pg_backend_pid() AND h.locktype='advisory' AND h.granted
+    AND NOT w.granted AND w.waitstart IS NOT NULL AND h.waitstart IS NULL;
 COMMIT;
 --switch waiter
 --reap
@@ -36,3 +42,11 @@ SELECT count(*) AS released FROM pg_stat_activity WHERE datname=current_database
 --disconnect observer
 --disconnect waiter
 DROP TABLE target;
+SELECT pg_try_advisory_lock(-2) AS session_lock;
+BEGIN;
+SELECT pg_try_advisory_xact_lock(-2) AS reentered, pg_try_advisory_xact_lock_shared(-1,4) AS shared_lock;
+SELECT classid, objid, objsubid, mode, granted, fastpath FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' ORDER BY objsubid;
+ROLLBACK;
+SELECT count(*) AS held_after_rollback FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory';
+SELECT pg_advisory_unlock(-2) AS unlocked;
+SELECT count(*) AS held_after_unlock FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory';

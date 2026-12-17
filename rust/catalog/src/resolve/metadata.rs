@@ -197,6 +197,31 @@ impl Resolver<'_, '_> {
         use catalog_storage::ObjectLockMode::*;
         let mut rows = Vec::new();
         let snapshot = self.reader.snapshot.lock_activity()?;
+        let wait_start = |since: Option<std::time::SystemTime>| {
+            since.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_micros()).ok())
+                .map(ScalarValue::bigint)
+                .unwrap_or(ScalarValue::NULL)
+        };
+        if !snapshot.advisory.is_empty() {
+            let owners: std::collections::BTreeMap<_, _> =
+                snapshot.owners.iter().map(|&(id, pid)| (pid, id)).collect();
+            for lock in snapshot.advisory {
+                let pid = lock.client_id;
+                // A session-level lock can outlive the active transaction.
+                let id = owners.get(&pid).copied().unwrap_or(0);
+                rows.push(vec![
+                    text("advisory"), ScalarValue::bigint(lock.database.into()),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::bigint(lock.class_id.into()), ScalarValue::bigint(lock.object_id.into()),
+                    ScalarValue::bigint(lock.sub_id.into()), text(format!("{pid}/{id}")),
+                    ScalarValue::bigint(i64::from(pid as i32)),
+                    text(if lock.shared { "ShareLock" } else { "ExclusiveLock" }),
+                    ScalarValue::bigint(lock.waiting_since.is_none().into()), ScalarValue::bigint(0),
+                    wait_start(lock.waiting_since),
+                ]);
+            }
+        }
         for (id, pid) in snapshot.owners {
             // SeekDB reserves a full transaction ID when it registers a
             // transaction. PG's xid is the low 32 bits of that identifier.
@@ -224,11 +249,7 @@ impl Resolver<'_, '_> {
                 Exclusive => "ExclusiveLock",
                 AccessExclusive => "AccessExclusiveLock",
             };
-            let start = lock.waiting_since
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|d| i64::try_from(d.as_micros()).ok())
-                .map(|us| ScalarValue::bigint(us))
-                .unwrap_or(ScalarValue::NULL);
+            let start = wait_start(lock.waiting_since);
             rows.push(vec![
                 text("relation"), ScalarValue::bigint(database.0.into()), ScalarValue::bigint(relation.into()),
                 ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
