@@ -185,11 +185,11 @@ impl Conflict {
         let mut guard = Vec::new();
         let update = action
             .map(|(node, count, condition)| {
-                // DO NOTHING cannot fire an UPDATE trigger. Only the update
-                // action requires the additional before/statement phases.
+                // Row blocks run in Writer::update, including UPDATE OF filtering.
+                // Other programs and statement triggers need separate setup.
                 let event = catalog::TriggerEvent::Update;
                 if table.row_triggers(event).any(|trigger|
-                    trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
+                    !matches!(trigger.program, catalog::TriggerProgram::Block(_)))
                     || [true, false].into_iter().any(|before|
                         table.statement_triggers(event, before).next().is_some())
                 {
@@ -306,23 +306,24 @@ impl Conflict {
                 combined = [row, &values[self.keys.len()..], args].concat();
                 &combined
             };
-            let mut skipped = false;
+            let mut found = false;
             let (matched, _) = executor::execute_write_checked(
                 &update.operation, values, writer, table, eval, control, |writer, before| {
-                    if !self.guard.is_empty() {
-                        writer.reserve_old_key(table, before.values())?;
-                        skipped = !scalar::matches_filter(&self.guard, before, values, eval)?;
-                    }
-                    Ok(!skipped)
+                    found = true;
+                    if self.guard.is_empty() { return Ok(true); }
+                    writer.reserve_old_key(table, before.values())?;
+                    Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
                 })?;
-            if skipped { return Ok(false); }
-            if matched == 0 {
+            if !found {
                 // A concurrent transaction committed after the statement snapshot.
                 return Err(engine::TransactionError::Outcome(
                     error::transaction::Failure::StaleWrite,
                 )
                 .into());
             }
+            // The guard or a BEFORE UPDATE trigger returning NULL suppressed
+            // the target row. A missing row above must still retry.
+            if matched == 0 { return Ok(false); }
             if matched != 1 {
                 return Err(sql_error::invalid_row());
             }
