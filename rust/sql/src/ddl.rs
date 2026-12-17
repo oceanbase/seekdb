@@ -914,15 +914,12 @@ pub(crate) fn resolve_column_type(
         }
         if ty == sql_types::Oid::TIMESTAMPTZ && def.data_type == ColumnKind::PgTimestamp {
             def.change_type(ColumnKind::PgTimestampTz, def.size);
+        } else if matches!(ty, sql_types::Oid::TEXT | sql_types::Oid::BYTEA) {
+            let (kind, width) = storage_type(ty.sql_type())?;
+            def.change_type(kind, width);
         } else if def.data_type == ColumnKind::Composite {
-            if ty == sql_types::postgres::Oid::BYTEA {
-                let kind = sql_types::LobSize::Normal;
-                def.change_type(ColumnKind::Blob(kind), kind.max_bytes());
-            } else {
-                let (kind, width) =
-                    ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
-                def.change_type(kind, width);
-            }
+            let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
+            def.change_type(kind, width);
         }
     } else if let Some(domain) = resolver.domain_type(oid)? {
         let (kind, size) = storage_type(domain.clone())?;

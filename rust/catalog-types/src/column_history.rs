@@ -46,7 +46,9 @@ impl ColumnKind {
         if ty.is_named_enum() {
             return Some((Self::NamedEnum, 4));
         }
-        let lob = LobSize::Normal;
+        // Unbounded PostgreSQL text and bytea must fit any payload the
+        // row codec can store. The codec checks the combined encoded row.
+        let lob = ty.lob_size().unwrap_or(LobSize::Medium);
         Some(match ty.builtin()? {
             Oid::BOOL => (ColumnKind::Boolean, 1),
             Oid::FLOAT4 => (ColumnKind::Float4, 4),
