@@ -124,8 +124,6 @@ impl SqlType {
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
                 | Oid::INT4_ARRAY
-                | Oid::ACL_ITEM
-                | Oid::ACL_ITEM_ARRAY
                 | Oid::TEXT_ARRAY
                 | Oid::REGROLE
         ) && !self.is_lob()
@@ -149,7 +147,10 @@ impl SqlType {
         self.0.lob_size()
     }
     pub fn is_binary_string(&self) -> bool {
-        self.oid() == Oid::BYTEA
+        // aclitem values cross the SQL boundary in their catalog encoding;
+        // rendering them as PostgreSQL text needs role names and arrives
+        // with the privilege views.
+        matches!(self.oid(), Oid::BYTEA | Oid::ACL_ITEM | Oid::ACL_ITEM_ARRAY)
     }
 
     #[inline]

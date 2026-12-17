@@ -324,9 +324,17 @@ mod tests {
     }
 
     #[test]
-    fn acl_types_are_registered_and_map_to_text_values() {
+    fn acl_types_are_registered_and_carry_bytes_or_text() {
         for ty in [Oid::ACL_ITEM, Oid::ACL_ITEM_ARRAY, Oid::TEXT_ARRAY, Oid::REGROLE] {
             assert!(Oid::BUILTINS.contains(&ty));
+        }
+        // Catalog ACL values are binary until text rendering lands; text[]
+        // and regrole are text.
+        for ty in [Oid::ACL_ITEM, Oid::ACL_ITEM_ARRAY] {
+            assert!(ty.sql_type().is_binary_string(), "{ty}");
+            assert!(!ty.sql_type().is_text(), "{ty}");
+        }
+        for ty in [Oid::TEXT_ARRAY, Oid::REGROLE] {
             assert!(ty.sql_type().is_varchar(), "{ty}");
         }
     }
