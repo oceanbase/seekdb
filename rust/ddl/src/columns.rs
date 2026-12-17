@@ -14,7 +14,7 @@
 
 mod alter_table;
 mod changes;
-pub use changes::{append_column, retype_column, ColumnAddition};
+pub use changes::{append_column, retype_column, AttributeChange, ColumnAddition};
 
 use super::{rewrite::RowWork, Ddl, DropBehavior};
 use catalog::{
@@ -47,12 +47,12 @@ pub struct Alteration<'a> {
     type_changes: std::collections::BTreeMap<u64, changes::Conversion>,
     transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
     pub(super) expressions: super::TableExpressions<'a>,
-    pub regenerated: BTreeSet<u64>,
-    pub identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
+    regenerated: BTreeSet<u64>,
+    identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
     /// Only a column born with IDENTITY assigns values to existing rows.
     identity_backfill: BTreeSet<u64>,
     serials: Vec<(catalog::Oid, i64)>,
-    pub schema: VersionedColumns,
+    schema: VersionedColumns,
     not_null: Vec<NotNullName>,
     primary_name: Option<String>,
     separate_primary: Option<u64>,

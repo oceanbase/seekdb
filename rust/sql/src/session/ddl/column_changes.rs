@@ -536,45 +536,37 @@ fn apply_column<'a, 'eval>(
         plan.drop_column(id, behavior)?;
         return Ok(true);
     }
-    let column = plan.schema.columns.iter_mut().find(|c| c.definition.storage.id == id)
-        .ok_or(catalog::Error::InvalidCatalog)?;
-    if column.definition.identity.is_some() && matches!(change, ColumnChange::NotNull(_, false)) {
-        return Err(identity_error(relname, column_name, false));
-    }
-    match change {
+    use ddl::AttributeChange;
+    let attribute = match change {
         ColumnChange::Identity { name, change } => {
-            return alter_identity(
-                &mut column.definition,
-                name,
-                change,
-                relname,
-                notices,
-                &mut plan.identity_changes,
-            );
+            let Some(change) = bind_identity(column, name, change, relname, notices)? else {
+                return Ok(false);
+            };
+            change
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
-        ColumnChange::Type { .. } => unreachable!(),
-        ColumnChange::Compression { method, .. } => {
-            crate::ddl::set_column_compression(&mut column.definition, method)?;
-        }
-        ColumnChange::Storage { strategy, .. } => {
-            crate::ddl::set_column_storage(&mut column.definition, strategy)?;
-        }
+        ColumnChange::Compression { method, .. } =>
+            AttributeChange::Compression(crate::ddl::column_compression(column, method)?),
+        ColumnChange::Storage { strategy, .. } =>
+            AttributeChange::Storage(crate::ddl::column_storage(column, strategy)?),
         ColumnChange::NotNull(_, enabled) => {
-            if !enabled && column.definition.key_position != 0 {
+            if !enabled && column.identity.is_some() {
+                return Err(identity_error(relname, column_name, false));
+            }
+            if !enabled && column.key_position != 0 {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_TABLE_DEFINITION,
                     format!(r#"column "{}" is in a primary key"#, String::from_utf8_lossy(column_name)),
                 ).into());
             }
-            column.definition.nullable = !enabled;
+            AttributeChange::NotNull(enabled)
         }
         ColumnChange::Generation {
             name,
             expression,
             if_exists,
         } => {
-            if !column.definition.generated {
+            if !column.generated {
                 let message = format!(
                     r#"column "{}" of relation "{relname}" is not a generated column"#,
                     String::from_utf8_lossy(name)
@@ -592,7 +584,7 @@ fn apply_column<'a, 'eval>(
                 )
                 .into());
             }
-            if expression.is_none() && column.definition.storage.virtual_only {
+            if expression.is_none() && column.storage.virtual_only {
                 let mut error = sql_error::Diagnostic::error(
                     sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                     "ALTER TABLE / DROP EXPRESSION is not supported for virtual generated columns",
@@ -603,19 +595,20 @@ fn apply_column<'a, 'eval>(
                 ));
                 return Err(error.into());
             }
-            column.definition.generated = false;
-            crate::ddl::defaults::set(resolver, context, &mut column.definition, None, None)?;
             if let Some(expression) = expression {
-                plan.regenerated.insert(column.definition.storage.id);
                 edits.generated.push((name, expression));
             }
+            AttributeChange::Generation { replace: expression.is_some() }
         }
         ColumnChange::Default(_, value) => {
-            change_default(&mut column.definition, resolver, context, relname, value)?;
+            let mut bound = column.clone();
+            change_default(&mut bound, resolver, context, relname, value)?;
+            AttributeChange::Default(bound.storage.has_current_default.then_some(bound.storage.current_default))
         }
-        ColumnChange::Drop { .. } | ColumnChange::Primary { .. } |
-        ColumnChange::Add { .. } => unreachable!(),
-    }
+        ColumnChange::Drop { .. } | ColumnChange::Primary { .. }
+        | ColumnChange::Type { .. } | ColumnChange::Add { .. } => unreachable!(),
+    };
+    plan.alter_attribute(id, attribute)?;
     Ok(true)
 }
 
@@ -662,14 +655,13 @@ pub(super) fn change_default(
     Ok(())
 }
 
-fn alter_identity(
-    column: &mut catalog_types::column_history::ColumnDefinition,
+fn bind_identity(
+    column: &catalog_types::column_history::ColumnDefinition,
     name: &[u8],
     change: parser::IdentityChange<'_>,
     table: &str,
     notices: &mut super::Notices,
-    changes: &mut std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
-) -> error::Result<bool> {
+) -> error::Result<Option<ddl::AttributeChange>> {
     use parser::IdentityChange;
     let describe = |reason: &str| {
         format!(
@@ -683,9 +675,11 @@ fn alter_identity(
             describe(reason),
         )
     };
+    let mut definition = column.identity.as_deref().copied();
+    let mut sequence = None;
     match change {
         IdentityChange::Add(node) => {
-            if column.identity.is_some() {
+            if definition.is_some() {
                 return Err(invalid("is already an identity column").into());
             }
             let identity = binding::ddl::bind_identity(node, column.data_type)
@@ -698,20 +692,20 @@ fn alter_identity(
             if column.storage.has_current_default || column.generated {
                 return Err(invalid("already has a default value").into());
             }
-            column.identity = Some(Box::new(identity));
+            definition = Some(identity);
         }
-        IdentityChange::Drop { if_exists: true } if column.identity.is_none() => {
+        IdentityChange::Drop { if_exists: true } if definition.is_none() => {
             notices.push((
                 sql_error::SqlState::SUCCESSFUL_COMPLETION,
                 describe("is not an identity column, skipping"),
             ));
-            return Ok(false);
+            return Ok(None);
         }
-        _ if column.identity.is_none() => return Err(invalid("is not an identity column").into()),
-        IdentityChange::Drop { .. } => column.identity = None,
+        _ if definition.is_none() => return Err(invalid("is not an identity column").into()),
+        IdentityChange::Drop { .. } => definition = None,
         IdentityChange::Set(node) => {
             use binding::ddl::ColumnError;
-            let identity = column.identity.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
+            let identity = definition.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
             let mut mode = node.identity_settings().filter(|(kind, _)| *kind == parser::NodeKind::IdentityMode);
             if let Some((_, always)) = mode.next() {
                 if mode.next().is_some() {
@@ -729,12 +723,12 @@ fn alter_identity(
                     identity.options = delta.apply(kind, Some((kind, identity.options)))
                         .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
                 } else {
-                    changes.entry(identity.sequence).or_default().push(delta);
+                    sequence = Some(delta);
                 }
             }
         }
     }
-    Ok(true)
+    Ok(Some(ddl::AttributeChange::Identity { definition, sequence }))
 }
 
 /// A generation expression is a bound row expression. Coercing its result

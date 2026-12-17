@@ -760,7 +760,7 @@ pub(crate) fn resolve_column_declaration(
 ) -> error::Result<()> {
     resolve_column_type(resolver, target, def)?;
     for attr in attributes.iter().filter(|attr| attr.kind() == parser::NodeKind::PgStorage) {
-        set_column_storage(def, attr.as_text())?;
+        def.storage_strategy = column_storage(def, attr.as_text())?;
     }
     let mut compression = attributes.iter().filter(|attr| attr.kind() == parser::NodeKind::PgCompression);
     if let Some(attr) = compression.next() {
@@ -768,7 +768,7 @@ pub(crate) fn resolve_column_declaration(
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 r#"syntax error at or near "compression""#).at_offset(duplicate.span().start).into());
         }
-        set_column_compression(def, attr.as_text())?;
+        def.compression = column_compression(def, attr.as_text())?;
     }
     let Some(clause) = column_collation(attributes)? else {
         return Ok(());
@@ -777,10 +777,10 @@ pub(crate) fn resolve_column_declaration(
     resolve_collation(resolver, clause, ty)
 }
 
-pub(crate) fn set_column_compression(
-    def: &mut catalog_types::column_history::ColumnDefinition,
+pub(crate) fn column_compression(
+    def: &catalog_types::column_history::ColumnDefinition,
     method: &[u8],
-) -> error::Result<()> {
+) -> error::Result<Option<catalog_types::column_history::CompressionMethod>> {
     use catalog_types::column_history::CompressionMethod;
     use sql_error::{Diagnostic, SqlState};
     let method = std::str::from_utf8(method)?;
@@ -790,7 +790,7 @@ pub(crate) fn set_column_compression(
                 format!("column data type {} does not support compression", ty.display_name())).into());
         }
     }
-    def.compression = match method {
+    let value = match method {
         "default" => None,
         "pglz" => Some(CompressionMethod::Pglz),
         "lz4" => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
@@ -798,13 +798,13 @@ pub(crate) fn set_column_compression(
         _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
             format!(r#"invalid compression method "{method}""#)).into()),
     };
-    Ok(())
+    Ok(value)
 }
 
-pub(crate) fn set_column_storage(
-    def: &mut catalog_types::column_history::ColumnDefinition,
+pub(crate) fn column_storage(
+    def: &catalog_types::column_history::ColumnDefinition,
     strategy: &[u8],
-) -> error::Result<()> {
+) -> error::Result<Option<catalog_types::column_history::StorageStrategy>> {
     use catalog_types::column_history::StorageStrategy;
     use sql_error::{Diagnostic, SqlState};
     let strategy = std::str::from_utf8(strategy)?;
@@ -823,8 +823,7 @@ pub(crate) fn set_column_storage(
                 format!("column data type {} can only have storage PLAIN", ty.display_name())).into());
         }
     }
-    def.storage_strategy = value;
-    Ok(())
+    Ok(value)
 }
 
 pub(crate) fn resolve_collation(

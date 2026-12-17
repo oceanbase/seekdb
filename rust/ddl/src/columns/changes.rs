@@ -16,7 +16,9 @@
 //! then validate the target default independently of the conversion.
 
 use super::Alteration;
-use catalog_types::column_history::ColumnDefinition;
+use catalog_types::column_history::{
+    ColumnDefinition, CompressionMethod, Identity, SequenceChanges, StorageStrategy,
+};
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn, VersionedColumns};
 use sql_types::SqlType;
 
@@ -298,6 +300,69 @@ impl<'a> Alteration<'a> {
         column.definition.key_position = 1;
         column.definition.nullable = false;
         column.lifetime.added = 0;
+        Ok(())
+    }
+}
+
+/// Bound inputs for operations on an existing column. They cannot replace
+/// the column ID, lifetime, name or historical missing value.
+pub enum AttributeChange {
+    Identity {
+        definition: Option<Identity>,
+        sequence: Option<SequenceChanges>,
+    },
+    Default(Option<Vec<u8>>),
+    Generation {
+        replace: bool,
+    },
+    Compression(Option<CompressionMethod>),
+    Storage(Option<StorageStrategy>),
+    NotNull(bool),
+}
+
+impl Alteration<'_> {
+    pub fn alter_attribute(&mut self, id: u64, change: AttributeChange) -> error::Result<()> {
+        use AttributeChange::*;
+        let column = &mut self.live_column(id)?.definition;
+        match change {
+            Compression(method) => column.compression = method,
+            Storage(strategy) => column.storage_strategy = strategy,
+            NotNull(enabled) => {
+                if !enabled && (column.identity.is_some() || column.key_position != 0) {
+                    return Err(catalog::Error::RequiredByPrimaryKey.into());
+                }
+                column.nullable = !enabled;
+            }
+            Identity {
+                definition,
+                sequence,
+            } => {
+                column.identity = definition.map(Box::new);
+                if let Some(delta) = sequence {
+                    let oid = definition
+                        .map(|v| v.sequence)
+                        .filter(|oid| *oid != catalog::Oid::INVALID)
+                        .ok_or(catalog::Error::InvalidCatalog)?;
+                    self.identity_changes.entry(oid).or_default().push(delta);
+                }
+            }
+            Default(value) => {
+                column.storage.has_current_default = value.is_some();
+                column.storage.current_default_is_expression = value.is_some();
+                column.storage.current_default = value.unwrap_or_default();
+            }
+            Generation { replace } => {
+                // The final expression is bound after all edits have supplied
+                // their column identities. Remove the old encoded expression now.
+                column.generated = false;
+                column.storage.has_current_default = false;
+                column.storage.current_default_is_expression = false;
+                column.storage.current_default.clear();
+                if replace {
+                    self.regenerated.insert(id);
+                }
+            }
+        }
         Ok(())
     }
 }

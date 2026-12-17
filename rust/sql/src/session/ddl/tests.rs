@@ -647,19 +647,13 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
-                plan.schema.columns[0].definition.name = b"new metadata".to_vec();
-                Ok(true)
-            })),
+            run_ddl(&instance, |ddl| ddl.rename_column("events".into(), old.version(), "old layout", "new metadata", false)),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         run_ddl(&instance, |ddl| {
-            ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
-                plan.schema.columns[0].definition.name = b"new metadata".to_vec();
-                Ok(true)
-            })
+            ddl.rename_column("events".into(), old.version(), "old layout", "new metadata", false)
         })
         .unwrap();
         let previous = database(&instance)
@@ -672,10 +666,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         );
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.alter_table("events".into(), old.version(), ::ddl::AlterMode::Definition, |_, plan| {
-                plan.schema.columns[0].definition.name = b"lost update".to_vec();
-                Ok(true)
-            })),
+            run_ddl(&instance, |ddl| ddl.rename_column("events".into(), old.version(), "old layout", "lost update", false)),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());
