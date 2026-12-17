@@ -26,6 +26,27 @@ const TEXT: SqlType = Oid::TEXT.sql_type();
 const BYTEA: SqlType = Oid::BYTEA.sql_type();
 
 #[test]
+fn array_membership_observes_rebound_values_in_nested_evaluations() {
+    let parameter = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type()).unwrap();
+    let expression = PhysicalExpr::try_new(
+        PhysicalExprKind::Binary(BinaryOp::ArrayMember(Oid::TEXT_ARRAY), parameter, PhysicalExpr::input(InputSlot(0), TEXT)),
+        BOOLEAN,
+    ).unwrap();
+    let cache = ArrayMembership::default();
+    let context = EvalContext { array_membership: Some(&cache), ..Default::default() };
+    let text = |s: &str| postgres::text(s.to_owned());
+    let eval = |v: ScalarValue, a: ScalarValue| expression.evaluate_with_values(&[v], &[a], context);
+    let first = text("{blue,blue,NULL}");
+    assert_eq!(eval(text("blue"), first.clone()), Ok(ScalarValue::boolean(true)));
+    assert_eq!(eval(text("red"), first.clone()), Ok(ScalarValue::NULL));
+    assert_eq!(eval(text("blue"), text("{red}")), Ok(ScalarValue::boolean(false)));
+    assert_eq!(eval(text("blue"), first), Ok(ScalarValue::boolean(true)));
+    assert_eq!(eval(ScalarValue::NULL, text("{}")), Ok(ScalarValue::boolean(false)));
+    assert_eq!(eval(ScalarValue::NULL, text("{red}")), Ok(ScalarValue::NULL));
+    assert_eq!(eval(text("blue"), ScalarValue::NULL), Ok(ScalarValue::NULL));
+}
+
+#[test]
 fn membership_stops_on_cancellation_and_disconnect() {
     with_test_context(|context| {
         use std::cell::Cell;

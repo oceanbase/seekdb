@@ -25,6 +25,7 @@ pub use sql_types::postgres::Comparison;
 
 pub mod interval;
 mod postgres;
+pub use postgres::ArrayMembership;
 mod filter_constants;
 pub use filter_constants::bind_filter_constants;
 mod time_zone;
@@ -86,6 +87,7 @@ pub struct EvalContext<'a> {
     pub assignment_mode: AssignmentMode,
     pub assignment_site: Option<AssignmentSite>,
     pub control: ExecControl<'a>,
+    pub array_membership: Option<&'a ArrayMembership>,
 }
 
 pub enum Warning<'a> {
@@ -1771,6 +1773,12 @@ impl PhysicalExpr {
                     return Ok(ScalarValue::NULL);
                 }
                 Ok(comparison.test(&value, child(right)?, left.result_type(), right.result_type(), context)?.into())
+            }
+            PhysicalExprKind::Binary(BinaryOp::ArrayMember(ty), array, key)
+                if let (Some(cache), PhysicalExprKind::Parameter { slot }) = (context.array_membership, array.kind()) =>
+            {
+                let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
+                cache.lookup(*slot, *ty, value, &operand(key)?.into_owned())
             }
             PhysicalExprKind::Binary(op, left, right) => {
                 let left = operand(left)?;

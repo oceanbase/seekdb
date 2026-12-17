@@ -1261,6 +1261,72 @@ pub(super) fn array_push(
     Ok(text(array.to_string()))
 }
 
+/// Bound array arguments are stable across the rows of one execution.
+/// Keep the index out of the plan so rebinding cannot reuse an earlier set.
+#[derive(Default)]
+pub struct ArrayMembership {
+    entries: std::cell::RefCell<std::collections::HashMap<usize, Members>>,
+}
+
+struct Members {
+    source: ScalarValue,
+    ty: Oid,
+    keys: std::collections::HashSet<String>,
+    has_null: bool,
+}
+
+impl ArrayMembership {
+    pub(super) fn lookup(
+        &self,
+        slot: usize,
+        ty: Oid,
+        array: &ScalarValue,
+        key: &ScalarValue,
+    ) -> Result<ScalarValue, Error> {
+        let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
+        let mut entries = self.entries.borrow_mut();
+        // A nested execution can use the same slot with different parameters.
+        // Retaining the source also keeps shared byte storage alive.
+        let matches = entries.get(&slot).is_some_and(|entry| {
+            entry.ty == ty && entry.source.as_bytes().ok().flatten().is_some_and(|old| {
+                std::ptr::eq(old, bytes) || old == bytes
+            })
+        });
+        if !matches {
+            let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+            let values = Array::parse(literal, ty).ok_or(Error::InvalidText)?.elements;
+            let has_null = values.iter().any(Option::is_none);
+            let keys = values.into_iter().flatten().collect();
+            entries.insert(slot, Members { source: array.clone(), ty, keys, has_null });
+        }
+        let set = &entries[&slot];
+        membership(ty, key, set.keys.is_empty() && !set.has_null, set.has_null, |item| set.keys.contains(item))
+    }
+}
+
+fn membership(
+    ty: Oid,
+    key: &ScalarValue,
+    empty: bool,
+    has_null: bool,
+    contains: impl FnOnce(&str) -> bool,
+) -> Result<ScalarValue, Error> {
+    if empty {
+        return Ok(ScalarValue::boolean(false));
+    }
+    if key.is_null() {
+        return Ok(ScalarValue::NULL);
+    }
+    let needle = render(key, ty.array_element().ok_or(Error::InvalidProgram)?)?;
+    Ok(if contains(&needle) {
+        ScalarValue::boolean(true)
+    } else if has_null {
+        ScalarValue::NULL
+    } else {
+        ScalarValue::boolean(false)
+    })
+}
+
 pub(super) fn array(
     op: super::BinaryOp,
     left: &ScalarValue,
@@ -1326,22 +1392,9 @@ pub(super) fn array(
             }
             Ok(text(result.to_string()))
         }
-        (ArrayMember(_), _, _) => {
-            if values.is_empty() {
-                return Ok(ScalarValue::bigint(0));
-            }
-            if right.is_null() {
-                return Ok(ScalarValue::NULL);
-            }
-            let needle = render(right, ty.array_element().ok_or(Error::InvalidProgram)?)?;
-            if values.iter().flatten().any(|item| item == &needle) {
-                Ok(ScalarValue::bigint(1))
-            } else if values.iter().any(Option::is_none) {
-                Ok(ScalarValue::NULL)
-            } else {
-                Ok(ScalarValue::bigint(0))
-            }
-        }
+        (ArrayMember(_), _, _) => membership(ty, right, values.is_empty(), values.iter().any(Option::is_none), |needle| {
+            values.iter().flatten().any(|item| item == needle)
+        }),
         (ArrayUpper(_), Some(1), _) if !values.is_empty() => {
             Ok(ScalarValue::bigint(i64::from(array.lower) + values.len() as i64 - 1))
         }
