@@ -40,7 +40,6 @@ impl Session {
                 let root = locked.target.oid() == expected.oid;
                 let relname = owner.table;
                 let context = self.compile_settings().binding(owner.schema.as_bytes(), false);
-                let mut changed = false;
                 let mut edits = ColumnEdits::default();
                 let mut local_notices = super::Notices::default();
                 for command in &actions.commands {
@@ -85,17 +84,17 @@ impl Session {
                             if root { plan.add_foreign_key(super::foreign_key::bind(resolver, key)?); }
                         }
                         Cmd::NotNullInheritance(name, local) => {
-                            changed |= plan.set_not_null_inheritance(locked, name, local)?;
+                            plan.set_not_null_inheritance(locked, name, local)?;
                         }
                         Cmd::LocalNotNull(column, enabled) => {
                             if root {
-                                changed |= plan.local_not_null(locked, column, enabled)?;
+                                plan.local_not_null(locked, column, enabled)?;
                             }
                         }
                         Cmd::AddNotNull(column, node) => {
                             if root || !node.not_null_no_inherit() {
                                 let spec = crate::ddl::definition::not_null(column, node)?;
-                                changed |= plan.add_not_null(locked, spec)?;
+                                plan.add_not_null(locked, spec)?;
                             }
                         }
                         Cmd::AddCheck(check) => {
@@ -127,13 +126,11 @@ impl Session {
                                         error
                                     }
                                 })?;
-                            match result {
-                                ddl::ConstraintDrop::Missing if root => notices.push((
+                            if root && !result {
+                                notices.push((
                                     sql_error::SqlState::SUCCESSFUL_COMPLETION,
                                     format!("constraint \"{}\" of relation \"{relname}\" does not exist, skipping", String::from_utf8_lossy(name)),
-                                )),
-                                ddl::ConstraintDrop::Columns => changed = true,
-                                ddl::ConstraintDrop::Metadata | ddl::ConstraintDrop::Missing => {}
+                                ));
                             }
                         }
                         Cmd::Column(ColumnChange::Primary { column, name }) if relation.is_partitioned_table() => {
@@ -264,7 +261,7 @@ impl Session {
                                 }
                                 _ => {}
                             }
-                            changed |= apply_column(locked, plan, resolver, context, eval, action, &mut edits, relname, if root { notices } else { &mut local_notices }, |column| {
+                            apply_column(locked, plan, resolver, context, eval, action, &mut edits, relname, if root { notices } else { &mut local_notices }, |column| {
                                 self.serial_column(ddl, relation.name(), locked.target.unlogged(), column, Some(eval))
                             })?;
                         }
@@ -301,7 +298,7 @@ impl Session {
                         }
                     }
                 }
-                Ok(changed)
+                Ok(())
             })
         })?;
         super::merged_constraints(notices, merged);
@@ -376,7 +373,7 @@ fn apply_column<'a, 'eval>(
     serial: impl FnOnce(
         &mut catalog_types::column_history::ColumnDefinition,
     ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'eval>>)>,
-) -> error::Result<bool> {
+) -> error::Result<()> {
     // Honor IF NOT EXISTS and name lookup before checking a proposed type.
     // Containment cycles must be diagnosed before storage or cast selection.
     let check_type = |node: &parser::Node| -> error::Result<()> {
@@ -391,7 +388,7 @@ fn apply_column<'a, 'eval>(
         plan.primary_key(relname, column, name, || crate::ddl::definition::primary(
             relname.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),
         ))?;
-        return Ok(true);
+        return Ok(());
     }
     match &change {
         ColumnChange::NotNull(name, true) => plan.check_set_not_null(locked, name)?,
@@ -460,7 +457,7 @@ fn apply_column<'a, 'eval>(
                         String::from_utf8_lossy(column_name)
                     ),
                 ));
-                return Ok(false);
+                return Ok(());
             }
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::DUPLICATE_COLUMN,
@@ -502,7 +499,7 @@ fn apply_column<'a, 'eval>(
             indexes: fields.indexes,
             primary_name: fields.primary_name,
         })?;
-        return Ok(true);
+        return Ok(());
     }
     if matches!(change, ColumnChange::Drop { .. }) && catalog::is_system_column(column_name) {
         return Err(sql_error::Diagnostic::error(
@@ -526,7 +523,7 @@ fn apply_column<'a, 'eval>(
                 String::from_utf8_lossy(column_name)
             ),
         ));
-        return Ok(false);
+        return Ok(());
     }
     let column = found.ok_or_else(|| catalog::Error::UnknownAttribute(
         String::from_utf8_lossy(column_name).into_owned(), relname.into(),
@@ -534,13 +531,13 @@ fn apply_column<'a, 'eval>(
     let id = column.storage.id;
     if let ColumnChange::Drop { behavior, .. } = change {
         plan.drop_column(id, behavior)?;
-        return Ok(true);
+        return Ok(());
     }
     use ddl::AttributeChange;
     let attribute = match change {
         ColumnChange::Identity { name, change } => {
             let Some(change) = bind_identity(column, name, change, relname, notices)? else {
-                return Ok(false);
+                return Ok(());
             };
             change
         }
@@ -576,7 +573,7 @@ fn apply_column<'a, 'eval>(
                         sql_error::SqlState::SUCCESSFUL_COMPLETION,
                         format!("{message}, skipping"),
                     ));
-                    return Ok(false);
+                    return Ok(());
                 }
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
@@ -608,8 +605,7 @@ fn apply_column<'a, 'eval>(
         ColumnChange::Drop { .. } | ColumnChange::Primary { .. }
         | ColumnChange::Type { .. } | ColumnChange::Add { .. } => unreachable!(),
     };
-    plan.alter_attribute(id, attribute)?;
-    Ok(true)
+    plan.alter_attribute(id, attribute)
 }
 
 fn identity_error(relname: &str, column_name: &[u8], dropping: bool) -> error::Error {

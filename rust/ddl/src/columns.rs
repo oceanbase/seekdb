@@ -28,18 +28,12 @@ pub use query::RowExpressionKind as ExpressionUse;
 type Rebind<'a> =
     dyn Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a;
 
-/// A dropped CHECK or unique index changes dependencies without creating
-/// a new column layout. In particular, a leaf may drop its own CHECK.
-pub enum ConstraintDrop {
-    Missing,
-    Metadata,
-    Columns,
-}
-
 /// One target layout for the entire statement. Column IDs survive drops,
 /// renames and changes to the physical key.
 pub struct Alteration<'a> {
     relation: alter_table::RelationChanges<'a>,
+    // Metadata-only changes can preserve the entire column generation.
+    layout_changed: bool,
     unique: Vec<catalog::InlineIndex>,
     adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
     removed: BTreeSet<Vec<u8>>,
@@ -78,11 +72,15 @@ impl<'a> Alteration<'a> {
         bind: impl Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a,
     ) {
         self.expressions = expressions;
-        if !self.type_changes.is_empty() || !self.regenerated.is_empty() {
+        if self.needs_rebind() {
             self.rebind = Some(Box::new(bind));
         }
     }
 
+
+    fn needs_rebind(&self) -> bool {
+        !self.type_changes.is_empty() || !self.regenerated.is_empty()
+    }
 
     fn new(edit: catalog::ColumnTarget<'_>) -> error::Result<Self> {
         let mut schema = edit.schema().clone();
@@ -93,6 +91,7 @@ impl<'a> Alteration<'a> {
         Ok(Self {
             schema,
             relation: Default::default(),
+            layout_changed: false,
             unique: Vec::new(),
             adopted: Vec::new(),
             removed: BTreeSet::new(),
@@ -132,17 +131,18 @@ impl<'a> Alteration<'a> {
         Ok(())
     }
 
-    pub fn set_not_null_inheritance(&mut self, table: &LockedTable<'_>, name: &[u8], local: bool) -> error::Result<bool> {
+    pub fn set_not_null_inheritance(&mut self, table: &LockedTable<'_>, name: &[u8], local: bool) -> error::Result<()> {
         let spec = table.catalog.not_null_inheritance(table.root, name, local)?;
         if table.target.oid() == table.root.oid() {
             self.not_null.push(spec);
-            return Ok(true);
+            self.layout_changed = true;
+            return Ok(());
         }
-        if local { return Ok(false); }
+        if local { return Ok(()); }
         self.add_not_null(table, spec)
     }
 
-    pub fn local_not_null(&mut self, table: &LockedTable<'_>, name: &[u8], enabled: bool) -> error::Result<bool> {
+    pub fn local_not_null(&mut self, table: &LockedTable<'_>, name: &[u8], enabled: bool) -> error::Result<()> {
         if enabled {
             table.catalog.check_local_requirement(table.target)?;
             return self.add_not_null(table, NotNullName {
@@ -167,10 +167,11 @@ impl<'a> Alteration<'a> {
             self.relation.retained_requirements.push(name.to_vec());
         }
         slot.definition.nullable = true;
-        Ok(true)
+        self.layout_changed = true;
+        Ok(())
     }
 
-    pub fn add_not_null(&mut self, table: &LockedTable<'_>, spec: NotNullName) -> error::Result<bool> {
+    pub fn add_not_null(&mut self, table: &LockedTable<'_>, spec: NotNullName) -> error::Result<()> {
         let slot = self.schema.columns.iter_mut()
             .find(|c| c.lifetime.contains(self.schema.generation) && c.definition.name == spec.column)
             .ok_or_else(|| catalog::Error::UnknownAttribute(
@@ -184,10 +185,12 @@ impl<'a> Alteration<'a> {
         }
         slot.definition.nullable = false;
         self.not_null.push(spec);
-        Ok(true)
+        self.layout_changed = true;
+        Ok(())
     }
 
     /// A missing conditional drop leaves the target definition untouched.
+    /// Return whether the constraint existed, so SQL can report IF EXISTS.
     pub fn drop_constraint(
         &mut self,
         table: &LockedTable<'_>,
@@ -196,21 +199,21 @@ impl<'a> Alteration<'a> {
         if_exists: bool,
         only: bool,
         dropped_checks: &mut BTreeSet<catalog::Oid>,
-    ) -> error::Result<ConstraintDrop> {
+    ) -> error::Result<bool> {
         let target = if self.removed.contains(name) {
             Err(catalog::Error::ConstraintNotFound)
         } else {
             table.catalog.constraint_target(table.root, name)
         };
         if if_exists && matches!(target, Err(catalog::Error::ConstraintNotFound)) {
-            return Ok(ConstraintDrop::Missing);
+            return Ok(false);
         }
         let target = target?;
         if only {
             match target {
                 ConstraintTarget::Check(_, inherited) => {
                     if table.root.oid() != table.target.oid() {
-                        return Ok(ConstraintDrop::Metadata);
+                        return Ok(true);
                     }
                     if inherited && !table.root.ordinary() && table.has_descendants {
                         self.relation.retained_checks.push(name.to_vec());
@@ -218,13 +221,13 @@ impl<'a> Alteration<'a> {
                 }
                 ConstraintTarget::NotNull(ref name, true) if table.has_descendants => {
                     if table.root.oid() != table.target.oid() {
-                        return Ok(ConstraintDrop::Metadata);
+                        return Ok(true);
                     }
                     if table.target.ordinary() {
                         return Err(catalog::Error::UnsupportedConstraint.into());
                     }
                     self.local_not_null(table, name, false)?;
-                    return Ok(ConstraintDrop::Columns);
+                    return Ok(true);
                 }
                 _ => {}
             }
@@ -234,9 +237,9 @@ impl<'a> Alteration<'a> {
         if table.target.ordinary() && table.target.oid() != table.root.oid()
             && !matches!(target, ConstraintTarget::NotNull(_, true) | ConstraintTarget::Check(_, true))
         {
-            return Ok(ConstraintDrop::Metadata);
+            return Ok(true);
         }
-        let change = match target {
+        match target {
             ConstraintTarget::NotNull(column, _) => {
                 let slot = self
                     .schema
@@ -245,14 +248,14 @@ impl<'a> Alteration<'a> {
                     .find(|c| c.lifetime.dropped.is_none() && c.definition.name == column)
                     .ok_or(catalog::Error::InvalidCatalog)?;
                 slot.definition.nullable = true;
-                ConstraintDrop::Columns
+                self.layout_changed = true;
             }
             ConstraintTarget::Primary(address) => {
                 self.schema
                     .use_row_id()
                     .map_err(|_| catalog::Error::InvalidCatalog)?;
                 self.deletions.push((address, mode));
-                ConstraintDrop::Columns
+                self.layout_changed = true;
             }
             ConstraintTarget::Check(address, _) => {
                 let address = if table.root.oid() == table.target.oid() {
@@ -266,31 +269,28 @@ impl<'a> Alteration<'a> {
                     child
                 };
                 if !table.catalog.check_follows_drop(table.target, address, dropped_checks)? {
-                    return Ok(ConstraintDrop::Metadata);
+                    return Ok(true);
                 }
                 dropped_checks.insert(table.target.oid());
                 self.deletions.push((address, mode));
-                ConstraintDrop::Metadata
             }
             ConstraintTarget::ForeignKey(address, parent) => {
                 // The root owns the FK and its action triggers. Deletion
                 // follows dependencies once, never a child's local name.
                 if table.target.oid() != table.root.oid() {
-                    return Ok(ConstraintDrop::Metadata);
+                    return Ok(true);
                 }
                 if parent != table.root.oid() {
                     self.relation.foreign_parents.insert(parent);
                 }
                 self.deletions.push((address, mode));
-                ConstraintDrop::Metadata
             }
             ConstraintTarget::Metadata(address) => {
                 self.deletions.push((address, mode));
-                ConstraintDrop::Metadata
             }
         };
         self.removed.insert(name.to_vec());
-        Ok(change)
+        Ok(true)
     }
 
     fn new_keys(&self) -> impl Iterator<Item = &catalog::InlineIndex> {
@@ -472,12 +472,13 @@ impl LockedTable<'_> {
         inherit_checks: bool,
         owner: Option<&VersionedColumns>,
         primary: &[Vec<u8>],
-        prepare: &mut impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
+        prepare: &mut impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<Option<Alteration<'bind>>> {
         let mut plan = Alteration::new(self.target)?;
-        let mut columns = prepare(self, &mut plan)? || !plan.transforms.is_empty();
+        prepare(self, &mut plan)?;
+        let mut columns = plan.layout_changed || !plan.transforms.is_empty();
         if plan.type_changes.values().any(|c| *c == changes::Conversion::Pending)
-            || ((!plan.type_changes.is_empty() || !plan.regenerated.is_empty()) && plan.rebind.is_none())
+            || (plan.needs_rebind() && plan.rebind.is_none())
         {
             return Err(catalog::Error::InvalidCatalog.into());
         }

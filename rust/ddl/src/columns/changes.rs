@@ -81,7 +81,7 @@ impl<'a> Alteration<'a> {
         id: u64,
         next: ColumnDefinition,
         explicit: bool,
-    ) -> error::Result<bool> {
+    ) -> error::Result<()> {
         let column = self
             .schema
             .columns
@@ -104,7 +104,8 @@ impl<'a> Alteration<'a> {
         if self.type_changes.insert(id, conversion).is_some() {
             return Err(catalog::Error::InvalidCatalog.into());
         }
-        Ok(apply_type(column, next, preserve))
+        self.layout_changed |= apply_type(column, next, preserve);
+        Ok(())
     }
 
     pub fn bind_conversion(
@@ -238,6 +239,7 @@ impl<'a> Alteration<'a> {
         }
         self.not_null.extend(not_null);
         self.unique.extend(indexes);
+        self.layout_changed = true;
         Ok(())
     }
 
@@ -262,6 +264,7 @@ impl<'a> Alteration<'a> {
         if behavior == catalog::DropBehavior::Cascade {
             self.cascade.insert(id);
         }
+        self.layout_changed = true;
         Ok(())
     }
 
@@ -283,6 +286,7 @@ impl<'a> Alteration<'a> {
             .is_some_and(|c| !c.data_type.supports_native_index_key())
         {
             self.unique.push(secondary());
+            self.layout_changed = true;
             return Ok(());
         }
         self.replace_row_id(constraint)?;
@@ -300,6 +304,7 @@ impl<'a> Alteration<'a> {
         column.definition.key_position = 1;
         column.definition.nullable = false;
         column.lifetime.added = 0;
+        self.layout_changed = true;
         Ok(())
     }
 }
@@ -363,6 +368,7 @@ impl Alteration<'_> {
                 }
             }
         }
+        self.layout_changed = true;
         Ok(())
     }
 }

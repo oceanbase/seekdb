@@ -203,7 +203,7 @@ impl<'bind> PreparedAlter<'bind> {
         catalog: &CatalogEdit<'_>,
         tree: catalog::LockedTree,
         mode: AlterMode,
-        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
+        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<Option<Self>> {
         let catalog::LockedTree {
             parents,
@@ -348,14 +348,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         mode: AlterMode,
-        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
+        mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
             let tree = catalog.lock_alteration(name, expected, mode.lock())?;
             let mut changes = RelationChanges::default();
             let layout = PreparedAlter::prepare(&catalog, tree, mode, |locked, plan| {
                 self.check_pending_triggers(locked.target.oid(), locked.target.name(), "ALTER TABLE")?;
-                let changed = prepare(locked, plan)?;
+                prepare(locked, plan)?;
                 if locked.target.oid() == expected.oid {
                     changes = std::mem::take(&mut plan.relation);
                 } else if !plan.relation.retained_columns.is_empty()
@@ -370,7 +370,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 {
                     return Err(catalog::Error::InvalidCatalog.into());
                 }
-                Ok(changed)
+                Ok(())
             })?;
             // Foreign key changes also affect action triggers on the referenced table.
             for &parent in &changes.foreign_parents {
