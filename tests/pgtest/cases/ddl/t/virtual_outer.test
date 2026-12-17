@@ -1,0 +1,11 @@
+--disable_query_log
+create table control(n int primary key);
+insert into control values(1),(2);
+create table nullable_values(n int, d int generated always as (coalesce(n,9)) virtual, c int generated always as (11) virtual);
+insert into nullable_values values(null);
+select control.n,d,c from control left join nullable_values on control.n=1 order by control.n;
+select control.n,d,c from control left join nullable_values on control.n=2 order by control.n;
+create table big_values(a int, b int generated always as (a*2) virtual not null, check(b>10));
+set constraint_exclusion=on;
+explain(costs off) select * from big_values where b<10;
+explain(costs off) select * from big_values where b is null;

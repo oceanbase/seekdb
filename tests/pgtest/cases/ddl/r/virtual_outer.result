@@ -1,0 +1,14 @@
+n	d	c
+1	9	11
+2	NULL	NULL
+n	d	c
+1	NULL	NULL
+2	9	11
+QUERY PLAN
+Result
+  Replaces: Scan on big_values
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on big_values
+  One-Time Filter: false

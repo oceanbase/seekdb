@@ -851,6 +851,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         .nth(*slot).ok_or(Error::InvalidCatalog)?;
                     format!("({}).{}", self.expr(value)?, super::identifier::quote(field))
                 }
+                Function::NullExtend => self.expr(operands.get(1).ok_or(Error::InvalidCatalog)?)?,
                 Function::Range => format!("{}({})", self.resolver.format_type(result.oid(), None)?, self.args(operands)?),
                 Function::Record if result.builtin() == Some(sql_types::Oid::TEXT) => format!("ROW({})", self.args(operands)?),
                 Function::Record | Function::RecordLiteral => format!("ROW({})::{}", self.args(operands)?,

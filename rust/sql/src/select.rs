@@ -647,7 +647,20 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         })?;
         checks.enforce(&bound)?;
     }
-    rewrite::expand_virtuals(&mut bound, tables.iter().map(|table| (table.columns.id, &table.virtuals)));
+    rewrite::expand_virtuals(&mut bound, tables.iter().filter(|table| !table.virtuals.is_empty()).map(|table| {
+        // A physical key (or tableoid on a keyless source) is never NULL
+        // on a real tuple, even if every user column can be NULL.
+        let columns = &table.columns.columns;
+        let presence = columns.iter().find(|c| Some(c.id) == table.primary_key)
+            .or_else(|| columns.iter().find(|c| c.id == catalog::TABLE_OID_COLUMN))
+            .map(|column| query::Var {
+                relation: query::RelationIndex(0),
+                identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(column.id)),
+                column_type: column.column_type.clone(),
+                generated: false, width: column.width,
+            });
+        (table.columns.id, (&table.virtuals, presence))
+    }));
     rewrite::query(&mut bound);
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();

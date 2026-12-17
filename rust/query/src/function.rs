@@ -36,6 +36,8 @@ pub enum Function {
     /// Text fields retain their original input, unlike typed ROW arguments.
     RecordLiteral,
     WholeRow(crate::RelationIndex),
+    /// Evaluate a virtual value only for a present outer-join input row.
+    NullExtend,
     Cast,
     EnumCast(Oid),
     DomainCast(Oid),

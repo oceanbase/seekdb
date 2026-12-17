@@ -272,6 +272,7 @@ impl<C: Catalog> Context<'_, C> {
         result: &SqlType,
     ) -> Result<&'e mut [Expr], Error<C::Error>> {
         match *function {
+            Function::NullExtend => return Err(Error::Unsupported),
             Function::RegprocLiteral => {
                 let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
                     return Err(Error::InvalidDefinition);

@@ -170,6 +170,9 @@ pub(super) fn describe(
         let leaves: Vec<_> = binding.leaves().map(|(_, leaf)| leaf).collect();
         if leaves.is_empty() {
             lines.push("Result".to_owned());
+            if !root.is_partitioned() {
+                lines.push(format!("  Replaces: Scan on {}", sql_types::postgres::identifier::quote(range.to_owned())));
+            }
             lines.push("  One-Time Filter: false".to_owned());
         }
         let append = leaves.len() > 1;

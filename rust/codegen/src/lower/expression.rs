@@ -191,6 +191,14 @@ impl<'a> Lowering<'a> {
     ) -> Result<PhysicalExprKind, LoweringError> {
         use query::Function::*;
         let (procedure, arguments, types) = match (function, operands) {
+            (NullExtend, [presence, value]) => {
+                let guard = Self::build(PhysicalExprKind::IsNotNull(self.expression(presence)?), Oid::BOOL.sql_type())?;
+                return Ok(PhysicalExprKind::Case {
+                    selector: None, arms: vec![(guard, self.expression(value)?)],
+                    otherwise: Some(scalar::PhysicalExpr::constant(ScalarValue::NULL, result.clone())),
+                    text_type: None,
+                });
+            }
             (Procedure(procedure), _) => {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
                 (procedure, arguments, procedure.argument_types(operands))
