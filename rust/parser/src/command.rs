@@ -106,6 +106,10 @@ impl Node {
         Some(TransactionSetting { scope, access, isolation: TransactionIsolation::Default })
     }
 
+    pub fn constraint_settings(&self) -> Option<(&[Node], bool)> {
+        (self.kind == Kind::SetConstraints).then_some((&self.children, self.value != 0))
+    }
+
     pub fn transaction_settings(&self) -> Option<TransactionSetting> {
         (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
     }

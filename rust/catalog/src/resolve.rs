@@ -95,6 +95,18 @@ impl Resolver<'_, '_> {
 }
 
 impl Resolver<'_, '_> {
+    /// SET CONSTRAINTS addresses all matching tables in the first visible
+    /// namespace. Constraint names are only unique within a relation.
+    pub fn named_constraints(self, name: TableName<'_>) -> Result<Vec<(Oid, bool)>> {
+        let matches = self.reader.named::<Constraint>(Oid(2664), name.table)?;
+        let schema = (!name.schema.is_empty()).then_some(name.schema);
+        let namespace = self.find_in_path(schema, |ns| {
+            Ok(matches.iter().any(|c| c.connamespace == ns).then_some(ns))
+        })?;
+        Ok(matches.into_iter().filter(|c| Some(c.connamespace) == namespace)
+            .map(|c| (c.oid, c.condeferrable != 0)).collect())
+    }
+
     /// ON CONSTRAINT names a constraint owned by the target relation. A
     /// standalone unique index is eligible for column inference only.
     pub fn unique_constraint_index(self, oid: Oid, name: &[u8]) -> Result<Oid> {

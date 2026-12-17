@@ -26,7 +26,7 @@ pub(crate) use binding::ddl::CreateIndex;
 use crate::TableReference;
 use ::ddl::DropBehavior;
 
-fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
+pub(crate) fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
     nodes.iter().map(|node| {
         let name = TableNameSyntax::from_relation(node);
         TableReference {

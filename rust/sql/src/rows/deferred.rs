@@ -15,17 +15,35 @@
 //! Deferred foreign keys are checked against the final state of the affected
 //! keys. A full validation here would also reject pre-existing NOT VALID rows.
 use catalog::{ForeignKey, Oid};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use values::ScalarValue;
 
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     events: Vec<Event>,
     pub(crate) drop_on_commit: Vec<Oid>,
-    savepoints: Vec<(Vec<u8>, usize, usize)>,
+    modes: Modes,
+    savepoints: Vec<Savepoint>,
+    // Only remember drained events while ROLLBACK TO can make them pending again.
+    drained: Vec<usize>,
+}
+
+#[derive(Clone, Default)]
+struct Modes {
+    all: Option<bool>,
+    named: BTreeMap<Oid, bool>,
+}
+
+struct Savepoint {
+    name: Vec<u8>,
+    events: usize,
+    drops: usize,
+    drained: usize,
+    modes: Modes,
 }
 
 struct Event {
+    pending: bool,
     relation: Oid,
     constraint: Oid,
     key: Vec<u8>,
@@ -50,7 +68,7 @@ fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
 
 impl ddl::PendingTriggers for DeferredChecks {
     fn has_pending(&self, relation: Oid) -> bool {
-        self.events.iter().any(|event| event.relation == relation)
+        self.events.iter().any(|event| event.pending && event.relation == relation)
     }
 }
 
@@ -62,6 +80,7 @@ impl DeferredChecks {
         parent_change: bool,
     ) -> error::Result<()> {
         self.events.push(Event {
+            pending: true,
             relation: if parent_change { fk.parent } else { fk.child },
             constraint: fk.oid,
             key: identity(values)?,
@@ -75,29 +94,71 @@ impl DeferredChecks {
         self.drop_on_commit.append(&mut statement.drop_on_commit);
     }
 
+    pub(crate) fn defers(&self, key: &ForeignKey) -> bool {
+        use catalog::ConstraintTiming;
+        key.timing != ConstraintTiming::Immediate && self.modes.named.get(&key.oid).copied()
+            .or(self.modes.all).unwrap_or(key.timing == ConstraintTiming::Deferred)
+    }
+
+    pub(crate) fn set_mode(&mut self, selected: Option<&BTreeSet<Oid>>, deferred: bool) {
+        if let Some(ids) = selected {
+            self.modes.named.extend(ids.iter().map(|&id| (id, deferred)));
+        } else {
+            self.modes = Modes { all: Some(deferred), named: BTreeMap::new() };
+        }
+        if deferred { return; }
+        for (i, event) in self.events.iter_mut().enumerate() {
+            if event.pending && selected.is_none_or(|ids| ids.contains(&event.constraint)) {
+                event.pending = false;
+                self.drained.push(i);
+            }
+        }
+        self.discard_drained();
+    }
+
+    fn discard_drained(&mut self) {
+        if self.savepoints.is_empty() && !self.drained.is_empty() {
+            self.events.retain(|event| event.pending);
+            self.drained.clear();
+        }
+    }
+
     pub(crate) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.events.len(), self.drop_on_commit.len()));
+        self.savepoints.push(Savepoint {
+            name: name.to_vec(), events: self.events.len(), drops: self.drop_on_commit.len(),
+            drained: self.drained.len(), modes: self.modes.clone(),
+        });
     }
 
     pub(crate) fn rollback_to(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, ..)| n == name) {
-            self.events.truncate(self.savepoints[i].1);
-            self.drop_on_commit.truncate(self.savepoints[i].2);
+        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
+            let point = &self.savepoints[i];
+            for slot in self.drained.drain(point.drained..) {
+                self.events[slot].pending = true;
+            }
+            self.events.truncate(point.events);
+            self.drop_on_commit.truncate(point.drops);
+            self.modes.clone_from(&point.modes);
             self.savepoints.truncate(i + 1);
         }
     }
 
     pub(crate) fn release(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, ..)| n == name) {
+        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
             self.savepoints.truncate(i);
+            self.discard_drained();
         }
     }
 
     pub(crate) fn validate(
-        &self,
-        store: &crate::RowStore,
-        tx: &engine::Transaction,
-        path: catalog::SearchPath<'_>,
+        &self, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
+    ) -> error::Result<()> {
+        self.validate_selected(store, tx, path, None)
+    }
+
+    pub(crate) fn validate_selected(
+        &self, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
+        selected: Option<&BTreeSet<Oid>>,
     ) -> error::Result<()> {
         if self.events.is_empty() {
             return Ok(());
@@ -108,6 +169,9 @@ impl DeferredChecks {
         let resolver = catalog.resolver(&snapshot).with_search_path(path);
         let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
         for event in &self.events {
+            if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
+                continue;
+            }
             affected
                 .entry(event.constraint)
                 .or_default()

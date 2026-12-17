@@ -795,6 +795,10 @@ impl Session {
                 let rows = self.show_variables(scope, like)?;
                 self.emit_rows(rows, &mut emit)
             }
+            Statement::Session(SessionCommand::SetConstraints { names, deferred }) => {
+                self.set_constraints(&names, deferred)?;
+                Ok(Reply::Command("SET CONSTRAINTS", None))
+            }
             Statement::Session(SessionCommand::SetTransaction(settings)) => {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
             }
@@ -1213,6 +1217,47 @@ impl Session {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
                 "transaction mode must be set before the first query").into());
         }
+        Ok(())
+    }
+
+    pub(crate) fn defers(&self, key: &catalog::ForeignKey) -> bool {
+        self.deferred.defers(key)
+    }
+
+    fn set_constraints(&mut self, names: &[crate::TableReference<'_>], deferred: bool) -> error::Result<()> {
+        use sql_error::{Diagnostic, SqlState};
+        let mut selected = None;
+        if !names.is_empty() {
+            let access = self.read_access()?;
+            let resolver = access.resolver()?;
+            let mut ids = std::collections::BTreeSet::new();
+            for &target in names {
+                let name = crate::rows::table_name(target)?;
+                let matches = resolver.named_constraints(name)?;
+                if matches.is_empty() {
+                    return Err(Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                        format!(r#"constraint "{}" does not exist"#, name.table)).into());
+                }
+                for (id, deferrable) in matches {
+                    if deferrable {
+                        ids.insert(id);
+                    } else if deferred {
+                        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                            format!(r#"constraint "{}" is not deferrable"#, name.table)).into());
+                    }
+                }
+            }
+            selected = Some(ids);
+        }
+        let Some(tx) = &self.active else {
+            self.notices.get_mut().push(Notice::new("WARNING", SqlState::NO_ACTIVE_SQL_TRANSACTION,
+                "SET CONSTRAINTS can only be used in transaction blocks".into()));
+            return Ok(());
+        };
+        if !deferred {
+            self.deferred.validate_selected(&self.instance, tx, self.search_path(), selected.as_ref())?;
+        }
+        self.deferred.set_mode(selected.as_ref(), deferred);
         Ok(())
     }
 

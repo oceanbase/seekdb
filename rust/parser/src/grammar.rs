@@ -3628,7 +3628,13 @@ peg::parser! {
             / kw("set") value:parameter_assignment() { value }
         rule enabled_pg_setting() -> Node = enabled(mode.postgres) action:pg_setting() { action }
         rule pg_setting() -> Node
-            = kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
+            = kw("set") kw("constraints") targets:(
+                kw("all") { vec![] }
+                / names:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) { names }
+            ) deferred:(kw("deferred") { 1 } / kw("immediate") { 0 }) {
+                Node::new(Kind::SetConstraints, targets).value(deferred)
+            }
+            / kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
             / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }
                 / (kw("role") / kw("user")) role:qualified_ident() db:(kw("in") kw("database") db:ident() { Node::name(db) })? {

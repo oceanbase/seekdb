@@ -299,6 +299,7 @@ pub enum NodeKind {
     ReadOnly,
     ReadWrite,
     SetTransaction,
+    SetConstraints,
     LockRelation,
     LockTables,
     UnlockTables,

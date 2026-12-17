@@ -29,6 +29,7 @@ pub(crate) struct References {
 }
 
 struct Check {
+    deferred: bool,
     schema: std::sync::Arc<str>,
     table: String,
     key: ForeignKey,
@@ -37,6 +38,7 @@ struct Check {
 }
 
 pub(crate) struct Action {
+    deferred: bool,
     key: ForeignKey,
     slots: Vec<usize>,
     changes: BTreeMap<Vec<u8>, Option<Vec<ScalarValue>>>,
@@ -90,7 +92,7 @@ impl References {
                     continue;
                 }
                 let values = project(row, &check.slots);
-                if check.key.timing == catalog::ConstraintTiming::Deferred {
+                if check.deferred {
                     let nulls = values.iter().filter(|v| v.is_null()).count();
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
                         self.deferred.record(&check.key, &values, false)?;
@@ -115,7 +117,7 @@ impl References {
                 // The event belongs to the parent even when no child currently
                 // references this key. Its final-state probe runs at commit.
                 let rule = if next.is_some() { action.key.update } else { action.key.delete };
-                if rule == ReferenceAction::NoAction && action.key.timing == catalog::ConstraintTiming::Deferred {
+                if rule == ReferenceAction::NoAction && action.deferred {
                     self.deferred.record(&action.key, &previous, true)?;
                 } else {
                     action.changes.insert(key, next);
@@ -150,13 +152,15 @@ impl Writer<'_> {
                 }).collect()
             };
             for key in catalog.foreign_keys(&snapshot, id)? {
+                let deferred = self.session.defers(&key);
                 if key.child == id {
                     // Immediate checks take the parent lock only for keys that
                     // need a lookup. Deferred checks bypass validate's probe loop.
-                    if key.timing == catalog::ConstraintTiming::Deferred {
+                    if deferred {
                         catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
                     }
                     refs.checks.push(Check {
+                        deferred,
                         schema: relation.schema_name.clone(),
                         table: relation.name.clone(),
                         slots: slots(&key, false)?,
@@ -167,6 +171,7 @@ impl Writer<'_> {
                 if key.parent == id {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
                     refs.actions.push_back(Action {
+                        deferred,
                         slots: slots(&key, true)?,
                         key,
                         changes: Default::default(),
