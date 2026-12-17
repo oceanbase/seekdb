@@ -443,7 +443,7 @@ impl ForeignKey {
         let key = disclose.then(|| {
             slots.iter().zip(values).map(|(&slot, value)| {
                 let column = &child.codec().columns()[slot];
-                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.builtin(), value)
+                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.base_type().builtin(), value)
             }).collect()
         });
         Error::MissingReference {

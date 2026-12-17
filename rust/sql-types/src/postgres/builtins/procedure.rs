@@ -818,6 +818,10 @@ macro_rules! builtin_procedures {
             INT2LE = 148: int2le(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 522 Le;
             INT2GT = 146: int2gt(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 520 Gt;
             INT2GE = 151: int2ge(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 524 Ge;
+            BTINT4CMP = 351: btint4cmp(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            BTINT8CMP = 842: btint8cmp(INT8, INT8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            BTINT48CMP = 2188: btint48cmp(INT4, INT8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            BTINT84CMP = 2189: btint84cmp(INT8, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
             INT4EQ = 65: int4eq(INT4, INT4) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 96 Eq;
             INT4NE = 144: int4ne(INT4, INT4) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 518 Ne;
             INT4LT = 66: int4lt(INT4, INT4) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 97 Lt;

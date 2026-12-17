@@ -289,9 +289,14 @@ impl IndexMethod {
         }
     }
 
+    pub(crate) fn native_integer_order(oid: Oid) -> bool {
+        use sql_types::postgres::builtins::procedure;
+        matches!(oid, procedure::BTINT4CMP | procedure::BTINT8CMP)
+    }
+
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
         let (_, arguments, result) = self.partition_support(input);
-        function.prolang == Proc::SQL && function.proargtypes == argument_vector(&arguments)
+        (function.prolang == Proc::SQL || Self::native_integer_order(function.oid)) && function.proargtypes == argument_vector(&arguments)
             && function.prorettype == result && function.proretset == 0
     }
 

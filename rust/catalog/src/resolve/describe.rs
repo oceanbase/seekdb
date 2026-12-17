@@ -623,9 +623,9 @@ impl Resolver<'_, '_> {
                     key.push_str(" COLLATE ");
                     key.push_str(&identifier(&self.collation_name(oid)?));
                 }
-                if options.text_pattern {
+                if let Some(oid) = options.opclass {
                     key.push(' ');
-                    key.push_str(&self.opclass_label(&self.reader.require::<OperatorClass>(crate::TEXT_PATTERN_OPS)?)?);
+                    key.push_str(&self.opclass_label(&self.reader.require::<OperatorClass>(oid)?)?);
                 }
             }
         }

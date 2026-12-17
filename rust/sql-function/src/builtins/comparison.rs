@@ -17,6 +17,12 @@ use charset::TextCollation;
 use sql_types::{postgres::Comparison, Oid};
 use values::ScalarValue;
 
+pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let left = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    Ok(ScalarValue::bigint(left.cmp(&right) as i64))
+}
+
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
     let left = call.view(0)?;
     let right = call.view(1)?;

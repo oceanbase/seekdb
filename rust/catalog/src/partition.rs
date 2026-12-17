@@ -53,6 +53,9 @@ impl KeyOrder {
         if class.oid >= Oid(crate::FIRST) {
             let method = IndexMethod::from_oid(class.opcmethod)?;
             let support = class.support(reader)?;
+            if method == IndexMethod::Btree && IndexMethod::native_integer_order(support.amproc) {
+                return Ok(Self::Native);
+            }
             let (_, arguments, result) = method.partition_support(input);
             let def = reader.resolver().load_function(reader.require::<Proc>(support.amproc)?)?;
             if def.args.iter().map(|t| t.builtin()).ne(arguments.iter().copied().map(Some)) || def.result.oid() != result || def.returns_set {

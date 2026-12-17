@@ -86,21 +86,21 @@ pub(super) fn gin_class(
 
 /// The native index encoders implement default ordering only. Resolve the
 /// explicit name through pg_opclass before selecting an encoding.
-pub(super) fn text_pattern_class(
+pub(super) fn btree_class(
     resolver: Resolver<'_, '_>,
     class: &TableNameSyntax<'_>,
     ty: sql_types::postgres::Oid,
-) -> error::Result<bool> {
+) -> error::Result<Option<Oid>> {
     let name = object_name(class)?;
     let method = catalog::IndexMethod::Btree;
     let oid = resolve_class(resolver, method, ty, Some(name))?;
-    if oid == catalog::TEXT_PATTERN_OPS {
-        return Ok(true);
+    if oid == catalog::TEXT_PATTERN_OPS || resolver.native_btree_order(oid)? {
+        return Ok(Some(oid));
     }
     if resolver.operator_class(method, ty, None)? != Some((oid, true)) {
         return Err(sql_error::unsupported());
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(super) fn binary_operator(

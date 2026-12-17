@@ -25,7 +25,7 @@ use row_store::{KeyOrder, KeyPart, RowCodec};
 pub struct ColumnKey {
     pub order: KeyOrder,
     pub collation: Option<Oid>,
-    pub text_pattern: bool,
+    pub opclass: Option<Oid>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -94,14 +94,15 @@ impl crate::IndexAccess {
         if self == Self::Btree && keys.iter().any(|a| a.atttypid == Oid::CIRCLE) {
             return Err(Error::NoOperatorClass("circle", "btree"));
         }
-        if self == Self::Btree && parts.iter().any(|part| matches!(part, IndexPart::Column(_, k) if k.text_pattern)) {
+        if self == Self::Btree && parts.iter().any(|part| matches!(part, IndexPart::Column(_, k) if k.opclass.is_some())) {
             let mut classes = Vec::with_capacity(keys.len());
             for (attr, part) in keys.iter().zip(parts) {
-                if matches!(part, IndexPart::Column(_, k) if k.text_pattern) {
-                    if !matches!(attr.atttypid, Oid::TEXT | Oid::VARCHAR) {
+                if let IndexPart::Column(_, ColumnKey { opclass: Some(oid), .. }) = part {
+                    let class = reader.require::<OperatorClass>(*oid)?;
+                    if class.opcmethod != self.oid() || !class.accepts(attr.atttypid) {
                         return Err(Error::UnsupportedConstraint);
                     }
-                    classes.push(crate::TEXT_PATTERN_OPS.0.to_string());
+                    classes.push(oid.0.to_string());
                 } else {
                     classes.push(reader.index_classes(self.oid(), std::slice::from_ref(attr))?);
                 }
@@ -374,7 +375,7 @@ impl Reader<'_> {
                     IndexPart::Column(id, ColumnKey {
                         order: orders[slot],
                         collation,
-                        text_pattern: class == crate::TEXT_PATTERN_OPS,
+                        opclass: (class == crate::TEXT_PATTERN_OPS || class >= Oid(FIRST)).then_some(class),
                     })
                 } else {
                     IndexPart::Included(id)
@@ -717,6 +718,13 @@ impl Writer<'_> {
             keys.len(),
         );
         class.relam = index.access.oid();
+        for part in index.parts {
+            if let IndexPart::Column(_, ColumnKey { opclass: Some(opclass), .. }) = part {
+                if *opclass >= Oid(FIRST) {
+                    self.record_dependency(ObjectAddress::relation(id), ObjectAddress::opclass(*opclass), DependencyKind::Normal)?;
+                }
+            }
+        }
         if let crate::IndexAccess::GinTrigram(opclass) = index.access {
             self.record_dependency(ObjectAddress::relation(id), ObjectAddress::opclass(opclass), DependencyKind::Normal)?;
         }

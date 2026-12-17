@@ -147,7 +147,9 @@ impl CatalogEdit<'_> {
             }
         }
         let support = if let Some(id) = def.support {
-            self.lock_procedure(id, ObjectLockMode::AccessShare)?;
+            if id >= Oid(crate::FIRST) {
+                self.lock_procedure(id, ObjectLockMode::AccessShare)?;
+            }
             let function = w.read.require::<Proc>(id)?;
             let ty = Oid::as_builtin(input).ok_or(Error::UnsupportedConstraint)?;
             let valid = match def.method {

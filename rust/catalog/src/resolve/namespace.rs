@@ -283,6 +283,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((access, class.accepts(ty))))
     }
 
+    pub fn native_btree_order(self, oid: Oid) -> Result<bool> {
+        if oid < Oid(crate::FIRST) { return Ok(false); }
+        let class = self.reader.require::<OperatorClass>(oid)?;
+        Ok(class.opcmethod == crate::opclass::BTREE && crate::IndexMethod::native_integer_order(class.support(self.reader)?.amproc))
+    }
+
     pub fn operator_class(
         self,
         method: crate::IndexMethod,

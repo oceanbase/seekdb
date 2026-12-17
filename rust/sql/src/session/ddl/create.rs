@@ -285,7 +285,7 @@ impl Session {
                         return Err(sql_error::unsupported());
                     }
                 } else {
-                    option.text_pattern = super::opclass::text_pattern_class(access.resolver()?, class, ty)?;
+                    option.opclass = super::opclass::btree_class(access.resolver()?, class, ty)?;
                 }
             }
             options.push(option);
