@@ -871,6 +871,34 @@ pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Resul
     Ok(out)
 }
 
+pub(super) fn power(base: f64, exponent: f64) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+
+    let invalid = |message| Error::Function(Box::new(Diagnostic::error(
+        SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION, message,
+    )));
+    if base == 0.0 && exponent < 0.0 {
+        return Err(invalid("zero raised to a negative power is undefined"));
+    }
+    if base < 0.0 && exponent.is_finite() && exponent.trunc() != exponent {
+        return Err(invalid("a negative number raised to a non-integer power yields a complex result"));
+    }
+    let result = base.powf(exponent);
+    if base.is_finite() && exponent.is_finite() {
+        let message = if result.is_infinite() {
+            "value out of range: overflow"
+        } else if result == 0.0 && base != 0.0 {
+            "value out of range: underflow"
+        } else {
+            return Ok(ScalarValue::double(result));
+        };
+        return Err(Error::Function(Box::new(Diagnostic::error(
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE, message,
+        ))));
+    }
+    Ok(ScalarValue::double(result))
+}
+
 pub(super) fn timestamp_difference(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarValue, Error> {
     let (Some(left), Some(right)) = (left.as_i64()?, right.as_i64()?) else {
         return Ok(ScalarValue::NULL);

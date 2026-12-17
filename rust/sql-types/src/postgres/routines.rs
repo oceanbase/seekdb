@@ -479,6 +479,7 @@ pub enum Implementation {
     DateTruncZoned,
     TimezoneLocal,
     TimezoneUtc,
+    Power,
     TimestampDifference,
     Extract,
     ExtractZoned,
@@ -658,6 +659,8 @@ routines! {
     3061: right(TEXT,INT4) -> TEXT, Session(Right);
     2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     2285: regexp_replace(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
+    1346: pow(FLOAT8,FLOAT8) -> FLOAT8, Power;
+    1368: power(FLOAT8,FLOAT8) -> FLOAT8, Power;
     3464: make_interval(INT4,INT4,INT4,INT4,INT4,INT4,FLOAT8) -> INTERVAL, Session(MakeInterval);
     868: strpos(TEXT,TEXT) -> INT4, Session(Strpos);
     2088: split_part(TEXT,TEXT,INT4) -> TEXT, Session(SplitPart);

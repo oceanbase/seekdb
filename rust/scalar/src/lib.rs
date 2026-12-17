@@ -370,6 +370,7 @@ pub enum BinaryOp {
     ArrayPredicate(sql_types::Oid, sql_types::postgres::routines::ArrayPredicate),
     DateTrunc { zoned: bool },
     TimeZone { to_local: bool },
+    Power,
     TimestampDifference,
     Extract(sql_types::Oid),
     DateShift { subtract: bool },
@@ -598,6 +599,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                 };
                 postgres::quantize(op, n, places)
             }
+            Power => postgres::power(left_view.to_double()?, right.to_double()?),
             Floating(operation, zero) => operation.apply(left_view, right, zero),
             Numeric(operation) => postgres::numeric(operation, left_view, right),
             Decimal(operation, ref result_type) => {

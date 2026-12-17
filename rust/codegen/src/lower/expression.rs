@@ -569,6 +569,8 @@ impl<'a> Lowering<'a> {
                     (kind @ (Implementation::TimezoneLocal | Implementation::TimezoneUtc), [zone, time]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimeZone { to_local: matches!(kind, Implementation::TimezoneLocal) },
                             self.expression(zone)?, self.expression(time)?),
+                    (Implementation::Power, [base, exponent]) =>
+                        PhysicalExprKind::Binary(BinaryOp::Power, self.expression(base)?, self.expression(exponent)?),
                     (Implementation::TimestampDifference, [left, right]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
                     (Implementation::Extract | Implementation::ExtractZoned, [unit, value]) => {
