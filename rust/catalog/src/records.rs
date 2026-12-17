@@ -784,7 +784,7 @@ relations! {
         oid: OID, conname: NAME, connamespace: OID, contype: CHAR, conrelid: OID,
         conindid: OID, condeferrable: BOOL, condeferred: BOOL, conperiod: BOOL,
         conenforced: BOOL, convalidated: BOOL, conparentid: OID, confrelid: OID,
-        confkey: OptionalInt2Array, confupdtype: CHAR, confdeltype: CHAR, confmatchtype: CHAR,
+        confkey: OptionalInt2Array, confupdtype: CHAR, confdeltype: CHAR, confmatchtype: CHAR, confdelsetcols: OptionalInt2Array,
         conkey: INT2_ARRAY, conexclop: OptionalOidArray, connoinherit: BOOL, conislocal: BOOL, coninhcount: INT2,
         conbin: OptionalNode, contypid: OID,
     }

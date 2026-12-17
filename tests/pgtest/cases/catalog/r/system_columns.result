@@ -172,6 +172,7 @@ confkey	0	0	1005	-1	0	-1	0
 confupdtype	0	0	18	1	0	-1	0
 confdeltype	0	0	18	1	0	-1	0
 confmatchtype	0	0	18	1	0	-1	0
+confdelsetcols	0	0	1005	-1	0	-1	0
 conkey	0	0	1005	-1	0	-1	0
 conexclop	0	0	1028	-1	0	-1	0
 connoinherit	0	0	16	1	0	-1	0
@@ -179,7 +180,7 @@ conislocal	0	0	16	1	0	-1	0
 coninhcount	0	0	21	2	0	-1	0
 conbin	0	0	194	-1	0	-1	0
 contypid	0	0	26	4	0	-1	0
-oid	conname	connamespace	contype	conrelid	conindid	condeferrable	condeferred	conperiod	conenforced	convalidated	conparentid	confrelid	confkey	confupdtype	confdeltype	confmatchtype	conkey	conexclop	connoinherit	conislocal	coninhcount	conbin	contypid
+oid	conname	connamespace	contype	conrelid	conindid	condeferrable	condeferred	conperiod	conenforced	convalidated	conparentid	confrelid	confkey	confupdtype	confdeltype	confmatchtype	confdelsetcols	conkey	conexclop	connoinherit	conislocal	coninhcount	conbin	contypid
 pg_conversion
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

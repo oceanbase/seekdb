@@ -73,7 +73,7 @@ impl CatalogEdit<'_> {
             confrelid: Oid::INVALID,
             confkey: None,
             confupdtype: String::new(),
-            confdeltype: String::new(),
+            confdeltype: String::new(), confdelsetcols: None,
             confmatchtype: String::new(),
             connoinherit: 0,
             conexclop: None,

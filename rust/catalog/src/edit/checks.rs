@@ -211,7 +211,7 @@ impl CatalogEdit<'_> {
             conperiod: 0,
             conparentid: Oid::INVALID,
             confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
             connoinherit: no_inherit.into(),
             contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", keys.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
             conislocal: (!inherited).into(),

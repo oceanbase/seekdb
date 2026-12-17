@@ -96,6 +96,7 @@ impl CatalogEdit<'_> {
                 next.conrelid = leaf.oid;
                 next.connamespace = leaf.relnamespace;
                 next.conkey = translate(&key.conkey)?;
+                next.confdelsetcols = key.confdelsetcols.as_deref().map(translate).transpose()?;
             }
             Side::Action => {
                 next.confrelid = leaf.oid;

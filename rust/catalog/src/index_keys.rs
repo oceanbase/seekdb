@@ -570,7 +570,7 @@ impl Writer<'_> {
             conperiod: 0, conenforced: 1,
             conparentid: key.parent,
             confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
             conkey: format!("{{{}}}", numbers.join(",")),
             connoinherit: local.into(),
             conindid: index.oid,

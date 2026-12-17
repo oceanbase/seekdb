@@ -1223,7 +1223,7 @@ impl<'a> ForeignKeySyntax<'a> {
         self.parent_columns.iter().map(Node::as_text)
     }
 
-    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction)> + '_ {
+    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction, usize, &'a [Node])> + '_ {
         self.actions.iter().map(|node| {
             let event = if node.value != 0 {
                 ReferenceEvent::Delete
@@ -1238,7 +1238,7 @@ impl<'a> ForeignKeySyntax<'a> {
                 Kind::SetDefault => ReferenceAction::SetDefault,
                 _ => unreachable!(),
             };
-            (event, action)
+            (event, action, node.start, node.children[0].children.as_slice())
         })
     }
 }

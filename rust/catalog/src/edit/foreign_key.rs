@@ -162,6 +162,12 @@ impl CatalogEdit<'_> {
         }
         let w = self.writer();
         let cols = attributes(w.read, child.oid, &key.columns)?;
+        let delete_columns = attributes(w.read, child.oid, &key.delete_columns)?;
+        for column in &delete_columns {
+            if !cols.iter().any(|c| c.attnum == column.attnum) {
+                return Err(Error::ForeignActionColumn(column.attname.clone()));
+            }
+        }
         for column in cols.iter().filter(|column| !column.attgenerated.is_empty()) {
             use crate::ReferenceAction::{Cascade, SetDefault, SetNull};
             if matches!(key.update, Cascade | SetDefault | SetNull) {
@@ -251,6 +257,7 @@ impl CatalogEdit<'_> {
             confkey: Some(array(&target)),
             confupdtype: key.update.code().into(),
             confdeltype: key.delete.code().into(),
+            confdelsetcols: (!delete_columns.is_empty()).then(|| array(&delete_columns)),
             confmatchtype: if key.match_full { "f" } else { "s" }.into(),
             contypid: Oid::INVALID, conexclop: None, conkey: array(&cols),
             connoinherit: (child.relkind != "p").into(),

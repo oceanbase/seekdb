@@ -362,7 +362,7 @@ impl CatalogEdit<'_> {
                     conrelid: class.oid,
                     condeferrable: 0, condeferred: 0, conperiod: 0, conenforced: 1,
                     conparentid: Oid::INVALID, confrelid: Oid::INVALID,
-                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confdelsetcols: None, confmatchtype: String::new(),
                     contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", a.attnum), connoinherit: no_inherit.into(),
                 conindid: Oid::INVALID,
                 })?;

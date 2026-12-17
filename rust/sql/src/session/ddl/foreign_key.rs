@@ -68,7 +68,20 @@ pub(super) fn bind<'a>(
             format!(r#"relation "{}" does not exist"#, name.table)))?;
     let mut delete = None;
     let mut update = None;
-    for (event, action) in key.actions() {
+    let mut delete_columns = Vec::new();
+    for (event, action, offset, names) in key.actions() {
+        if !names.is_empty() {
+            if matches!(event, parser::ReferenceEvent::Update) {
+                let action = if matches!(action, parser::ReferenceAction::SetNull) { "NULL" } else { "DEFAULT" };
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                    format!("a column list with SET {action} is only supported for ON DELETE actions"))
+                    .at_offset(offset).into());
+            }
+            for column in names {
+                let name = text(column.as_text())?;
+                if !delete_columns.contains(&name) { delete_columns.push(name); }
+            }
+        }
         let dest = match event {
             parser::ReferenceEvent::Delete => &mut delete,
             parser::ReferenceEvent::Update => &mut update,
@@ -91,6 +104,7 @@ pub(super) fn bind<'a>(
         .map(|column| text(column).map(str::to_owned))
         .collect::<error::Result<_>>()?;
     Ok(ForeignKeySpec {
+        delete_columns,
         match_full: key.match_full,
         timing: timing(key.timing),
         state: if !key.enforced {

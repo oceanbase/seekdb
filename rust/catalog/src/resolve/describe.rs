@@ -781,6 +781,9 @@ impl Resolver<'_, '_> {
                         _ => return Err(Error::InvalidCatalog),
                     };
                     sql.push_str(&format!(" ON {event} {action}"));
+                    if let ("DELETE", Some(columns)) = (event, &c.confdelsetcols) {
+                        sql.push_str(&format!(" ({})", names(c.conrelid, columns)?));
+                    }
                 }
                 if c.condeferrable != 0 {
                     sql.push_str(" DEFERRABLE");

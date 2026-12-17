@@ -293,6 +293,8 @@ pub enum Error {
     MissingForeignColumn(String),
     #[error("system columns cannot be used in foreign keys")]
     ForeignSystemColumn,
+    #[error(r#"column "{0}" referenced in ON DELETE SET action must be part of foreign key"#)]
+    ForeignActionColumn(String),
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]
     InvalidForeignKey(String),
     #[error(r#"cannot use a deferrable {0} for referenced table "{1}""#)]

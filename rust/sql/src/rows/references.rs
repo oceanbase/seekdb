@@ -273,6 +273,16 @@ impl Action {
         child: &Relation,
     ) -> error::Result<()> {
         let fk = self.key;
+        let mut replacement = None;
+        let mut still_present = |values: &[ScalarValue]| -> error::Result<bool> {
+            if replacement.is_none() {
+                let parent = catalog.key_relation(snapshot, fk.parent)?;
+                let probes = catalog.reference_probes(snapshot, &fk, &parent)?;
+                replacement = Some(row_store::ReferenceLookup::open(probes,
+                    |tablet| Ok(writer.engine.read(tablet, snapshot, None)?))?);
+            }
+            Ok(replacement.as_ref().ok_or(catalog::Error::InvalidCatalog)?.contains(values)?)
+        };
         let slots = fk.slots(child, false)?;
         for leaf in child.leaves() {
             let base = writer
@@ -291,6 +301,7 @@ impl Action {
                 let rule = if next.is_some() { fk.update } else { fk.delete };
                 if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
                     let values = project(old, &slots);
+                    if rule == ReferenceAction::NoAction && still_present(&values)? { continue; }
                     let parent = catalog.key_relation(snapshot, fk.parent)?;
                     return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
                 }
@@ -299,7 +310,9 @@ impl Action {
                     continue;
                 }
                 let mut after = old.to_vec();
+                let updated = if next.is_none() { fk.delete_columns.as_ref().unwrap_or(&fk.columns) } else { &fk.columns };
                 for (i, &slot) in slots.iter().enumerate() {
+                    if !updated.contains(&fk.columns[i]) { continue; }
                     after[slot] = match rule {
                         ReferenceAction::Cascade => {
                             let value = &next.as_ref().ok_or(catalog::Error::InvalidCatalog)?[i];
@@ -324,7 +337,16 @@ impl Action {
                         _ => return Err(catalog::Error::InvalidCatalog.into()),
                     };
                 }
-                writer.direct().update(child, old, &after, &fk.columns)?;
+                // Reassigning the old key bypasses the unchanged-key check
+                // on the child. SET DEFAULT must still find a surviving parent.
+                if rule == ReferenceAction::SetDefault && slots.iter().all(|&i| after[i] == old[i]) {
+                    let values = project(old, &slots);
+                    if !still_present(&values)? {
+                        let parent = catalog.key_relation(snapshot, fk.parent)?;
+                        return Err(still_referenced(writer.resolver, &fk, &parent, child, &values)?);
+                    }
+                }
+                writer.direct().update(child, old, &after, updated)?;
             }
         }
         Ok(())

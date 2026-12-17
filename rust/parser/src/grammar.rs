@@ -2384,11 +2384,14 @@ peg::parser! {
         rule constraint_name() -> Node = kw("constraint") name:ident()? {
             Node::new(Kind::CheckConstraint,vec![name.map(Node::name).unwrap_or_else(Node::missing)])
         }
-        rule reference_option() -> Node = kw("on") delete:(kw("update") { false } / kw("delete") { true })
+        rule reference_option() -> Node = start:position!() kw("on") delete:(kw("update") { false } / kw("delete") { true })
             action:(kw("restrict") { Kind::Restrict } / kw("cascade") { Kind::Cascade }
                 / kw("set") kw("null") { Kind::SetNull } / kw("no") kw("action") { Kind::NoAction }
-                / kw("set") kw("default") { Kind::SetDefault }) {
-                Node::new(Kind::ReferenceOption,vec![Node::new(action,vec![])]).value(u64::from(delete))
+                / kw("set") kw("default") { Kind::SetDefault })
+            columns:(enabled(mode.postgres && matches!(action, Kind::SetNull | Kind::SetDefault))
+                "(" _ cols:(ident() ++ ("," _)) ")" _ { cols })? end:position!() {
+                let columns = columns.unwrap_or_default().into_iter().map(Node::name).collect();
+                Node::new(Kind::ReferenceOption,vec![Node::new(action,columns)]).value(u64::from(delete)).at(start,end)
             }
         rule constraint_property() -> Node
             = enabled(mode.postgres) start:position!() property:(
