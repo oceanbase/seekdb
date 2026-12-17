@@ -1,0 +1,18 @@
+--disable_query_log
+create table pk(a int primary key);
+create table fk(a int references pk deferrable initially deferred);
+insert into pk values(1);
+begin;
+insert into fk values(1);
+set transaction read only;
+--error 25006
+commit;
+select count(*) from fk;
+create temp table tmp_pk(a int primary key);
+create temp table tmp_fk(a int references tmp_pk deferrable initially deferred);
+insert into tmp_pk values(1);
+begin;
+insert into tmp_fk values(1);
+set transaction read only;
+commit;
+select count(*) from tmp_fk;

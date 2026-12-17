@@ -3783,7 +3783,9 @@ impl Engine {
         }))
     }
 
-    /// Mode changes are admissible only before a snapshot, write, lock or savepoint.
+    /// Tightening access to read-only preserves the current snapshot and
+    /// existing writes. Changing isolation or relaxing access requires a
+    /// pristine transaction.
     /// Keep the client handle and activity metadata in sync under the operation lock.
     pub fn try_set_mode(&self, tx: &mut Transaction, isolation: Isolation, read_only: bool) -> Result<bool> {
         self.reader.check_owner(&tx.owner)?;
@@ -3795,13 +3797,14 @@ impl Engine {
             return Err(Error::Finished);
         }
         let read = entry.read_state();
-        if entry.part != 0 || entry.current_sequence() != 0
+        let tightening = isolation == tx.isolation && read_only && !tx.read_only;
+        if !tightening && (entry.part != 0 || entry.current_sequence() != 0
             || read.reservation.is_some() || read.savepoints.is_some()
             || entry.workspace().effects.is_some()
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
-            || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id)
+            || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id))
         {
             return Ok(false);
         }

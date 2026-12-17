@@ -1235,7 +1235,8 @@ impl Session {
         if isolation == tx.isolation() && read_only == tx.is_read_only() {
             return Ok(());
         }
-        if self.mode_fixed || !self.instance.engine().try_set_mode(tx, isolation, read_only)? {
+        let tightening = isolation == tx.isolation() && read_only && !tx.is_read_only();
+        if (self.mode_fixed && !tightening) || !self.instance.engine().try_set_mode(tx, isolation, read_only)? {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
                 "transaction mode must be set before the first query").into());
         }

@@ -255,7 +255,12 @@ impl DeferredChecks {
                     let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
                         continue;
                     };
-                    if fk.needs_probe(&values, &child.schema_name, &child.name)? && !lookup.contains(&values)? {
+                    if !fk.needs_probe(&values, &child.schema_name, &child.name)? { continue; }
+                    if !parent_change && tx.is_read_only() && !parent.is_temporary() {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
+                            "cannot execute SELECT FOR KEY SHARE in a read-only transaction").into());
+                    }
+                    if !lookup.contains(&values)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
                                 resolver, &fk, &parent, &child, &values, false,
