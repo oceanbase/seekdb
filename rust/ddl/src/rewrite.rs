@@ -81,7 +81,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 |sequence| Ok(sequence.next(&self.storage)?),
                 |row| {
                     for check in &checks {
-                        check.validate_existing(&target.name, row, self.notice)?;
+                        check.validate_existing(&target, row, self.notice)?;
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {

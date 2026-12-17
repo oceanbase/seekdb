@@ -428,7 +428,7 @@ pub enum Error {
     #[error(r#"value for domain {domain} violates check constraint "{constraint}""#)]
     DomainCheckViolation { domain: String, constraint: String },
     #[error(r#"check constraint "{constraint}" of relation "{table}" is violated by some row"#)]
-    InvalidCheckData { table: String, constraint: String },
+    InvalidCheckData { schema: String, table: String, constraint: String },
     #[error("cannot validate NOT ENFORCED constraint")]
     CheckNotEnforced,
     #[error("multiple primary keys are not allowed")]

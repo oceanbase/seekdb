@@ -240,7 +240,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some(format!("Partition key of the failing row contains ({key}) = ({values})."));
                 return Ok(report);
             }
-            Catalog::InvalidDomainData(..) | Catalog::InvalidCheckData { .. } | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
+            Catalog::InvalidCheckData { schema, table, constraint } => {
+                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.table = Some(table.clone());
+                report.constraint = Some(constraint.clone());
+                return Ok(report);
+            }
+            Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } | Catalog::DomainCheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Do not specify the ONLY keyword.".into());

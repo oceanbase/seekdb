@@ -142,16 +142,16 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(table, row, notice, false)
+        self.verify_row(table, row, notice, None)
     }
 
     pub fn validate_existing(
         &self,
-        table: &str,
+        table: &crate::Relation,
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(table, row, notice, true)
+        self.verify_row(&table.name, row, notice, Some(&table.schema_name))
     }
 
     pub fn accepts_domain_value(
@@ -173,7 +173,7 @@ impl Check {
         table: &str,
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
-        existing: bool,
+        existing_schema: Option<&str>,
     ) -> error::Result<()> {
         let input = match &self.target {
             CheckTarget::Row => row,
@@ -189,7 +189,8 @@ impl Check {
                     constraint: self.name.clone(),
                 }.into())
             }
-            false if existing => Err(Error::InvalidCheckData {
+            false if let Some(schema) = existing_schema => Err(Error::InvalidCheckData {
+                schema: schema.into(),
                 table: table.into(),
                 constraint: self.name.clone(),
             }.into()),
