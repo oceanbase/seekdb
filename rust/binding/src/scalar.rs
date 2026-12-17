@@ -357,7 +357,7 @@ impl<'sql> OperandInput<'sql> {
             !context.catalog_types || !matches!(function,
                 ScalarFunction::Power | ScalarFunction::StringEdit(
                     StringEditFunction::Left | StringEditFunction::Right
-                    | StringEditFunction::LeftPad | StringEditFunction::RightPad))
+                    | StringEditFunction::Repeat | StringEditFunction::LeftPad | StringEditFunction::RightPad))
         }) {
             let operands = arguments
                 .iter()

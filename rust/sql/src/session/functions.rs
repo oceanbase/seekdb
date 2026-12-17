@@ -426,6 +426,16 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
+            (Repeat, [value, count]) => {
+                let input = text_arg(value)?;
+                let count = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let count = count.max(0) as usize;
+                // A varlena datum includes a four-byte header in its size limit.
+                if input.len().checked_mul(count).is_none_or(|size| size > (1 << 30) - 1 - 4) {
+                    return Err(Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "requested length too large").into());
+                }
+                Ok(text(input.repeat(count)))
+            }
             (Lpad | Rpad, [value, count, rest @ ..]) => {
                 let width = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let fill = rest.first().map(text_arg).transpose()?.unwrap_or(" ");
