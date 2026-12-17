@@ -30,7 +30,9 @@ impl Expr {
             (None, Oid::NAME | Oid::CHAR) => matches!(self, Expr::Literal(literal)
                 if literal.form == LiteralForm::Text
                     && literal.bytes.len() <= target.len_bytes() as usize - usize::from(target == Oid::NAME)),
-            (Some(Oid::INT4 | Oid::INT8), Oid::OID) =>
+            // INT4 is binary compatible. INT8 requires the catalog's cast
+            // function even when the literal fits in an OID.
+            (Some(Oid::INT4), Oid::OID) =>
                 matches!(self, Expr::SignedInteger { value, .. } if u32::try_from(*value).is_ok()),
             _ => false,
         }

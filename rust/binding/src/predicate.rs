@@ -336,19 +336,13 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
+                if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison && *operator != Comparison::NullSafeEq) {
+                    return catalog_comparison(catalog, *operator, left, right).map(Some);
+                }
                 crate::type_rules::explicit_collation([&left, &right])?;
-                let (operator, comparison_type) = match parameters.builtins() {
-                    Some(catalog) if !row_comparison && *operator != Comparison::NullSafeEq => {
-                        let op = crate::overload::comparison(catalog, *operator, &mut left, &mut right)?;
-                        (op, crate::type_rules::comparison_type(&left, &right))
-                    }
-                    _ => {
-                        let Some(ty) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
-                        (crate::comparison::resolve(parameters, *operator, &left, &right)?, ty)
-                    }
-                };
+                let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
                 Predicate::Compare {
-                    operator,
+                    operator: crate::comparison::resolve(parameters, *operator, &left, &right)?,
                     comparison_type,
                     left,
                     right,
@@ -407,18 +401,25 @@ impl<'sql> PredicateInput<'sql> {
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
             }
             Self::Between([subject, lower, upper], negated) => {
+                if let Some(catalog) = parameters.builtins() {
+                    // PostgreSQL binds two comparisons in order. A parameter inferred
+                    // by the first is visible to the second, but its casts are local.
+                    let (operator, first, second) = if *negated {
+                        (LogicalOperator::Or, Comparison::Lt, Comparison::Gt)
+                    } else {
+                        (LogicalOperator::And, Comparison::Ge, Comparison::Le)
+                    };
+                    let lower = catalog_comparison(catalog, first, bind!(subject), bind!(lower))?;
+                    let upper = catalog_comparison(catalog, second, bind!(subject), bind!(upper))?;
+                    return Ok(Some(Predicate::Logical {
+                        operator,
+                        operands: vec![Expr::Predicate(Box::new(lower)), Expr::Predicate(Box::new(upper))],
+                    }));
+                }
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
                 crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
-                let catalog = parameters.builtins();
-                let (operators, comparison_types) = if let Some(catalog) = catalog {
-                    let lo = crate::overload::comparison(catalog, Comparison::Ge, &mut subject, &mut lower)?;
-                    let hi = crate::overload::comparison(catalog, Comparison::Le, &mut subject, &mut upper)?;
-                    ([lo,hi], [crate::type_rules::comparison_type(&subject,&lower),
-                        crate::type_rules::comparison_type(&subject,&upper)])
-                } else {
-                    let Some(types) = bind_range(&mut subject, &mut lower, &mut upper) else {return Ok(None)};
-                    (crate::comparison::bounds(parameters, &subject, &lower, &upper)?, types)
-                };
+                let Some(comparison_types) = bind_range(&mut subject, &mut lower, &mut upper) else { return Ok(None) };
+                let operators = crate::comparison::bounds(parameters, &subject, &lower, &upper)?;
                 if context.defer_predicate_rewrite {
                     Predicate::Between { subject, lower, upper, comparison_types, operators, negated: *negated }
                 } else {
@@ -428,6 +429,22 @@ impl<'sql> PredicateInput<'sql> {
         };
         Ok(Some(predicate))
     }
+}
+
+fn catalog_comparison(
+    catalog: &dyn crate::catalog::Builtins,
+    comparison: Comparison,
+    mut left: Expr,
+    mut right: Expr,
+) -> error::Result<Predicate> {
+    crate::type_rules::explicit_collation([&left, &right])?;
+    let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
+    Ok(Predicate::Compare {
+        operator,
+        comparison_type: crate::type_rules::comparison_type(&left, &right),
+        left,
+        right,
+    })
 }
 
 #[derive(Default)]

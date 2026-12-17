@@ -38,3 +38,9 @@ id
 id
 1
 2
+inside_range	outside_range
+f	t
+mixed_bounds	unknown_result	known_result
+t	NULL	t
+same_oid	different_oid
+t	f

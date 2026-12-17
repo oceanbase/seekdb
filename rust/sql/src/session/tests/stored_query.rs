@@ -188,6 +188,60 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     }
 }
 
+#[test]
+fn between_resolves_each_bound_against_the_original_subject() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    // Only the lower comparison may round the subject to float8.
+    for (sql, expected) in [
+        ("SELECT 9007199254740993 BETWEEN 0::float8 AND 9007199254740992", false),
+        ("SELECT 9007199254740993 NOT BETWEEN 0::float8 AND 9007199254740992", true),
+        ("SELECT 1 BETWEEN 1 AND 2.5", true),
+        ("SELECT 1 NOT BETWEEN 1 AND 2.5", false),
+    ] {
+        assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::boolean(expected)]], "{sql}");
+        let bytes = store(&instance, sql.as_bytes()).unwrap();
+        load(&instance, &bytes).unwrap();
+    }
+}
+
+#[test]
+fn not_between_uses_both_strict_operators_in_the_visible_catalog() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES(0),(1),(2),(3)").unwrap();
+    let sql = "SELECT id FROM t WHERE id NOT BETWEEN 1 AND 2 ORDER BY id";
+    let bytes = store(&instance, sql.as_bytes()).unwrap();
+    let outside = [vec![ScalarValue::integer(0)], vec![ScalarValue::integer(3)]];
+    assert_eq!(query(&mut session, sql).unwrap(), outside);
+
+    // Replace each strict operator by equality in isolation. Neither branch
+    // of the disjunction may constrain the primary key scan by itself.
+    let engine = instance.main.engine();
+    let database = database(engine);
+    for (operator, expected) in [(Oid(97), [1, 3]), (Oid(521), [0, 2])] {
+        query(&mut session, "BEGIN").unwrap();
+        let transaction = session.active.as_ref().unwrap();
+        let snapshot = engine.catalog_snapshot(transaction).unwrap();
+        database.edit(&engine.catalog_transaction(transaction), &snapshot)
+            .replace_operator_procedure_for_test(operator, procedure::INT4EQ).unwrap();
+        let changed = engine.catalog_snapshot(transaction).unwrap();
+        assert!(matches!(
+            codec::decode(&bytes, &database.resolver(&changed)),
+            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))
+        ));
+        assert_eq!(query(&mut session, sql).unwrap(), expected.map(|id| vec![ScalarValue::integer(id)]));
+        query(&mut session, "ROLLBACK").unwrap();
+        load(&instance, &bytes).unwrap();
+        assert_eq!(query(&mut session, sql).unwrap(), outside);
+    }
+}
+
 fn check_procedure_rename(name: &str, oid: Oid, sql: &str, expected: &[Vec<ScalarValue>]) {
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
@@ -440,6 +494,43 @@ fn cast_function_is_resolved_in_the_current_transaction() {
     assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(2)]]);
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(42)]]);
+}
+
+#[test]
+fn implicit_oid_comparisons_revalidate_the_int8_cast() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let definitions = [
+        "SELECT 2147483648 = 3::oid",
+        "SELECT 3::oid = 2147483648",
+        "SELECT 2147483648::oid = 3::oid",
+    ].map(|sql| store(&instance, sql.as_bytes()).unwrap());
+    for definition in &definitions {
+        load(&instance, definition).unwrap();
+    }
+    let binary = store(&instance, b"SELECT 3 = 3::oid").unwrap();
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let database = database(engine);
+    let transaction = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(transaction).unwrap();
+    database.edit(&engine.catalog_transaction(transaction), &snapshot)
+        .restrict_cast_for_test(Oid(10037)).unwrap();
+    let changed = engine.catalog_snapshot(transaction).unwrap();
+    let resolver = database.resolver(&changed);
+    codec::decode(&binary, &resolver).unwrap();
+    for definition in &definitions {
+        assert!(matches!(
+            codec::decode(definition, &resolver),
+            Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))
+        ));
+    }
+    query(&mut session, "ROLLBACK").unwrap();
+    for definition in &definitions {
+        load(&instance, definition).unwrap();
+    }
 }
 
 #[test]

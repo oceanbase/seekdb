@@ -200,6 +200,16 @@ impl CatalogEdit<'_> {
         writer.change(Some(&old), Some(&changed))
     }
 
+    pub fn restrict_cast_for_test(&self, oid: Oid) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Cast>(oid)?;
+        let changed = Cast {
+            castcontext: ::sql_types::postgres::routines::Coercion::Explicit,
+            ..old.clone()
+        };
+        writer.change(Some(&old), Some(&changed))
+    }
+
     pub fn insert_cast_for_test(&self, source: Oid, target: Oid, function: Oid) -> Result<(), Error> {
         let writer = self.writer();
         writer.insert(&Cast {
