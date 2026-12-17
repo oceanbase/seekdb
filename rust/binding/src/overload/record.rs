@@ -52,6 +52,13 @@ pub(crate) fn whole_row(
                 };
                 oid
             }
+            // A scalar table function is also a scalar when referenced by
+            // its range name, independently of the output column's name.
+            RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }
+                if table.columns.len() == 1 && argument.sql_type().is_some_and(|ty| ty.oid() != Oid::RECORD) =>
+            {
+                return Ok(Some(Expr::Column(query::ColumnRef::Column(table.column_ref(&table.columns[0])))));
+            }
             // Materialized CTEs have a scan handle but no catalog row type.
             RangeTableEntry::Table(_) | RangeTableEntry::Derived { .. }
             | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,

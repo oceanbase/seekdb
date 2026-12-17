@@ -385,6 +385,7 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
+            Self::JsonbArrayElements => &[("value", Oid::JSONB)],
             Self::JsonbEach => &[("key", Oid::TEXT), ("value", Oid::JSONB)],
             Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
