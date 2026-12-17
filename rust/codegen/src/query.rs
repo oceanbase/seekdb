@@ -355,6 +355,31 @@ pub fn generate<'sql, C: PlanCatalog>(
     generate_block(node, catalog, parallel, &[])
 }
 
+fn take_lock(node: &mut LogicalPlan<'_>) -> Option<(RelationIndex, query::QueryLock)> {
+    match node {
+        LogicalPlan::Scan { lock, .. } => lock.take().map(|policy| (RelationIndex(0), policy)),
+        LogicalPlan::Join { lock, .. } => lock.take(),
+        _ => None,
+    }
+}
+
+fn bind_lock(
+    spec: &mut ProjectionSpec<'_>,
+    target: Option<(RelationIndex, query::QueryLock)>,
+    origins: &[ColumnOrigin],
+    slots: &[Vec<u64>],
+) -> Result<(), Unsupported> {
+    let Some((RelationIndex(index), policy)) = target else { return Ok(()) };
+    let origin = origins.get(index).ok_or(Unsupported)?;
+    let (key, policy) = row_lock(policy, origin, slots.get(index).ok_or(Unsupported)?)?;
+    let base = slots[..index].iter().map(Vec::len).sum::<usize>();
+    spec.lock = Some((base + key, policy));
+    if index != 0 {
+        spec.lock_source = executor::plan::LockSource::Inner(slots.len() - 1 - index);
+    }
+    Ok(())
+}
+
 fn row_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64])
     -> Result<(usize, executor::plan::LockPolicy), Unsupported>
 {
@@ -508,17 +533,9 @@ fn generate_block<'sql, C: PlanCatalog>(
                 node => (node, Vec::new()),
             };
             let mut parameters = Default::default();
-            let lock = match &mut outer {
-                LogicalPlan::Scan { lock, .. } => lock.take(),
-                _ => None,
-            };
+            let target = take_lock(&mut outer);
             let (mut root, outer_slots, origins) = join_inputs(outer, &[], &mut filters, catalog, &mut parameters)?;
-            if let Some(policy) = lock {
-                let ([origin], [slots]) = (origins.as_slice(), outer_slots.as_slice()) else {
-                    return Err(Unsupported.into());
-                };
-                spec.lock = Some(row_lock(policy, origin, slots)?);
-            }
+            bind_lock(&mut spec, target, &origins, &outer_slots)?;
             let mut lower = Lowering::join(outer_slots.iter().map(Vec::as_slice).collect()).with_scalars(probes.len());
             let plans = lower_probes(probes, &outer_slots, 0, catalog, &mut parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
@@ -555,20 +572,9 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
-            let target = match &mut node {
-                LogicalPlan::Join { lock, .. } => lock.take(),
-                _ => None,
-            };
+            let target = take_lock(&mut node);
             let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
-            if let Some((RelationIndex(index), policy)) = target {
-                let origin = origins.get(index).ok_or(Unsupported)?;
-                let (key, policy) = row_lock(policy, origin, &slots[index])?;
-                let base = slots[..index].iter().map(Vec::len).sum::<usize>();
-                spec.lock = Some((base + key, policy));
-                if index != 0 {
-                    spec.lock_source = executor::plan::LockSource::Inner(slots.len() - 1 - index);
-                }
-            }
+            bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);

@@ -43,6 +43,15 @@ UPDATE teams SET label='hold' WHERE id=2;
 ROLLBACK;
 --error 0A000
 SELECT a.id FROM assignments a LEFT JOIN teams t ON a.team=t.id FOR UPDATE OF t;
+BEGIN;
+SELECT a.id FROM assignments a JOIN teams t ON a.team=t.id JOIN teams p ON p.id=t.id WHERE NOT EXISTS (SELECT 1 FROM assignments newer WHERE newer.team=t.id AND (newer.n,newer.id)>(a.n,a.id)) ORDER BY a.id LIMIT 1 FOR UPDATE OF a;
+--switch peer
+UPDATE teams SET label='ok' WHERE id=1;
+--error 55P03
+UPDATE assignments SET n=9 WHERE id=11;
+UPDATE assignments SET n=7 WHERE id=12;
+--switch default
+ROLLBACK;
 --disconnect peer
 SELECT * FROM receipts;
 SELECT * FROM assignments ORDER BY id;
