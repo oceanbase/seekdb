@@ -1093,6 +1093,13 @@ impl Writer<'_> {
                 let rule = self.read.require::<Rewrite>(oid)?;
                 self.remove(&rule)?;
                 if matches!(rule.ev_type.as_str(), "2" | "3") {
+                    if let Some(owner) = self.read.get::<Class>(rule.ev_class)? {
+                        if owner.relkind != "v" {
+                            let mut next = owner.clone();
+                            next.relhasrules = 0;
+                            self.change(Some(&owner), Some(&next))?;
+                        }
+                    }
                     self.invalidate_relation(rule.ev_class)?;
                 }
             }

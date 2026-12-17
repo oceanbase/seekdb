@@ -32,6 +32,7 @@ pub struct InsertField {
 pub(crate) struct InsertAction {
     pub target: Oid,
     pub attributes: Vec<i64>,
+    pub values: Option<String>,
 }
 
 impl InsertAction {
@@ -41,11 +42,19 @@ impl InsertAction {
             action.push(' ');
             action.push_str(&number.to_string());
         }
+        if let Some(values) = &self.values {
+            action.push_str(" VALUES ");
+            action.push_str(values);
+        }
         action
     }
 
     pub(crate) fn decode(rule: &Rewrite) -> Result<Self> {
-        let mut words = rule.ev_action.split_ascii_whitespace();
+        let (header, values) = match rule.ev_action.split_once(" VALUES ") {
+            Some((head, values)) => (head, Some(values.to_owned())),
+            None => (rule.ev_action.as_str(), None),
+        };
+        let mut words = header.split_ascii_whitespace();
         if !matches!((rule.ev_type.as_str(), rule.is_instead), ("3", 1) | ("2", 0))
             || rule.ev_qual != "<>"
             || rule.ev_enabled != "O"
@@ -69,10 +78,10 @@ impl InsertAction {
         {
             return Err(Error::InvalidCatalog);
         }
-        Ok(Self { target, attributes })
+        Ok(Self { target, attributes, values })
     }
 
-    pub(crate) fn dependencies(&self, rule: &Rewrite) -> Result<Vec<DependencyEdge>> {
+    pub(crate) fn dependencies(&self, rule: &Rewrite, refs: &query::codec::References) -> Result<Vec<DependencyEdge>> {
         let dependent = ObjectAddress::rule(rule.oid);
         let mut deps = vec![DependencyEdge {
             dependent,
@@ -85,6 +94,11 @@ impl InsertAction {
                 referenced: ObjectAddress::column(self.target, num)?,
                 kind: DependencyKind::Normal,
             });
+        }
+        for edge in DependencyEdge::references(dependent, refs, None)? {
+            if !deps.contains(&edge) {
+                deps.push(edge);
+            }
         }
         Ok(deps)
     }

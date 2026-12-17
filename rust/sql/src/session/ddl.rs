@@ -723,12 +723,25 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
             }
-            Rule { update, view, name, target, if_exists } => {
+            Rule { update, view, name, target, if_exists, values } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
                     let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
-                    if let Err(error) = ddl.change_insert_rule(owner, name, target, update) {
+                    let mut expressions = Vec::new();
+                    if !values.is_empty() {
+                        let table = self.read_access()?.table(view)?;
+                        let metadata = table.metadata();
+                        let new = catalog::TableName { schema: owner.schema, table: "new" };
+                        for (idx, expr) in values.iter().enumerate() {
+                            let column = metadata.columns.get(idx).ok_or_else(sql_error::unsupported)?;
+                            expressions.push(self.bind_row_expression(
+                                new, resolver, metadata.clone(), expr,
+                                ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone()),
+                            )?);
+                        }
+                    }
+                    if let Err(error) = ddl.change_insert_rule(owner, name, target, update, expressions) {
                         if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
                             notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
                         } else {

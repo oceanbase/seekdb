@@ -389,6 +389,12 @@ impl Access<'_> {
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, views::privilege(kind), true)?;
             }
+            if insert && relation.recursive_insert_rule()? {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_OBJECT_DEFINITION,
+                    format!(r#"infinite recursion detected in rules for relation "{}""#, name.table),
+                ).into());
+            }
             if let Some(kind) = kind.filter(|_| relation.is_view()) {
                 let schema = relation.name().schema.as_bytes().to_vec();
                 if insert {

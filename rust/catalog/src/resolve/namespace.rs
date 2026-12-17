@@ -569,6 +569,17 @@ impl<'n> ResolvedRelation<'_, 'n> {
         NonZeroU64::new(self.class._revision.try_into()?).ok_or(Error::InvalidCatalog)
     }
 
+    pub fn recursive_insert_rule(&self) -> Result<bool> {
+        if self.class.relhasrules != 0 && !self.is_view() {
+            for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
+                if rule.ev_type == "3" && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub fn insert_projection(&self) -> Result<Option<crate::InsertProjection>> {
         self.rule_projection("3")
     }

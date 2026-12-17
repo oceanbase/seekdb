@@ -2312,6 +2312,10 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
+    pub fn rule_values(&self) -> &[Node] {
+        self.children.get(2..).unwrap_or_default()
+    }
+
     pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
         (self.kind == Kind::PgRule).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),

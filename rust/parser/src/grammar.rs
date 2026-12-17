@@ -3203,8 +3203,11 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")
-              kw("insert") kw("into") target:relation_name() rule_new_row() {?
-                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?]).text(name.text))
+              kw("insert") kw("into") target:relation_name()
+              row:(rule_new_row() { vec![] } / kw("values") "(" _ items:expr_list(0) ")" _ { items }) {?
+                let mut parts = vec![Node::relation(view)?, Node::relation(target)?];
+                parts.extend(row);
+                Ok(Node::new(Kind::PgRule, parts).text(name.text))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("update") kw("to") view:relation_name() kw("do") kw("also")?

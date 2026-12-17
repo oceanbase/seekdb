@@ -308,7 +308,9 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            ensure(c.relhasrules == i64::from(matches!(c.relkind.as_str(), "v" | "m")))?;
+            let has_rules = matches!(c.relkind.as_str(), "v" | "m")
+                || !self.children::<Rewrite>(Oid(2693), c.oid)?.is_empty();
+            ensure(c.relhasrules == i64::from(has_rules))?;
             ensure(c.relispopulated == 1 || (c.relkind == "m" && c.relispopulated == 0))?;
             if c.oid < first {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
@@ -569,10 +571,22 @@ impl Reader<'_> {
         let rules = self.all::<Rewrite>()?;
         for rule in rules.iter().filter(|r| r.ev_type != "1") {
             ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.ev_type)))?;
-            ensure(matches!(self.require::<Class>(rule.ev_class)?.relkind.as_str(), "v" | "m"))?;
+            let owner = self.require::<Class>(rule.ev_class)?;
             let action = crate::rule::InsertAction::decode(rule)?;
-            action.project(self, rule.ev_class)?;
-            for dep in action.dependencies(rule)? {
+            let mut refs = query::codec::References::default();
+            if owner.relkind == "v" {
+                ensure(action.values.is_none())?;
+                action.project(self, rule.ev_class)?;
+            } else {
+                ensure(matches!(owner.relkind.as_str(), "r" | "p")
+                    && rule.ev_type == "3" && action.target == owner.oid)?;
+                if let Some(data) = &action.values {
+                    let (values, dependencies) = crate::expression::load_expressions(&self.resolver(), owner.oid, data)?;
+                    ensure(values.len() == action.attributes.len())?;
+                    refs = dependencies;
+                }
+            }
+            for dep in action.dependencies(rule, &refs)? {
                 ensure(edges.remove(&dep))?;
             }
         }

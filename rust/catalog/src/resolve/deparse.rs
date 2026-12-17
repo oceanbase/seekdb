@@ -59,13 +59,27 @@ impl<'s> Resolver<'s, '_> {
                         .ok_or(Error::InvalidCatalog)?;
                     Ok(quote(field.attname.clone()))
                 }).collect::<Result<Vec<_>>>()?;
-                let values = self.reader.attributes(owner.oid)?.into_iter()
-                    .filter(|a| a.attisdropped == 0).take(columns.len())
-                    .map(|a| format!("new.{}", quote(a.attname))).collect::<Vec<_>>();
-                if rule.ev_type == "2" {
-                    ("UPDATE", format!(" INSERT INTO {relation} ({})\n  VALUES ({});", columns.join(", "), values.join(", ")))
+                if let Some(data) = &insert.values {
+                    let (values, _) = crate::expression::load_expressions(&self, owner.oid, data)?;
+                    let mut names = BTreeMap::new();
+                    for field in self.reader.attributes(owner.oid)? {
+                        if field.attisdropped == 0 {
+                            names.insert(field._id.try_into()?, format!("new.{}", quote(field.attname)));
+                        }
+                    }
+                    let mut definition = Definition::new(self, Some(&names));
+                    definition.show_operators = true;
+                    let values = values.iter().map(|expr| definition.expr(expr)).collect::<Result<Vec<_>>>()?;
+                    ("INSERT", format!(" INSERT INTO {relation} ({})\n  VALUES ({});", columns.join(", "), values.join(", ")))
                 } else {
-                    ("INSERT", format!(" INSERT INTO {relation} ({})  SELECT {};", columns.join(", "), values.join(",\n            ")))
+                    let values = self.reader.attributes(owner.oid)?.into_iter()
+                        .filter(|a| a.attisdropped == 0).take(columns.len())
+                        .map(|a| format!("new.{}", quote(a.attname))).collect::<Vec<_>>();
+                    if rule.ev_type == "2" {
+                        ("UPDATE", format!(" INSERT INTO {relation} ({})\n  VALUES ({});", columns.join(", "), values.join(", ")))
+                    } else {
+                        ("INSERT", format!(" INSERT INTO {relation} ({})  SELECT {};", columns.join(", "), values.join(",\n            ")))
+                    }
                 }
             }
             _ => return Err(Error::UnsupportedView),

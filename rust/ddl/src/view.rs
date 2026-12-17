@@ -44,10 +44,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         rule: &str,
         target: Option<TableName<'_>>,
         update: bool,
+        expressions: Vec<query::Expr>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             match target {
-                Some(table) => catalog.stage_insert_rule(view, rule, table, update)?,
+                Some(table) => catalog.stage_insert_rule(view, rule, table, update, expressions)?,
                 None => catalog.drop_rule(view, rule)?,
             }
             Ok(())

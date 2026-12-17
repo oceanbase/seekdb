@@ -22,9 +22,10 @@ impl CatalogEdit<'_> {
         name: &str,
         target: TableName<'_>,
         update: bool,
+        expressions: Vec<query::Expr>,
     ) -> Result<(), Error> {
         check_name(name)?;
-        let owner = self.lock_class(view, "v", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let owner = self.lock_definition(view, &["v", "r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let event = if update { "2" } else { "3" };
         for old in w.read.children::<Rewrite>(Oid(2693), owner.oid)? {
@@ -43,11 +44,29 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedView);
         }
+        // A self-targeted INSTEAD action can be defined, but expansion
+        // must report recursion before any expressions are evaluated.
+        if owner.relkind == "v" {
+            if !expressions.is_empty() {
+                return Err(Error::UnsupportedView);
+            }
+        } else if update || owner.oid != table.oid {
+            return Err(Error::UnsupportedView);
+        }
+        let mut refs = query::codec::References::default();
+        let count = expressions.len();
+        let values = crate::expression::store_expressions(
+            &w.read.resolver(), owner.oid, expressions, &mut refs,
+        )?;
+        self.lock_references(&refs)?;
         let source = w.read.attributes(owner.oid)?;
         let target = w.read.attributes(table.oid)?;
         let mut columns = target.iter().filter(|a| a.attisdropped == 0);
         let mut attributes = Vec::new();
-        for field in source {
+        for field in source.iter().filter(|a| a.attisdropped == 0) {
+            if count != 0 && attributes.len() == count {
+                break;
+            }
             let dest = columns.next().ok_or(Error::UnsupportedView)?;
             if dest.atttypid != field.atttypid
                 || dest.atttypmod != field.atttypmod
@@ -58,12 +77,13 @@ impl CatalogEdit<'_> {
             }
             attributes.push(dest.attnum);
         }
-        if attributes.is_empty() {
+        if attributes.is_empty() || attributes.len() < count {
             return Err(Error::UnsupportedView);
         }
         let action = InsertAction {
             target: table.oid,
             attributes,
+            values,
         };
         let rule = Rewrite {
             oid: w.oid()?,
@@ -76,8 +96,13 @@ impl CatalogEdit<'_> {
             ev_action: action.encode(),
         };
         w.insert(&rule)?;
-        for dep in action.dependencies(&rule)? {
+        for dep in action.dependencies(&rule, &refs)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
+        }
+        if owner.relhasrules == 0 {
+            let mut next = owner.clone();
+            next.relhasrules = 1;
+            w.change(Some(&owner), Some(&next))?;
         }
         w.invalidate_relation(owner.oid)
     }
