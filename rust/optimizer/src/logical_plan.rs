@@ -69,7 +69,7 @@ pub enum LogicalPlan<'sql> {
     },
     ScalarApply {
         outer: Box<Self>,
-        probes: Vec<ScalarProbe<'sql>>,
+        probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     SubqueryFilter {
         outer: Box<Self>,
@@ -83,6 +83,7 @@ pub enum LogicalPlan<'sql> {
         right: Box<Self>,
         kind: query::JoinKind,
         conditions: Vec<Predicate>,
+        exists: Vec<(bool, ScalarProbe<'sql>)>,
     },
     Filter {
         input: Box<Self>,

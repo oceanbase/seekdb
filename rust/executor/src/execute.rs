@@ -31,12 +31,15 @@ impl<'a> Inputs<'a> {
     }
 }
 
-fn qualify(
+fn qualify<R: StatementReader>(
     row: &[ScalarValue],
-    condition: &crate::plan::JoinCondition,
+    condition: &crate::plan::JoinCondition<R::Table, R::Index>,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
-) -> Result<bool, Error> {
+    reader: &R,
+    control: ExecContext<'_>,
+    memory: &MemoryBudget,
+) -> Result<bool, R::Error> {
     let parent = eval.outer.unwrap_or_default()
         .get(..condition.parent_width).ok_or(Error::MissingInput)?;
     for expr in &condition.predicates {
@@ -52,8 +55,24 @@ fn qualify(
             parameters,
             eval,
         )?;
-        if value.truth()? != scalar::Truth::True {
+        if value.truth().map_err(Error::from)? != scalar::Truth::True {
             return Ok(false);
+        }
+    }
+    if !condition.exists.is_empty() {
+        let prefixed;
+        let pair = if parent.is_empty() {
+            row
+        } else {
+            prefixed = [parent, row].concat();
+            &prefixed
+        };
+        let context = EvalContext { outer: Some(pair), ..eval };
+        for (negated, probe) in &condition.exists {
+            let value = evaluate_probe(probe, parameters, reader, control, context, memory)?;
+            if (value.truth().map_err(Error::from)? == scalar::Truth::True) == *negated {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -477,8 +496,8 @@ fn instantiate<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.output,
-                    |row| qualify(row, condition, params, eval),
+                    condition.null_width,
+                    |row| qualify(row, condition, params, eval, reader, control, memory),
                 )
             })
         }
@@ -505,7 +524,7 @@ fn instantiate<R: StatementReader>(
                         }).transpose()
                     }, memory, run, width, null_width, |row| {
                         control.check()?;
-                        Ok(qualify(row, condition, params, eval)?)
+                        qualify(row, condition, params, eval, reader, control, memory)
                     });
                 }
                 crate::nested_loop::join_where(
@@ -531,8 +550,8 @@ fn instantiate<R: StatementReader>(
                     },
                     memory,
                     run,
-                    condition.output,
-                    |row| qualify(row, condition, params, eval),
+                    condition.null_width,
+                    |row| qualify(row, condition, params, eval, reader, control, memory),
                 )
             })
         }
@@ -759,6 +778,16 @@ fn validate_tables<R: StatementReader>(
         }
         node = input;
     }
+    let condition = match node {
+        PhysicalNode::NestedLoop { condition, .. } => Some(condition),
+        PhysicalNode::IndexNestedLoopJoin(join) => Some(&join.condition),
+        _ => None,
+    };
+    if let Some(condition) = condition {
+        for (_, probe) in &condition.exists {
+            validate_tables(&probe.input, reader)?;
+        }
+    }
     match node {
         PhysicalNode::Append { children } => {
             for child in children {
@@ -945,8 +974,8 @@ fn join_rows<R: StatementReader>(
             },
             memory,
             run,
-            join.condition.output,
-            |row| qualify(row, &join.condition, inputs.parameters, eval),
+            join.condition.null_width,
+            |row| qualify(row, &join.condition, inputs.parameters, eval, reader, control, memory),
         )
     })
 }

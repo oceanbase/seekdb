@@ -124,15 +124,9 @@ pub struct IndexProbe<T, I> {
     pub index: I,
 }
 
-/// Output policy while probing the inner side for one outer row.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum JoinOutput {
-    Matches,
-    PreserveLeft { null_width: usize },
-    Anti,
-}
-
-pub struct JoinCondition {
+pub struct JoinCondition<T, I> {
+    /// A true flag negates the correlated existence test.
+    pub exists: Vec<(bool, ScalarProbe<T, I>)>,
     /// A derived right input must be evaluated for each left row.
     pub lateral: bool,
     /// Enclosing query columns precede the two local inputs only in ON predicates.
@@ -146,7 +140,7 @@ pub struct JoinCondition {
 }
 
 pub struct IndexNestedLoopJoin<T, I> {
-    pub condition: JoinCondition,
+    pub condition: JoinCondition<T, I>,
     pub outer: Box<PhysicalNode<T, I>>,
     pub inner: IndexProbe<T, I>,
     pub outer_slot: InputSlot,
@@ -400,7 +394,7 @@ pub enum PhysicalNode<T, I> {
         predicates: Vec<Arc<PhysicalExpr>>,
         test: SubqueryTest,
     },
-    NestedLoop { outer: Box<Self>, inner: Inner<T, I>, probe: Option<InputSlot>, condition: JoinCondition },
+    NestedLoop { outer: Box<Self>, inner: Inner<T, I>, probe: Option<InputSlot>, condition: JoinCondition<T, I> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 

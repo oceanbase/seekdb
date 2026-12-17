@@ -45,7 +45,16 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     for predicate in &mut query.filter {
         nested_membership(predicate, probes);
     }
-    let targets = probe_kinds(&query);
+    let mut targets = probe_kinds(&query);
+    for (_, source) in &query.sources.nodes {
+        if let Source::Join { conditions, .. } = source {
+            for predicate in conditions {
+                if matches!(predicate, Predicate::Exists { .. }) {
+                    collect_predicate(predicate, &mut targets);
+                }
+            }
+        }
+    }
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
@@ -73,11 +82,18 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
-            if !query.filter.is_empty() {
-                outer = LogicalPlan::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };
-            }
             let probes = plan_probes(&mut query, targets)?;
-            LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
+            let probes = attach_join_probes(&mut outer, probes)?;
+            if probes.is_empty() {
+                outer
+            } else {
+                if !query.filter.is_empty() {
+                    outer = LogicalPlan::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };
+                }
+                LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
+            }
+        } else {
+            subquery_filter(&mut query)?
         }
     };
     if let Some(policy) = query.lock.take() {
@@ -195,6 +211,25 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
         }
         _ => {}
     }
+}
+
+// ON must decide whether the pair matched before an outer join can
+// null-extend either side. Leave WHERE and projection probe IDs stable.
+fn attach_join_probes<'sql>(
+    mut node: &mut LogicalPlan<'sql>,
+    probes: Vec<ScalarProbe<'sql>>,
+) -> Result<Vec<(usize, ScalarProbe<'sql>)>, Unsupported> {
+    let mut pending = probes.into_iter().map(Some).collect::<Vec<_>>();
+    while let LogicalPlan::Join { left, conditions, exists, .. } = node {
+        for predicate in conditions.extract_if(.., |p| matches!(p, Predicate::Exists { .. })) {
+            let Predicate::Exists { query: Expr::Subquery { index, kind: SubqueryKind::Set, .. }, negated } = predicate
+                else { return Err(Unsupported) };
+            let probe = pending.get_mut(index).and_then(Option::take).ok_or(Unsupported)?;
+            exists.push((negated, probe));
+        }
+        node = left;
+    }
+    Ok(pending.into_iter().enumerate().filter_map(|(id, p)| Some((id, p?))).collect())
 }
 
 fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
@@ -475,7 +510,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
-                    lock: None,
+                    lock: None, exists: Vec::new(),
                     left: Box::new(left), right: Box::new(right), kind, conditions,
                 },
             });

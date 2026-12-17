@@ -171,10 +171,10 @@ fn join_inputs<C: PlanCatalog>(
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
     let mut inputs = Vec::new();
-    while let LogicalPlan::Join { left, right, kind, conditions, lock } = node {
+    while let LogicalPlan::Join { left, right, kind, conditions, exists, lock } = node {
         // A lock must be lifted above the completed join before lowering its inputs.
         if lock.is_some() { return Err(Unsupported.into()); }
-        inputs.push((*right, kind, conditions));
+        inputs.push((*right, kind, conditions, exists));
         node = *left;
     }
     let (mut root, mut slots, mut origins) = if let LogicalPlan::FunctionScan { argument, ordinality } = node {
@@ -188,9 +188,8 @@ fn join_inputs<C: PlanCatalog>(
         (outer_node(outer.source), vec![outer.slots], vec![outer.origin])
     };
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
-    let nullable_prefix = inputs.iter().any(|(_, kind, _)| preserve_right(*kind));
-    for (right, kind, conditions) in inputs.into_iter().rev() {
-        let anti = kind == query::JoinKind::Anti;
+    let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
+    for (right, kind, conditions, exists) in inputs.into_iter().rev() {
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
@@ -251,8 +250,17 @@ fn join_inputs<C: PlanCatalog>(
         let mut lowering = Lowering::correlated(parents, &slots);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
+        let exists = if exists.is_empty() {
+            Vec::new()
+        } else {
+            let mut scopes = parents.to_vec();
+            scopes.push(&slots);
+            let (negated, probes): (Vec<_>, Vec<_>) = exists.into_iter().unzip();
+            let plans = lower_probes(probes, &scopes, false, catalog, parameters)?;
+            negated.into_iter().zip(plans).collect()
+        };
         let condition = executor::plan::JoinCondition {
-            predicates, null_width, left_nulls, lookup, lateral,
+            exists, predicates, null_width, left_nulls, lookup, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -274,6 +282,7 @@ fn join_inputs<C: PlanCatalog>(
 fn lower_probes<C: PlanCatalog>(
     probes: Vec<optimizer::ScalarProbe<'_>>,
     parents: &[&[Vec<u64>]],
+    cache_membership: bool,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<Vec<executor::plan::ScalarProbe<C::Table, C::Index>>, C::Error> {
@@ -303,8 +312,8 @@ fn lower_probes<C: PlanCatalog>(
                 continue;
             }
         }
-        if probe.kind == query::SubqueryKind::Set && probe.children.is_empty()
-            && probe.limit.count != Some(0) && probe.limit.offset == 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
+        if cache_membership && probe.kind == query::SubqueryKind::Set && probe.children.is_empty()
+            && probe.count != 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
                 plans.push(executor::plan::ScalarProbe {
@@ -317,7 +326,7 @@ fn lower_probes<C: PlanCatalog>(
         if !probe.children.is_empty() {
             let mut scopes = parents.to_vec();
             scopes.push(&slots);
-            let nested = lower_probes(probe.children, &scopes, catalog, parameters)?;
+            let nested = lower_probes(probe.children, &scopes, true, catalog, parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: nested };
         }
         let projection = ProjectionSpec {
@@ -530,9 +539,10 @@ fn generate_block<'sql, C: PlanCatalog>(
             if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
             }
-            let mut lower = Lowering::correlated(&scopes, &slots).with_scalars(probes.len());
+            let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
+            let mut lower = Lowering::correlated(&scopes, &slots).with_scalar_ids(ids);
             scopes.push(&slots);
-            let plans = lower_probes(probes, &scopes, catalog, &mut parameters)?;
+            let plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
             if !filters.is_empty() {
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;

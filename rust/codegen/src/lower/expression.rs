@@ -65,7 +65,7 @@ pub(crate) struct Lowering<'a> {
     // The executor prefixes a correlated row with enclosing rows, oldest
     // first. Each boundary is the end relation index of one enclosing scope.
     outer_ends: Vec<usize>,
-    scalar_count: usize,
+    scalar_ids: Vec<usize>,
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
 }
 
@@ -75,7 +75,7 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, grouped: None, outer_ends: Vec::new(), scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -89,7 +89,12 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn with_scalars(mut self, count: usize) -> Self {
-        self.scalar_count = count;
+        self.scalar_ids = (0..count).collect();
+        self
+    }
+
+    pub(crate) fn with_scalar_ids(mut self, ids: Vec<usize>) -> Self {
+        self.scalar_ids = ids;
         self
     }
 
@@ -335,10 +340,11 @@ impl<'a> Lowering<'a> {
                     ScalarValue::decimal_with_type(ty, value).map_err(scalar::Error::from)?,
                 )
             }
-            Expr::Subquery { index, width: 1, .. } if *index < self.scalar_count => PhysicalExprKind::Input(
-                scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + index),
-            ),
-            Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
+            Expr::Subquery { index, width: 1, .. } => {
+                let slot = self.scalar_ids.binary_search(index).map_err(|_| LoweringError::Unsupported)?;
+                PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
+            }
+            Expr::Call { function: query::Function::Sql(_), sql: Some(def), operands, .. } => {
                 if let Some(inlined) = def.inline(operands) {
                     return self.expression(&inlined);
                 }
