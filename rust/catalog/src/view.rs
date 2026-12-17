@@ -193,6 +193,13 @@ system_views! {
         ("is_trigger_deletable", Oid::TEXT, false),
         ("is_trigger_insertable_into", Oid::TEXT, false),
     ];
+    InfoColumnColumnUsage 13525 "column_column_usage" 13527 13207 [
+        ("table_catalog", Oid::NAME, false),
+        ("table_schema", Oid::NAME, false),
+        ("table_name", Oid::NAME, false),
+        ("column_name", Oid::NAME, false),
+        ("dependent_column", Oid::NAME, false),
+    ];
     InfoColumns 13545 "columns" 13547 13207 [
         ("table_catalog", Oid::NAME, false),
         ("table_schema", Oid::NAME, false),

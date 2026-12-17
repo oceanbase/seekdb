@@ -425,6 +425,33 @@ impl Resolver<'_, '_> {
                         yes_no(capabilities.triggers.inserts()),
                     ]);
                 }
+                (InfoColumnColumnUsage, "r" | "p") => {
+                    if c.oid < Oid(FIRST) || !self.has_role_id(role, c.relowner, "USAGE")? {
+                        continue;
+                    }
+                    let attrs = reader.attributes(c.oid)?;
+                    for generated in attrs.iter().filter(|a| a.attisdropped == 0 && !a.attgenerated.is_empty()) {
+                        let default = reader.attribute_default(c.oid, generated.attnum)?;
+                        // The default also depends on its own target. Only other
+                        // columns referenced by the generation expression count.
+                        let sources: std::collections::BTreeSet<_> = reader
+                            .outgoing(ObjectAddress::default_expr(default.oid))?
+                            .into_iter()
+                            .filter(|d| d.refclassid == Class::DEF.oid && d.refobjid == c.oid)
+                            .map(|d| d.refobjsubid)
+                            .collect();
+                        for source in &attrs {
+                            if source.attisdropped == 0 && source.attnum != generated.attnum
+                                && sources.contains(&source.attnum)
+                            {
+                                rows.push(vec![
+                                    database.clone(), ns.clone(), name.clone(),
+                                    text(&source.attname), text(&generated.attname),
+                                ]);
+                            }
+                        }
+                    }
+                }
                 (InfoColumns, "r" | "p" | "v") => {
                     let capabilities = writes.get(reader, &c)?;
                     for a in reader.attributes(c.oid)? {
