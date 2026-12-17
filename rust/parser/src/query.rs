@@ -252,6 +252,31 @@ impl Node {
         self.recursive_exists().unwrap_or(self).with_clause()
     }
 
+    // Inline planning gives subqueries separate namespaces. Share the
+    // result once when sibling queries read the same outer WITH definition.
+    fn shared_subquery_input(&self, clause: &Self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause).collect();
+        while let Some(node) = pending.pop() {
+            if node.kind != Kind::Select {
+                pending.extend(&node.children);
+                continue;
+            }
+            let Some(query) = node.as_query() else { continue };
+            for relation in query.relations() {
+                if relation.schema.is_some() { continue; }
+                let name = relation.name.as_text();
+                if query.with_clause().definitions().any(|cte| cte.name.as_text() == name) { continue; }
+                if clause.children.iter().any(|cte| cte_name(cte).as_text() == name)
+                    && !seen.insert(name)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn requires_cte_materialization(&self) -> bool {
         if self.materialized_with_clause().is_recursive() { return true; }
         let Some(clause) = self.with_clause().0 else { return false };
@@ -259,6 +284,7 @@ impl Node {
         // definitions. They must be accessible below that query boundary.
         matches!(self.kind, Kind::Update | Kind::Delete)
             && self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
+            || self.kind == Kind::Select && self.shared_subquery_input(clause)
             || clause.children.iter().any(|cte| cte.value != 0
                 || matches!(cte_query(cte).kind, Kind::Insert | Kind::Delete | Kind::Update))
     }
