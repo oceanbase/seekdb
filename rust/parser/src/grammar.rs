@@ -3591,12 +3591,14 @@ peg::parser! {
                 / kw("read") kw("committed") { 1 } / kw("repeatable") kw("read") { 2 } / kw("serializable") { 3 }) {
             Node::new(Kind::HiddenInt,vec![]).value(value)
         }
+        rule transaction_option_separator()
+            = "," _ / enabled(mode.postgres)
         rule transaction_characteristics() -> Node
-            = access:read_access() isolation:("," _ value:isolation_level() { value })? {
+            = access:read_access() isolation:(transaction_option_separator() value:isolation_level() { value })? {
                 let access=if access.kind==Kind::ReadOnly { 2 } else { 4 };
                 Node::new(Kind::TransactionCharacteristics,vec![Node::new(Kind::HiddenInt,vec![]).value(access),Node::optional(isolation)])
             }
-            / isolation:isolation_level() access:("," _ value:read_access() { value })? {
+            / isolation:isolation_level() access:(transaction_option_separator() value:read_access() { value })? {
                 let access=access.map(|node| Node::new(Kind::HiddenInt,vec![]).value(if node.kind==Kind::ReadOnly { 2 } else { 4 }));
                 Node::new(Kind::TransactionCharacteristics,vec![Node::optional(access),isolation])
             }

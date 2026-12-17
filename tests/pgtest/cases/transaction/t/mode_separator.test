@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE prices(id int PRIMARY KEY, price int);
+INSERT INTO prices VALUES(1,10);
+--connect reader
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT price FROM prices;
+--switch default
+UPDATE prices SET price=20;
+--switch reader
+SELECT price FROM prices;
+--error 25006
+UPDATE prices SET price=30;
+ROLLBACK;
+BEGIN;
+SET TRANSACTION READ WRITE ISOLATION LEVEL READ COMMITTED;
+UPDATE prices SET price=40;
+COMMIT;
+--switch default
+--disconnect reader
+SELECT price FROM prices;
+DROP TABLE prices;
