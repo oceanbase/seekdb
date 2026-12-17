@@ -101,9 +101,9 @@ impl<'a> Lowering<'a> {
             optimizer::SubqueryTest::Quantified { left, .. } => Some(self.expression(left)?),
             _ => None,
         };
+        let outer_width = self.inputs.iter().map(|input| input.len()).sum();
+        self.outer_ends.push(self.inputs.len());
         self.inputs.push(columns);
-        self.outer_ends.push(1);
-        let outer_width = self.inputs[0].len();
         let membership = self.integer_correlation(predicates, outer_width);
         let local = predicates.iter().enumerate().filter_map(|(i, p)|
             (p.is_immutable() && !p.any_child(Expr::references_outer)).then_some(i)
@@ -127,14 +127,14 @@ impl<'a> Lowering<'a> {
                     && integer(right);
                 let right = match right {
                     Expr::OutputRef { index, .. } if index.0 < columns.len() => Self::build(
-                        PhysicalExprKind::Input(scalar::InputSlot(self.inputs[0].len() + index.0)),
+                        PhysicalExprKind::Input(scalar::InputSlot(outer_width + index.0)),
                         resolved_type(right)?,
                     )?,
                     _ => self.expression(right)?,
                 };
                 let left = left.ok_or(LoweringError::Unsupported)?;
                 let membership = if independent {
-                    let width = self.inputs[0].len();
+                    let width = outer_width;
                     left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
                         (l.0 < width && r.0 >= width).then(|| (l, scalar::InputSlot(r.0 - width)))
                     })

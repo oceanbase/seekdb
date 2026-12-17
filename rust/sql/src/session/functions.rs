@@ -657,6 +657,11 @@ Ok(self.access.resolver()?.trigger_definition(
                     Oid(oid as u32), rest.first().is_some_and(|v|v.as_i64()==Ok(Some(1))),
                 )?.map_or(ScalarValue::NULL, text))
             }
+            (DescribeObject, [class, object, sub]) => {
+                let sub = sub.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                Ok(self.access.resolver()?.describe_object(oid_arg(class)?, oid_arg(object)?, sub)?
+                    .map_or(ScalarValue::NULL, text))
+            }
             (ConstraintDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.constraint_definition(
                     Oid(oid as u32), rest.first().is_some_and(|v|v.as_i64()==Ok(Some(1))),

@@ -230,13 +230,20 @@ impl CatalogEdit<'_> {
             }
         }
         self.catalog.lock_relation(self.tx, index, catalog_storage::ObjectLockMode::AccessShare, false)?;
-        let generated = format!("{}_{}_fkey", child.relname, key.columns.join("_"));
-        let conname = w.object_name(
-            &child,
-            key.name.unwrap_or(&generated),
-            key.name.is_none(),
-            NameScope::Constraint,
-        )?;
+        let conname = if let Some(name) = key.name {
+            w.object_name(&child, name, false, NameScope::Constraint)?
+        } else {
+            let fields = key.columns.join("_");
+            let mut suffix = 0u64;
+            loop {
+                let label = if suffix == 0 { "fkey".to_string() } else { format!("fkey{suffix}") };
+                let name = generated_name(&child.relname, &fields, &label);
+                if !w.read.named::<Constraint>(Oid(2664), &name)?.iter().any(|c| c.connamespace == child.relnamespace) {
+                    break name;
+                }
+                suffix = suffix.checked_add(1).ok_or(Error::IdExhausted)?;
+            }
+        };
         check_types(&conname, &cols, &target)?;
         let (condeferrable, condeferred) = key.timing.flags();
         let c = Constraint {

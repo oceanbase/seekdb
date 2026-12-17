@@ -212,6 +212,7 @@ pub enum SessionFunction {
     OptionsToTable,
     FormatType,
     IndexDef,
+    DescribeObject,
     ConstraintDef,
     TriggerDef,
     ExpressionDef,

@@ -724,6 +724,38 @@ impl Resolver<'_, '_> {
         Ok(Some(sql))
     }
 
+    pub fn describe_object(self, class: Oid, oid: Oid, sub: i64) -> Result<Option<String>> {
+        use sql_types::postgres::identifier::quote;
+        if oid == Oid::INVALID { return Ok(None); }
+        Ok(Some(match class {
+            Oid(2606) => {
+                let Some(c) = self.reader.get::<Constraint>(oid)? else { return Ok(None) };
+                let name = quote(c.conname);
+                if c.conrelid != Oid::INVALID {
+                    let table = self.relation_label(c.conrelid)?.ok_or(Error::InvalidCatalog)?;
+                    format!("constraint {name} on table {table}")
+                } else {
+                    format!("constraint {name} on type {}", self.format_type(c.contypid, None)?)
+                }
+            }
+            Oid(1259) => {
+                let Some(c) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+                let label = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
+                let kind = match c.relkind.as_str() {
+                    "m"=>"materialized view", "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
+                    "f"=>"foreign table", _=>"table",
+                };
+                if sub == 0 { format!("{kind} {label}") } else {
+                    let Some(a) = self.reader.attributes(oid)?.into_iter().find(|a|a.attnum == sub) else {return Ok(None)};
+                    format!("column {} of {kind} {label}", quote(a.attname))
+                }
+            }
+            Oid(1255) => format!("function {}", self.object_name(Oid::REGPROCEDURE, oid)?),
+            Oid(1247) => format!("type {}", self.format_type(oid, None)?),
+            _ => return Err(Error::UnsupportedView),
+        }))
+    }
+
     pub fn constraint_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         let Some(c) = self.reader.get::<Constraint>(oid)? else {
             return Ok(None);

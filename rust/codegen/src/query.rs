@@ -690,24 +690,19 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test } => {
             let mut parameters = Default::default();
             let mut outer = *outer;
-            let lock = match &mut outer {
-                LogicalPlan::Scan { lock, .. } => lock.take(),
-                _ => None,
-            };
-            let outer = input(outer, &[], &[], catalog, &mut parameters)?;
-            if let Some(policy) = lock {
-                spec.lock = Some(scan_lock(policy, &outer.origin, &outer.slots, 0)?);
-            }
+            let target = take_lock(&mut outer);
+            let (outer, slots, origins) = join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?;
+            bind_lock(&mut spec, target, &origins, &slots)?;
             let inner = input(*inner, &[], &[], catalog, &mut parameters)?;
-            let mut lowering = Lowering::new(&outer.slots);
+            let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
             let root = PhysicalNode::SubqueryFilter {
-                outer: Box::new(outer_node(outer.source)),
+                outer: Box::new(outer),
                 inner: inner.source, predicates, test,
             };
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
-            Ok((plan, ColumnOrigins::SingleTable(outer.origin)))
+            Ok((plan, ColumnOrigins::Relations(origins)))
         }
         LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}

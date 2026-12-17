@@ -425,6 +425,7 @@ macro_rules! builtin_procedures {
             PG_GET_INDEXDEF_OID_INT4_BOOL = 2507: pg_get_indexdef(OID, INT4, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::IndexDef);
             PG_GET_TRIGGERDEF_OID = 1662: pg_get_triggerdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TriggerDef);
             PG_GET_TRIGGERDEF_OID_BOOL = 2730: pg_get_triggerdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TriggerDef);
+            PG_DESCRIBE_OBJECT = 3537: pg_describe_object(OID, OID, INT4) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DescribeObject);
             PG_GET_CONSTRAINTDEF_OID = 1387: pg_get_constraintdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
             PG_GET_CONSTRAINTDEF_OID_BOOL = 2508: pg_get_constraintdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
             PG_GET_EXPR_PG_NODE_TREE_OID = 1716: pg_get_expr(PG_NODE_TREE, OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);

@@ -47,7 +47,7 @@ impl CatalogEdit<'_> {
                         actor: self.actor, path: self.path, catalog: self.catalog,
                         tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
                     };
-                    current.copy_foreign_branch(&key, &leaf, side)?;
+                    current.copy_foreign_branch(&key, &leaf, side, &key.conname)?;
                 }
             }
         }
@@ -55,7 +55,7 @@ impl CatalogEdit<'_> {
     }
 
     pub(super) fn extend_foreign_key(&self, key: &Constraint, child: &Class, parent: &Class) -> Result<(), Error> {
-        self.expand_foreign_side(key, child, Side::Check)?;
+        self.expand_foreign_side(key, child, Side::Check, &key.conname)?;
         // For self references both walks visit the same locked partitions.
         // The check triggers can already have changed pg_class.relhastriggers.
         if parent.oid == child.oid && parent.relkind == "p" {
@@ -64,13 +64,13 @@ impl CatalogEdit<'_> {
                 actor: self.actor, path: self.path, catalog: self.catalog,
                 tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
             };
-            current.expand_foreign_side(key, parent, Side::Action)
+            current.expand_foreign_side(key, parent, Side::Action, &key.conname)
         } else {
-            self.expand_foreign_side(key, parent, Side::Action)
+            self.expand_foreign_side(key, parent, Side::Action, &key.conname)
         }
     }
 
-    fn expand_foreign_side(&self, key: &Constraint, class: &Class, side: Side) -> Result<(), Error> {
+    fn expand_foreign_side(&self, key: &Constraint, class: &Class, side: Side, base: &str) -> Result<(), Error> {
         if class.relkind == "p" {
             // A DETACH has already removed an edge in this transaction.
             let w = self.writer();
@@ -81,13 +81,13 @@ impl CatalogEdit<'_> {
             links.sort_by_key(|link| link.inhrelid == default);
             for link in links {
                 let leaf = self.lock_child(link.inhrelid, ShareRowExclusive)?;
-                self.copy_foreign_branch(key, &leaf, side)?;
+                self.copy_foreign_branch(key, &leaf, side, base)?;
             }
         }
         Ok(())
     }
 
-    fn copy_foreign_branch(&self, key: &Constraint, leaf: &Class, side: Side) -> Result<(), Error> {
+    fn copy_foreign_branch(&self, key: &Constraint, leaf: &Class, side: Side, base: &str) -> Result<(), Error> {
         let w = self.writer();
         let r = w.read;
         let translate = |encoded: &str| -> Result<String, Error> {
@@ -162,12 +162,8 @@ impl CatalogEdit<'_> {
             }
         }
         if constraints.iter().any(|c| c.conname == next.conname) {
-            let mut ancestor = key.clone();
-            while ancestor.conparentid != Oid::INVALID {
-                ancestor = read.require::<Constraint>(ancestor.conparentid)?;
-            }
             for suffix in 1u64.. {
-                let candidate = format!("{}_{suffix}", ancestor.conname);
+                let candidate = format!("{base}_{suffix}");
                 if !read.named::<Constraint>(Oid(2664), &candidate)?.iter().any(|c| c.connamespace == child.relnamespace) {
                     next.conname = candidate;
                     break;
@@ -184,7 +180,7 @@ impl CatalogEdit<'_> {
         if next.conenforced != 0 {
             w.install_foreign_triggers(&next, &child, &referenced, Some(key))?;
         }
-        self.expand_foreign_side(&next, leaf, side)
+        self.expand_foreign_side(&next, leaf, side, base)
     }
 
     pub(in crate::edit) fn detach_foreign_keys(&self, id: Oid) -> Result<(), Error> {
@@ -214,7 +210,7 @@ impl CatalogEdit<'_> {
                 }
                 w.install_foreign_triggers(&local, &r.require::<Class>(id)?, &parent, None)?;
             }
-            self.expand_foreign_side(&local, &parent, Side::Action)?;
+            self.expand_foreign_side(&local, &parent, Side::Action, &local.conname)?;
         }
         Ok(())
     }
