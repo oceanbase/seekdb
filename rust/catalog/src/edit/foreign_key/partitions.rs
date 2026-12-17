@@ -49,7 +49,18 @@ impl CatalogEdit<'_> {
 
     pub(super) fn extend_foreign_key(&self, key: &Constraint, child: &Class, parent: &Class) -> Result<(), Error> {
         self.expand_foreign_side(key, child, Side::Check)?;
-        self.expand_foreign_side(key, parent, Side::Action)
+        // For self references both walks visit the same locked partitions.
+        // The check triggers can already have changed pg_class.relhastriggers.
+        if parent.oid == child.oid && parent.relkind == "p" {
+            let snapshot = self.tx.view()?;
+            let current = CatalogEdit {
+                actor: self.actor, path: self.path, catalog: self.catalog,
+                tx: self.tx, snapshot: snapshot.as_ref(), reserved_constraints: Default::default(),
+            };
+            current.expand_foreign_side(key, parent, Side::Action)
+        } else {
+            self.expand_foreign_side(key, parent, Side::Action)
+        }
     }
 
     fn expand_foreign_side(&self, key: &Constraint, class: &Class, side: Side) -> Result<(), Error> {

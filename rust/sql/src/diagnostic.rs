@@ -276,6 +276,15 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::SetNotNullInheritance(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DerivedForeignKey { name, root, .. } => {
+                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let (constraint, relation) = &**root;
+                report.detail = Some(format!(
+                    r#"Constraint "{name}" is derived from constraint "{constraint}" of relation "{relation}"."#
+                ));
+                report.hint = Some("You may alter the constraint it derives from instead.".into());
+                return Ok(report);
+            }
             Catalog::CheckNotEnforced => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::NotNullInheritance(..) | Catalog::UnvalidatedNotNull(..) | Catalog::PrimaryNotNull { .. } => {
                 let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());

@@ -9,3 +9,8 @@ edge_2	2
 conname	source	dest	conislocal
 edge	tree	tree	t
 edge_1	leaf	tree	t
+source	convalidated
+p	f
+p1	t
+valid
+t

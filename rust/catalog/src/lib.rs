@@ -468,6 +468,8 @@ pub enum Error {
     InvalidCheckData { schema: String, table: String, constraint: String },
     #[error("cannot validate NOT ENFORCED constraint")]
     CheckNotEnforced,
+    #[error(r#"cannot alter constraint "{name}" on relation "{table}""#)]
+    DerivedForeignKey { name: String, table: String, root: Box<(String, String)> },
     #[error("multiple primary keys are not allowed")]
     MultiplePrimaryKeys,
     #[error(r#"multiple primary keys for table "{0}" are not allowed"#)]

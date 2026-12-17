@@ -268,6 +268,17 @@ impl CatalogEdit<'_> {
         if row.contype != "f" {
             return Err(Error::WrongObjectType);
         }
+        if row.conparentid != Oid::INVALID {
+            let mut root = w.read.require::<Constraint>(row.conparentid)?;
+            while root.conparentid != Oid::INVALID {
+                root = w.read.require::<Constraint>(root.conparentid)?;
+            }
+            return Err(Error::DerivedForeignKey {
+                name: row.conname,
+                table: w.read.require::<Class>(row.conrelid)?.relname,
+                root: Box::new((root.conname, w.read.require::<Class>(root.conrelid)?.relname)),
+            });
+        }
         let mut next = row.clone();
         if let Some(timing) = timing {
             (next.condeferrable, next.condeferred) = timing.flags();
@@ -297,11 +308,21 @@ impl CatalogEdit<'_> {
                 if child.conparentid != row.oid { continue; }
                 let mut updated = child.clone();
                 updated.conenforced = next.conenforced;
-                updated.convalidated = next.convalidated;
+                if row.convalidated != next.convalidated || row.conenforced != next.conenforced {
+                    updated.convalidated = next.convalidated;
+                }
                 updated.condeferrable = next.condeferrable;
                 updated.condeferred = next.condeferred;
-                self.update_foreign_branch(&child, &updated, Some(next))?;
+                if child != updated {
+                    self.update_foreign_branch(&child, &updated, Some(next))?;
+                }
             }
+        }
+        // Validating a subtree changes constraint state but leaves its triggers intact.
+        if (row.conenforced, row.condeferrable, row.condeferred)
+            == (next.conenforced, next.condeferrable, next.condeferred)
+        {
+            return Ok(());
         }
         if row.conenforced == 0 && next.conenforced != 0 {
             let child = w.read.require::<Class>(row.conrelid)?;
