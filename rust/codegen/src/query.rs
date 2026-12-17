@@ -394,7 +394,11 @@ fn lower_probes<C: PlanCatalog>(
                 continue;
             }
         }
-        let mut root = PhysicalNode::BindOuter { input: Box::new(input) };
+        let mut root = if parents.is_empty() {
+            input
+        } else {
+            PhysicalNode::BindOuter { input: Box::new(input) }
+        };
         if !children.is_empty() {
             let mut scopes = parents.to_vec();
             scopes.push(&slots);
@@ -627,16 +631,31 @@ fn generate_block<'sql, C: PlanCatalog>(
             if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
             }
-            let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
+            let after = spec.group_probe_ids();
+            let (post, pre): (Vec<_>, Vec<_>) = probes.into_iter()
+                .partition(|(id, _)| after.contains(id));
+            let (post_ids, post): (Vec<_>, Vec<_>) = post.into_iter().unzip();
+            if post.iter().any(|probe| match probe {
+                optimizer::ScalarProbe::Rows(row) => !row.independent,
+                optimizer::ScalarProbe::Query { independent, .. } => !independent,
+            }) {
+                return Err(Unsupported.into());
+            }
+            let post = lower_probes(post, &[], false, catalog, &mut parameters)?;
+            let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
             let mut lower = Lowering::correlated(&scopes, &slots).with_scalar_ids(ids);
             scopes.push(&slots);
-            let plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
-            root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
+            if !probes.is_empty() {
+                let plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
+            }
             if !filters.is_empty() {
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
-            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lower, root, limit)?;
+            let mut plan = lower::project_with_probes(
+                spec, lower, root, count, post_ids.into_iter().zip(post).collect(),
+            )?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }

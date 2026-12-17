@@ -769,8 +769,17 @@ operands!(any_operand, expressions, iter, as_deref);
 operands!(any_operand_mut, expressions_mut, iter_mut, as_deref_mut, mut);
 
 impl Expr {
-    pub fn contains_window(&self) -> bool {
-        matches!(self, Self::Window(_)) || self.any_child(Self::contains_window)
+    /// Visit the values consumed by an expression above aggregation. Stop
+    /// at an aggregate or grouping key: its operands use the pre-group row.
+    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut impl FnMut(&Expr)) {
+        if matches!(self, Self::Aggregate(_) | Self::Subquery { .. }) || keys.contains(self) {
+            visit(self);
+        } else {
+            self.any_operand(|child| {
+                child.visit_group_inputs(keys, visit);
+                false
+            });
+        }
     }
 
     pub fn contains_aggregate(&self) -> bool {

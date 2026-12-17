@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE head(id int PRIMARY KEY, rev int);
+CREATE TABLE item(id int PRIMARY KEY, parent_id int);
+INSERT INTO head VALUES (1,27);
+INSERT INTO item VALUES (4,NULL),(5,NULL);
+WITH upd AS (UPDATE item SET parent_id=1 WHERE id=4 RETURNING parent_id),
+ inc AS (UPDATE head SET rev=rev+1 WHERE id=1 AND EXISTS(SELECT 1 FROM upd) RETURNING rev)
+ SELECT count(*) AS n,coalesce((SELECT rev FROM inc),0) AS rev FROM upd;
+SELECT * FROM head;
+SELECT * FROM item ORDER BY id;
+WITH upd AS (UPDATE item SET parent_id=1 WHERE id=7 RETURNING parent_id),
+ inc AS (UPDATE head SET rev=rev+1 WHERE id=1 AND EXISTS(SELECT 1 FROM upd) RETURNING rev)
+ SELECT count(*) AS n,coalesce((SELECT rev FROM inc),0) AS rev FROM upd;
+WITH upd AS (UPDATE item SET parent_id=1 WHERE id=5 RETURNING parent_id),
+ inc AS (UPDATE head SET rev=rev+1 WHERE id=1 AND EXISTS(SELECT 1 FROM upd) RETURNING rev)
+ SELECT count(*) FROM upd;
+SELECT id,rev FROM head; SELECT id,parent_id FROM item ORDER BY id;
+WITH upd AS (UPDATE item SET parent_id=1 WHERE id=4 RETURNING parent_id)
+ SELECT count(*), (SELECT rev FROM head) FROM upd;
+DROP TABLE item,head;
+CREATE TABLE measurements(id int PRIMARY KEY, bucket int);
+INSERT INTO measurements VALUES (1,5),(2,5),(3,7);
+SELECT count(*) AS n, (SELECT bucket FROM measurements WHERE id=3) AS tag FROM measurements;
+SELECT (SELECT bucket FROM measurements WHERE id=3) AS tag, count(*) AS n FROM measurements WHERE id>10;
+SELECT count(*) AS n, coalesce((SELECT bucket FROM measurements WHERE id=17),99) AS fallback FROM measurements;
+SELECT count(*) AS n, (SELECT bucket FROM measurements WHERE id=3) AS tag FROM measurements WHERE id IN (SELECT id FROM measurements WHERE id<3);
+SELECT bucket, count(*) AS n, (SELECT bucket FROM measurements WHERE id=3) AS tag FROM measurements GROUP BY bucket ORDER BY bucket;
+--error 21000
+SELECT count(*) AS n,(SELECT bucket FROM measurements) AS many FROM measurements;
+DROP TABLE measurements;

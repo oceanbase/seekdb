@@ -56,6 +56,7 @@ impl From<scalar::Error> for LoweringError {
 struct GroupProjection {
     keys: Vec<Expr>,
     inputs: Vec<Expr>,
+    probes: BTreeMap<usize, scalar::InputSlot>,
 }
 
 pub(crate) struct Lowering<'a> {
@@ -245,14 +246,34 @@ impl<'a> Lowering<'a> {
     pub(super) fn group_projection<'e>(
         &mut self,
         keys: Vec<Expr>,
-        targets: impl Iterator<Item = &'e Expr>,
+        targets: impl Iterator<Item = &'e Expr> + Clone,
         having: &[Predicate],
+        probe_ids: &[usize],
     ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), LoweringError> {
-        self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
+        // ScalarApply appends independent results to the aggregate row. The
+        // width includes aggregates referenced only in HAVING or ORDER BY.
+        let mut probes = BTreeMap::new();
+        if !probe_ids.is_empty() {
+            let mut width = 0;
+            super::visit_group_inputs(&keys, targets.clone(), having, |expr| {
+                if matches!(expr, Expr::Aggregate(_)) || keys.contains(expr) {
+                    width += 1;
+                }
+            });
+            for (i, &id) in probe_ids.iter().enumerate() {
+                probes.insert(id, scalar::InputSlot(width + i));
+            }
+        }
+        self.grouped = Some(GroupProjection { keys, inputs: Vec::new(), probes });
         let expressions = targets.map(|t| self.expression(t)).collect::<Result<_, _>>()?;
         // HAVING can consume aggregates that are absent from SELECT.
         let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
         let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
+        if let Some(first) = group.probes.values().map(|slot| slot.0).min() {
+            if first != group.inputs.len() {
+                return Err(LoweringError::Unsupported);
+            }
+        }
         Ok((group.inputs, expressions, predicates))
     }
 
@@ -288,6 +309,10 @@ impl<'a> Lowering<'a> {
                 let slot = scalar::InputSlot(group.inputs.len());
                 group.inputs.push(expression.clone());
                 return Self::build(PhysicalExprKind::Input(slot), result_type);
+            }
+            if let Expr::Subquery { index, width: 1, .. } = expression {
+                let slot = group.probes.get(index).ok_or(LoweringError::Unsupported)?;
+                return Self::build(PhysicalExprKind::Input(*slot), result_type);
             }
             if matches!(expression, Expr::Column(_)) {
                 return Err(LoweringError::Unsupported);

@@ -54,6 +54,43 @@ pub(super) struct ProjectionSpec<'sql> {
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
+impl ProjectionSpec<'_> {
+    /// A scalar subquery outside an aggregate reads one result per group,
+    /// including the single group produced by COUNT over an empty input.
+    pub(super) fn group_probe_ids(&self) -> std::collections::BTreeSet<usize> {
+        let mut ids = std::collections::BTreeSet::new();
+        if self.projection.iter().any(|t| t.expression.contains_aggregate()) {
+            let keys = self.group_keys.iter().map(|k| k.expression.clone()).collect::<Vec<_>>();
+            let targets = self.projection.iter().map(|t| &t.expression);
+            visit_group_inputs(&keys, targets, &self.having, |expr| {
+                if let Expr::Subquery { index, .. } = expr {
+                    if !keys.contains(expr) {
+                        ids.insert(*index);
+                    }
+                }
+            });
+        }
+        ids
+    }
+}
+
+fn visit_group_inputs<'a>(
+    keys: &[Expr],
+    targets: impl Iterator<Item = &'a Expr>,
+    having: &[Predicate],
+    mut visit: impl FnMut(&Expr),
+) {
+    for target in targets {
+        target.visit_group_inputs(keys, &mut visit);
+    }
+    for predicate in having {
+        predicate.any_operand(|expr| {
+            expr.visit_group_inputs(keys, &mut visit);
+            false
+        });
+    }
+}
+
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
@@ -130,10 +167,20 @@ struct WindowGroup<'a> {
 
 pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
+    lowering: Lowering<'_>,
+    input: PhysicalNode<T, I>,
+    count: u64,
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    project_with_probes(query, lowering, input, count, Vec::new())
+}
+
+pub(super) fn project_with_probes<'sql, T, I>(
+    query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
-    limit: optimizer::RowLimit,
-) -> Result<LoweredQuery<'sql, T, I>, E> {
+    count: u64,
+    group_probes: Vec<(usize, executor::plan::ScalarProbe<T, I>)>,
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -184,7 +231,8 @@ pub(super) fn project_query<'sql, T, I>(
     let grouped = if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
-        Some(lowering.group_projection(keys, targets, &query.having)?)
+        let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        Some(lowering.group_projection(keys, targets, &query.having, &ids)?)
     } else {
         None
     };
@@ -546,6 +594,12 @@ pub(super) fn project_query<'sql, T, I>(
                 keys: group_keys,
                 expressions: aggregates,
             };
+            if !group_probes.is_empty() {
+                root = PhysicalNode::ScalarApply {
+                    outer: Box::new(root),
+                    probes: group_probes.into_iter().map(|(_, probe)| probe).collect(),
+                };
+            }
             if let Some((_, expressions, predicates)) = post_group {
                 if !predicates.is_empty() {
                     root = PhysicalNode::Filter { input: Box::new(root), predicates };
