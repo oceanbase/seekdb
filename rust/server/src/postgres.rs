@@ -48,7 +48,7 @@ use pgwire::api::{
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
-    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, TARGET_TYPE_BYTE_PORTAL,
+    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync, TARGET_TYPE_BYTE_PORTAL,
     TARGET_TYPE_BYTE_STATEMENT,
 };
 use pgwire::messages::response::TransactionStatus;
@@ -312,16 +312,23 @@ impl QueryHandler {
 
     // A failed COMMIT (e.g. a deferred constraint violation) has already
     // rolled back the transaction. Ordinary statement errors still enter E.
-    fn finish_execution(
+    fn finish_execution<C>(
         &self,
-        client: &mut impl ClientInfo,
+        client: &mut C,
         sql: &str,
         result: PgWireResult<Response>,
-    ) -> PgWireResult<Response> {
+    ) -> PgWireResult<Response>
+    where
+        C: ClientInfo + ClientPortalStore,
+        C::PortalStore: PortalStore,
+    {
         if result.is_err() && client.transaction_status() == TransactionStatus::Transaction
             && self.session.lock().unwrap().ended_transaction(sql.as_bytes())
         {
             client.set_transaction_status(TransactionStatus::Idle);
+            client.portal_store().clear_portals();
+        } else if matches!(result, Ok(Response::TransactionEnd(_))) {
+            client.portal_store().clear_portals();
         }
         result
     }
@@ -622,12 +629,11 @@ input: self.input.clone(),
     {
         self.start_query(client).await;
         types::check_parameter_oids(&message.type_oids)?;
-        let parsed = StoredStatement::parse(client, &message, self.query_parser()).await?;
-        // Unlike a simple Query with no statements, an empty Parse cannot
-        // create a new prepared statement in a failed transaction.
-        if parsed.is_none() && client.transaction_status() == TransactionStatus::Error {
-            return Err(errors::error(SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted"));
+        if client.transaction_status() == TransactionStatus::Error {
+            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes())
+                .map_err(errors::query_error)?;
         }
+        let parsed = StoredStatement::parse(client, &message, self.query_parser()).await?;
         if let Some(name) = &message.name {
             self.session.lock().unwrap().register_statement(name,
                 parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;
@@ -667,20 +673,49 @@ input: self.input.clone(),
         let store = client.portal_store();
         self.publish_named(store, message.statement_name.as_deref());
         let name = message.statement_name.as_deref().unwrap_or(DEFAULT_NAME);
-        match store.get_statement(name) {
-            Some(Entry::Value(statement)) => {
+        let statement = store.get_statement(name)
+            .ok_or_else(|| PgWireError::StatementNotFound(name.to_owned()))?;
+        if client.transaction_status() == TransactionStatus::Error {
+            let sql = match &statement {
+                Entry::Value(stmt) => stmt.statement.sql.as_bytes(),
+                Entry::Empty => &[],
+            };
+            self.session.lock().unwrap().check_transaction_exit(sql).map_err(errors::query_error)?;
+        }
+        if let Some(portal) = &message.portal_name {
+            if store.get_portal(portal).is_some() {
+                return Err(errors::error(SqlState::DUPLICATE_CURSOR, format!("cursor \"{portal}\" already exists")));
+            }
+        }
+        match statement {
+            Entry::Value(statement) => {
                 let portal = Portal::try_new(&message, statement)?;
                 store.put_portal(Arc::new(portal));
             }
-            Some(Entry::Empty) if message.parameters.is_empty() => {
+            Entry::Empty if message.parameters.is_empty() => {
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
-            Some(Entry::Empty) => return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
+            Entry::Empty => return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
                 "empty statement requires zero parameters")),
-            None => return Err(PgWireError::StatementNotFound(name.to_owned())),
         }
         client.send(PgWireBackendMessage::BindComplete(BindComplete::new())).await?;
         Ok(())
+    }
+
+    async fn on_sync<C>(&self, client: &mut C, _message: PgSync) -> PgWireResult<()>
+    where
+        C: ClientInfo + ClientPortalStore + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::PortalStore: PortalStore<Statement = Self::Statement>,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        // Sync ends an implicit transaction. Within BEGIN even an unnamed
+        // portal may be bound before Sync and executed afterwards.
+        let status = client.transaction_status();
+        if status == TransactionStatus::Idle {
+            client.portal_store().clear_portals();
+        }
+        pgwire::api::query::send_ready_for_query(client, status).await
     }
 
     async fn on_close<C>(&self, client: &mut C, message: Close) -> PgWireResult<()>

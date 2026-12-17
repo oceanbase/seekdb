@@ -22,6 +22,15 @@ impl ErrorHandler for ProtocolErrors {
     fn on_error<C: ClientInfo>(&self, _client: &C, error: &mut PgWireError) {
         // pgwire calls this hook before deciding whether to close the session.
         // UserError is also used by pgwire itself (e.g. invalid Bind messages).
+        // pgwire groups missing statements and missing portals under 26000.
+        if let PgWireError::PortalNotFound(name) = error {
+            let mut diagnostic = Diagnostic::error(
+                SqlState::INVALID_CURSOR_NAME,
+                format!("portal \"{name}\" does not exist"),
+            );
+            *error = encode(&mut diagnostic);
+            return;
+        }
         if let PgWireError::ApiError(source) = error {
             if let Some(diagnostic) = source.downcast_mut::<Diagnostic>() {
                 *error = encode(diagnostic);

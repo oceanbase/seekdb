@@ -216,6 +216,17 @@ impl RowStore {
     }
 }
 
+fn check_transaction_exit(statement: &Statement<'_>) -> error::Result<()> {
+    match statement {
+        Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
+        | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))) => Ok(()),
+        _ => Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
+            "current transaction is aborted",
+        ).into()),
+    }
+}
+
 impl Session {
     pub fn new(
         instance: RowStore,
@@ -353,6 +364,19 @@ impl Session {
         }
         self.settings.finish(false);
         Ok(())
+    }
+
+    /// Parse and Bind must reject ordinary statements before Execute in a
+    /// failed transaction. Use the same classification as simple queries.
+    pub fn check_transaction_exit(&self, sql: &[u8]) -> error::Result<()> {
+        let parsed = parse(sql, self.compile_settings())?;
+        if parsed.is_empty() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
+                "current transaction is aborted",
+            ).into());
+        }
+        check_transaction_exit(&parsed.classify()?)
     }
 
     pub fn ended_transaction(&self, sql: &[u8]) -> bool {
@@ -583,11 +607,8 @@ impl Session {
             }
         }
         let statement = parsed.classify().map_err(|error| parsed.locate(error))?;
-        if failed_transaction && !matches!(statement,
-            Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
-            | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))))
-        {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted").into());
+        if failed_transaction {
+            check_transaction_exit(&statement)?;
         }
         // Planning is deferred to execution. Count the selected mode once,
         // after validation, independent of retries or rows returned.
