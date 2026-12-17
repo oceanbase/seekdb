@@ -222,7 +222,7 @@ impl Session {
         let mut settings = None;
         let mut result = self.stage_ddl(command, &mut notices, &mut settings);
         // A concurrent rename or rewrite can win while binding waits.
-        // Ddl::execute unwinds that attempt to its statement savepoint.
+        // stage_command unwinds the whole attempt, including earlier DDL steps.
         // Rebind from the original syntax, never the displaced descriptor.
         for _ in 0..8 {
             if result.as_ref().err().and_then(engine::transaction_failure)
@@ -287,7 +287,14 @@ impl Session {
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
         let mut pending = crate::rows::DeferredChecks::default();
-        let reply = self.stage_utility(ddl, command, notices, settings, &mut pending)?;
+        // One statement may stage several DDL operations, e.g. create a
+        // sequence before acquiring the OWNED BY relation lock. A stale
+        // schema retry must not observe the previous attempt's objects.
+        let mut changes = None;
+        let reply = self.instance.engine().with_savepoint(tx, || {
+            self.stage_utility(ddl, command, notices, &mut changes, &mut pending)
+        })?;
+        *settings = changes;
         self.deferred.append(pending);
         Ok(reply)
     }
@@ -521,9 +528,7 @@ impl Session {
             }
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { self.settings.current_user() } else { name };
-                self.instance.engine().with_savepoint(tx, || {
-                    self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)
-                })?;
+                self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)?;
                 "CREATE SCHEMA"
             }
             RenameSchema { name, dest } => {

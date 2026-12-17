@@ -135,8 +135,8 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         })
     }
 
-    /// Each public command runs under exactly one statement savepoint.
-    /// Only the session decides whether to commit or retry the command.
+    /// Keep each operation atomic for callers that handle individual errors.
+    /// The session owns the enclosing SQL statement and its retry boundary.
     fn execute<T>(
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
