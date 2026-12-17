@@ -317,7 +317,7 @@ fn plan_probes<'sql>(
                 schema: Vec::new(), name: Vec::new(), alias: Vec::new(),
             };
             return Ok(ScalarProbe {
-                kind, children: Vec::new(), order: Vec::new(), count: 1, independent: true,
+                kind, distinct: false, children: Vec::new(), order: Vec::new(), count: 1, independent: true,
                 input, predicates: Vec::new(), target,
             });
         }
@@ -333,10 +333,13 @@ fn plan_probes<'sql>(
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
-        let limit = child.limit.take().map(row_limit).transpose()?.unwrap_or_default();
-        if !simple_subquery(&child) || child.options.distinct || child.projection.len() != 1 {
+        let count = child.limit.take().map(limit_count).transpose()?.unwrap_or(u64::MAX);
+        if !simple_subquery(&child) || child.options.distinct_on != 0 || child.projection.len() != 1 {
             return Err(Unsupported);
         }
+        // EXISTS discards the projection. Scalar and array subqueries need
+        // duplicate elimination before applying LIMIT or checking cardinality.
+        let distinct = child.options.distinct && kind != SubqueryKind::Set;
         let mut target = child.projection.pop().ok_or(Unsupported)?;
         if kind == SubqueryKind::Set {
             // EXISTS tests row presence, so never evaluate its SELECT list.
@@ -351,7 +354,7 @@ fn plan_probes<'sql>(
             let LogicalPlan::Scan { lock, .. } = &mut input else { return Err(Unsupported) };
             *lock = policy;
         }
-        Ok(ScalarProbe { kind, children, order, count, independent, input, predicates: child.filter, target })
+        Ok(ScalarProbe { kind, distinct, children, order, count, independent, input, predicates: child.filter, target })
     }).collect()
 }
 

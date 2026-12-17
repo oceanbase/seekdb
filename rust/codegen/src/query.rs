@@ -331,6 +331,7 @@ fn lower_probes<C: PlanCatalog>(
         }
         let projection = ProjectionSpec {
             projection: vec![probe.target], filter: probe.predicates, order: probe.order, lock,
+            distinct: probe.distinct,
             ..Default::default()
         };
         let plan = lower::project_query(|call| catalog.aggregate(call), projection, child, root, probe.limit)?;

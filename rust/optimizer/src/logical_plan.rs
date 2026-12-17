@@ -35,6 +35,7 @@ pub struct RowLimit {
 }
 
 pub struct ScalarProbe<'sql> {
+    pub distinct: bool,
     pub independent: bool,
     pub limit: RowLimit,
     pub input: LogicalPlan<'sql>,
