@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE probes(id int);
+INSERT INTO probes VALUES (1),(2);
+SELECT EXISTS(SELECT FROM probes WHERE id=2) AS found, EXISTS(SELECT FROM probes WHERE id=3) AS missing;
+SELECT EXISTS(SELECT FROM probes p JOIN probes q ON p.id=q.id WHERE p.id=2) AS joined;
+SELECT count(*) AS n FROM (SELECT FROM probes) AS t;
+SELECT id, EXISTS(SELECT FROM probes q WHERE q.id=p.id AND q.id=1) AS matched FROM probes p ORDER BY id;
+SELECT EXISTS(SELECT FROM probes LIMIT 0) AS limited;
+--error 42601
+SELECT (SELECT FROM probes);
+--error 42601
+SELECT 1, FROM probes;
+DROP TABLE probes;

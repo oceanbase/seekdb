@@ -1765,7 +1765,9 @@ peg::parser! {
             }
         }
 
-        rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option(level)* projection:(item(level) ++ ("," _)) into:(pg_into_table() / select_into(level))?
+        rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option(level)*
+            projection:(items:(item(level) ++ ("," _)) { items } / enabled(mode.postgres) { vec![] })
+            into:(pg_into_table() / select_into(level))?
             from:(kw("from") tables:(kw("dual") { vec![] } / tables:(table(level) ++ ("," _)) { tables }) { tables })?
             filter:(kw("where") value:expr(level) { value })?
             group_by:group_by(level)?

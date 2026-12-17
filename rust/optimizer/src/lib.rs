@@ -354,10 +354,11 @@ fn plan_probes<'sql>(
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
-        // The set owns its branch projections and duplicate elimination.
-        // Keep a complete child plan when paging needs runtime evaluation.
         let count = child.limit.as_ref().map_or(Some(u64::MAX), constant_count);
-        if child.set.is_some() || count.is_none() {
+        // The set owns its branch projections and duplicate elimination.
+        // A row probe needs a target. A zero-column EXISTS still produces
+        // rows, so keep its complete input just as for runtime paging.
+        if child.set.is_some() || count.is_none() || child.projection.is_empty() {
             if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
             let independent = independent_probe(&child, 0);
             let input = optimize_block(child, !independent)?;
