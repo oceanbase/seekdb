@@ -798,7 +798,9 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
         dropped: None,
         missing: None,
     };
-    let original = storage_row::Encoder::with_capacity(20).finish_image(0).unwrap();
+    let mut image = storage_row::Encoder::with_capacity(32);
+    image.push(storage_row::Layout::WRITER_XID, Some(&42_u32.to_le_bytes())).unwrap();
+    let original = image.finish_image(0).unwrap();
     let mut fields = storage_row::Encoder::with_capacity(40);
     fields.push(17, Some(b"added")).unwrap();
     let image = fields.finish_image(1).unwrap();
