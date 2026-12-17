@@ -15,6 +15,7 @@
 use super::{Ddl, DropBehavior};
 use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
 use catalog::{ObjectAddress, TableEdit};
+use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,24 +88,33 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let new = catalog.new_tablets(1)?[0];
             let old = edit.replace_primary_root(new)?;
             let table = edit.table();
-            // A clustered primary key owns the row storage. Secondary
-            // keys refer to unchanged primary values, not row addresses.
-            self.storage.stage_roots(&[new])?;
-            self.stage_layout(new, table.schema())?;
-            let mut base = table.clone();
-            base.indexes.clear();
-            let dest = base.into_descriptor()?;
-            self.apply_rows(super::rewrite::RowWork {
-                source,
-                target: dest,
-                schema: table.schema().clone(),
-                checks: Vec::new(),
-                transforms: Default::default(),
-                generated: Vec::new(),
-                identities: Vec::new(),
-                action: super::columns::StorageAction::Rewrite,
-                retired: Vec::new(),
-            })?;
+            if let Some(id) = secondary {
+                let index = source.index_target(id)?;
+                let target = self.storage.stage_index(new)?;
+                self.backfill_index(target, IndexSource {
+                    tablet: table.tablet, revision: table.revision, concurrent_lock: None,
+                }, index.unique, None,
+                    &mut |key, row| Ok(index.backfill(source.codec(), key, row)?))?;
+            } else {
+                // A clustered primary key owns the row storage. Secondary
+                // keys refer to unchanged primary values, not row addresses.
+                self.storage.stage_roots(&[new])?;
+                self.stage_layout(new, table.schema())?;
+                let mut base = table.clone();
+                base.indexes.clear();
+                let dest = base.into_descriptor()?;
+                self.apply_rows(super::rewrite::RowWork {
+                    source,
+                    target: dest,
+                    schema: table.schema().clone(),
+                    checks: Vec::new(),
+                    transforms: Default::default(),
+                    generated: Vec::new(),
+                    identities: Vec::new(),
+                    action: super::columns::StorageAction::Rewrite,
+                    retired: Vec::new(),
+                })?;
+            }
             catalog.stage_table(edit, TableChange::Storage)?;
             self.retire(&[old])
         })
@@ -191,15 +201,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for oid in indexes {
                 let index = relation.index_target(oid)?;
                 let target = self.storage.stage_index(index.tablet)?;
-                self.backfill_index(target, source, revision, index.unique, None,
+                self.backfill_index(target, IndexSource {
+                    tablet: source, revision, concurrent_lock: None,
+                }, index.unique, None,
                     &mut |key, row| Ok(index.backfill(relation.codec(), key, row)?))?;
             }
         }
         Ok(())
-    }
-
-    pub fn wait_for_index_writers(&self, name: TableName<'_>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.wait_for_index_writers(name)?))
     }
 
     pub fn create_index(
@@ -210,6 +218,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         index_name: &[u8],
         column_name: &[u8],
         kind: IndexKind,
+        concurrently: bool,
     ) -> error::Result<()> {
         let column = codec.index_column(column_name)?;
         let unique = kind != IndexKind::Ordinary;
@@ -219,6 +228,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             index_name,
             column,
             kind,
+            concurrently,
             |primary, row| Ok(codec.backfill_key(column, unique, primary, row)?),
         )
     }
@@ -231,6 +241,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         index_name: &[u8],
         column: u64,
         kind: IndexKind,
+        concurrently: bool,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
     ) -> error::Result<()> {
         self.build_projected_index(
@@ -239,6 +250,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             index_name,
             column,
             kind,
+            concurrently,
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
@@ -252,6 +264,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         expected: RelationVersion,
         index_name: &[u8],
         kind: IndexKind,
+        concurrently: bool,
         access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
@@ -259,7 +272,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         codec: &row_store::RowCodec,
     ) -> error::Result<()> {
         self.build_projected_index(
-            name, expected, index_name, target.column, kind, access, parts, predicate,
+            name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
             |primary, row| Ok(target.backfill(codec, primary, row)?),
         )
     }
@@ -271,6 +284,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         index_name: &[u8],
         column: u64,
         kind: IndexKind,
+        concurrently: bool,
         access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
@@ -280,6 +294,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let unique = kind != IndexKind::Ordinary;
             let mode = if kind == IndexKind::Exclusion {
                 catalog_storage::ObjectLockMode::AccessExclusive
+            } else if concurrently {
+                catalog_storage::ObjectLockMode::ShareUpdateExclusive
             } else {
                 catalog_storage::ObjectLockMode::Share
             };
@@ -306,7 +322,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             edit.add_index(index)?;
             edit.advance_revision()?;
             let table = edit.table();
-            self.backfill_index(target, table.tablet, table.revision, unique,
+            let source = IndexSource {
+                tablet: table.tablet,
+                revision: table.revision,
+                concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
+            };
+            self.backfill_index(target, source, unique,
                 unique.then_some(table), &mut project)?;
             catalog
                 .stage_table(edit, TableChange::Index { constraint: false })

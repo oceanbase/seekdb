@@ -286,16 +286,13 @@ impl Session {
             generated = ddl.choose_index_name(name, &fields, exclusion)?;
             generated.as_bytes()
         };
-        if index.concurrently {
-            ddl.wait_for_index_writers(name)?;
-        }
         let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
                 && !index.keys[0].descending && !index.keys[0].nulls_first
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
         {
-            ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind)
+            ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently)
         } else {
             let mut parts = Vec::new();
             let resolver = access.resolver()?;
@@ -357,6 +354,7 @@ impl Session {
                     table.version(),
                     index_name,
                     kind,
+                    index.concurrently,
                     method,
                     parts,
                     predicate,

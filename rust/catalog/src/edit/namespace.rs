@@ -146,14 +146,11 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&new))
     }
 
-    pub fn wait_for_index_writers(&self, name: TableName<'_>) -> Result<(), Error> {
-        // Exclude competing schema changes, but let DML finish or start while
-        // existing writers drain. The build still takes Share before scanning.
-        let owner = self.lock_class(name, "r", ObjectLockMode::ShareUpdateExclusive)?;
-        self.tx.wait_for_relation_holders(
-            self.catalog.db.relation_lock(owner.oid)?, ObjectLockMode::Share,
-        )?;
-        Ok(())
+    pub fn index_build_lock(&self, table: Oid) -> Result<catalog_storage::LockObject, Error> {
+        Ok(catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Table,
+            id: self.catalog.db.relation_lock(table)?,
+        })
     }
 
     pub fn lock_concurrent_index_drop(&self, owner: TableName<'_>, index: ObjectAddress) -> Result<TableEdit, Error> {

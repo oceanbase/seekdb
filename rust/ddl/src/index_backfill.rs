@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::num::NonZeroU64;
-use storage_row::TabletId;
+use catalog_storage::IndexSource;
 use super::Ddl;
 
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
@@ -22,13 +21,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(super) fn backfill_index(
         &self,
         target: impl catalog_storage::NewIndex,
-        table: TabletId,
-        revision: NonZeroU64,
+        source: IndexSource,
         unique: bool,
         conflict_table: Option<&catalog::Table>,
         project: &mut IndexKey<'_>,
     ) -> error::Result<()> {
-        target.backfill(table, revision, unique, project, |tablet, primary, row, error| {
+        target.backfill(source, unique, project, |tablet, primary, row, error| {
             let Some(table) = conflict_table else { return Err(error) };
             let descriptor = table.clone().into_descriptor()?;
             let values = descriptor.codec().decode(primary, row, None)?;

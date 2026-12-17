@@ -149,12 +149,18 @@ pub trait Bootstrap {
     ) -> Result<(), E>;
 }
 
+pub struct IndexSource {
+    pub tablet: TabletId,
+    pub revision: NonZeroU64,
+    /// Concurrent builds defer the write fence until after the scan.
+    pub concurrent_lock: Option<LockObject>,
+}
+
 /// Only a newly staged index can be backfilled without reading existing rows.
 pub trait NewIndex {
     fn backfill(
         self,
-        table: TabletId,
-        revision: NonZeroU64,
+        source: IndexSource,
         unique: bool,
         project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,

@@ -50,6 +50,43 @@ ROLLBACK;
 --switch default
 SELECT id FROM posting WHERE v='Alpha updated';
 SELECT id FROM posting WHERE v='Alpha';
+-- A writer starting after the first wait remains open past the scan.
+-- The second wait lets us commit a duplicate after the initial snapshot.
+BEGIN;
+UPDATE posting SET v='Alpha' WHERE id=1;
+--switch waiter
+--send
+CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+INSERT INTO posting VALUES (4,'temporary');
+--switch default
+COMMIT;
+--let $polls = 1000
+--let $blocked = f
+while ($blocked != t) {
+  --let $blocked = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}')`
+  if ($blocked != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die expected the index builder to wait for the concurrent writer
+    }
+    --sleep 0.005
+  }
+}
+--switch observer
+UPDATE posting SET v='Alpha' WHERE id=4;
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+SELECT count(*) AS failed_index FROM pg_class WHERE relname='posting_unique';
+DELETE FROM posting WHERE id=4;
+CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
+--error 23505
+INSERT INTO posting VALUES (5,'Alpha');
 --disconnect observer
 --disconnect waiter
 --kill
