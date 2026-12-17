@@ -394,7 +394,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingConstraint(..) | Catalog::ConstraintNotFound | Catalog::MissingCommentConstraint(..) | Catalog::DomainConstraintNotFound(..) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
+            Catalog::PartitionPrimaryConflict(_) | Catalog::MultiplePrimaryKeys | Catalog::RequiredByPrimaryKey | Catalog::ReplicaColumnRequired(_) | Catalog::PrimaryColumnRequired(_) => {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
             Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) | Catalog::DuplicateDomainConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),

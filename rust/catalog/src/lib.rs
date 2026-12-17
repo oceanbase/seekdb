@@ -461,6 +461,8 @@ pub enum Error {
     CheckNotEnforced,
     #[error("multiple primary keys are not allowed")]
     MultiplePrimaryKeys,
+    #[error(r#"multiple primary keys for table "{0}" are not allowed"#)]
+    PartitionPrimaryConflict(String),
     #[error("primary key column must be not null")]
     RequiredByPrimaryKey,
     #[error(r#"column "{0}" is in a primary key"#)]

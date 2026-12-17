@@ -319,6 +319,7 @@ impl CatalogEdit<'_> {
                     }
                 }
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
+                    let mut constraint_index = None;
                     for dependency in writer.read.outgoing(*root)? {
                         let edge = dependency.edge()?;
                         if edge.kind == DependencyKind::PartitionPrimary
@@ -337,13 +338,18 @@ impl CatalogEdit<'_> {
                         {
                             let owner = writer.read.require::<Constraint>(edge.referenced.object_id)?;
                             if owner.conindid == root.object_id {
-                                return Err(Error::ConstraintIndex {
+                                constraint_index = Some(Error::ConstraintIndex {
                                     index: writer.read.require::<Class>(root.object_id)?.relname,
                                     constraint: owner.conname,
                                     table: writer.read.require::<Class>(owner.conrelid)?.relname,
                                 });
                             }
                         }
+                    }
+                    // A pre-existing constraint may have been attached to
+                    // an index partition after acquiring its internal edge.
+                    if let Some(error) = constraint_index {
+                        return Err(error);
                     }
                     let mut rules = BTreeSet::new();
                     for dependency in writer.read.incoming(*root)? {

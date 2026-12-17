@@ -133,7 +133,8 @@ impl Session {
                                 ));
                             }
                         }
-                        Cmd::Column(ColumnChange::Primary { column, name }) if relation.is_partitioned_table() => {
+                        Cmd::Column(ColumnChange::Primary { column, name })
+                            if relation.is_partitioned_table() || locked.target.is_partition() => {
                             if root {
                                 let index = crate::ddl::definition::primary(
                                     owner.table.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),

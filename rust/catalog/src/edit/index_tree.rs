@@ -346,6 +346,14 @@ impl CatalogEdit<'_> {
         self.build_indexes(root, vec![definition], Some(&requested), key.only)
     }
 
+    pub fn check_partition_primary(&self, edit: &crate::PartitionEdit, child: &str) -> Result<(), Error> {
+        let constraints = self.writer().read.children::<Constraint>(Oid(2665), edit.parent.oid)?;
+        if constraints.iter().any(|key| key.contype == "p") {
+            return Err(Error::PartitionPrimaryConflict(child.into()));
+        }
+        Ok(())
+    }
+
     /// Reopen after staging membership so both the new descriptor and
     /// the actual child attribute numbers are visible to the expression codec.
     pub fn inherit_indexes(&self, child: TableName<'_>) -> Result<Vec<IndexBuild>, Error> {
@@ -436,7 +444,7 @@ impl CatalogEdit<'_> {
                     }
                 }
                 if definition.primary() && constraints.iter().any(|c| c.contype == "p") {
-                    return Err(Error::MultiplePrimaryKeys);
+                    return Err(Error::PartitionPrimaryConflict(base.relname.clone()));
                 }
                 let scope = if definition.constraint.is_some() {
                     NameScope::Both

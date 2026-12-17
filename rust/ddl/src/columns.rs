@@ -506,6 +506,10 @@ impl LockedTable<'_> {
                 });
                 columns = true;
                 column.definition.nullable = false;
+            } else if self.target.is_partition() && !self.inherited_requirement(key)? {
+                // A local requirement still gains a parent. Publish the
+                // column change so the constraint's inheritance count follows.
+                columns = true;
             }
         }
         columns |= plan.prepare_primary(self)?;

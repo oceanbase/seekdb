@@ -275,7 +275,7 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>
     }
 }
 
-fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
+pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
     let name = match explicit {
         Some(name) => name.to_vec(),
         None => {

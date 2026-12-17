@@ -75,6 +75,23 @@ impl Session {
                 }
                 match attr.kind() {
                     NodeKind::Collation => (),
+                    NodeKind::ColumnPrimaryKey => {
+                        if result.indexes.iter().any(|key| key.primary) {
+                            return Err(catalog::Error::PartitionPrimaryConflict(target.table.into()).into());
+                        }
+                        column.nullable = false;
+                        let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
+                        result.indexes.push(crate::ddl::definition::primary(
+                            target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
+                        ));
+                    }
+                    NodeKind::UniqueKey => {
+                        let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
+                        result.indexes.push(crate::ddl::definition::unique(
+                            target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
+                            attr.unique_nulls_not_distinct(),
+                        )?);
+                    }
                     NodeKind::ColumnDefault if default.is_none() => default = Some(attr),
                     NodeKind::ColumnDefault => return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
                         format!(r#"multiple default values specified for column "{label}" of table "{}""#, target.table)).into()),

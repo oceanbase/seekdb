@@ -29,6 +29,7 @@ pub struct PartitionKey<'a> {
 pub struct PartitionOptions<'a> {
     pub partition: Option<PartitionKey<'a>>,
     pub not_null: Vec<catalog_types::change::NotNullName>,
+    pub indexes: Vec<catalog_types::change::InlineIndex>,
     pub checks: Vec<super::CheckChange<'a>>,
 }
 
@@ -53,9 +54,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut schema = edit.new_leaf_schema()?;
             let PartitionOptions {
                 not_null,
+                indexes,
                 mut checks,
                 partition,
             } = configure(&mut schema)?;
+            if indexes.iter().any(|key| key.primary) {
+                catalog.check_partition_primary(&edit, name.table)?;
+            }
             checks.extend(
                 catalog.parent_checks(&edit)?.into_iter()
                     .map(|check| super::CheckChange::Inherit(check.into())),
@@ -67,6 +72,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     unlogged,
                     options,
                     not_null: &not_null,
+                    indexes: &indexes,
                     ..(&schema).into()
                 },
                 partition,

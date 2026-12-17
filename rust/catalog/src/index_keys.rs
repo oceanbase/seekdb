@@ -378,6 +378,7 @@ impl Attribute {
         self.attnum = number.try_into()?;
         self._key = (i64::from(index) << 16) | self.attnum;
         self.atthasdef = 0;
+        self.attnotnull = 0;
         self.attstattarget = None;
         self.attoptions = None;
         self.attfdwoptions = None;
@@ -523,7 +524,7 @@ impl Writer<'_> {
             confrelid: Oid::INVALID,
                 confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
             conkey: format!("{{{}}}", numbers.join(",")),
-            connoinherit: 0,
+            connoinherit: local.into(),
             conindid: index.oid,
         };
         self.insert(&constraint)?;
