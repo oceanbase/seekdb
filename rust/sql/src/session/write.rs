@@ -86,7 +86,7 @@ impl Session {
             let functions = super::Functions::new(access);
             let changed = plan
                 .execute(
-                    access, writer,
+                    writer,
                     &table,
                     parameters,
                     functions.context(),

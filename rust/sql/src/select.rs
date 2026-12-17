@@ -236,7 +236,6 @@ fn describe_node<'a, T, I>(
 
 pub(crate) enum SelectPurpose<'a> {
     Execute(crate::catalog::Parameters<'a>),
-    Insert(crate::catalog::Parameters<'a>, &'a [binding::WriteColumn]),
     View,
 }
 
@@ -265,12 +264,11 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let (parallel, timeout_hint_us) =
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
-    let (parameters, targets) = match purpose {
-        SelectPurpose::Execute(parameters) => (parameters, &[][..]),
-        SelectPurpose::Insert(parameters, targets) => (parameters, targets),
+    let parameters = match purpose {
+        SelectPurpose::Execute(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
-            (crate::catalog::Parameters::Simple, &[][..])
+            crate::catalog::Parameters::Simple
         }
     };
     let mut catalog = catalog()?;
@@ -297,7 +295,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             parameters,
             resolver,
         );
-        binding::bind_read_with_targets(node, sql, context, &snapshot, targets)
+        binding::bind_native_read(node, sql, context, &snapshot)
     };
     // Check privilege even when binding rejected a column on a table it resolved.
     let tables = tables

@@ -29,26 +29,17 @@ pub(crate) struct WriteTable<T> {
     pub columns: Vec<WriteColumn>,
 }
 
-pub(crate) struct CompiledWrite<T, I> {
+pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
-    input: WriteInput<T, I>,
+    plan: codegen::LoweredWrite,
 }
 
-enum WriteInput<T, I> {
-    Direct(codegen::LoweredWrite),
-    Query {
-        source: Box<crate::CompiledQuery<T, I>>,
-        assignments: Vec<executor::plan::write::Assignment>,
-    },
-}
-
-pub fn prepare_write<'sql, T, I>(
+pub fn prepare_write<T>(
     resolver: ::catalog::Resolver<'_, '_>,
-    statement: WriteSource<'sql>, parameters: crate::catalog::Parameters<'_>,
+    statement: WriteSource<'_>, parameters: crate::catalog::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
-    read: impl FnOnce(crate::QuerySource<'sql>, &[binding::WriteColumn]) -> error::Result<crate::CompiledQuery<T, I>>,
-) -> error::Result<CompiledWrite<T, I>> {
+) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
@@ -65,18 +56,6 @@ pub fn prepare_write<'sql, T, I>(
             binding::catalog::RelationLookup::Missing
         })
     }, parameters, resolver);
-    if let Some(query) = node.insert_select() {
-        let insert = target.bind_insert_select(node, source, context, &snapshot)?;
-        let plan = read(crate::QuerySource { node: query, source, settings }, &insert.columns)?;
-        let outputs = plan.columns().iter().map(|column| column.descriptor.clone()).collect::<Vec<_>>();
-        let assignments = insert.bind_outputs(&snapshot, &outputs)?;
-        let assignments = codegen::plan_insert_select(assignments, &table.columns)?;
-        return Ok(CompiledWrite {
-            table: table.handle,
-            kind: target.kind,
-            input: WriteInput::Query { source: Box::new(plan), assignments },
-        });
-    }
     let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.
@@ -98,34 +77,20 @@ pub fn prepare_write<'sql, T, I>(
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,
-        input: WriteInput::Direct(codegen::plan_write(bound, &table.columns)?),
+        plan: codegen::plan_write(bound, &table.columns)?,
     })
 }
 
-impl<T, I> CompiledWrite<T, I> {
+impl<T> CompiledWrite<T> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
-        match &self.input {
-            WriteInput::Direct(plan) => (0..count).map(|slot| plan.parameter_types.get(&slot).cloned()).collect(),
-            WriteInput::Query { source, .. } => source.parameter_types(count),
-        }
+        (0..count).map(|slot| self.plan.parameter_types.get(&slot).cloned()).collect()
     }
 
     pub fn execute<W: StatementWriter>(
-        &self, reader: &impl executor::StatementReader<Table = T, Index = I, Error = W::Error>,
-        writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
+        &self, writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> Result<u64, W::Error> {
-        match &self.input {
-            WriteInput::Direct(plan) => executor::execute_write(&plan.operation, parameters, writer, storage, eval, control)
-                .map(|(_, changed)| changed),
-            WriteInput::Query { source, assignments } => {
-                let mut count = 0;
-                source.execute(parameters, reader, control, eval, |batches| {
-                    count += executor::insert_from_query(writer, storage, assignments, batches, eval, control)?;
-                    Ok(())
-                })?;
-                Ok(count)
-            }
-        }
+        executor::execute_write(&self.plan.operation, parameters, writer, storage, eval, control)
+            .map(|(_, changed)| changed)
     }
 }

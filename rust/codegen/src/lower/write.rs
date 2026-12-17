@@ -52,7 +52,17 @@ pub fn generate_write(
         BoundWrite::Insert(rows) => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
-                let row = insert_assignments(&mut lowering, columns, row)?;
+                let mut row = row
+                    .into_iter()
+                    .map(|assignment| lower(&mut lowering, columns, assignment))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (slot, column) in columns.iter().enumerate() {
+                    if !matches!(column.default, ColumnDefault::Absent)
+                        && !row.iter().any(|assignment| assignment.slot.0 == slot)
+                    {
+                        row.push(Assignment { slot: scalar::InputSlot(slot), value: lower_default(&mut lowering, column)? });
+                    }
+                }
                 compiled.push(row);
             }
             WriteOperation::Insert(compiled)
@@ -79,31 +89,6 @@ pub fn generate_write(
         parameter_types: lowering.parameter_types(),
         operation,
     })
-}
-
-/// Compile a single assignment program reused for each source row.
-pub fn plan_insert_select(
-    assignments: Vec<query::Assignment>,
-    columns: &[WriteColumn],
-) -> Result<Vec<Assignment>, LoweringError> {
-    insert_assignments(&mut Lowering::inline(assignments.len()), columns, assignments)
-}
-
-fn insert_assignments(
-    lowering: &mut Lowering<'_>,
-    columns: &[WriteColumn],
-    assignments: Vec<query::Assignment>,
-) -> Result<Vec<Assignment>, LoweringError> {
-    let mut row = assignments.into_iter().map(|assignment| lower(lowering, columns, assignment))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (slot, column) in columns.iter().enumerate() {
-        if !matches!(column.default, ColumnDefault::Absent)
-            && !row.iter().any(|assignment| assignment.slot.0 == slot)
-        {
-            row.push(Assignment { slot: scalar::InputSlot(slot), value: lower_default(lowering, column)? });
-        }
-    }
-    Ok(row)
 }
 
 fn select_rows(

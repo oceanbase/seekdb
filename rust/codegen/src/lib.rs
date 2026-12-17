@@ -18,7 +18,7 @@ mod access;
 mod lower;
 mod query;
 
-pub use lower::{plan_insert_select, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 
 use ::query::BoundWrite;

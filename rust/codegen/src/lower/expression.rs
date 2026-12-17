@@ -220,9 +220,6 @@ impl<'a> Lowering<'a> {
                     ScalarValue::decimal_with_type(ty, value).map_err(scalar::Error::from)?,
                 )
             }
-            Expr::InsertSelectColumn { index, inserted_value: false, .. }
-                if self.inline_width.is_some_and(|width| *index < width) =>
-                PhysicalExprKind::Input(scalar::InputSlot(*index)),
             Expr::Column(ColumnRef::Column(query::Var {
                 relation: RelationIndex(0), identity: query::ColumnIdentity::Output(query::OutputOrdinal(index)), ..
             })) if self.inline_width.is_some_and(|width| *index < width) => PhysicalExprKind::Input(scalar::InputSlot(*index)),

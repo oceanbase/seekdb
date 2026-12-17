@@ -48,45 +48,6 @@ pub trait StatementWriter {
     ) -> Result<(), Self::Error>;
 }
 
-/// Pull one row at a time so an error assigning row N precedes any
-/// evaluation or side effects of row N+1. The caller owns the statement.
-pub fn insert_from_query<W: StatementWriter>(
-    writer: &mut W,
-    storage: &W::Storage,
-    assignments: &[crate::plan::write::Assignment],
-    mut batches: crate::QueryBatches<'_, W::Error>,
-    eval: EvalContext<'_>,
-    control: ExecContext<'_>,
-) -> Result<u64, W::Error> {
-    let execution = control.execution();
-    let eval = eval.with_control(&execution);
-    let mut count = 0;
-    while let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
-        for row in rows {
-            control.check()?;
-            count += 1;
-            insert_row(writer, storage, assignments, &row, &[], count, eval)?;
-        }
-    }
-    Ok(count)
-}
-
-fn insert_row<W: StatementWriter>(
-    writer: &mut W, storage: &W::Storage,
-    assignments: &[crate::plan::write::Assignment], input: &[ScalarValue],
-    parameters: &[ScalarValue], number: u64, eval: EvalContext<'_>,
-) -> Result<(), W::Error> {
-    let layout = W::layout(storage);
-    let mut row = Row::nulls(layout);
-    for assignment in assignments {
-        let slot = assignment.slot.0;
-        let assignment_site = Some(AssignmentSite { column: W::column_id(storage, slot), row: number });
-        let value = assignment.value.evaluate_with_values(input, parameters, EvalContext { assignment_site, ..eval })?;
-        row.set_with_layout(layout, slot, value).map_err(Error::from)?;
-    }
-    writer.insert(storage, row.values())
-}
-
 pub fn execute_write<W: StatementWriter>(
     operation: &WriteOperation,
     parameters: &[ScalarValue],
@@ -101,9 +62,16 @@ pub fn execute_write<W: StatementWriter>(
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;
+            let layout = W::layout(storage);
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
-                insert_row(writer, storage, assignments, &[], parameters, index as u64 + 1, eval)?;
+                let mut row = Row::nulls(layout);
+                for assignment in assignments {
+                    let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
+                    let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
+                    row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
+                }
+                writer.insert(storage, row.values())?;
             }
             Ok((count, count))
         }

@@ -131,14 +131,9 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
-    -> error::Result<crate::CompiledWrite<crate::rows::RelationVersion, catalog::Oid>>
+    -> error::Result<crate::CompiledWrite<crate::rows::RelationVersion>>
 {
-    let resolver = access.resolver()?;
-    crate::prepare_write(resolver, source, parameters, |table, _| access.write_table(table),
-        |query, targets| {
-            let purpose = crate::select::SelectPurpose::Insert(parameters, targets);
-            crate::select::analyze_select(resolver, b"", query, purpose, || Ok(access))?.plan(resolver)
-        })
+    crate::prepare_write(access.resolver()?, source, parameters, |table, _| access.write_table(table))
 }
 
 pub struct Session {

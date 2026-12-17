@@ -348,7 +348,7 @@ fn output_column(expression: &Expr) -> Result<ColumnDesc, LoweringError> {
 }
 
 mod write;
-pub use write::{generate_write, plan_insert_select, ColumnDefault, LoweredWrite, WriteColumn};
+pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {

@@ -917,24 +917,9 @@ fn connection_settings_survive_only_successful_delivery_and_writes() {
     assert_eq!(query(&mut first, current).unwrap(), [vec![text("ok-int4eq")]]);
     assert_eq!(query(&mut second, current).unwrap(), [vec![text("second")]]);
 
-    let copy = b"INSERT INTO apps SELECT id+$1::int4, set_config('application_name',lower($2::text),false) FROM apps WHERE id=1";
-    let prepared = first.describe_prepared(copy, &[]).unwrap();
-    let execute_copy = |session: &mut Session, name: &str| {
-        let arguments = [ScalarValue::integer(1), text(name)];
-        session.query(copy, Some((&prepared, &arguments)), false, |_, _| Ok(()))
-    };
-    assert!(matches!(execute_copy(&mut first, "COPIED"), Ok(super::Reply::Command("INSERT", Some(1)))));
-    assert!(execute_copy(&mut first, "FAILED").is_err());
-    assert_eq!(query(&mut first, current).unwrap(), [vec![text("copied")]]);
-    assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=2").unwrap(), [vec![text("copied")]]);
-
-    let from_parameters = b"INSERT INTO apps(application,id) SELECT lower($1), $2";
-    let metadata = first.describe_prepared(from_parameters, &[]).unwrap();
-    assert_eq!(metadata.parameters, [Oid::TEXT, Oid::INT4].map(|oid| Some(oid.sql_type())));
-    let arguments = [text("THIRD"), ScalarValue::integer(3)];
-    first.query(from_parameters, Some((&metadata, &arguments)), false, |_, _| Ok(())).unwrap();
-    assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=3").unwrap(), [vec![text("third")]]);
-    assert!(first.describe_prepared(from_parameters, &[None, Some(Oid::TEXT.sql_type())]).is_err());
+    let unsupported = b"INSERT INTO apps SELECT $1::int4, lower($2::text)";
+    let error = first.describe_prepared(unsupported, &[]).err().expect("unsupported write");
+    assert_eq!(crate::into_diagnostic(error).unwrap().state, sql_error::SqlState::FEATURE_NOT_SUPPORTED);
 }
 
 #[test]
@@ -1061,30 +1046,26 @@ fn waiting_select_rebinds_functions_before_staging_settings() {
 }
 
 #[test]
-fn insert_select_rebinds_after_a_source_lock_wait() {
+fn insert_values_rebinds_after_a_target_lock_wait() {
     use crate::system_view::text;
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
     let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
     let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
     let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
-    query(&mut owner, "CREATE TABLE src(id int PRIMARY KEY)").unwrap();
     query(&mut owner, "CREATE TABLE dst(id int PRIMARY KEY, label text)").unwrap();
-    query(&mut owner, "INSERT INTO src VALUES (1)").unwrap();
     query(&mut owner, "BEGIN").unwrap();
-    query(&mut owner, "LOCK TABLE src IN ACCESS EXCLUSIVE MODE").unwrap();
-    query(&mut owner, "INSERT INTO src VALUES (2)").unwrap();
+    query(&mut owner, "LOCK TABLE dst IN ACCESS EXCLUSIVE MODE").unwrap();
     let engine = instance.main.engine();
     let transaction = owner.active.as_ref().unwrap();
     database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
         .rename_procedure_for_test(procedure::LOWER, "visible_after_wait").unwrap();
     let task = std::thread::spawn(move || {
-        query(&mut waiter, "INSERT INTO dst SELECT id, visible_after_wait('X') FROM src")
+        query(&mut waiter, "INSERT INTO dst VALUES (1, visible_after_wait('X'))")
     });
     let blocked = wait_for_conflict(&instance, &task);
     query(&mut owner, "COMMIT").unwrap();
     assert!(blocked);
     task.join().unwrap().unwrap();
-    assert_eq!(query(&mut owner, "SELECT label FROM dst ORDER BY id").unwrap(),
-        [vec![text("x")], vec![text("x")]]);
+    assert_eq!(query(&mut owner, "SELECT label FROM dst").unwrap(), [vec![text("x")]]);
 }

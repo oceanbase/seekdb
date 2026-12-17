@@ -35,7 +35,7 @@ pub struct WriteTarget<'sql> {
 
 pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
     let (source, kind, has_filter) = match node.kind() {
-        NodeKind::Insert => (node.plain_insert_target()?.0, WriteKind::Insert, false),
+        NodeKind::Insert => (node.plain_values_target()?.0, WriteKind::Insert, false),
         NodeKind::Update => {
             let update = node
                 .as_update()
@@ -76,44 +76,7 @@ pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
     })
 }
 
-impl crate::BoundInsert<'_> {
-    /// Apply assignment coercions to the source slots after SELECT planning.
-    pub fn bind_outputs(
-        self, catalog: &impl CatalogSnapshot, outputs: &[sql_types::ColumnDesc],
-    ) -> error::Result<Vec<query::Assignment>> {
-        if outputs.len() > self.columns.len() || (self.explicit_columns && outputs.len() != self.columns.len()) {
-            return Err(crate::diagnostic::insert_width(self.columns.len(), outputs.len()));
-        }
-        self.columns.into_iter().zip(outputs).enumerate().map(|(index, (column, output))| {
-            let input = query::Expr::InsertSelectColumn {
-                index, return_type: Some(output.sql_type.clone()), nullable: output.nullable,
-                display_width: catalog_types::ColumnWidth::Default, inserted_value: false,
-            };
-            bind_assignment(catalog, query::CatalogColumnId(column.id), column.column_type.sql_type,
-                query::AssignmentValue::Scalar(input))
-        }).collect()
-    }
-}
-
 impl WriteTarget<'_> {
-    pub fn bind_insert_select<'sql, C: CatalogSnapshot + ParameterFacts>(
-        &self,
-        node: &'sql Node,
-        sql: &'sql [u8],
-        context: StatementContext<'sql>,
-        catalog: &C,
-    ) -> error::Result<crate::BoundInsert<'sql>> {
-        let Some(BoundStatement::Insert(insert)) = crate::bind_statement(node, sql, context, catalog)
-            .map_err(crate::namespace::finish_lookup)?
-        else {
-            return Err(sql_error::unsupported());
-        };
-        if insert.duplicate_update.is_some() || insert.source.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(insert)
-    }
-
     pub fn bind<'sql, C: CatalogSnapshot + ParameterFacts>(
         &self,
         node: &'sql Node,
