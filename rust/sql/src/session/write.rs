@@ -99,9 +99,14 @@ impl WritePlan {
                 parser::NodeKind::Update => crate::WriteKind::Update,
                 _ => return Err(sql_error::unsupported()),
             };
-            let table = access.write_target((&target).into(), &kind, None)?;
+            let mut table = access.write_target((&target).into(), &kind, None)?;
             let relation = access.resolve(&table.handle)?;
-            let (key, nulls_not_distinct) = write_key(&relation)?;
+            let (key, nulls_not_distinct) = if let Some(locator) = crate::rows::heap_locator(&relation) {
+                table.catalog.columns.push(locator);
+                (vec![crate::rows::HEAP_LOCATOR], false)
+            } else {
+                write_key(&relation)?
+            };
             let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
             let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
             return Self::projected(access, input, types, key.len(), |inputs| {

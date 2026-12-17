@@ -645,23 +645,50 @@ impl ReadCatalog for &Access<'_> {
     }
 }
 
+// Only heap leaves have an independent physical locator. Never expose
+// user-supplied clustered keys as tuple identifiers.
+fn has_heap_locator(table: &Relation) -> bool {
+    !table.has_descendants() && table.codec().columns().first().is_some_and(|column| {
+        column.id == 1 && column.visibility == catalog_types::ColumnVisibility::Hidden
+    })
+}
+
+// Generated DML plans need the original i64 key, including for heaps with
+// no user-visible unique constraint. SQL identifiers cannot contain NUL.
+pub(crate) const HEAP_LOCATOR: &str = "\0heap_locator";
+
+pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
+    if !has_heap_locator(table) { return None; }
+    let mut column = table.codec().columns().first()?.clone();
+    column.name = HEAP_LOCATOR.as_bytes().to_vec();
+    Some(column)
+}
+
 fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
     let mut columns = table.metadata();
-    let logical = sql_types::postgres::Oid::OID.sql_type();
+    let mut slots: Vec<_> = table.codec().columns().iter().map(|c| c.id).collect();
     // Explicit names can resolve system attributes. Star expansion and
     // NATURAL joins only use user attributes.
-    columns.columns.push(catalog_types::Column {
-        id: catalog::TABLE_OID_COLUMN,
-        name: catalog::TABLE_OID_NAME.as_bytes().to_vec(),
-        visibility: catalog_types::ColumnVisibility::Hidden,
-        width:catalog_types::ColumnWidth::Default,
-        not_null_for_read: true,
-        auto_increment: false,
-        generated: false,
-        column_type: binding::column_type(logical, false)?,
-    });
-    let slots = table.codec().columns().iter().map(|c| c.id)
-        .chain([catalog::TABLE_OID_COLUMN]).collect();
+    let mut system = |id, name: &str, ty: sql_types::Oid| -> error::Result<()> {
+        columns.columns.push(catalog_types::Column {
+            id,
+            name: name.as_bytes().to_vec(),
+            visibility: catalog_types::ColumnVisibility::Hidden,
+            width: catalog_types::ColumnWidth::Default,
+            not_null_for_read: true,
+            auto_increment: false,
+            generated: false,
+            column_type: binding::column_type(ty.sql_type(), false)?,
+        });
+        slots.push(id);
+        Ok(())
+    };
+    system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
+    if let Some(locator) = heap_locator(&table) {
+        system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
+        // The locator already has a storage slot.
+        columns.columns.push(locator);
+    }
     Ok(ReadTable {
         virtuals: table.virtual_columns().clone(),
         name: table.name.as_bytes().to_vec(),

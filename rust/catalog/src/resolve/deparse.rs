@@ -459,6 +459,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let index = var.relation.0;
         let entry = q.relations.get(index).ok_or(Error::InvalidCatalog)?;
         let column = match (entry, var.identity) {
+            (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::CTID_COLUMN => {
+                name(crate::CTID_NAME.as_bytes())?
+            }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::TABLE_OID_COLUMN => {
                 name(crate::TABLE_OID_NAME.as_bytes())?
             }
