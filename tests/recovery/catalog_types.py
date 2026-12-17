@@ -45,6 +45,8 @@ def operand(name, value):
         return f"{value}::int4"
     if name in ("anyarray", "anycompatiblearray"):
         return f"'{{{value}}}'::_int4"
+    if name == "pg_lsn":
+        return f"'0/{value:X}'::pg_lsn"
     if name == "bool":
         return "true" if value == 7 else "false"
     if name == "char":
