@@ -367,6 +367,28 @@ impl DatabaseCatalog<'_> {
         Ok(())
     }
 
+    /// Map each non-native equality member back to REFERENCES order.
+    /// The physical key encoder still follows the class comparison support
+    /// function, so this predicate is evaluated only on index candidates.
+    pub fn reference_equalities(&self, snapshot: &dyn catalog_storage::View, key: &ForeignKey) -> Result<Vec<(usize, Oid)>> {
+        let Some(index) = key.index else { return Ok(Vec::new()) };
+        let reader = self.reader(snapshot);
+        let entry = reader.require::<IndexEntry>(index)?;
+        let mut operators = Vec::new();
+        for (num, class) in entry.indkey.split_whitespace().zip(entry.indclass.split_whitespace()) {
+            let id = Oid(class.parse().map_err(|_| Error::InvalidCatalog)?);
+            if id < Oid(FIRST) { continue; }
+            let class = reader.require::<OperatorClass>(id)?;
+            let op = reader.require::<Operator>(class.operator(reader, 3)?.amopopr)?;
+            if op.oprcode < Oid(FIRST) { continue; }
+            let number = num.parse::<i64>().map_err(|_| Error::InvalidCatalog)?;
+            let attr = reader.require::<Attribute>((i64::from(key.parent) << 16) | number)?;
+            let slot = key.referenced.iter().position(|&id| id == attr._id as u64).ok_or(Error::InvalidCatalog)?;
+            operators.push((slot, op.oprcode));
+        }
+        Ok(operators)
+    }
+
     /// Bind a logical referenced index once per statement. Each probe
     /// retains its base write target so row locks follow the matched leaf.
     pub fn reference_probes(

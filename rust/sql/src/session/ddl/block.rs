@@ -272,16 +272,11 @@ fn block_parameters(
     }
     let mut variables = BTreeMap::new();
     for (i, (ty, value)) in types.iter().zip(args).enumerate() {
-        let Some(name) = names.get(i).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        variables.insert(
-            name.clone(),
-            Variable {
-                ty: ty.oid(),
-                value: Datum::read(resolver, ty.clone(), value.clone())?,
-            },
-        );
+        let value = Datum::read(resolver, ty.clone(), value.clone())?;
+        if let Some(name) = names.get(i).filter(|s| !s.is_empty()) {
+            variables.insert(name.clone(), Variable { ty: ty.oid(), value: value.clone() });
+        }
+        variables.insert(format!("${}", i + 1), Variable { ty: ty.oid(), value });
     }
     Ok(variables)
 }
@@ -459,6 +454,26 @@ impl Session {
             }
         }
         Err(sql_error::unsupported())
+    }
+
+    /// Run a user routine after acquiring the RI probe snapshot. Earlier
+    /// AFTER triggers and operations inside the routine share the same tx.
+    pub(crate) fn reference_function(
+        &self, tx: &engine::Transaction, oid: Oid, args: &[ScalarValue], pending: &mut crate::rows::DeferredChecks,
+    ) -> error::Result<ScalarValue> {
+        let access = Access {
+            statement: None, path: self.search_path(), prepared: Some(&self.statements),
+            settings: Some((self.config.as_ref(), &self.settings)), statement_settings: None,
+            bindings: Default::default(), common: &[], owner: Some(tx), reads: None,
+            instance: &self.instance, snapshot: self.instance.engine().catalog_snapshot(tx)?,
+        };
+        let resolver = access.resolver()?;
+        let def = resolver.cast_function(oid)?;
+        if let query::FunctionBody::Expression(expr) = &def.body {
+            let columns = (1..=args.len() as u64).collect::<Vec<_>>();
+            return crate::compile_row_expression(expr, &columns)?.evaluate(args);
+        }
+        self.call_block(&access, oid, args, Some(pending))
     }
 
     pub(in crate::session) fn call_block(

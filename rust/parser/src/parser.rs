@@ -79,6 +79,15 @@ impl Parsed {
             node.text = format!("${}", index + 1).into();
         }
         fn local_slot(node: &Node, names: &[(&str, Option<&str>)]) -> Option<usize> {
+            if node.kind == Kind::Parameter {
+                return names.iter().position(|(name, field)| field.is_none() && name.as_bytes() == node.as_text());
+            }
+            if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
+                return names.iter().position(|(name, field)| {
+                    name.as_bytes() == node.children[0].as_text()
+                        && field.map(str::as_bytes) == Some(node.children[1].as_text())
+                });
+            }
             if let Some(path) = node.column_path() {
                 let (name, field) = match path {
                     [name] => (name, None),

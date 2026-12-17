@@ -1,0 +1,28 @@
+--disable_query_log
+create table visible(v int);
+--delimiter //
+create function matches_key(int, int) returns bool language plpgsql stable as $$
+begin
+  return $1 = $2 and exists (select 1 from visible where v = $1);
+end;
+$$//
+--delimiter ;
+create operator === (leftarg=int, rightarg=int, function=matches_key);
+create operator family key_family using btree;
+create operator class key_ops for type int using btree family key_family as
+  operator 1 <, operator 2 <=, operator 3 ===, operator 4 >=, operator 5 >,
+  function 1 btint4cmp(int, int);
+alter operator family key_family using btree add operator 3 =(int,bigint), function 1 (int,bigint) btint48cmp(int,bigint);
+create table parent(v int);
+create unique index key_index on parent(v key_ops);
+insert into parent values(1),(2);
+create table child(v int references parent(v));
+--error 23503
+insert into child values(1);
+insert into visible values(1);
+insert into child values(1);
+alter operator family key_family using btree drop operator 3(int,bigint);
+--error 23503
+insert into child values(2);
+select * from child;
+select btint4cmp(-10,20),btint48cmp(1,1::bigint),btint84cmp(3::bigint,-9);

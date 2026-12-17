@@ -139,7 +139,7 @@ impl Resolver<'_, '_> {
                 _ => Error::InvalidCatalog,
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != sql_types::postgres::routines::Volatility::Volatile || !notices.is_empty()))
+                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { .. } if
                 p.prolang != Proc::SQL || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs

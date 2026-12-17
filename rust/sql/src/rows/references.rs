@@ -274,14 +274,28 @@ impl References {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             catalog.authorize_reference(&snapshot, &check.key, None)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;
+            let operators = catalog.reference_equalities(&snapshot, &check.key)?;
             let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?.into_iter()
                 .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
                 .collect::<error::Result<Vec<_>>>()?;
             'reference: for (leaf, values) in check.values {
-                for (base, read, probe) in &probes {
+                'candidate: for (base, read, probe) in &probes {
                     let key = probe.key(&values)?;
                     let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
                     let locator = probe.locator(base.tablet, &key, &row.value)?;
+                    for &(slot, function) in &operators {
+                        let v = values[slot].clone();
+                        let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
+                        if equal.as_i64().map_err(scalar::Error::from)? != Some(1) { continue 'candidate; }
+                    }
+                    if !operators.is_empty() {
+                        // A volatile equality function may update the row.
+                        // Do not lock a replacement version as the original.
+                        let latest = writer.engine.catalog_snapshot(writer.tx)?;
+                        if writer.engine.read(base.tablet, &latest, None)?.get_many(&[locator])?.pop().flatten().is_none() {
+                            continue;
+                        }
+                    }
                     writer.engine.lock_row(writer.tx, writer.statement, *base, locator,
                         engine::RowLockMode::KeyShare, true)?;
                     continue 'reference;

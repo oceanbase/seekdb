@@ -175,7 +175,9 @@ impl ParsedStatement<'_> {
 
     pub(crate) fn bind_locals(&mut self, names: &[(&str, Option<&str>)]) -> error::Result<Vec<usize>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
-        if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }
+        if (1..=parsed.parameters()).any(|i| !names.iter().any(|(s, field)| field.is_none() && *s == format!("${i}"))) {
+            return Err(sql_error::unsupported());
+        }
         Ok(parsed.bind_locals(names))
     }
 
