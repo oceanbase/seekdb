@@ -1247,9 +1247,6 @@ fn apply_signature(
         })
         .collect::<error::Result<_>>()?;
     if proc.implementation.is_aggregate() {
-        let operands = if proc.implementation == Implementation::JsonbAgg {
-            vec![function(catalog, "to_json", operands)?]
-        } else { operands };
         return Ok(Expr::Aggregate(Box::new(query::Aggregate {
             filter: None,
             function: match proc.implementation {

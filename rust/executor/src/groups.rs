@@ -31,7 +31,7 @@ fn same_group(
     for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
         let slot = key.slot.0;
         let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
-        if value.view(declaration)?.compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
+        if scalar::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
     }
@@ -127,7 +127,7 @@ enum State {
     Extremum(ScalarValue),
     NumericSum(ScalarValue),
     Array { items: Vec<Option<String>>, last: Option<ScalarValue> },
-    Jsonb(String),
+    Jsonb { out: String, last: Option<ScalarValue> },
     Text(Vec<u8>),
 }
 
@@ -161,6 +161,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
+        eval: scalar::EvalContext<'_>,
         memory: &mut crate::memory::Reservation<'_>,
     ) -> Result<(), E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
@@ -177,42 +178,53 @@ impl Group {
                     memory.grow(value.retained_payload_bytes())?;
                     *state=State::Extremum(value.clone());continue;
                 }
-                AggregateExpr::JsonbAgg(slot) => {
-                    let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    let bytes = value.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
-                    let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-                    memory.grow(item.len() + 2)?;
-                    match state {
-                        State::Empty => *state = State::Jsonb(format!("[{item}")),
-                        State::Jsonb(out) => { out.push(','); out.push_str(item); }
-                        _ => return Err(Error::InvalidProgram.into()),
-                    }
-                    continue;
-                }
-                AggregateExpr::ArrayAgg { slot, element, filter, distinct } => {
+                AggregateExpr::JsonbAgg { slot, filter, distinct }
+                | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
                     if let Some(test) = filter {
                         let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
                         if accepted != scalar::Truth::True { continue; }
                     }
                     let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
                     if matches!(state, State::Empty) {
-                        *state = State::Array { items: Vec::new(), last: None };
+                        *state = match expr {
+                            AggregateExpr::JsonbAgg { .. } => State::Jsonb { out: String::new(), last: None },
+                            _ => State::Array { items: Vec::new(), last: None },
+                        };
                     }
-                    let State::Array { items, last } = state else { return Err(Error::InvalidProgram.into()) };
                     if *distinct {
-                        // Compare before rendering, using the same ordering as
-                        // the group sort. NULL is one array element, not skipped.
+                        // Compare in the original SQL type, before converting SQL
+                        // NULL and a JSON null into the same JSON representation.
+                        let last = match state {
+                            State::Array { last, .. } | State::Jsonb { last, .. } => last,
+                            _ => return Err(Error::InvalidProgram.into()),
+                        };
                         if let Some(previous) = last {
-                            let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                            let order = value.view(ty).and_then(|v|
-                                v.compare_for_ordering(previous.view(ty)?, NullOrder::Last)
-                            ).map_err(Error::from)?;
+                            let order = scalar::compare_for_ordering(
+                                value.view(ty).map_err(Error::from)?,
+                                previous.view(ty).map_err(Error::from)?,
+                                NullOrder::Last,
+                            )?;
                             if order == Ordering::Equal { continue; }
                             memory.release(previous.retained_payload_bytes());
                         }
                         memory.grow(value.retained_payload_bytes())?;
                         *last = Some(value.clone());
                     }
+                    if let State::Jsonb { out, .. } = state {
+                        use sql_types::postgres::routines::SessionFunction;
+                        let rendered = eval.functions.ok_or(Error::MissingInput)?.call(
+                            SessionFunction::ToJson(Some(ty.oid())), std::slice::from_ref(value),
+                        )?;
+                        let bytes = rendered.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
+                        let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                        memory.grow(item.len() + 2)?;
+                        out.push(if out.is_empty() { '[' } else { ',' });
+                        out.push_str(item);
+                        continue;
+                    }
+                    let State::Array { items, .. } = state else { return Err(Error::InvalidProgram.into()) };
+                    let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram.into()) };
                     let item = (!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
                     memory.grow(size_of::<Option<String>>() + item.as_ref().map_or(0,String::capacity))?;
                     items.push(item);
@@ -238,9 +250,11 @@ impl Group {
                         State::Empty => 0,
                         State::DistinctCount { last, count } => {
                             let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                            let order = value.view(ty).and_then(|v|
-                                v.compare_for_ordering(last.view(ty)?, NullOrder::Last)
-                            ).map_err(Error::from)?;
+                            let order = scalar::compare_for_ordering(
+                                value.view(ty).map_err(Error::from)?,
+                                last.view(ty).map_err(Error::from)?,
+                                NullOrder::Last,
+                            )?;
                             if order == Ordering::Equal { continue; }
                             memory.release(last.retained_payload_bytes());
                             *count
@@ -315,7 +329,7 @@ impl Group {
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
-                State::Jsonb(mut out) => {
+                State::Jsonb { mut out, .. } => {
                     out.push(']');
                     row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
                     continue;
@@ -324,7 +338,7 @@ impl Group {
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::NumericSum(_) | AggregateExpr::JsonbAgg(_)|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::NumericSum(_) | AggregateExpr::JsonbAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     let index = keys
@@ -359,6 +373,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
+    eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -403,7 +418,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 memory.resize(new.bytes())?;
                 group = Some(new);
             }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&mut memory)?;
+            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,eval,&mut memory)?;
         }
         Ok((!out.is_empty()).then_some(out))
     })
@@ -441,7 +456,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     );
     let mut group = Group::new(&input[0], &[], &expressions).unwrap();
     for row in &input {
-        group.accumulate::<error::Error>(row, &expressions, &layout, &mut memory).unwrap();
+        group.accumulate::<error::Error>(row, &expressions, &layout, Default::default(), &mut memory).unwrap();
     }
     let result = group.emit(&[], &expressions).unwrap();
     assert_eq!(result[0], ScalarValue::bigint(5));

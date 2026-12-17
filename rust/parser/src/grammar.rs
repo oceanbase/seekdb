@@ -616,12 +616,13 @@ peg::parser! {
                 let end=window.end;
                 Node::new(Kind::WindowFunction,vec![function,window]).expression(start,end)
             }
-            / enabled(mode.postgres) depth(level) start:position!() kw("jsonb_agg") "(" _
+            / enabled(mode.postgres) depth(level) start:position!() kw("jsonb_agg") "(" _ distinct:(distinct_keyword() { true })?
                 value:expr(level+1) order:(kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) {keys})?
-                ")" end:position!() _ {?
+                ")" _ filter:(kw("filter") "(" _ kw("where") test:expr(level+1) ")" { test })? end:position!() _ {?
                     let mut result = Node::callable(Kind::JsonbAgg, vec![value]);
+                    if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
                     if let Some(keys) = order { result.children.push(Node::new(Kind::Order, keys)); }
-                    result.expression(start,end)
+                    result.with_aggregate_filter(filter)?.expression(start,end)
                 }
             / enabled(mode.postgres) depth(level) start:position!() kw("string_agg") "(" _
                 value:expr(level+1) "," _ delimiter:expr(level+1)

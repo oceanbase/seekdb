@@ -36,7 +36,7 @@ impl BindAggregate for AggregateFunction {
     }
 
     fn check_supported(self, distinct: bool) -> error::Result<()> {
-        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max
+        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::JsonbAgg | Self::Sum | Self::Avg | Self::Min | Self::Max
             | Self::BoolAnd | Self::BoolOr | Self::Every) {
             Err(sql_error::syntax())
         } else if matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor) {
@@ -153,6 +153,11 @@ impl<'sql> AggregateInput<'sql> {
             let Some(argument) = bind_operand(argument)? else { return Ok(None) };
             arguments.push(argument);
         }
+        if self.distinct && arguments.iter().any(|arg|
+            arg.try_return_type().is_some_and(|ty| ty.base_type().builtin() == Some(Oid::JSON))) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
+                "could not identify an equality operator for type json").into());
+        }
         let mut filter = None;
         if let Some(test) = self.filter.as_deref() {
             let Some(condition) = bind_operand(test)? else { return Ok(None) };
@@ -169,7 +174,7 @@ impl<'sql> AggregateInput<'sql> {
                 }
                 condition
             };
-            if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::StringAgg) {
+            if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg) {
                 filter = Some(condition);
             } else {
                 // These aggregates ignore NULL inputs. A searched CASE keeps
@@ -190,7 +195,7 @@ impl<'sql> AggregateInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let Some(expression) = bind_operand(&key.value)? else { return Ok(None) };
-            if self.distinct && self.function == AggregateFunction::ArrayAgg && !arguments.contains(&expression) {
+            if self.distinct && matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg) && !arguments.contains(&expression) {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
                     "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list").into());
             }

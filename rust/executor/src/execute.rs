@@ -681,7 +681,7 @@ fn instantiate<R: StatementReader>(
         }
         PhysicalNode::Aggregate { input, input_layout, keys, expressions } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::aggregate(child, keys, input_layout, expressions, &check, memory, run)
+                crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
             })
         }
         PhysicalNode::RowNumber { input, input_layout, partition, output } => {

@@ -51,7 +51,7 @@ fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result
         } else {
             NullOrder::Last
         };
-        let order = left.compare_for_ordering(right, nulls)?;
+        let order = scalar::compare_for_ordering(left, right, nulls)?;
         if order != Ordering::Equal {
             return Ok(
                 if key.descending

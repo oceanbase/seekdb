@@ -16,6 +16,8 @@
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
 mod containment;
+mod ordering;
+pub use ordering::compare;
 mod mutation;
 pub use mutation::{delete_key, set_path, MutationError};
 pub use containment::{contains, equal, path_keys};

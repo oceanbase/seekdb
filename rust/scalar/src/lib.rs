@@ -43,19 +43,34 @@ pub use sql_types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_call<T, const N: usize>(oid: Oid, arguments: [T; N]) -> PhysicalExprKind<T> {
-    use sql_function::{CallDescription, FunctionManager};
-    let signature = sql_types::postgres::routines::routine(oid).unwrap();
-    let function = FunctionManager::prepare(CallDescription {
-        function_oid: oid,
-        operator_oid: None,
-        argument_types: signature.args.iter().map(|argument| argument.sql_type()).collect(),
-        return_type: signature.result.sql_type(),
-        input_collation: None,
-        null_behavior: signature.null_behavior,
-    }).unwrap();
-    PhysicalExprKind::Call { function: Arc::new(function), arguments: Box::new(arguments), site: 0, volatility: signature.volatility }
+use sql_types::postgres::routines::SessionFunction;
+
+/// Use the same key comparison when sorting and when eliminating adjacent
+/// duplicates. The serialized bytes of jsonb do not have its SQL ordering.
+pub fn compare_for_ordering(
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+    nulls: NullOrder,
+) -> Result<Ordering, Error> {
+    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
+        return json::postgres::compare(
+            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
+            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
+        ).map_err(|_| Error::InvalidText);
+    }
+    Ok(left.compare_for_ordering(right, nulls)?)
+}
+
+/// Only the runtime implementation sees the session. Plans retain no session references.
+pub trait SessionFunctions {
+    fn call_set(
+        &self,
+        _function: SessionFunction,
+        _arguments: &[ScalarValue],
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+        Err(Error::InvalidProgram)
+    }
+    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, Error>;
 }
 
 /// State and services belong to the current execution, never to a cached plan.

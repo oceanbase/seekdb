@@ -228,7 +228,7 @@ pub(super) fn project_query<'sql, T, I>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                if aggregate.distinct && (!matches!(aggregate.function, AggregateFunction::Count | AggregateFunction::ArrayAgg
+                if aggregate.distinct && (!matches!(aggregate.function, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg
                     | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
                     || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
@@ -246,7 +246,7 @@ pub(super) fn project_query<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
-                if aggregate.distinct && matches!(aggregate.function, AggregateFunction::ArrayAgg | AggregateFunction::Count) {
+                if aggregate.distinct && matches!(aggregate.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::Count) {
                     let order = aggregate.order.first();
                     let key = PhysicalSortKey {
                         slot: scalar::InputSlot(slots.len()),
@@ -293,7 +293,7 @@ pub(super) fn project_query<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::JsonbAgg, [argument]) => {
-                        aggregates.push(AggregateExpr::JsonbAgg(slot));
+                        aggregates.push(AggregateExpr::JsonbAgg { slot, filter: filter_slot, distinct: aggregate.distinct });
                         argument
                     }
                     (AggregateFunction::ArrayAgg, [argument]) => {

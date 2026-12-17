@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE edits(id integer PRIMARY KEY, people jsonb);
+INSERT INTO edits VALUES (1,'[{"id":10,"name":"A"},{"name":"B","id":2}]'),(2,'[]');
+BEGIN;
+UPDATE edits SET people=(SELECT COALESCE(jsonb_agg(DISTINCT e), '[]'::jsonb)
+ FROM jsonb_array_elements(edits.people || '[{"id":2,"name":"B"},{"id":1}]'::jsonb) AS e);
+SELECT id,people FROM edits ORDER BY id;
+ROLLBACK;
+SELECT id,people FROM edits ORDER BY id;
+SELECT jsonb_agg(DISTINCT x) AS sorted FROM jsonb_array_elements(
+ '[true,false,true,2,10,-2,-10,-2.5,1.01,1.1,1.01,"2","10",null,[],[3],[2,1],[2],[2],{},{"x":10},{"x":2}]'::jsonb) AS u(x);
+SELECT jsonb_agg(DISTINCT x ORDER BY x DESC) AS precise FROM jsonb_array_elements(
+ '[12345678901234567890.012,12345678901234567890.011,0,-0,[],{"c":10,"aa":1},{"aa":0,"c":11}]'::jsonb) AS u(x);
+CREATE TABLE sample(g int,v jsonb,n int,keep bool);
+INSERT INTO sample VALUES(1,'1',10,true),(1,'1.00',2,true),(1,'null',NULL,true),(1,NULL,2,true),(1,NULL,4,false),(2,'true',11,false);
+SELECT g,jsonb_array_length(jsonb_agg(DISTINCT v) FILTER(WHERE keep)) AS count_values FROM sample GROUP BY g ORDER BY g;
+SELECT g,jsonb_agg(DISTINCT n ORDER BY n DESC NULLS LAST) FILTER(WHERE keep) AS values_json FROM sample GROUP BY g ORDER BY g;
+SELECT jsonb_agg(12/n ORDER BY n) FILTER (WHERE n>2) AS filtered FROM sample;
+SELECT jsonb_agg(DISTINCT v) AS empty FROM sample WHERE false;
+SELECT x,count(*) AS occurrences FROM jsonb_array_elements('[10,2,2,10,1,1,[],null]'::jsonb) AS u(x) GROUP BY x ORDER BY x;
+SELECT count(DISTINCT x) AS kinds FROM jsonb_array_elements('[1,1.00,2,3,3.0,null]'::jsonb) AS u(x);
+SELECT jsonb_agg(DISTINCT (12/x)) FILTER (WHERE x<>0) AS guarded FROM generate_series(0,2) AS u(x);
+--error 42883
+SELECT jsonb_agg(DISTINCT '{}'::json);
+--error 42P10
+SELECT jsonb_agg(DISTINCT v ORDER BY n) FROM sample;
+DROP TABLE sample,edits;
