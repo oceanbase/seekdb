@@ -491,6 +491,33 @@ pub(crate) fn comparison(
     bind_comparison(catalog, op, left, right, true)
 }
 
+pub(crate) fn membership(
+    catalog: &dyn Builtins,
+    operator: query::Comparison,
+    subject: &mut Expr,
+    values: &mut [Expr],
+) -> error::Result<query::ComparisonOperator> {
+    if let [item] = values {
+        return comparison(catalog, operator, subject, item);
+    }
+    // The common list type can differ from the winning operator's inputs
+    // (e.g. regtype compared by oideq). Keep its conversions on every operand.
+    let column = common(catalog, std::iter::once(&mut *subject).chain(&mut *values), "IN")?;
+    let source = Some(column.sql_type.oid());
+    let selected = comparison_candidate(catalog, operator, [source; 2])?;
+    let apply = |index, value: &mut Expr| -> error::Result<()> {
+        if !value.comparison_relabel(source, selected.routine.argument_type(index), false) {
+            *value = selected.apply(catalog, index, std::mem::replace(value, Expr::Null))?;
+        }
+        Ok(())
+    };
+    apply(0, subject)?;
+    for item in values {
+        apply(1, item)?;
+    }
+    Ok(query::ComparisonOperator::Catalog(selected.routine.into()))
+}
+
 pub(crate) fn comparison_routine(
     catalog: &dyn Builtins,
     operator: query::Comparison,

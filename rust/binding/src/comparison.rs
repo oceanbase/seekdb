@@ -17,7 +17,7 @@
 use query::{Comparison, ComparisonOperator, Expr};
 use crate::BindingCatalog;
 
-/// The operands of USING, quantified predicates and multi-value IN are
+/// The operands of USING and quantified predicates are
 /// already bound. Use the same overload selection as scalar predicates.
 pub(crate) fn resolve(
     catalog: &impl BindingCatalog,
@@ -31,15 +31,4 @@ pub(crate) fn resolve(
     let signature = [left, right].map(|expr| expr.sql_type().map(|ty| ty.oid()));
     let procedure = crate::overload::comparison_routine(builtins, operator, signature)?;
     Ok(ComparisonOperator::Catalog(procedure.into()))
-}
-
-pub(crate) fn membership(
-    catalog: &impl BindingCatalog,
-    negated: bool,
-    subject: &Expr,
-    values: &[Expr],
-) -> error::Result<ComparisonOperator> {
-    let operator = if negated { Comparison::Ne } else { Comparison::Eq };
-    let first = values.first().ok_or_else(sql_error::unsupported)?;
-    resolve(catalog, operator, subject, first)
 }

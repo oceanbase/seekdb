@@ -347,15 +347,9 @@ impl<'sql> PredicateInput<'sql> {
                     values.push(value);
                 }
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
-                let catalog = parameters.builtins();
-                let operator = if let Some(catalog) = catalog {
-                    let op = if *negated { Comparison::Ne } else { Comparison::Eq };
-                    if let [item] = values.as_mut_slice() {
-                        crate::overload::comparison(catalog, op, &mut subject, item)?
-                    } else {
-                        crate::overload::common(catalog, std::iter::once(&mut subject).chain(&mut values), "IN")?;
-                        crate::comparison::membership(parameters, *negated, &subject, &values)?
-                    }
+                let op = if *negated { Comparison::Ne } else { Comparison::Eq };
+                let operator = if let Some(catalog) = parameters.builtins() {
+                    crate::overload::membership(catalog, op, &mut subject, &mut values)?
                 } else {
                     for item in &mut values {
                         if !bind_membership_item(&subject, item) {
@@ -363,7 +357,7 @@ impl<'sql> PredicateInput<'sql> {
                         }
                     }
                     bind_membership_subject(&mut subject, &values);
-                    crate::comparison::membership(parameters, *negated, &subject, &values)?
+                    query::ComparisonOperator::Native(op)
                 };
                 let Some(comparison_type) = membership_comparison_type(&subject, &values) else { return Ok(None) };
                 if context.defer_predicate_rewrite {

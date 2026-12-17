@@ -562,6 +562,35 @@ fn implicit_oid_comparisons_revalidate_the_int8_cast() {
 }
 
 #[test]
+fn regtype_membership_revalidates_the_implicit_oid_cast() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let sql = "SELECT pg_typeof(1) IN ('int8','int4'), 'int4'::regtype NOT IN ('int8','text')";
+    assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::boolean(true); 2]]);
+    let definition = store(&instance, sql.as_bytes()).unwrap();
+    load(&instance, &definition).unwrap();
+
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let database = database(engine);
+    let transaction = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(transaction).unwrap();
+    let cast = ::sql_types::postgres::builtins::CASTS.iter()
+        .find(|cast| cast.source == Oid::REGTYPE && cast.target == Oid::OID).unwrap();
+    database.edit(&engine.catalog_transaction(transaction), &snapshot)
+        .restrict_cast_for_test(cast.oid).unwrap();
+    let changed = engine.catalog_snapshot(transaction).unwrap();
+    assert!(matches!(
+        codec::decode(&definition, &database.resolver(&changed)),
+        Err(codec::Error::Catalog(catalog::Error::InvalidCatalog))
+    ));
+    query(&mut session, "ROLLBACK").unwrap();
+    load(&instance, &definition).unwrap();
+}
+
+#[test]
 fn stored_casts_check_identity_signatures_and_typmod_functions() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

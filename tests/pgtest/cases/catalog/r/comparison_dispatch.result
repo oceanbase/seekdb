@@ -44,6 +44,10 @@ mixed_bounds	unknown_result	known_result
 t	NULL	t
 val
 t
+found	excluded	unknown_result
+t	f	NULL
+absent
+t
 same_oid	different_oid
 t	f
 initial
