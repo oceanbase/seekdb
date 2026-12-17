@@ -23,7 +23,7 @@ pub enum IndexKind {
     Ordinary,
     Unique,
     UniqueNullsNotDistinct,
-    Exclusion,
+    Exclusion(catalog::ConstraintTiming),
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
@@ -71,16 +71,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             let exclusion = range_exclusion(&source, index)?;
-            if concurrent && exclusion.is_some() {
+            if concurrent && (exclusion.is_some() || source.deferred_index(index.tablet)) {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
+            let mut project = checked_projection(&source, index);
             self.backfill_index(
                 target, IndexSource {
                     tablet: table.tablet,
                     revision: table.revision,
                     concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
                 }, index.unique, index.unique.then_some(table), exclusion,
-                &mut |key, row| Ok(index.backfill(source.codec(), key, row)?),
+                &mut project,
             )?;
             catalog.publish_rebuilt_index(id)?;
         }
@@ -219,7 +220,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.backfill_index(target, IndexSource {
                     tablet: source, revision, concurrent_lock: None,
                 }, index.unique, None, range_exclusion(&relation, index)?,
-                    &mut |key, row| Ok(index.backfill(relation.codec(), key, row)?))?;
+                    &mut checked_projection(&relation, index))?;
             }
         }
         Ok(())
@@ -309,7 +310,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let unique = kind != IndexKind::Ordinary;
             let separate_build = concurrently && !unique && access == catalog::IndexAccess::Btree
                 && parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)));
-            let mode = if kind == IndexKind::Exclusion {
+            let mode = if matches!(kind, IndexKind::Exclusion(_)) {
                 catalog_storage::ObjectLockMode::AccessExclusive
             } else if concurrently {
                 catalog_storage::ObjectLockMode::ShareUpdateExclusive
@@ -323,8 +324,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let (oid, tablet, index_name) = catalog.allocate_index(&edit, index_name, false, false)?;
             let target = self.storage.stage_index(tablet)?;
             let index = Index {
+                timing: match kind {
+                    IndexKind::Exclusion(timing) => timing,
+                    _ => Default::default(),
+                },
                 access,
-                exclusion: kind == IndexKind::Exclusion,
+                exclusion: matches!(kind, IndexKind::Exclusion(_)),
                 nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
                 primary: false,
                 oid,
@@ -351,7 +356,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 } else {
                     None
                 };
-                self.backfill_index(target, source, unique, unique.then_some(table), exclusion, &mut project)?;
+                if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
+                    let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
+                    let index = relation.index_target(oid)?;
+                    self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index))?;
+                } else {
+                    self.backfill_index(target, source, unique, unique.then_some(table), exclusion, &mut project)?;
+                }
             }
             catalog.stage_table(edit, TableChange::Index { constraint: false })?;
             Ok(separate_build.then_some(oid))
@@ -396,6 +407,22 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             catalog.stage_table(edit, TableChange::Storage)?;
         }
         Ok(())
+    }
+}
+
+fn checked_projection<'a>(
+    table: &'a catalog::Relation, index: &'a row_store::IndexTarget,
+) -> impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a {
+    let mut seen = table.deferred_index(index.tablet).then(BTreeSet::new);
+    move |primary, bytes| {
+        let row = table.codec().decode(primary, bytes, None)?;
+        if let Some(keys) = &mut seen {
+            if index.constraint_key(table.codec(), row.values())?.is_some_and(|key| !keys.insert(key)) {
+                return Err(super::index_backfill::index_build_error(table,
+                    row_store::Error::DuplicateKey { tablet: index.tablet }, row.values()));
+            }
+        }
+        Ok(index.entries(table.codec(), primary, row.values())?)
     }
 }
 

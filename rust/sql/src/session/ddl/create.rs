@@ -65,6 +65,17 @@ impl Session {
                 }
             }
         }
+        // A local primary key also owns its NOT NULL requirements, even
+        // when those columns are already required by an inherited key.
+        for column in columns.columns.iter().filter(|c| c.key_position != 0).map(|c| &c.name)
+            .chain(columns.indexes.iter().filter(|i| i.primary).flat_map(|i| &i.columns))
+        {
+            if !columns.not_null.iter().any(|n| &n.column == column) {
+                columns.not_null.push(catalog_types::change::NotNullName {
+                    column: column.clone(), constraint: String::new(), no_inherit: false, validated: true,
+                });
+            }
+        }
         parents.merge_requirements(&mut columns.not_null);
         for col in &columns.columns {
             crate::ddl::check_column_name(&col.name)?;
@@ -149,7 +160,8 @@ impl Session {
                 let mut index = crate::ddl::definition::exclusion(table.target.name, node)?
                     .ok_or_else(sql_error::unsupported)?;
                 index.schema = Some(name.schema.as_bytes());
-                self.create_index(&ddl, index, ::ddl::IndexKind::Exclusion, notices)?;
+                let timing = super::foreign_key::timing(index.timing);
+                self.create_index(&ddl, index, ::ddl::IndexKind::Exclusion(timing), notices)?;
             }
             if let Some(references) = references {
                 references.extend(columns.foreign_keys);
@@ -204,6 +216,11 @@ impl Session {
             name: index.table,
         };
         let table = access.table(reference)?;
+        if matches!(kind, ::ddl::IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate)
+            && (table.is_partitioned() || index.method == IndexMethod::Gist)
+        {
+            return Err(sql_error::unsupported());
+        }
         let name = catalog::TableName {
             schema: &table.schema_name,
             table: &table.name,
@@ -299,7 +316,7 @@ impl Session {
                     _ => return Err(sql_error::unsupported()),
                 };
                 if key.descending || key.nulls_first || index.unique
-                    || table.is_partitioned() || kind == ::ddl::IndexKind::Exclusion || index.nulls_not_distinct
+                    || table.is_partitioned() || matches!(kind, ::ddl::IndexKind::Exclusion(_)) || index.nulls_not_distinct
                 {
                     return Err(sql_error::unsupported());
                 }
@@ -317,7 +334,7 @@ impl Session {
                 }
                 return Err(sql_error::unsupported());
             }
-            IndexMethod::Gist if kind == ::ddl::IndexKind::Exclusion && index.include.is_empty() => {
+            IndexMethod::Gist if matches!(kind, ::ddl::IndexKind::Exclusion(_)) && index.include.is_empty() => {
                 use sql_types::postgres::{RangeExclusion, RangeOperator};
                 let mut operators = Vec::new();
                 for key in &index.keys {
@@ -350,7 +367,7 @@ impl Session {
                 if index.method == IndexMethod::Spgist { catalog::IndexAccess::Spgist } else { catalog::IndexAccess::Gist }
             }
         };
-        let exclusion = kind == ::ddl::IndexKind::Exclusion;
+        let exclusion = matches!(kind, ::ddl::IndexKind::Exclusion(_));
         if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistRange(_)) {
             return Err(sql_error::unsupported());
         }

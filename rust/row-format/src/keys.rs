@@ -101,6 +101,20 @@ impl IndexTarget {
         primary: &[u8],
         row: &[ScalarValue],
     ) -> Result<storage_row::IndexRows, Error> {
+        self.project_entries(codec, primary, row, false)
+    }
+
+    /// Compare logical values without the row locator that distinguishes
+    /// physical entries while a deferrable constraint is outstanding.
+    pub fn constraint_key(
+        &self, codec: &RowCodec, row: &[ScalarValue],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.project_entries(codec, &[], row, true)?.pop().map(|entry| entry.key))
+    }
+
+    fn project_entries(
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool,
+    ) -> Result<storage_row::IndexRows, Error> {
         if let Some(predicate) = &self.predicate {
             match predicate.evaluate(row).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(Default::default()),
@@ -234,6 +248,9 @@ impl IndexTarget {
             let start = key.len();
             append(&mut key, field)?;
             order.apply(&mut key[start..]);
+        }
+        if checking && has_null && !self.nulls_not_distinct {
+            return Ok(Default::default());
         }
         if !self.unique || (has_null && !self.nulls_not_distinct) {
             key.extend_from_slice(primary);

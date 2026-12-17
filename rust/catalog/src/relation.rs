@@ -22,6 +22,7 @@ use storage_row::TabletId;
 
 #[derive(Clone)]
 pub struct Index {
+    pub timing: crate::ConstraintTiming,
     pub access: crate::IndexAccess,
     pub exclusion: bool,
     pub primary: bool,
@@ -161,6 +162,7 @@ enum Storage {
 }
 
 pub struct IndexDescriptor {
+    pub timing: crate::ConstraintTiming,
     pub exclusion: bool,
     pub partial: bool,
     pub oid: Oid,
@@ -245,6 +247,7 @@ impl Table {
                 (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
             };
             indexes.push(IndexDescriptor {
+                timing: index.timing,
                 exclusion: index.exclusion,
                 partial: index.predicate.is_some(),
                 oid: index.oid,
@@ -256,7 +259,7 @@ impl Table {
                 parts,
                 tablet: index.tablet,
                 column: index.column,
-                unique: index.unique,
+                unique: index.unique && index.timing == crate::ConstraintTiming::Immediate,
                 nulls_not_distinct: index.nulls_not_distinct,
                 encoding,
             });
@@ -524,6 +527,10 @@ impl Relation {
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
         };
         Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
+    }
+
+    pub fn deferred_index(&self, tablet: TabletId) -> bool {
+        self.index_for_tablet(tablet).is_some_and(|index| index.timing != crate::ConstraintTiming::Immediate)
     }
 
     pub fn index_for_tablet(&self, tablet: TabletId) -> Option<&IndexDescriptor> {

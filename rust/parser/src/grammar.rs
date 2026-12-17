@@ -2182,16 +2182,17 @@ peg::parser! {
             / start:position!() kw("null") end:position!() { Node::new(Kind::Nullable, vec![]).at(start,end) }
             / kw("visible") { Node::new(Kind::ColumnVisible, vec![]) }
             / kw("invisible") { Node::new(Kind::ColumnInvisible, vec![]) }
-            / kw("constraint") name:ident() kw("unique") nnd:nulls_not_distinct() {
-                Node::new(Kind::UniqueKey,vec![]).text(name.text).value(nnd.into())
+            / kw("constraint") name:ident() kw("unique") nnd:nulls_not_distinct() props:constraint_property()* {
+                Node::new(Kind::UniqueKey,props).text(name.text).value(nnd.into())
             }
             / kw("constraint") name:ident() kind:(kw("primary") kw("key") { Kind::ColumnPrimaryKey }
                 / kw("unique") { Kind::UniqueKey } / kw("not") kw("null") { Kind::NotNull })
-                local:(enabled(mode.postgres && kind == Kind::NotNull) kw("no") kw("inherit"))? {
-                Node::new(kind, vec![]).text(name.text).value(local.is_some().into())
+                local:(enabled(mode.postgres && kind == Kind::NotNull) kw("no") kw("inherit"))?
+                props:(enabled(kind != Kind::NotNull) p:constraint_property() {p})* {
+                Node::new(kind, props).text(name.text).value(local.is_some().into())
             }
-            / kw("primary")? kw("key") { Node::new(Kind::ColumnPrimaryKey, vec![]) }
-            / kw("unique") kw("key")? nnd:nulls_not_distinct()? { Node::new(Kind::UniqueKey, vec![]).value(nnd.unwrap_or(false).into()) }
+            / kw("primary")? kw("key") props:constraint_property()* { Node::new(Kind::ColumnPrimaryKey, props) }
+            / kw("unique") kw("key")? nnd:nulls_not_distinct()? props:constraint_property()* { Node::new(Kind::UniqueKey, props).value(nnd.unwrap_or(false).into()) }
             / kw("comment") value:string() { Node::new(Kind::ColumnComment, vec![value]) }
             / kw("srid") value:type_size() { Node::new(Kind::Srid,vec![value]) }
             / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
@@ -2306,11 +2307,13 @@ peg::parser! {
                 kw("exclude") gist:(kw("using") method:(kw("btree") { false } / kw("gist") { true }) { method })? "(" _
                 keys:((key:index_column(false, false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
                 include:index_include()?
-                predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? {
-                Node::new(Kind::PgExclusion, vec![
+                predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? props:constraint_property()* {
+                let mut args = vec![
                     Node::optional(name), Node::optional(predicate), Node::new(Kind::IndexColumns, keys),
                     Node::new(Kind::IndexInclude, include.unwrap_or_default()),
-                ]).value(u64::from(gist.unwrap_or(false)))
+                ];
+                args.extend(props);
+                Node::new(Kind::PgExclusion, args).value(u64::from(gist.unwrap_or(false)))
             }
         rule table_element() -> Node
             = like_clause()
@@ -2319,9 +2322,10 @@ peg::parser! {
             / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
             / foreign_key()
             / constraint:primary_key_header() method:index_method()? "(" _ names:(ident() ++ ("," _)) ")" _
-                include:index_include()? method_end:index_method()? comment:(kw("comment") value:string() { value })? {
+                include:index_include()? method_end:index_method()? comment:(kw("comment") value:string() { value })? props:constraint_property()* {
                 let mut args = vec![Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect()), Node::optional(method_end.or(method)), Node::optional(comment)];
                 if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
+                args.extend(props);
                 Node::new(Kind::PrimaryKey, args).text(constraint)
             }
             / index_definition(false)
@@ -2551,11 +2555,14 @@ peg::parser! {
                 / (kw("key") / kw("index")) { 0 }) enabled(constraint.is_none() || kind==1)
             nnd:(enabled(kind==1) x:nulls_not_distinct() { x })?
             name:ident()? method:(enabled(kind!=6) value:index_method() { value })? "(" _ columns:(index_column(kind==3, false) ++ ("," _)) ")" _ include:(enabled(kind==1) cols:index_include() {cols})? options:index_options(kind==3)
-            partition:(enabled(kind<2 && (constraint.is_none() || allow_constraint_partition)) value:partition_option() { value })? {
-                ddl::Index {
+            partition:(enabled(kind<2 && (constraint.is_none() || allow_constraint_partition)) value:partition_option() { value })?
+            props:(enabled(kind==1) p:constraint_property() { p })* {
+                let mut index = ddl::Index {
                     kind:kind | (u64::from(nnd.unwrap_or(false)) << 3), name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None, include:include.unwrap_or_default(),
                     if_not_exists:false, hints:vec![],
-                }.into_node()
+                }.into_node();
+                index.children.extend(props);
+                index
             }
         rule index_options(fulltext: bool) -> Node = values:((index_option() / enabled(fulltext) value:fulltext_option() { value })*) {
             Node::list(Kind::TableOptions,values.into_iter().filter(|value| value.kind!=Kind::Missing).collect())
@@ -2692,9 +2699,10 @@ peg::parser! {
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
         rule alter_key_definition() -> Node
             = !kw("vector") value:index_definition(true) { value.with_kind(Kind::IndexAdd) }
-            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? options:index_options(false) {
+            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? options:index_options(false) props:constraint_property()* {
                 let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),options,Node::optional(constraint)];
                 if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
+                args.extend(props);
                 Node::new(Kind::PrimaryKey,args)
             }
         rule alter_index() -> Node
@@ -2799,6 +2807,9 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() local:kw("no")? kw("inherit") {
                 Node::new(Kind::ConstraintInheritance, vec![Node::name(name)]).value(local.is_some().into())
+            }
+            / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() pos:position!() kw("not") kw("valid") end:position!() {
+                Node::new(Kind::AlterConstraintProperties, vec![]).text(name.text).at(pos,end)
             }
             / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() properties:constraint_property()+ {
                 Node::new(Kind::AlterConstraintProperties,properties).text(name.text)

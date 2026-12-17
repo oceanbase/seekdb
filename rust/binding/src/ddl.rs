@@ -41,6 +41,7 @@ pub enum ColumnError {
 }
 
 pub struct CreateIndex<'a> {
+    pub timing: parser::ConstraintTiming,
     pub only: bool,
     pub concurrently: bool,
     pub method: IndexMethod,
@@ -69,6 +70,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         return None;
     }
     Some(CreateIndex {
+        timing: Default::default(),
         only: index.only,
         concurrently: index.concurrently,
         method: index.method,
@@ -190,7 +192,8 @@ pub struct InlineConstraints<'a> {
     pub composite_primary: Vec<Vec<u8>>,
     pub primary_include: Vec<Vec<u8>>,
     pub primary: Option<&'a [u8]>,
-    pub unique: Vec<(usize, Option<&'a [u8]>, bool)>,
+    pub primary_timing: parser::ConstraintTiming,
+    pub unique: Vec<(usize, Option<&'a [u8]>, bool, parser::ConstraintTiming)>,
 }
 
 pub fn bind_create_columns<'a>(
@@ -438,6 +441,7 @@ fn bind_column_definitions<'a>(
         if let Some(key) = item.table_primary_key() {
             if let Some(output) = constraints.as_deref_mut() {
                 output.primary = (!item.as_text().is_empty()).then(|| item.as_text());
+                output.primary_timing = item.key_timing();
                 output.primary_include = key.include.iter().map(|node| node.as_text().to_vec()).collect();
             }
             if table_primary.replace(key.names).is_some() {
@@ -520,6 +524,7 @@ fn bind_column_definitions<'a>(
                 NodeKind::ColumnPrimaryKey if !key => {
                     key = true;
                     if let Some(output) = constraints.as_deref_mut() {
+                        output.primary_timing = attribute.key_timing();
                         output.primary = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
                     }
                 }
@@ -529,7 +534,7 @@ fn bind_column_definitions<'a>(
                 NodeKind::UniqueKey => {
                     let output = constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?;
                     let name = (!attribute.as_text().is_empty()).then(|| attribute.as_text());
-                    output.unique.push((slot, name, attribute.unique_nulls_not_distinct()));
+                    output.unique.push((slot, name, attribute.unique_nulls_not_distinct(), attribute.key_timing()));
                 }
                 NodeKind::SerialColumn => {
                     constraints.as_deref_mut().ok_or(ColumnError::Unsupported)?.serials.push(slot);
@@ -629,7 +634,7 @@ fn bind_column_definitions<'a>(
             if explicit_null {
                 return Err(ColumnError::ConflictingAttributes);
             }
-            if !column.data_type.supports_native_index_key() {
+            if !column.data_type.supports_native_index_key() || constraints.as_ref().is_some_and(|c| !matches!(c.primary_timing, parser::ConstraintTiming::Immediate)) {
                 if !case_sensitive {
                     return Err(ColumnError::Unsupported);
                 }

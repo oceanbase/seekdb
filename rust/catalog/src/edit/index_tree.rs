@@ -40,6 +40,7 @@ impl BuildMode {
 
 #[derive(Clone)]
 struct Definition {
+    timing: crate::ConstraintTiming,
     access: crate::IndexAccess,
     // A copied index comment belongs to the new root only.
     comment: Option<String>,
@@ -58,6 +59,8 @@ impl Definition {
         Ok(Self {
             access: r.index_access(r.require::<Class>(index.indexrelid)?.relam, index)?,
             comment: None,
+            timing: constraints.iter().find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u" | "x"))
+                .map(Constraint::timing).unwrap_or_default(),
             constraint: constraints.iter()
                 .find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u" | "x"))
                 .map(|c| (c.contype == "p", c.oid)),
@@ -108,6 +111,7 @@ impl Definition {
             comment: None,
             parts,
             predicate: self.predicate.as_deref().map(project).transpose()?,
+            timing: self.timing,
             constraint: self.constraint,
             parent: self.parent,
             unique: self.unique,
@@ -120,6 +124,7 @@ impl Definition {
             || (index.indisexclusion != 0) != self.exclusion()
             || (self.exclusion() && reader.index_access(crate::opclass::GIST, index)? != self.access)
             || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
+            || (index.indimmediate != 0) != (self.timing == crate::ConstraintTiming::Immediate)
             || (!explicit && self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))
             || (index.indisready == 0 && index.indisvalid != 0)
             || index.indislive == 0
@@ -270,6 +275,7 @@ impl CatalogEdit<'_> {
                 constraint_comment: description(address)?,
                 index_comment: description(ObjectAddress::relation(key.conindid))?,
                 key: InlineIndex {
+                    timing: key.timing(),
                     include,
                     only: index.indisvalid == 0,
                     name: key.conname.into_bytes(),
@@ -297,14 +303,15 @@ impl CatalogEdit<'_> {
         if !index.is_tuple() {
             keys.parts.push(IndexPart::Column(index._column.try_into()?, Default::default()));
         }
-        let constraint = r.children::<Constraint>(Oid(2665),index.indrelid)?.iter()
+        let constraint = r.children::<Constraint>(Oid(2665),index.indrelid)?.into_iter()
             .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u" | "x"))
-            .map(|c| (c.contype == "p", Oid::INVALID));
+            .map(|c| (c.contype == "p", c.timing()));
         let mut definition = Definition {
+            timing: constraint.map(|(_, timing)| timing).unwrap_or_default(),
             access: r.index_access(r.require::<Class>(source)?.relam, &index)?,
             comment: None,
             parent: None,
-            constraint,
+            constraint: constraint.map(|(primary, _)| (primary, Oid::INVALID)),
             unique: index.indisunique != 0,
             nulls_not_distinct: index.indnullsnotdistinct != 0,
             parts: keys.parts,
@@ -334,6 +341,7 @@ impl CatalogEdit<'_> {
         let definition = Definition {
             access,
             comment: None,
+            timing: Default::default(),
             constraint: matches!(access, crate::IndexAccess::GistRange(_)).then_some((false, Oid::INVALID)),
             parent: None,
             unique: unique && !matches!(access, crate::IndexAccess::GistRange(_)),
@@ -377,6 +385,7 @@ impl CatalogEdit<'_> {
         let definition = Definition {
             access: crate::IndexAccess::Btree,
             comment: None,
+            timing: key.timing,
             constraint: Some((key.primary, Oid::INVALID)),
             parent: None,
             unique: true,
@@ -509,6 +518,7 @@ impl CatalogEdit<'_> {
                         _ => 0,
                     };
                     edit.add_index(Index {
+                        timing: definition.timing,
                         access: definition.access,
                         exclusion: definition.exclusion(),
                         primary: definition.primary(),
@@ -529,6 +539,7 @@ impl CatalogEdit<'_> {
                 };
                 let constraint = if let Some((primary, parent)) = definition.constraint {
                     Some(KeyConstraint {
+                        timing: definition.timing,
                         oid: w.oid()?,
                         primary,
                         parent,
@@ -539,6 +550,7 @@ impl CatalogEdit<'_> {
                 let refs = w.write_tuple_index(
                     &base,
                     TupleIndex {
+                        timing: definition.timing,
                         access: definition.access,
                         exclusion: definition.exclusion(),
                         valid: !incomplete,

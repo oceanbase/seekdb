@@ -489,12 +489,21 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
 
 #[derive(Clone, Copy)]
 pub(crate) struct KeyConstraint {
+    pub timing: crate::ConstraintTiming,
     pub oid: Oid,
     pub primary: bool,
     pub parent: Oid,
 }
 
+impl Constraint {
+    pub(crate) fn timing(&self) -> crate::ConstraintTiming {
+        use crate::ConstraintTiming::*;
+        if self.condeferred != 0 { Deferred } else if self.condeferrable != 0 { Deferrable } else { Immediate }
+    }
+}
+
 pub(crate) struct TupleIndex<'a> {
+    pub timing: crate::ConstraintTiming,
     pub access: crate::IndexAccess,
     pub exclusion: bool,
     pub valid: bool,
@@ -544,8 +553,8 @@ impl Writer<'_> {
             contype: if exclusion.is_some() { "x" } else if key.primary { "p" } else { "u" }.into(),
             contypid: Oid::INVALID, conexclop: exclusion.as_ref().map(|(ops, _)| ops.clone()),
             conrelid: base.oid,
-            condeferrable: 0,
-            condeferred: 0,
+            condeferrable: key.timing.flags().0,
+            condeferred: key.timing.flags().1,
             conperiod: 0, conenforced: 1,
             conparentid: key.parent,
             confrelid: Oid::INVALID,
@@ -642,6 +651,7 @@ impl Writer<'_> {
 
     pub(crate) fn insert_tuple_index(self, base: &Class, index: &Index, name: &str) -> Result<codec::References> {
         self.write_tuple_index(base, TupleIndex {
+            timing: index.timing,
             access: index.access,
             exclusion: index.exclusion,
             valid: index.ready,
@@ -721,7 +731,7 @@ impl Writer<'_> {
             indislive: 1,
             indnatts: keys.len().try_into()?,
             indnkeyatts: key_count.try_into()?,
-            indimmediate: 1,
+            indimmediate: (index.timing == crate::ConstraintTiming::Immediate).into(),
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
             indcollation: IndexEntry::collations(&attrs[..key_count]),
@@ -738,7 +748,7 @@ impl Writer<'_> {
         if index.exclusion {
             let key = match index.constraint {
                 Some(key) => key,
-                None => KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID },
+                None => KeyConstraint { timing: index.timing, oid: self.oid()?, primary: false, parent: Oid::INVALID },
             };
             let operators = self.read.exclusion_operators(index.access, &attrs[..key_count])?;
             self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;

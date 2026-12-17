@@ -294,6 +294,11 @@ impl StatementRows<'_, '_> {
         let insert = || self.writer.rows.insert(leaf, row);
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         if let Some(targets) = arbiters {
+            if targets.is_empty() {
+                if let Some(key) = storage.indexes().iter().find(|i| i.timing != catalog::ConstraintTiming::Immediate) {
+                    return Err(crate::diagnostic::deferred_arbiter(storage, key));
+                }
+            }
             // The base row and earlier index entries may already be staged
             // when a later unique index reports a conflict.
             let result = self.writer.engine.with_savepoint(self.writer.tx, || insert().map_err(error::Error::from));
@@ -308,6 +313,7 @@ impl StatementRows<'_, '_> {
         } else {
             insert().map_err(diagnostic)?;
         }
+        self.writer.trigger_checks.record_indexes(self.writer.resolver, storage, &self.writer.details, self.writer.date_style)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
         self.writer.references.record(None, Some(&image))?;
@@ -476,6 +482,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
         }
+        self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
         self.check_view(dest, after)?;
         self.writer.capture_old(old)?;
         if storage.row_triggers(catalog::TriggerEvent::Update).any(|trigger| !trigger.before()) {

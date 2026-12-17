@@ -56,13 +56,30 @@ pub(crate) fn resolve_column<'a>(
     super::defaults::declaration(resolver, context, column, syntax.attributes, addition)
 }
 
+pub(crate) fn key_timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
+    match value {
+        parser::ConstraintTiming::Immediate => catalog::ConstraintTiming::Immediate,
+        parser::ConstraintTiming::Deferrable => catalog::ConstraintTiming::Deferrable,
+        parser::ConstraintTiming::Deferred => catalog::ConstraintTiming::Deferred,
+    }
+}
+
+fn check_properties(issue: Option<(usize, &'static str)>) -> error::Result<()> {
+    if let Some((offset, message)) = issue {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR, message).at_offset(offset).into());
+    }
+    Ok(())
+}
+
 pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
     let Some((method, name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
     if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction
         || (method == IndexMethod::Default && k.exclusion_operator != b"=")) {
         return Err(sql_error::unsupported());
     }
+    check_properties(action.key_property_error())?;
     Ok(Some(super::CreateIndex {
+        timing: action.key_timing(),
         only: false,
         concurrently: false,
         method,
@@ -144,17 +161,23 @@ impl<'a> TableElements<'a> {
         let mut primary_name = constraints.primary.map(<[u8]>::to_vec);
         let mut indexes = Vec::<InlineIndex>::new();
         if !constraints.composite_primary.is_empty() {
-            indexes.push(primary(
+            let mut key = primary(
                 table,
                 constraints.composite_primary,
                 constraints.primary_include,
                 primary_name.take().as_deref(),
-            ));
+            );
+            key.timing = key_timing(constraints.primary_timing);
+            indexes.push(key);
         }
         let inline = constraints
             .unique
             .into_iter()
-            .map(|(slot, name, nnd)| unique(table, vec![columns[slot].name.clone()], Vec::new(), name, nnd));
+            .map(|(slot, name, nnd, timing)| {
+                let mut key = unique(table, vec![columns[slot].name.clone()], Vec::new(), name, nnd)?;
+                key.timing = key_timing(timing);
+                Ok(key)
+            });
         let explicit = table_keys
             .into_iter()
             .map(|index| table_index(table, index));
@@ -170,7 +193,7 @@ impl<'a> TableElements<'a> {
             }
             // Identical UNIQUE declarations collapse into one index. Prefer
             // a primary key and retain the first explicitly requested name.
-            if index.unique && index.include.is_empty() && index.columns.len() == 1 && clustered {
+            if index.unique && index.include.is_empty() && index.columns.len() == 1 && clustered && index.timing == catalog::ConstraintTiming::Immediate {
                 if !index.generated {
                     primary_name.get_or_insert(index.name);
                 }
@@ -178,7 +201,7 @@ impl<'a> TableElements<'a> {
             }
             if let Some(existing) = indexes
                 .iter_mut()
-                .find(|other| index.unique && other.unique && index.nulls_not_distinct == other.nulls_not_distinct && other.include == index.include && other.columns == index.columns)
+                .find(|other| index.unique && other.unique && index.timing == other.timing && index.nulls_not_distinct == other.nulls_not_distinct && other.include == index.include && other.columns == index.columns)
             {
                 if existing.generated && !index.generated {
                     existing.name = index.name;
@@ -216,7 +239,13 @@ pub(crate) fn merge_not_null_name(old: &mut NotNullName, name: String) -> error:
 
 fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
     use parser::NodeKind::{GeneratedColumn, IdentityColumn, ColumnDefault, SerialColumn, Nullable};
+    check_properties(node.key_property_error())?;
     let Some(column) = node.as_column_definition() else { return Ok(()) };
+    for attribute in column.attributes {
+        if matches!(attribute.kind(), parser::NodeKind::UniqueKey | parser::NodeKind::ColumnPrimaryKey) {
+            check_properties(attribute.key_property_error())?;
+        }
+    }
     let [name] = parser::name_parts(column.name) else { return Ok(()) };
     let mut default = None;
     let mut identity = None;
@@ -265,6 +294,7 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
 
 pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
     InlineIndex {
+        timing: Default::default(),
         only: false,
         include,
         name: explicit.map_or_else(|| [table, b"_pkey"].concat(), <[u8]>::to_vec),
@@ -286,6 +316,7 @@ pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>,
         }
     };
     Ok(InlineIndex {
+        timing: Default::default(),
         only: false,
         name,
         columns,
@@ -298,6 +329,7 @@ pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>,
 }
 
 pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::Result<InlineIndex> {
+    check_properties(index.property_error)?;
     if index.method != IndexMethod::Default
         || index.partition.is_some()
         || !index.options.is_empty()
@@ -315,8 +347,12 @@ pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::R
         columns.push(key.plain_name.ok_or_else(sql_error::unsupported)?.to_vec());
     }
     match index.kind {
-        IndexKind::Unique if !columns.is_empty() => unique(table, columns, index.include.iter().map(|n| n.as_text().to_vec()).collect(), index.name, index.nulls_not_distinct),
+        IndexKind::Unique if !columns.is_empty() => unique(table, columns, index.include.iter().map(|n| n.as_text().to_vec()).collect(), index.name, index.nulls_not_distinct).map(|mut key| {
+            key.timing = key_timing(index.timing);
+            key
+        }),
         IndexKind::Normal if columns.len() == 1 => Ok(InlineIndex {
+            timing: Default::default(),
             include: Vec::new(),
             only: false,
             columns,

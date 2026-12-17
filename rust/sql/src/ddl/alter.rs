@@ -288,10 +288,12 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         return Ok(Rename { to: to.table.as_text(), index });
     }
     if let Some(parser::AlterIndexSyntax::AddPrimary(keys, name, include)) = action.alter_index() {
-        if keys.len() > 1 || !include.is_empty() {
+        if keys.len() > 1 || !include.is_empty() || !matches!(action.key_timing(), parser::ConstraintTiming::Immediate) {
             let include = include.iter().map(|k| k.as_text().to_vec()).collect();
             let columns = keys.iter().map(|k| k.as_text().to_vec()).collect();
-            return Ok(AddIndex(super::definition::primary(table, columns, include, name)));
+            let mut key = super::definition::primary(table, columns, include, name);
+            key.timing = super::definition::key_timing(action.key_timing());
+            return Ok(AddIndex(key));
         }
     }
     if let Some(index) = action.index_addition() {
@@ -319,6 +321,9 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             }
             Properties(name, timing, enforced)
         }
+        Some(parser::AlterConstraintSyntax::NotValid(offset)) => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "constraints cannot be altered to be NOT VALID"
+        ).at_offset(offset).into()),
         Some(parser::AlterConstraintSyntax::Validate(name)) => Validate(name),
         _ => match column_change(action)? {
             ColumnChange::NotNull(name, enabled) if only => LocalNotNull(name, enabled),

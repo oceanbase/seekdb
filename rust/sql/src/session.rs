@@ -1224,6 +1224,10 @@ impl Session {
         self.deferred.defers(key)
     }
 
+    pub(crate) fn defers_constraint(&self, oid: catalog::Oid, timing: catalog::ConstraintTiming) -> bool {
+        self.deferred.defers_constraint(oid, timing)
+    }
+
     fn set_constraints(&mut self, names: &[crate::TableReference<'_>], deferred: bool) -> error::Result<()> {
         use sql_error::{Diagnostic, SqlState};
         let mut selected = None;

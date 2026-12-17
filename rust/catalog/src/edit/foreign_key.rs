@@ -161,6 +161,7 @@ impl CatalogEdit<'_> {
         let mut target = attributes(w.read, parent.oid, &key.referenced_columns)?;
         let requested = target.iter().map(|a| a.attnum).collect::<BTreeSet<_>>();
         let mut found = None;
+        let mut deferrable = false;
         for idx in w.read.children::<IndexEntry>(Oid(2678), parent.oid)? {
             if idx.indisunique == 0
                 || idx.indisvalid == 0
@@ -188,10 +189,17 @@ impl CatalogEdit<'_> {
             } else if nums.len() != requested.len() || !nums.iter().all(|n| requested.contains(n)) {
                 continue;
             }
+            if idx.indimmediate == 0 {
+                deferrable = true;
+                continue;
+            }
             found = Some(idx.indexrelid);
             break;
         }
-        let index = found.ok_or_else(|| if requested.is_empty() {
+        let index = found.ok_or_else(|| if deferrable {
+            let kind = if requested.is_empty() { "primary key" } else { "unique constraint" };
+            Error::DeferredReference(kind, parent.relname.clone())
+        } else if requested.is_empty() {
             Error::MissingPrimaryKey(parent.relname.clone())
         } else {
             Error::InvalidForeignKey(parent.relname.clone())

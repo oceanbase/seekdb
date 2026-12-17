@@ -34,9 +34,13 @@ pub(super) fn index_build_error(table: &catalog::Relation, error: row_store::Err
             col.column_type.sql_type.builtin(), row[i].clone())
     }).collect());
     if table.index_for_tablet(tablet).is_some_and(|index| index.exclusion) {
-        catalog::Error::ExclusionBuildConflict { name, key }.into()
+        catalog::Error::ExclusionBuildConflict {
+            name, schema: table.schema_name.to_string(), table: table.name.clone(), key,
+        }.into()
     } else {
-        catalog::Error::IndexBuildConflict { name, key }.into()
+        catalog::Error::IndexBuildConflict {
+            name, schema: table.schema_name.to_string(), table: table.name.clone(), key,
+        }.into()
     }
 }
 

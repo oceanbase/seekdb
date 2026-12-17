@@ -43,13 +43,7 @@ impl Session {
     }
 }
 
-pub(super) fn timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
-    match value {
-        parser::ConstraintTiming::Immediate => catalog::ConstraintTiming::Immediate,
-        parser::ConstraintTiming::Deferrable => catalog::ConstraintTiming::Deferrable,
-        parser::ConstraintTiming::Deferred => catalog::ConstraintTiming::Deferred,
-    }
-}
+pub(super) use crate::ddl::definition::key_timing as timing;
 
 pub(super) fn bind<'a>(
     resolver: catalog::Resolver<'_, 'a>,

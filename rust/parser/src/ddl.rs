@@ -256,6 +256,22 @@ impl CreateTable {
 }
 
 impl Node {
+    pub fn key_timing(&self) -> ConstraintTiming {
+        ConstraintProperties::parse(&self.children, false).timing.unwrap_or_default()
+    }
+
+    pub fn key_property_error(&self) -> Option<(usize, &'static str)> {
+        let properties = ConstraintProperties::parse(&self.children, false);
+        properties.conflict.or_else(|| self.children.iter().find_map(|node| {
+            let message = match node.kind {
+                Kind::Enforced => "misplaced ENFORCED clause",
+                Kind::NotEnforced => "misplaced NOT ENFORCED clause",
+                _ => return None,
+            };
+            Some((node.span().start, message))
+        }))
+    }
+
     pub fn exclusion(&self) -> Option<(IndexMethod, Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
         (self.kind == Kind::PgExclusion).then(|| (
             if self.value == 1 { IndexMethod::Gist } else { IndexMethod::Default },
@@ -1040,8 +1056,9 @@ impl Node {
         })
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub enum ConstraintTiming {
+    #[default]
     Immediate,
     Deferrable,
     Deferred,
@@ -1767,6 +1784,8 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
 }
 
 pub struct TableIndexSyntax<'a> {
+    pub timing: ConstraintTiming,
+    pub property_error: Option<(usize, &'static str)>,
     pub include: &'a [Node],
     pub name: Option<&'a [u8]>,
     pub kind: IndexKind,
@@ -1819,6 +1838,7 @@ impl Node {
     fn table_index(&self) -> TableIndexSyntax<'_> {
         let definition = index_definition(self);
         TableIndexSyntax {
+            timing: self.key_timing(), property_error: self.key_property_error(),
             include: list(self, Kind::IndexInclude),
             name: definition.has_name.then(|| index_definition_name(self).as_text()),
             kind: definition.kind,
@@ -2134,6 +2154,7 @@ impl Node {
     }
 }
 pub enum AlterConstraintSyntax<'a> {
+    NotValid(usize),
     Rename(&'a [u8], &'a [u8]),
     AddCheck(CheckConstraintSyntax<'a>),
     Validate(&'a [u8]),
@@ -2174,6 +2195,7 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::RenameConstraint, [src, dest]) => Some(Rename(src.as_text(), dest.as_text())),
             (Kind::ConstraintInheritance, [name]) => Some(Inheritance(name.as_text(), self.value != 0)),
+            (Kind::AlterConstraintProperties, []) => Some(NotValid(self.span().start)),
             (Kind::AlterConstraintProperties, nodes) => {
                 let properties = ConstraintProperties::parse(nodes, true);
                 Some(Properties {

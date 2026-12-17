@@ -59,6 +59,10 @@ impl Conflict {
                     .unique_constraint_index(table.oid(), name)?;
                 let tablet = if let Some(index) = table.indexes().iter().position(|i| i.oid == oid) {
                     let target = &leaf.indexes[index];
+                    let key = &table.indexes()[index];
+                    if key.timing != catalog::ConstraintTiming::Immediate {
+                        return Err(crate::diagnostic::deferred_arbiter(table, key));
+                    }
                     if !target.unique || target.predicate.is_some() {
                         return Err(sql_error::unsupported());
                     }
@@ -134,8 +138,10 @@ impl Conflict {
                 let fields: Vec<_> = if expressions.is_empty() { Vec::new() }
                     else { keys.iter().map(|&i| columns[i].id).collect() };
                 let mut full = !arbiters.is_empty();
-                for index in leaf.indexes.iter().filter(|index| index.unique) {
-                    let descriptor = table.index_for_tablet(index.tablet).ok_or_else(sql_error::invalid_row)?;
+                for (index, descriptor) in leaf.indexes.iter().zip(table.indexes()) {
+                    if descriptor.exclusion || (!index.unique && descriptor.timing == catalog::ConstraintTiming::Immediate) {
+                        continue;
+                    }
                     if expressions.is_empty() {
                         let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
                         slots.sort_unstable();
@@ -151,6 +157,9 @@ impl Conflict {
                         }
                     } else {
                         full = true;
+                    }
+                    if descriptor.timing != catalog::ConstraintTiming::Immediate {
+                        return Err(crate::diagnostic::deferred_arbiter(table, descriptor));
                     }
                     arbiters.push(index.tablet);
                 }

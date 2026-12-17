@@ -107,16 +107,23 @@ impl Resolver<'_, '_> {
             .map(|c| (c.oid, c.condeferrable != 0)).collect())
     }
 
+    pub fn index_constraint_owner(self, relation: Oid, index: Oid) -> Result<Oid> {
+        let mut key = self.reader.children::<Constraint>(Oid(2665), relation)?.into_iter()
+            .find(|c| c.conindid == index && matches!(c.contype.as_str(), "u" | "p" | "x"))
+            .ok_or(Error::InvalidCatalog)?;
+        while key.conparentid != Oid::INVALID {
+            key = self.reader.require::<Constraint>(key.conparentid)?;
+        }
+        Ok(key.oid)
+    }
+
     /// ON CONSTRAINT names a constraint owned by the target relation. A
     /// standalone unique index is eligible for column inference only.
     pub fn unique_constraint_index(self, oid: Oid, name: &[u8]) -> Result<Oid> {
         let constraint = self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
             .find(|c| c.conname.as_bytes() == name).ok_or(Error::ConstraintNotFound)?;
-        if !matches!(constraint.contype.as_str(), "p" | "u") {
+        if !matches!(constraint.contype.as_str(), "p" | "u" | "x") {
             return Err(Error::WrongObjectType.into());
-        }
-        if constraint.condeferrable != 0 {
-            return Err(Error::UnsupportedConstraint.into());
         }
         Ok(constraint.conindid)
     }

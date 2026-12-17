@@ -270,9 +270,9 @@ pub enum Error {
         first: Vec<sql_types::postgres::Int4Range>, second: Vec<sql_types::postgres::Int4Range>,
     },
     #[error(r#"could not create exclusion constraint "{name}""#)]
-    ExclusionBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
+    ExclusionBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"could not create unique index "{name}""#)]
-    IndexBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
+    IndexBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"column "{0}" of relation "{1}" does not exist"#)]
     UnknownAttribute(String, String),
     #[error(r#"column number {0} of relation "{1}" does not exist"#)]
@@ -287,6 +287,8 @@ pub enum Error {
     MissingForeignColumn(String),
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]
     InvalidForeignKey(String),
+    #[error(r#"cannot use a deferrable {0} for referenced table "{1}""#)]
+    DeferredReference(&'static str, String),
     #[error(r#"there is no primary key for referenced table "{0}""#)]
     MissingPrimaryKey(String),
     #[error("number of referencing and referenced columns for foreign key disagree")]

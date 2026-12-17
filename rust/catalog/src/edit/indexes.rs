@@ -34,6 +34,7 @@ impl CatalogEdit<'_> {
         let class = read.require::<Class>(entry.indexrelid)?;
         edit.table.primary_name = None;
         edit.add_index(Index {
+            timing: Default::default(),
             access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: class.oid, name: class.relname.into_bytes(), column, tablet,
@@ -191,6 +192,7 @@ impl Writer<'_> {
             parts.clear();
         }
         Ok(Index {
+            timing: declaration.timing,
             access: crate::IndexAccess::Btree,
             exclusion: false,
             oid: root.oid,
@@ -262,7 +264,7 @@ impl Writer<'_> {
         } else {
             IndexRole::Ordinary
         };
-        self.add_index(class, relation, role, index.nulls_not_distinct, key_count, &keys)
+        self.add_index(class, relation, role, index.timing, index.nulls_not_distinct, key_count, &keys)
     }
 
     pub(super) fn add_primary(
@@ -285,7 +287,7 @@ impl Writer<'_> {
             Oid::INVALID,
             1,
         );
-        self.add_index(class, index, IndexRole::Primary, false, 1, &[(attnum, column)])
+        self.add_index(class, index, IndexRole::Primary, Default::default(), false, 1, &[(attnum, column)])
     }
 
     pub(super) fn add_index(
@@ -293,6 +295,7 @@ impl Writer<'_> {
         base: &Class,
         mut index: Class,
         role: IndexRole,
+        timing: crate::ConstraintTiming,
         nulls_not_distinct: bool,
         key_count: usize,
         keys: &[(usize, &catalog_types::native_table::VersionedColumn)],
@@ -330,7 +333,7 @@ impl Writer<'_> {
             indislive: 1,
             indnatts: keys.len().try_into()?,
             indnkeyatts: key_count.try_into()?,
-            indimmediate: 1,
+            indimmediate: (timing == crate::ConstraintTiming::Immediate).into(),
             indnullsnotdistinct: nulls_not_distinct.into(),
             indpred: None,
             indcollation: crate::records::argument_vector(&collations[..key_count]),
@@ -356,6 +359,7 @@ impl Writer<'_> {
                 &columns,
                 key_count,
                 crate::index_keys::KeyConstraint {
+                    timing,
                     oid: self.oid()?,
                     primary: role == IndexRole::Primary,
                     parent: Oid::INVALID,

@@ -467,6 +467,13 @@ impl Reader<'_> {
                     None => entry._column.try_into()?,
                 };
                 indexes.push(Index {
+                    timing: if entry.indimmediate != 0 {
+                        crate::ConstraintTiming::Immediate
+                    } else {
+                        self.children::<Constraint>(Oid(2665), c.oid)?.iter()
+                            .find(|key| key.conindid == entry.indexrelid && matches!(key.contype.as_str(), "p" | "u" | "x"))
+                            .ok_or(Error::InvalidCatalog)?.timing()
+                    },
                     access: self.index_access(idx.relam, &entry)?,
                     exclusion: entry.indisexclusion != 0,
                     primary: entry.indisprimary != 0,

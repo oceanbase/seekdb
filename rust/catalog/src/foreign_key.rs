@@ -67,18 +67,7 @@ impl ReferenceAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConstraintTiming {
-    Immediate,
-    Deferrable,
-    Deferred,
-}
-
-impl ConstraintTiming {
-    pub(crate) fn flags(self) -> (i64, i64) {
-        ((self != Self::Immediate).into(), (self == Self::Deferred).into())
-    }
-}
+pub use catalog_types::change::ConstraintTiming;
 
 pub struct ForeignKeySpec<'a> {
     pub timing: ConstraintTiming,

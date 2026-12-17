@@ -773,6 +773,11 @@ impl Resolver<'_, '_> {
             }
             _ => return Err(Error::InvalidCatalog),
         };
+        let mut definition = definition;
+        if matches!(c.contype.as_str(), "p" | "u" | "x") && c.condeferrable != 0 {
+            definition.push_str(" DEFERRABLE");
+            if c.condeferred != 0 { definition.push_str(" INITIALLY DEFERRED"); }
+        }
         Ok(Some(definition))
     }
 }

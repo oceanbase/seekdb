@@ -759,6 +759,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                 let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
                 engine.stage_layout(&tx, roots[0].tablet(), Some(&layout)).unwrap();
                 let index = InlineIndex {
+                    timing: Default::default(),
                     include: Vec::new(),
                     only: false,
                     generated: false,

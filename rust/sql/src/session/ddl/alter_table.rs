@@ -212,7 +212,8 @@ impl Session {
         // Index expressions must bind against the final ALTER TYPE layout.
         for mut index in exclusions {
             index.schema = Some(owner.schema.as_bytes());
-            self.create_index(ddl, index, ::ddl::IndexKind::Exclusion, notices)?;
+            let timing = super::foreign_key::timing(index.timing);
+            self.create_index(ddl, index, ::ddl::IndexKind::Exclusion(timing), notices)?;
         }
         if !attributes.is_empty() {
             ddl.alter_attribute_settings(owner, expected.oid, &attributes)?;

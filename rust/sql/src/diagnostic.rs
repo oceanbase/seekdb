@@ -214,7 +214,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
-            Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+            Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
@@ -467,16 +467,20 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                     range_key(&names, first), range_key(&names, second)));
                 return Ok(report);
             }
-            Catalog::ExclusionBuildConflict { name, key } => {
+            Catalog::ExclusionBuildConflict { name, schema, table, key } => {
                 let mut report = Diagnostic::error(SqlState::EXCLUSION_VIOLATION, catalog.to_string());
                 report.constraint = Some(name.clone());
+                report.schema = (!schema.is_empty()).then(|| schema.clone());
+                report.table = Some(table.clone());
                 report.detail = key.as_deref().and_then(stored_key)
                     .map(|key| format!("{key} conflicts with key {}.", key.trim_start_matches("Key ")));
                 return Ok(report);
             }
-            Catalog::IndexBuildConflict { name, key } => {
+            Catalog::IndexBuildConflict { name, schema, table, key } => {
                 let mut report = Diagnostic::error(SqlState::UNIQUE_VIOLATION, catalog.to_string());
                 report.constraint = Some(name.clone());
+                report.schema = (!schema.is_empty()).then(|| schema.clone());
+                report.table = Some(table.clone());
                 report.detail = key.as_deref().and_then(stored_key)
                     .map(|key| format!("{key} is duplicated."));
                 return Ok(report);
@@ -754,6 +758,15 @@ pub(crate) fn write_failure(
     diagnostic.schema = Some(table.schema_name.to_string());
     diagnostic.table = Some(table.name.to_string());
     diagnostic.into()
+}
+
+pub(crate) fn deferred_arbiter(table: &catalog::Relation, index: &catalog::IndexDescriptor) -> error::Error {
+    let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+        "ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters");
+    report.schema = Some(table.schema_name.to_string());
+    report.table = Some(table.name.to_string());
+    report.constraint = Some(String::from_utf8_lossy(&index.name).into_owned());
+    report.into()
 }
 
 pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::Error {

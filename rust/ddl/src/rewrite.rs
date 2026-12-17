@@ -71,6 +71,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
             let writer = statement.map(|statement| row_store::RowWriter::new(statement));
+            let mut deferred = target.indexes().iter()
+                .filter(|i| i.timing != catalog::ConstraintTiming::Immediate)
+                .map(|i| Ok((target.index_target(i.oid)?, std::collections::BTreeSet::new())))
+                .collect::<error::Result<Vec<_>>>()?;
             row_store::visit_altered_rows(source.codec(),
                 &read,
                 target.codec(),
@@ -82,6 +86,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 |row| {
                     for check in &checks {
                         check.validate_existing(&target, row, self.notice)?;
+                    }
+                    for (index, keys) in &mut deferred {
+                        if index.constraint_key(target.codec(), row)?
+                            .is_some_and(|key| !keys.insert(key))
+                        {
+                            return Err(super::index_backfill::index_build_error(&target,
+                                row_store::Error::DuplicateKey { tablet: index.tablet }, row));
+                        }
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {

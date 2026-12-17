@@ -676,7 +676,8 @@ impl Session {
                 self.fire_triggers(&nested, &child, event, false, pending)?;
             }
         }
-        work.validate(catalog, writer, pending)
+        work.validate(catalog, writer, pending)?;
+        pending.finish_indexes(self, &self.instance, writer.tx)
     }
 
     pub(super) fn with_statement<T>(
