@@ -321,9 +321,6 @@ pub struct ScalarProbe<T, I> {
     pub input: PhysicalNode<T, I>,
     pub kind: ProbeKind,
     pub independent: bool,
-    /// A nested probe sees its immediate parent's columns, excluding that
-    /// parent's own outer prefix.
-    pub outer_skip: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

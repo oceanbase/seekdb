@@ -253,13 +253,16 @@ impl Node {
     }
 
     // Inline planning gives subqueries separate namespaces. Share the
-    // result once when sibling queries read the same outer WITH definition.
+    // result once for sibling reads or a lateral child referencing an
+    // outer WITH definition across the join boundary.
     fn shared_subquery_input(&self, clause: &Self) -> bool {
         let mut seen = std::collections::HashSet::new();
-        let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause).collect();
-        while let Some(node) = pending.pop() {
+        let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause)
+            .map(|n| (n, false)).collect();
+        while let Some((node, lateral)) = pending.pop() {
             if node.kind != Kind::Select {
-                pending.extend(&node.children);
+                let lateral = lateral || table_lateral(node);
+                pending.extend(node.children.iter().map(|n| (n, lateral)));
                 continue;
             }
             let Some(query) = node.as_query() else { continue };
@@ -268,7 +271,7 @@ impl Node {
                 let name = relation.name.as_text();
                 if query.with_clause().definitions().any(|cte| cte.name.as_text() == name) { continue; }
                 if clause.children.iter().any(|cte| cte_name(cte).as_text() == name)
-                    && !seen.insert(name)
+                    && (lateral || !seen.insert(name))
                 {
                     return true;
                 }

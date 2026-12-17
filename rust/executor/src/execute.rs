@@ -234,9 +234,7 @@ fn instantiate<R: StatementReader>(
                                 return Ok(value);
                             }
                             let value = cell.get_or_init(|| {
-                                let parent = left
-                                    .get(probes[index].outer_skip..)
-                                    .ok_or(scalar::Error::MissingInput)?;
+                                let parent = left.as_slice();
                                 if let crate::plan::ProbeKind::FirstInteger { key, inner, output } =
                                     &probes[index].kind
                                 {

@@ -62,7 +62,9 @@ pub(crate) struct Lowering<'a> {
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
-    outer_count: usize,
+    // The executor prefixes a correlated row with enclosing rows, oldest
+    // first. Each boundary is the end relation index of one enclosing scope.
+    outer_ends: Vec<usize>,
     scalar_count: usize,
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
 }
@@ -73,12 +75,16 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, grouped: None, outer_ends: Vec::new(), scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
-    pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
-        let mut lower = Self::join(inputs);
-        lower.outer_count = outer_count;
+    pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
+        let mut lower = Self::join(Vec::new());
+        for scope in parents {
+            lower.inputs.extend(scope.iter().map(Vec::as_slice));
+            lower.outer_ends.push(lower.inputs.len());
+        }
+        lower.inputs.extend(local.iter().map(Vec::as_slice));
         lower
     }
 
@@ -99,7 +105,7 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         self.inputs.push(columns);
-        self.outer_count = 1;
+        self.outer_ends.push(1);
         let membership = self.integer_correlation(predicates, self.inputs[0].len());
         let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         let test = match test {
@@ -142,7 +148,7 @@ impl<'a> Lowering<'a> {
             }
         };
         self.inputs.pop();
-        self.outer_count = 0;
+        self.outer_ends.pop();
         Ok((predicates, test))
     }
 
@@ -375,12 +381,18 @@ impl<'a> Lowering<'a> {
                 }
             }
             Expr::Column(ColumnRef::Column(column))
-            | Expr::OuterColumn { levels: 1, value: ColumnRef::Column(column) } => {
-                let outer = matches!(expression, Expr::OuterColumn { .. });
-                if outer && self.outer_count == 0 {
+            | Expr::OuterColumn { value: ColumnRef::Column(column), .. } => {
+                let levels = match expression {
+                    Expr::OuterColumn { levels, .. } => *levels,
+                    _ => 0,
+                };
+                let scope = self.outer_ends.len().checked_sub(levels).ok_or(LoweringError::Unsupported)?;
+                let start = if scope == 0 { 0 } else { self.outer_ends[scope - 1] };
+                let end = self.outer_ends.get(scope).copied().unwrap_or(self.inputs.len());
+                if column.relation.0 >= end - start {
                     return Err(LoweringError::Unsupported);
                 }
-                let relation = column.relation.0 + if outer { 0 } else { self.outer_count };
+                let relation = start + column.relation.0;
                 let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
                 let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
                 let index = match column.identity {
@@ -856,7 +868,8 @@ impl<'a> Lowering<'a> {
         }) {
             return None;
         }
-        let mut check = Self::correlated(self.inputs.clone(), self.outer_count);
+        let mut check = Self::join(self.inputs.clone());
+        check.outer_ends.clone_from(&self.outer_ends);
         let l = check.expression(left).ok()?.input_slot()?;
         let r = check.expression(right).ok()?.input_slot()?;
         let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };

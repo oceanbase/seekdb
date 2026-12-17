@@ -21,9 +21,11 @@ pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsuppo
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
 
-pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    // Named window columns track dependencies. Each bound window call
-    // already carries the resolved partition, ordering and frame.
+pub fn optimize(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    optimize_block(query, false)
+}
+
+fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.output_target.is_some()
@@ -64,7 +66,8 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         // empty row. There is no outer table for a semi-join in that case.
         // The semi-join accepts a single input on each side. An EXISTS
         // over a join needs its complete inner plan before testing a row.
-        let simple_exists = query.relations.len() == 1
+        // The two-input semi-join has no slot for a lateral parent.
+        let simple_exists = !lateral && query.relations.len() == 1
             && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         if targets.iter().all(Option::is_some) && !simple_exists {
@@ -500,7 +503,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, .. } => {
             return Ok(LogicalPlan::Inline {
                 lateral,
-                input: Box::new(optimize(*query)?),
+                input: Box::new(optimize_block(*query, lateral)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
