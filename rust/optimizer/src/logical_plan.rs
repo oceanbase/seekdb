@@ -111,7 +111,7 @@ pub enum LogicalPlan<'sql> {
         input: Box<Self>,
         keys: Vec<SortKey>,
     },
-    ParameterLimit { input: Box<Self>, slot: usize, ty: sql_types::SqlType },
+    Page { input: Box<Self>, limit: query::Limit },
     Limit {
         input: Box<Self>,
         limit: RowLimit,

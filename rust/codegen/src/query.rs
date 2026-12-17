@@ -372,12 +372,30 @@ fn generate_block<'sql, C: PlanCatalog>(
     parallel: bool,
     parent: &[Vec<u64>],
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
-    if let LogicalPlan::ParameterLimit { input, slot, ty } = node {
+    if let LogicalPlan::Page { input, limit } = node {
+        use executor::plan::RowBound;
+        use query::{BoundParameter, Expr};
         let (mut plan, origins) = generate_block(*input, catalog, parallel, parent)?;
-        if plan.parameter_types.insert(slot, ty.clone()).is_some_and(|prev| prev != ty) {
-            return Err(Unsupported.into());
-        }
-        plan.plan.root = PhysicalNode::ParameterLimit { input: Box::new(plan.plan.root), slot };
+        let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, Unsupported> {
+            let (slot, ty) = match value.expression {
+                Expr::SignedInteger { value, .. } =>
+                    return Ok(RowBound::Constant(u64::try_from(value).map_err(|_| Unsupported)?)),
+                Expr::UnsignedInteger { value, .. } => return Ok(RowBound::Constant(value)),
+                Expr::Parameter(BoundParameter::Prepare { index, sql_type }) =>
+                    (index, sql_type.unwrap_or_else(|| sql_types::Oid::INT8.sql_type())),
+                Expr::Parameter(BoundParameter::Value { index, parameter_type }) => (index, parameter_type),
+                _ => return Err(Unsupported),
+            };
+            if !ty.is_signed_integer()
+                || plan.parameter_types.insert(slot, ty.clone()).is_some_and(|prev| prev != ty)
+            {
+                return Err(Unsupported);
+            }
+            Ok(RowBound::Parameter(slot))
+        };
+        let count = lower_bound(limit.count)?;
+        let offset = limit.offset.map(lower_bound).transpose()?;
+        plan.plan.root = PhysicalNode::Page { input: Box::new(plan.plan.root), count, offset };
         return Ok((plan, origins));
     }
     let mut spec = ProjectionSpec::default();

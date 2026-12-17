@@ -342,6 +342,21 @@ pub enum LockPolicy {
     SkipLocked,
 }
 
+#[derive(Clone, Copy)]
+pub enum RowBound {
+    Constant(u64),
+    Parameter(usize),
+}
+
+impl std::fmt::Display for RowBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Constant(n) => write!(f, "{n}"),
+            Self::Parameter(slot) => write!(f, "${}", slot + 1),
+        }
+    }
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -369,7 +384,7 @@ pub enum PhysicalNode<T, I> {
         output: InputSlot,
     },
     LockRows { input: Box<Self>, slot: usize, policy: LockPolicy },
-    ParameterLimit { input: Box<Self>, slot: usize },
+    Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
     Limit { input: Box<Self>, count: u64 },
     SubqueryFilter {
         outer: Box<Self>,
@@ -391,7 +406,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }
             | Self::LockRows { input, .. }
-            | Self::ParameterLimit { input, .. }
+            | Self::Page { input, .. }
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),

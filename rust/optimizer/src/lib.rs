@@ -126,17 +126,8 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         };
     }
     if let Some(limit) = query.limit {
-        if let Expr::Parameter(parameter) = &limit.count.expression {
-            use query::BoundParameter;
-            let (slot, ty) = match parameter {
-                BoundParameter::Prepare { index, sql_type } =>
-                    (*index, sql_type.clone().unwrap_or_else(|| sql_types::Oid::INT8.sql_type())),
-                BoundParameter::Value { index, parameter_type } => (*index, parameter_type.clone()),
-            };
-            if limit.offset.is_some() || !ty.is_signed_integer() {
-                return Err(Unsupported);
-            }
-            return Ok(LogicalPlan::ParameterLimit { input: Box::new(root), slot, ty });
+        if limit.offset.is_some() || matches!(limit.count.expression, Expr::Parameter(_)) {
+            return Ok(LogicalPlan::Page { input: Box::new(root), limit });
         }
         let count = limit_count(limit)?;
         root = LogicalPlan::Limit {

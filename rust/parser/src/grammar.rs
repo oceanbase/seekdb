@@ -1312,7 +1312,15 @@ peg::parser! {
         }
         rule limit_value() -> Node = parameter() / type_size()
         rule limit_expr() -> Node = limit_value() / enabled(pl) value:column() { value }
-        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() (enabled(mode.postgres) (kw("row") / kw("rows")))? { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
+        rule select_limit() -> Node
+            = limit()
+            / enabled(mode.postgres) start:position!() kw("offset") offset:limit_expr()
+                count:(kw("limit") value:limit_expr() { value })? {
+                    let count = count.unwrap_or_else(|| Node::new(Kind::Uint, vec![])
+                        .value(u64::MAX).text(u64::MAX.to_string()).at(start, start));
+                    Node::new(Kind::Limit, vec![count, offset])
+                }
+        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
             match tail {
                 Some((true, count)) => Node::new(Kind::CommaLimit, vec![first, count]),
                 Some((false, offset)) => Node::new(Kind::Limit, vec![first, offset]),
@@ -1630,8 +1638,8 @@ peg::parser! {
             rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
-            trailing:(enabled(limit.is_none() && lock.is_some()) bound:limit() { bound })?
+            limit:select_limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
+            trailing:(enabled(limit.is_none() && lock.is_some()) bound:select_limit() { bound })?
             into:select_into(level)? {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
                 let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock,into,approximate,parameters)?;

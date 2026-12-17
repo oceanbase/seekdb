@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE page_input (k int PRIMARY KEY);
+INSERT INTO page_input SELECT generate_series FROM generate_series(1,2049);
+SELECT k FROM page_input ORDER BY k DESC LIMIT 3 OFFSET 1023;
+SELECT k FROM page_input ORDER BY k LIMIT 2 OFFSET 2048;
+SELECT k FROM page_input ORDER BY k LIMIT 2 OFFSET 2090;
+SELECT k FROM page_input ORDER BY k LIMIT 0 OFFSET 3;
+SELECT k FROM page_input ORDER BY k OFFSET 2047;
+SELECT k FROM page_input ORDER BY k OFFSET 2047 LIMIT 1;
+SELECT k FROM (SELECT k FROM page_input ORDER BY k OFFSET 2047) AS last_page ORDER BY k DESC;
+CREATE FUNCTION page_first(bigint,bigint) RETURNS int LANGUAGE sql STABLE AS 'SELECT k FROM page_input ORDER BY k LIMIT $1 OFFSET $2';
+SELECT page_first(2,1025) AS item, page_first(NULL,2048) AS last_item, page_first(2,NULL) AS first_item, page_first(0,1) AS none;
+--error 2201X
+SELECT page_first(1,-1);
+--error 2201W
+SELECT page_first(-1,0);
+DROP FUNCTION page_first(bigint,bigint);
+DROP TABLE page_input;

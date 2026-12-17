@@ -328,7 +328,10 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
         PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
-        PhysicalNode::ParameterLimit { slot, .. } => write!(description, "Limit ${}", slot + 1),
+        PhysicalNode::Page { count, offset, .. } => match offset {
+            Some(offset) => write!(description, "Limit {count} Offset {offset}"),
+            None => write!(description, "Limit {count}"),
+        },
         PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
         PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;

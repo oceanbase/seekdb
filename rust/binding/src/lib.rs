@@ -292,13 +292,11 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
         return None;
     }
     if let Some(limit) = query.limit() {
-        for node in limit.count.into_iter().chain(limit.offset) {
-            node.literal()
-                .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
-        }
-        if limit.count.kind() != parser::NodeKind::Parameter {
-            limit.count.literal()
-                .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
+        for bound in std::iter::once(limit.count).chain(limit.offset) {
+            if bound.kind() != parser::NodeKind::Parameter {
+                bound.literal()
+                    .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
+            }
         }
     }
     Some((parallel, timeout))

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE page_locks(id int PRIMARY KEY);
+INSERT INTO page_locks VALUES(1),(2),(3),(4);
+--connect peer
+--switch default
+BEGIN;
+SELECT id FROM page_locks ORDER BY id LIMIT 1 OFFSET 2 FOR UPDATE;
+--switch peer
+SELECT id FROM page_locks ORDER BY id FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+--switch peer
+SELECT id FROM page_locks ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1 OFFSET 1;
+--disconnect peer
+--switch default
+DROP TABLE page_locks;
