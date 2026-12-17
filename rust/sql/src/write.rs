@@ -17,7 +17,7 @@ use catalog_types::Table;
 use executor::plan::write::WriteOperation;
 use sql_types::SqlType;
 
-use binding::state::Snapshot;
+use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
@@ -75,7 +75,7 @@ pub fn prepare_write<T>(
         query: settings.binding(&input.schema, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::expression(resolver, parameters);
+    let snapshot = Binder::new(Some(resolver), parameters);
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;

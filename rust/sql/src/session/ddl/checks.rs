@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::Session;
-use binding::state::{Parameters, Snapshot};
+use binding::state::Binder;
 use catalog::{Resolver, TableName};
 use ddl::CheckChange;
 
@@ -102,11 +102,7 @@ impl Session {
         expression: &parser::Node,
         usage: ddl::ExpressionUse,
     ) -> error::Result<query::Expr> {
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            Some(resolver),
-        );
+        let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);

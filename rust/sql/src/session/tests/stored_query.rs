@@ -14,7 +14,7 @@
 
 //! Exercise the internal catalog representation before a SQL view exists.
 use super::{database, query, Config, Instance, Session};
-use binding::state::{Parameters, Snapshot};
+use binding::state::{Binder, StatementCatalog};
 use ::query::{codec, ColumnRef, Expr, Function, Query};
 use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;
@@ -26,18 +26,19 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
     let resolver = db
         .resolver(&snapshot)
         .with_search_path(catalog::SearchPath::new(&path, "root"));
-    let lookup = Snapshot::new(
-        |name: &catalog_types::TableName<'_>| {
-            let table = db
-                .find_table(&snapshot, std::str::from_utf8(name.name).unwrap())?
-                .ok_or(catalog::Error::TableNotFound)?;
-            Ok(catalog_types::RelationLookup::Table(
-                table.into_descriptor()?.metadata(),
-            ))
-        },
-        Parameters::Simple,
-        Some(resolver),
-    );
+    struct Sources<'a>(Binder<'a>, catalog::Resolver<'a, 'a>);
+    impl StatementCatalog for Sources<'_> {
+        fn binder(&self) -> &Binder<'_> { &self.0 }
+
+        fn lookup_source(&self, name: &catalog_types::TableName<'_>) -> error::Result<catalog_types::RelationLookup> {
+            let relation = self.1.relation(catalog::TableName {
+                schema: std::str::from_utf8(name.schema).unwrap(),
+                table: std::str::from_utf8(name.name).unwrap(),
+            })?.ok_or(catalog::Error::TableNotFound)?;
+            Ok(catalog_types::RelationLookup::Table(relation.scan_definition()?.columns))
+        }
+    }
+    let lookup = Sources(Binder::simple(resolver), resolver);
     let parsed = parse(
         sql,
         SqlMode::default(),

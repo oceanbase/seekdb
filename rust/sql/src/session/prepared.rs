@@ -103,11 +103,7 @@ impl Session {
         }
         let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let catalog = binding::state::Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            binding::state::Parameters::Simple,
-            Some(resolver),
-        );
+        let catalog = binding::state::Binder::simple(resolver);
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {

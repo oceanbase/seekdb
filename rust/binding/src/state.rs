@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use crate::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
+use crate::{ParameterFacts, ParameterLookup, ProjectionTemplate, catalog::CatalogSnapshot};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
 use sql_types::postgres::routines::{CallName, CastRule, Routine};
@@ -28,44 +28,53 @@ pub enum Parameters<'a> {
     Prepared(&'a [Option<SqlType>]),
 }
 
-pub struct Snapshot<'a, F> {
+/// Catalog resolution and parameter inference for one statement.
+pub struct Binder<'a> {
     resolver: Option<::catalog::Resolver<'a, 'a>>,
-    lookup: RefCell<F>,
     // Set once per unknown parameter during Parse. Later occurrences
     // bind against the first use, even across projections and predicates.
     inferred: RefCell<std::collections::BTreeMap<usize, SqlType>>,
     parameters: Parameters<'a>,
 }
 
-type NoSources = fn(&TableName<'_>) -> error::Result<RelationLookup>;
+/// Only queries have FROM sources. The SQL caller retains locks, column
+/// privileges and planning handles for each occurrence of a relation.
+pub trait StatementCatalog {
+    fn binder(&self) -> &Binder<'_>;
 
-impl<'a> Snapshot<'a, NoSources> {
-    pub fn expression(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
-        Self::new(|_| Err(sql_error::unsupported()), parameters, Some(resolver))
+    fn lookup_source(&self, name: &TableName<'_>) -> error::Result<RelationLookup>;
+}
+
+impl StatementCatalog for Binder<'_> {
+    fn binder(&self) -> &Binder<'_> {
+        self
+    }
+
+    fn lookup_source(&self, _: &TableName<'_>) -> error::Result<RelationLookup> {
+        Err(sql_error::unsupported())
     }
 }
 
-impl<'a, F> Snapshot<'a, F> {
+impl<'a> Binder<'a> {
+    pub fn simple(resolver: ::catalog::Resolver<'a, 'a>) -> Self {
+        Self::new(Some(resolver), Parameters::Simple)
+    }
+
     fn resolver(&self) -> error::Result<::catalog::Resolver<'a, 'a>> {
         self.resolver
             .ok_or_else(|| ::catalog::Error::InvalidCatalog.into())
     }
 
-    pub fn new(
-        lookup: F,
-        parameters: Parameters<'a>,
-        resolver: Option<::catalog::Resolver<'a, 'a>>,
-    ) -> Self {
+    pub fn new(resolver: Option<::catalog::Resolver<'a, 'a>>, parameters: Parameters<'a>) -> Self {
         Self {
             resolver,
-            lookup: RefCell::new(lookup),
             parameters,
             inferred: RefCell::default(),
         }
     }
 }
 
-impl<F> crate::catalog::Builtins for Snapshot<'_, F> {
+impl crate::catalog::Builtins for Binder<'_> {
     fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
         if self
             .inferred
@@ -201,12 +210,9 @@ impl<F> crate::catalog::Builtins for Snapshot<'_, F> {
     }
 }
 
-impl<F> CatalogSnapshot for Snapshot<'_, F>
-where
-    F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
-{
+impl<T: StatementCatalog> CatalogSnapshot for T {
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
-        if self.resolver.is_some() {
+        if self.binder().resolver.is_some() {
             left == right
         } else {
             left.eq_ignore_ascii_case(right)
@@ -214,7 +220,7 @@ where
     }
 
     fn builtins(&self) -> Option<&dyn crate::catalog::Builtins> {
-        self.resolver.map(|_| self as _)
+        self.binder().resolver.map(|_| self.binder() as _)
     }
 
     fn resolve_comparison(
@@ -222,31 +228,29 @@ where
         operator: ::sql_types::postgres::Comparison,
         operands: [Oid; 2],
     ) -> error::Result<::sql_types::postgres::Comparison> {
-        match self.resolver {
+        match self.binder().resolver {
             Some(resolver) => Ok(resolver.comparison(operator, operands)?),
-            #[cfg(test)]
+            // Standalone catalogs use the operator selected by the parser.
             None => Ok(operator),
-            #[cfg(not(test))]
-            None => Err(::catalog::Error::InvalidCatalog.into()),
         }
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
-        let mut lookup = self.lookup.borrow_mut();
-        names.iter().map(&mut *lookup).collect()
+        names.iter().map(|name| self.lookup_source(name)).collect()
     }
 }
 
-impl<F> ParameterFacts for Snapshot<'_, F> {
+impl<T: StatementCatalog> ParameterFacts for T {
     fn parameter(&self, index: usize) -> ParameterLookup {
-        match self.parameters {
+        let binder = self.binder();
+        match binder.parameters {
             Parameters::Simple => ParameterLookup::Missing,
             Parameters::Prepared(types) => ParameterLookup::Prepare(
                 types
                     .get(index)
                     .cloned()
                     .flatten()
-                    .or_else(|| self.inferred.borrow().get(&index).cloned()),
+                    .or_else(|| binder.inferred.borrow().get(&index).cloned()),
             ),
         }
     }

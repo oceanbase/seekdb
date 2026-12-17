@@ -24,7 +24,10 @@ use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use binding::state::Snapshot;
+use binding::state::{Binder, StatementCatalog};
+use catalog_types::{RelationLookup, TableName};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
 pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
@@ -349,6 +352,48 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     timeout_hint_us: Option<u64>,
 }
 
+struct SelectCatalog<'a, C: ReadCatalog> {
+    binder: Binder<'a>,
+    sources: RefCell<ReadSources<C>>,
+}
+
+struct ReadSources<C: ReadCatalog> {
+    catalog: C,
+    tables: Vec<ReadTable<C::Metadata>>,
+    views: BTreeSet<catalog_types::Oid>,
+    checks: ColumnChecks,
+}
+
+impl<C: ReadCatalog> StatementCatalog for SelectCatalog<'_, C> {
+    fn binder(&self) -> &Binder<'_> {
+        &self.binder
+    }
+
+    fn lookup_source(&self, name: &TableName<'_>) -> error::Result<RelationLookup> {
+        let mut sources = self.sources.borrow_mut();
+        let ReadSources { catalog, tables, views, checks } = &mut *sources;
+        let reference = TableReference {
+            schema: name.schema_explicit.then_some(name.schema),
+            name: name.name,
+        };
+        let Some(source) = catalog.lookup_source(reference, checks)? else {
+            return Ok(RelationLookup::Missing);
+        };
+        let schema = match source {
+            ReadSource::Base(table) => {
+                let schema = table.columns.clone();
+                tables.push(table);
+                schema
+            }
+            ReadSource::View(schema) => {
+                views.insert(schema.id);
+                schema
+            }
+        };
+        Ok(RelationLookup::Table(schema))
+    }
+}
+
 /// Resolve and authorize one SELECT. A view stores this tree before rewrite.
 pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     resolver: Option<::catalog::Resolver<'_, '_>>,
@@ -373,38 +418,17 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             binding::state::Parameters::Simple
         }
     };
-    let mut catalog = catalog()?;
-    let mut tables = Vec::new();
-    let mut views = std::collections::BTreeSet::new();
-    let mut checks = ColumnChecks::default();
-    let bound = {
-        let snapshot = Snapshot::new(
-            |name: &catalog_types::TableName<'_>| {
-                let Some(source) = catalog.lookup_source(TableReference {
-                    schema: name.schema_explicit.then_some(name.schema),
-                    name: name.name,
-                }, &mut checks)?
-                else {
-                    return Ok(catalog_types::RelationLookup::Missing);
-                };
-                let schema = match source {
-                    ReadSource::Base(table) => {
-                        let schema = table.columns.clone();
-                        tables.push(table);
-                        schema
-                    }
-                    ReadSource::View(schema) => {
-                        views.insert(schema.id);
-                        schema
-                    }
-                };
-                Ok(catalog_types::RelationLookup::Table(schema))
-            },
-            parameters,
-            resolver,
-        );
-        binding::bind_native_read(node, sql, context, &snapshot)
+    let statement = SelectCatalog {
+        binder: Binder::new(resolver, parameters),
+        sources: RefCell::new(ReadSources {
+            catalog: catalog()?,
+            tables: Vec::new(),
+            views: BTreeSet::new(),
+            checks: ColumnChecks::default(),
+        }),
     };
+    let bound = binding::bind_native_read(node, sql, context, &statement);
+    let ReadSources { mut catalog, tables, views, checks } = statement.sources.into_inner();
     // Check privilege even when binding rejected a column on a table it resolved.
     for table in &tables {
         catalog.authorize_select(&table.handle)?;

@@ -66,11 +66,7 @@ impl Calls<'_> {
         let id = if relation.as_i64().is_ok() {
             oid_arg(relation)?
         } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
-            let snapshot = binding::state::Snapshot::new(
-                (),
-                binding::state::Parameters::Simple,
-                Some(resolver),
-            );
+            let snapshot = binding::state::Binder::simple(resolver);
             let raw = text_arg(relation)?;
             if kind == catalog::AclKind::Function {
                 binding::procedure_input(&snapshot, raw)?

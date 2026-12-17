@@ -15,7 +15,7 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
-use binding::state::{Parameters, Snapshot};
+use binding::state::Binder;
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,
@@ -83,11 +83,7 @@ impl Session {
         // stage_parent has made the table's named row type visible in this transaction.
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        let lookup = Snapshot::new(
-            |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-            Parameters::Simple,
-            Some(resolver),
-        );
+        let lookup = Binder::simple(resolver);
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
@@ -262,11 +258,7 @@ impl Session {
                 Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
             };
             let bind = |map: &PartitionMap| {
-                let lookup = Snapshot::new(
-                    |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
-                    Parameters::Simple,
-                    Some(resolver),
-                );
+                let lookup = Binder::simple(resolver);
                 let context = self
                     .compile_settings()
                     .binding(parent.schema.as_bytes(), false);
