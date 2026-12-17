@@ -114,6 +114,16 @@ fn input<C: PlanCatalog>(
             catalog.require_base(&table.handle)?;
             Ok(Input { source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
         }
+        // A quantified SELECT without FROM has a single candidate with
+        // no input columns. Its predicate and comparison run on that row.
+        LogicalPlan::OneRow => Ok(Input {
+            source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
+                root: PhysicalNode::OneRow,
+                output: sql_types::RowLayout::new(Vec::new()),
+            })),
+            slots: Vec::new(),
+            origin: ColumnOrigin::default(),
+        }),
         LogicalPlan::FunctionScan { argument, ordinality } => {
             let mut lower = Lowering::correlated(parents, previous);
             let function = lower.function_scan(&argument)?;

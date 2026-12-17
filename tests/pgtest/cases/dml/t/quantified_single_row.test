@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE chosen(id int PRIMARY KEY);
+INSERT INTO chosen VALUES (1),(2);
+SELECT id FROM chosen WHERE id <> ALL(SELECT 2) ORDER BY id;
+SELECT id FROM chosen WHERE id <> ALL(SELECT 2 WHERE false) ORDER BY id;
+SELECT id FROM chosen WHERE id <> ALL(SELECT NULL::int) ORDER BY id;
+SELECT id FROM chosen WHERE id = ANY(SELECT 2) ORDER BY id;
+SELECT id FROM chosen WHERE id <> ALL(SELECT id) ORDER BY id;
+DROP TABLE chosen;
