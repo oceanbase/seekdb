@@ -123,11 +123,18 @@ pub struct AdvisoryActivity {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct LockOwner {
+    pub id: TxId,
+    pub client_id: u32,
+    /// The blocking transaction and start of the current row conflict.
+    pub waiting_for: Option<(TxId, std::time::SystemTime)>,
+}
+
 /// The live owners and their object locks are captured under one state
 /// guard, including transactions that currently hold no relation lock.
 #[derive(Default)]
 pub struct LockSnapshot {
-    pub owners: Vec<(TxId, u32)>,
+    pub owners: Vec<LockOwner>,
     pub objects: Vec<LockActivity>,
     pub advisory: Vec<AdvisoryActivity>,
 }

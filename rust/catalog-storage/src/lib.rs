@@ -74,9 +74,16 @@ pub struct AdvisoryLock {
     pub waiting_since: Option<std::time::SystemTime>,
 }
 
+pub struct LockOwner {
+    pub id: u64,
+    pub client_id: u32,
+    /// The blocking transaction and start of the current row conflict.
+    pub waiting_for: Option<(u64, std::time::SystemTime)>,
+}
+
 pub struct LockSnapshot {
     pub advisory: Vec<AdvisoryLock>,
-    pub owners: Vec<(u64, u32)>,
+    pub owners: Vec<LockOwner>,
     pub objects: Vec<RelationLock>,
 }
 

@@ -36,7 +36,11 @@ impl View for Snapshot {
 
     fn lock_activity(&self) -> error::Result<catalog_storage::LockSnapshot> {
         let snapshot = self.view.lock_activity().map_err(crate::TransactionError::classify)?;
-        let owners = snapshot.owners.into_iter().map(|(id, pid)| (id.0, pid)).collect();
+        let owners = snapshot.owners.into_iter().map(|owner| catalog_storage::LockOwner {
+            id: owner.id.0,
+            client_id: owner.client_id,
+            waiting_for: owner.waiting_for.map(|(holder, since)| (holder.0, since)),
+        }).collect();
         let objects = snapshot.objects.into_iter()
             .filter(|lock| lock.object.kind == transaction::ObjectLockKind::Table)
             .map(|lock| catalog_storage::RelationLock {

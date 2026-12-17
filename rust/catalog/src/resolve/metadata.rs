@@ -205,7 +205,7 @@ impl Resolver<'_, '_> {
         };
         if !snapshot.advisory.is_empty() {
             let owners: std::collections::BTreeMap<_, _> =
-                snapshot.owners.iter().map(|&(id, pid)| (pid, id)).collect();
+                snapshot.owners.iter().map(|owner| (owner.client_id, owner.id)).collect();
             for lock in snapshot.advisory {
                 let pid = lock.client_id;
                 // A session-level lock can outlive the active transaction.
@@ -222,10 +222,21 @@ impl Resolver<'_, '_> {
                 ]);
             }
         }
-        for (id, pid) in snapshot.owners {
+        for catalog_storage::LockOwner { id, client_id: pid, waiting_for } in snapshot.owners {
             // SeekDB reserves a full transaction ID when it registers a
             // transaction. PG's xid is the low 32 bits of that identifier.
             let virtual_id = text(format!("{pid}/{}", id));
+            // The waiting backend requests ShareLock on the writer's XID.
+            // Its virtualtransaction still identifies the waiting transaction.
+            if let Some((holder, since)) = waiting_for {
+                rows.push(vec![
+                    text("transactionid"), ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::bigint(i64::from(holder as u32)),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, virtual_id.clone(),
+                    ScalarValue::bigint(i64::from(pid as i32)), text("ShareLock"),
+                    ScalarValue::bigint(0), ScalarValue::bigint(0), wait_start(Some(since)),
+                ]);
+            }
             for (kind, vxid, xid, fast) in [
                 ("virtualxid", virtual_id.clone(), ScalarValue::NULL, 1),
                 ("transactionid", ScalarValue::NULL, ScalarValue::bigint(i64::from(id as u32)), 0),

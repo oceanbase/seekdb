@@ -1,8 +1,14 @@
 blocked
 1
+row_waits
+1
+waiting_writers
+1
 waiting
 1
 released
+0
+pending
 0
 missing	strict
 {}	t

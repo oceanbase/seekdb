@@ -51,6 +51,7 @@ pub(super) enum WaitEnd {
 
 struct WaitEdge {
     holder: TxId,
+    since: std::time::SystemTime,
     released: Arc<LockReleaseSignal>,
     cancelled: AtomicBool,
 }
@@ -221,6 +222,7 @@ impl LockWaits {
         });
         let edge = Arc::new(WaitEdge {
             holder,
+            since: std::time::SystemTime::now(),
             released,
             cancelled: AtomicBool::new(false),
         });
@@ -329,7 +331,8 @@ impl super::Snapshot {
             if client_id == 0 || entry.outcome() != Outcome::Active {
                 continue;
             }
-            snapshot.owners.push((id, client_id));
+            let waiting_for = state.live.lock_waits.waiting_edge(id).map(|edge| (edge.holder, edge.since));
+            snapshot.owners.push(super::LockOwner { id, client_id, waiting_for });
             let mut record = |object, mode, fast_path, waiting_since| {
                 snapshot.objects.push(super::LockActivity {
                     id, client_id, object, mode, fast_path, waiting_since,
