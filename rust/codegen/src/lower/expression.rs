@@ -242,14 +242,14 @@ impl<'a> Lowering<'a> {
 
     /// Lower scalar operations above the aggregate, replacing each group
     /// key or aggregate call by a reference to the corresponding output.
-    pub(super) fn group_projection(
+    pub(super) fn group_projection<'e>(
         &mut self,
         keys: Vec<Expr>,
-        targets: &[query::TargetEntry<'_>],
+        targets: impl Iterator<Item = &'e Expr>,
         having: &[Predicate],
     ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), LoweringError> {
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new() });
-        let expressions = targets.iter().map(|t| self.expression(&t.expression)).collect::<Result<_, _>>()?;
+        let expressions = targets.map(|t| self.expression(t)).collect::<Result<_, _>>()?;
         // HAVING can consume aggregates that are absent from SELECT.
         let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
         let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;

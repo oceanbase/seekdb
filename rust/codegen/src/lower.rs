@@ -160,40 +160,33 @@ pub(super) fn project_query<'sql, T, I>(
     let needs_projection = has_aggregate && query.projection.iter().any(|t| {
         !matches!(t.expression, Expr::Aggregate(_)) && !slot_expressions.contains(&&t.expression)
     });
-    let grouped = if needs_projection || !query.having.is_empty() {
+    // A grouped ORDER BY can reference an unselected group key. Forward it
+    // through the aggregate, then discard it after sorting, like a plain sort.
+    let mut hidden_keys = Vec::new();
+    if !query.distinct && !group_keys.is_empty() {
+        for order in &query.order {
+            let key = &order.expression;
+            if slot_expressions.contains(&key) && !query.projection.iter().any(|t| &t.expression == key)
+                && !hidden_keys.contains(&key)
+            {
+                hidden_keys.push(key);
+            }
+        }
+    }
+    let grouped = if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
-        Some(lowering.group_projection(keys, &query.projection, &query.having)?)
+        let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
+        Some(lowering.group_projection(keys, targets, &query.having)?)
     } else {
         None
     };
     for item in &query.projection {
         output.push(target_column(item)?);
     }
-    let mut result_exprs = query.projection.iter().map(|item| &item.expression).collect::<Vec<_>>();
-    // An ORDER BY above grouping can depend on a key or aggregate that
-    // is absent from the select list. Compute it at the same level as
-    // visible expressions and discard its slot only after the final sort.
-    if has_aggregate || !group_keys.is_empty() {
-        for order in &query.order {
-            if matches!(order.expression, Expr::OutputRef { .. }) || result_exprs.contains(&&order.expression) {
-                continue;
-            }
-            if query.distinct {
-                return Err(LoweringError::Unsupported.into());
-            }
-            output.push(output_column(&order.expression)?);
-            result_exprs.push(&order.expression);
-        }
+    let visible_width = output.len();
+    for key in &hidden_keys {
+        output.push(output_column(key)?);
     }
-    let needs_projection = output.len() > visible_width || has_aggregate && result_exprs.iter().any(|expr| {
-        !matches!(expr, Expr::Aggregate(_)) && !slot_expressions.contains(expr)
-    });
-    let grouped = if needs_projection {
-        let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
-        Some(lowering.group_projection(keys, &result_exprs)?)
-    } else {
-        None
-    };
     let targets = match &grouped {
         Some((inputs, _, _)) => inputs.iter().collect::<Vec<_>>(),
         None => query.projection.iter().map(|t| &t.expression).collect(),
@@ -367,18 +360,14 @@ pub(super) fn project_query<'sql, T, I>(
         // including when the input is empty.
         aggregates.push(AggregateExpr::CountAll);
     }
-    let mut has_hidden_columns = false;
-    let visible_width = output.len();
+    let mut has_hidden_columns = !hidden_keys.is_empty();
     if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
-            let projected = if has_aggregate || !group_keys.is_empty() {
-                match &order.expression {
-                    Expr::OutputRef { index, .. } if index.0 < visible_width => Some(index.0),
-                    expression => result_exprs.iter().position(|item| *item == expression),
-                }
-            } else {
-                optimizer::key_output(&query.projection, &order.expression)
+            let projected = match &order.expression {
+                Expr::OutputRef { index, .. } if index.0 < visible_width => Some(index.0),
+                expression => query.projection.iter().position(|item| item.expression == *expression)
+                    .or_else(|| hidden_keys.iter().position(|key| *key == expression).map(|i| visible_width + i)),
             };
             let slot = if let Some(slot) = projected {
                 slot
@@ -547,6 +536,11 @@ pub(super) fn project_query<'sql, T, I>(
     if let Some(expressions) = final_projection {
         root = PhysicalNode::Projection { input: Box::new(root), expressions };
     }
+    let output = if hidden_keys.is_empty() {
+        output
+    } else {
+        RowLayout::new(output.columns()[..visible_width].to_vec())
+    };
     Ok(LoweredQuery {
         plan: PhysicalPlan { root, output },
         parameter_types: lowering.parameter_types(),
