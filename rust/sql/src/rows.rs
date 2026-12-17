@@ -650,7 +650,7 @@ impl ReadCatalog for &Access<'_> {
         });
         for index in relation.indexes().iter().filter(|i| !i.partial && allowed(&i.name)) {
             let encoding = relation.index_target(index.oid)?.encoding;
-            if encoding.inverted() {
+            if encoding.inverted() || encoding == row_store::IndexEncoding::RecordHash {
                 continue;
             }
             let use_range = prefer_index && encoding == row_store::IndexEncoding::Signed;

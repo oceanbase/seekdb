@@ -1,0 +1,35 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+create type bucket as (n numeric, t text);
+create table tags(k int, n numeric, t text);
+insert into tags values(1,1.00,'a,b'),(2,null,null);
+create index by_record on tags using hash ((row(n,t)::bucket));
+create index by_element on tags using gin ((array[row(n,t)::bucket,row(n,t)::bucket,null]));
+select a.attrelid::regclass as idx, a.atttypid::regtype as stored, o.opcname
+from pg_attribute a join pg_index i on a.attrelid=i.indexrelid
+join pg_opclass o on o.oid=i.indclass[0]
+where a.attrelid in ('by_element'::regclass,'by_record'::regclass) and a.attnum=1 order by o.opcname;
+begin;
+update tags set t='other' where k=1;
+delete from tags where k=2;
+rollback;
+--kill
+--start
+insert into tags values(3,1.0,'a,b');
+update tags set n=2 where k=2;
+delete from tags where k=3;
+select k,n,t from tags order by k;
+--error 0A000
+alter type bucket alter attribute t type varchar;
+drop index by_record;
+--error 0A000
+alter type bucket alter attribute t type varchar;
+drop index by_element;
+alter type bucket alter attribute t type varchar;
+drop table tags;
+drop type bucket;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die record index dependencies survived DROP
+}

@@ -17,8 +17,9 @@
 use super::*;
 
 pub(crate) const BTREE: Oid = Oid(403);
-const HASH: Oid = Oid(405);
+pub(crate) const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);
+pub(crate) const ARRAY_OPS: Oid = Oid(10066);
 pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 const GIST: Oid = Oid(783);
@@ -31,13 +32,17 @@ pub enum IndexAccess {
     Btree,
     Gist,
     Spgist,
+    HashRecord,
+    GinRecordArray,
     GinPath,
     GinTrigram(Oid),
 }
 
 impl IndexAccess {
-    pub fn inverted_encoding(self) -> Option<row_store::IndexEncoding> {
+    pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
+            Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
+            Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
             Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
             Self::GinTrigram(_) => Some(row_store::IndexEncoding::Trigram),
             _ => None,
@@ -49,7 +54,8 @@ impl IndexAccess {
             Self::Btree => BTREE,
             Self::Gist => GIST,
             Self::Spgist => SPGIST,
-            Self::GinPath | Self::GinTrigram(_) => GIN,
+            Self::HashRecord => HASH,
+            Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
         }
     }
 
@@ -58,6 +64,7 @@ impl IndexAccess {
             BTREE => Ok(Self::Btree),
             GIST => Ok(Self::Gist),
             SPGIST => Ok(Self::Spgist),
+            HASH => Ok(Self::HashRecord),
             GIN => Ok(Self::GinPath),
             _ => Err(Error::InvalidCatalog),
         }
@@ -65,6 +72,7 @@ impl IndexAccess {
 }
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
+    (2745, GIN, "array_ops"),
     (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
     (5000, SPGIST, "box_ops"),
@@ -99,6 +107,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 ];
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+    (ARRAY_OPS.0, GIN, "array_ops", 2745, Oid::ANYARRAY, true),
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
     (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
@@ -194,6 +203,7 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
+        (GIN, Oid::ANYARRAY) => Some(Oid::ANYELEMENT),
         (GIN, Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,

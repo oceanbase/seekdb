@@ -35,6 +35,16 @@ pub struct IndexExpression {
     name: std::borrow::Cow<'static, str>,
 }
 
+impl IndexExpression {
+    pub fn supports_access(&self, method: crate::IndexAccess) -> bool {
+        self.value.try_return_type().is_some_and(|ty| match method {
+            crate::IndexAccess::HashRecord => ty.is_composite(),
+            crate::IndexAccess::GinRecordArray => ty.record_element().is_some(),
+            _ => false,
+        })
+    }
+}
+
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, value: Expr, order: KeyOrder) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
@@ -71,6 +81,14 @@ impl IndexPart {
 impl crate::IndexAccess {
     pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute]) -> Result<String> {
         let class = match self {
+            Self::HashRecord => OperatorClass::default_oid(self.oid(), Oid::RECORD)
+                .ok_or(Error::InvalidCatalog)?,
+            Self::GinRecordArray => {
+                if keys.len() != 1 || !keys[0].type_ref(reader)?.is_composite() {
+                    return Err(Error::InvalidCatalog);
+                }
+                return Ok(crate::records::argument_vector(&[crate::opclass::ARRAY_OPS]));
+            }
             Self::GinPath => crate::opclass::JSONB_PATH_OPS,
             Self::GinTrigram(id) => id,
             _ => return reader.index_classes(self.oid(), keys),
@@ -229,6 +247,8 @@ impl Reader<'_> {
         let class = self.require::<OperatorClass>(entry.gin_class()?)?;
         if class.oid == crate::opclass::JSONB_PATH_OPS {
             Ok(crate::IndexAccess::GinPath)
+        } else if class.oid == crate::opclass::ARRAY_OPS {
+            Ok(crate::IndexAccess::GinRecordArray)
         } else if class.is_trigram() {
             Ok(crate::IndexAccess::GinTrigram(class.oid))
         } else {
@@ -344,7 +364,15 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                     .clone(),
                 IndexPart::Expression(e, _) => {
                     let ty = e.value.sql_type().ok_or(Error::UnsupportedConstraint)?;
-                    if e.record.is_some() {
+                    if method == crate::opclass::HASH && ty.is_composite() {
+                        Attribute::computed(id, slot, &e.name, Oid::INT4.sql_type())?
+                    } else if e.record.is_some() {
+                        let ty = if method == crate::opclass::GIN {
+                            ty.record_element().and_then(sql_types::SqlType::composite)
+                                .ok_or(Error::UnsupportedConstraint)?
+                        } else {
+                            ty
+                        };
                         let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
                         attr.attstorage = Oid::RECORD.storage().into();
                         attr
@@ -353,7 +381,7 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                     }
                 }
             };
-            if method == crate::opclass::GIN {
+            if method == crate::opclass::GIN && attr.atttypid < Oid(FIRST) {
                 let key = crate::opclass::index_key_type(method, attr.atttypid)
                     .ok_or(Error::UnsupportedConstraint)?;
                 attr.atttypid = key;

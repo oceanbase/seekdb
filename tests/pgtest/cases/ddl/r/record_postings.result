@@ -1,0 +1,6 @@
+idx	stored	opcname
+by_element	bucket	array_ops
+by_record	integer	record_ops
+k	n	t
+1	1.00	a,b
+2	2	NULL

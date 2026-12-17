@@ -246,11 +246,16 @@ impl Session {
         use parser::IndexMethod;
         let method = match index.method {
             IndexMethod::Default => catalog::IndexAccess::Btree,
-            IndexMethod::Gin if index.include.is_empty() => {
+            IndexMethod::Hash | IndexMethod::Gin if index.include.is_empty() => {
                 let [key] = index.keys.as_slice() else {
                     return Err(sql_error::unsupported());
                 };
-                let access = gin.ok_or_else(sql_error::unsupported)?;
+                let access = match (index.method, gin) {
+                    (IndexMethod::Gin, Some(access)) => access,
+                    (IndexMethod::Gin, None) if key.class.is_none() => catalog::IndexAccess::GinRecordArray,
+                    (IndexMethod::Hash, None) if key.class.is_none() => catalog::IndexAccess::HashRecord,
+                    _ => return Err(sql_error::unsupported()),
+                };
                 if key.descending || key.nulls_first || index.unique
                     || table.is_partitioned() || kind == ::ddl::IndexKind::Exclusion || index.nulls_not_distinct
                 {
@@ -326,6 +331,12 @@ impl Session {
                     parts.push(resolver.index_expression(expr, order)?);
                 }
             }
+            if matches!(method, catalog::IndexAccess::HashRecord | catalog::IndexAccess::GinRecordArray)
+                && !matches!(parts.as_slice(), [catalog::IndexPart::Expression(expr, _)]
+                    if expr.supports_access(method))
+            {
+                return Err(sql_error::unsupported());
+            }
             for node in index.include {
                 let def = column(node.as_text(), node)?;
                 parts.push(catalog::IndexPart::Included(def.id));
@@ -357,7 +368,7 @@ impl Session {
                     column,
                     unique: index.unique,
                     nulls_not_distinct: index.nulls_not_distinct,
-                    encoding: method.inverted_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
+                    encoding: method.projected_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
                     parts: catalog::compile_parts(
                         &parts,
                         Some(crate::compile_row_expression),

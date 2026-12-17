@@ -102,6 +102,28 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
+        if matches!(self.encoding, super::IndexEncoding::RecordHash | super::IndexEncoding::RecordArray) {
+            let [KeyPart::Record(eval, layout, _)] = self.parts.as_slice() else {
+                return Err(Error::InvalidRow);
+            };
+            let record = eval.evaluate(row).map_err(Error::Engine)?;
+            let bytes = record.as_bytes().map_err(|_| Error::InvalidRow)?;
+            let keys = if self.encoding == super::IndexEncoding::RecordArray {
+                layout.postings(bytes)?
+            } else {
+                let Some(bytes) = bytes else { return Ok(Default::default()) };
+                // Hash canonical fields so equal numerics with different
+                // display scales land in the same bucket.
+                let mut encoded = Vec::new();
+                layout.append(&mut encoded, bytes)?;
+                let hash = sql_types::postgres::hash_bytes_extended(&encoded, 0) as u32;
+                vec![hash.to_be_bytes().to_vec()]
+            };
+            return Ok(keys.into_iter().map(|mut key| {
+                key.extend_from_slice(primary);
+                storage_row::IndexRow::key_only(key)
+            }).collect());
+        }
         if self.encoding.inverted() {
             let computed;
             let field = match self.parts.as_slice() {
@@ -462,6 +484,51 @@ mod tests {
     use catalog_types::column_history::{ColumnDefinition, ColumnKind};
     use catalog_types::native_table::VersionedColumns;
     use sql_types::IntegerWidth;
+
+    #[test]
+    fn record_indexes_preserve_locators_and_deduplicate_array_elements() {
+        let codec = RowCodec::new(VersionedColumns::initial(vec![
+            ColumnDefinition::for_create(16, b"id".to_vec(), ColumnKind::Signed(IntegerWidth::I32), 4, 1, false),
+            ColumnDefinition::for_create(17, b"v".to_vec(), ColumnKind::Varbinary, 100, 0, true),
+        ])).unwrap();
+        let entries = |encoding, id: i32, text: Option<&str>| {
+            let layout = RecordKey::new(vec![sql_types::Oid::NUMERIC]).unwrap();
+            let layout = if encoding == IndexEncoding::RecordArray { layout.into_array() } else { layout };
+            let eval = crate::RowExpression::new(0, |row, _, _| Ok(row[1].clone()));
+            let index = IndexTarget {
+                tablet: storage_row::TabletId(1),
+                column: 0,
+                encoding,
+                predicate: None,
+                unique: false,
+                nulls_not_distinct: false,
+                parts: vec![KeyPart::Record(eval, layout, KeyOrder::default())],
+            };
+            let primary = crate::key(id.into());
+            let row = [
+                ScalarValue::integer(id),
+                text.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.as_bytes().into())),
+            ];
+            let keys = index.entries(&codec, &primary, &row).unwrap();
+            let image = codec.encode(&row, None, 42).unwrap();
+            assert!(keys == index.backfill(&codec, &primary, &image).unwrap());
+            keys.into_iter().map(|entry| entry.key).collect::<Vec<_>>()
+        };
+        let hash = |id, text| entries(IndexEncoding::RecordHash, id, text);
+        let original = hash(1, Some("(1)"));
+        assert_eq!(original.len(), 1);
+        assert_eq!(original, hash(1, Some("(1.00)")));
+        assert_ne!(original, hash(1, Some("(2)")));
+        assert_ne!(original, hash(2, Some("(1)")));
+        assert!(hash(1, None).is_empty());
+
+        let postings = |text| entries(IndexEncoding::RecordArray, 1, text);
+        let unique = postings(Some("{(1),(2),NULL}"));
+        assert_eq!(unique.len(), 3);
+        assert_eq!(unique, postings(Some("{NULL,(2),(1),(1.00),NULL}")));
+        assert_ne!(postings(None), postings(Some("{}")));
+        assert_ne!(postings(Some("{NULL}")), postings(Some("{}")));
+    }
 
     #[test]
     fn mixed_order_entries_match_postgres_order_before_and_after_backfill() {

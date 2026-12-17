@@ -590,8 +590,10 @@ impl Resolver<'_, '_> {
                     }
                 }
             }
-            key.push(' ');
-            key.push_str(&self.opclass_label(&op)?);
+            if op.opcdefault == 0 {
+                key.push(' ');
+                key.push_str(&self.opclass_label(&op)?);
+            }
         }
         let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
         let unique = if index.indisunique != 0 {
