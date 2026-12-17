@@ -41,6 +41,7 @@ pub(super) struct WritePlan {
 }
 
 struct Returning {
+    needs_xmin: bool,
     source_width: usize,
     columns: Vec<crate::SelectColumn>,
     projection: ReturningProjection,
@@ -70,7 +71,9 @@ impl Returning {
             crate::select::SelectPurpose::Execute(types)
         };
         let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
+        slots.push(catalog::XMIN_COLUMN);
         let target_width = slots.len();
+        let mut needs_xmin = false;
         let mut captured = Vec::new();
         let mut expressions = Vec::new();
         let mut needs_query = false;
@@ -79,11 +82,18 @@ impl Returning {
                 return Err(sql_error::unsupported());
             }
             needs_query = !query.subqueries.is_empty();
-            if needs_query { return Ok(()); }
+            if needs_query {
+                needs_xmin = true;
+                return Ok(());
+            }
             for item in &query.projection {
                 let mut expression = item.expression.clone();
                 expression.substitute_columns(&mut |mut var, level| {
-                    if level != 0 || var.relation.0 == 0 { return None; }
+                    if level != 0 { return None; }
+                    if var.relation.0 == 0 {
+                        needs_xmin |= var.catalog_id().is_some_and(|id| id.0 == catalog::XMIN_COLUMN);
+                        return None;
+                    }
                     // Keep just the referenced source values from the exact
                     // join row chosen for this mutation. Target variables
                     // still read the final image after BEFORE triggers.
@@ -115,7 +125,7 @@ impl Returning {
         } else {
             ReturningProjection::Row(expressions)
         };
-        Ok(Self { columns, projection, source_width: captured.len() })
+        Ok(Self { columns, projection, needs_xmin, source_width: captured.len() })
     }
 }
 
@@ -301,7 +311,7 @@ impl WritePlan {
             let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
             let result = self.target.execute(writer, table, mutation, eval, control)?;
             let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
-            for (row, _) in &mut images[before..] {
+            for (row, _, _) in &mut images[before..] {
                 let mut values = row.values().to_vec();
                 values.extend_from_slice(captured);
                 *row = values::Row::from_values(values);
@@ -477,7 +487,7 @@ impl Session {
             references: Default::default(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
-            returned: None, transitions: Vec::new(),
+            returned: None, return_old_xmin: false, transitions: Vec::new(),
             statement: &statement,
             rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
             engine,
@@ -511,6 +521,7 @@ impl Session {
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         let plan = WritePlan::compile(access, write, types)?;
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
+        writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
@@ -557,14 +568,25 @@ impl Session {
         self.fire_triggers(writer, &table, event, false, pending)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let project = |image: values::Row, action, system: bool| -> error::Result<values::Row> {
+            let project = |image: values::Row, action, old_xmin: Option<u32>, system: bool| -> error::Result<values::Row> {
                 control.check()?;
-                if !system && !matches!(plan.target.kind, crate::WriteKind::Insert) { return Ok(image); }
+                let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
+                if !system && !insert && !output.needs_xmin && output.source_width == 0 { return Ok(image); }
                 let mut values = image.into_values();
+                let xmin = if output.needs_xmin {
+                    let xid = match action {
+                        catalog::TriggerEvent::Delete => old_xmin.ok_or_else(sql_error::invalid_row)?,
+                        _ => writer.tx.exposed_id() as u32,
+                    };
+                    ScalarValue::bigint(i64::from(xid))
+                } else {
+                    ScalarValue::NULL
+                };
                 if system {
                     crate::rows::append_system_columns(&table, &mut values)?;
+                    values.push(xmin.clone());
                 }
-                if matches!(plan.target.kind, crate::WriteKind::Insert) {
+                if insert {
                     let xmax = match action {
                         catalog::TriggerEvent::Insert => 0,
                         catalog::TriggerEvent::Update => writer.tx.id() as u32,
@@ -572,12 +594,16 @@ impl Session {
                     };
                     values.push(ScalarValue::bigint(i64::from(xmax)));
                 }
+                if !system {
+                    // Joined writes append captured source columns after the target.
+                    values.insert(values.len() - output.source_width, xmin);
+                }
                 Ok(values::Row::from_values(values))
             };
             let rows = match output.projection {
                 ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
-                    images.into_iter().map(|(image, action)| {
-                        let image = project(image, action, false)?;
+                    images.into_iter().map(|(image, action, old_xmin)| {
+                        let image = project(image, action, old_xmin, false)?;
                         expressions.iter().map(|expr| {
                             Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
                         }).collect::<error::Result<Vec<_>>>()
@@ -585,8 +611,8 @@ impl Session {
                 })?,
                 ReturningProjection::Query(mut read) => {
                     let input = read.returning_input()?;
-                    for (image, action) in images {
-                        input.push(project(image, action, true)?.into_values());
+                    for (image, action, old_xmin) in images {
+                        input.push(project(image, action, old_xmin, true)?.into_values());
                     }
                     let mut rows = Vec::new();
                     let mut retained = 0;
@@ -694,7 +720,7 @@ impl Session {
                     references: Default::default(),
                     row_actions: Vec::new(),
                     after_rows: Vec::new(),
-                    returned: None, transitions: Vec::new(),
+                    returned: None, return_old_xmin: false, transitions: Vec::new(),
                     statement: &statement,
                     rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
                     engine,

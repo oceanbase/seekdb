@@ -40,7 +40,8 @@ pub(crate) struct Writer<'a> {
     pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
-    pub(crate) returned: Option<Vec<(Row, catalog::TriggerEvent)>>,
+    pub(crate) return_old_xmin: bool,
+    pub(crate) returned: Option<Vec<(Row, catalog::TriggerEvent, Option<u32>)>>,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -149,7 +150,7 @@ impl Writer<'_> {
         self.references.record(None, Some(&image))?;
         self.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
         if let Some(rows) = &mut self.returned {
-            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert));
+            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert, None));
         }
         Ok(true)
     }
@@ -172,7 +173,7 @@ impl Writer<'_> {
             row_actions: Vec::new(),
             after_rows: Vec::new(),
             transitions: Vec::new(),
-            returned: None,
+            returned: None, return_old_xmin: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -381,12 +382,22 @@ impl StatementWriter for StatementRows<'_, '_> {
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
         self.reserve_old_key(storage, &values)?;
+        let old_xmin = if self.return_old_xmin {
+            let leaf = storage.leaf()?;
+            let key = values[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
+                .ok_or_else(sql_error::invalid_row)?;
+            let read = self.engine.read(leaf.base.tablet, self.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
+            let mut cursor = row_store::scan(&leaf.codec, &read, Some(key), Some(key))?;
+            cursor.advance_with_writer()?.and_then(|(_, writer)| writer)
+        } else {
+            None
+        };
         self.references.record(Some(row), None)?;
         self.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
         self.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
         if let Some(rows) = &mut self.returned {
-            rows.push((Row::from_values(row.to_vec()), catalog::TriggerEvent::Delete));
+            rows.push((Row::from_values(row.to_vec()), catalog::TriggerEvent::Delete, old_xmin));
         }
         Ok(true)
     }
@@ -468,7 +479,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 Some(&dest.parent_values(after)?), target_columns)?;
         }
         if let Some(rows) = &mut self.returned {
-            rows.push((Row::from_values(dest.parent_values(after)?.into_owned()), catalog::TriggerEvent::Update));
+            rows.push((Row::from_values(dest.parent_values(after)?.into_owned()), catalog::TriggerEvent::Update, None));
         }
         if self.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;

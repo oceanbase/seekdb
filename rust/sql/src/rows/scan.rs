@@ -81,11 +81,17 @@ impl Access<'_> {
         }
         let table = self.resolve(version)?;
         let layout = table.codec().layout();
+        let has_tid = super::has_heap_locator(&table);
+        let xid_slot = layout.len() + 1 + usize::from(has_tid);
+        let need_xid = slots.is_none_or(|s| s.contains(&xid_slot));
         let extended = slots.is_none_or(|s| s.iter().any(|&i| i >= layout.len())).then(|| {
             let mut columns: Vec<_> = (0..layout.len()).map(|i| layout.column(i).unwrap().clone()).collect();
             columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::OID.sql_type(), nullable: false });
-            if super::has_heap_locator(&table) && slots.is_none_or(|s| s.contains(&(layout.len() + 1))) {
+            if has_tid && (need_xid || slots.is_none_or(|s| s.contains(&(layout.len() + 1)))) {
                 columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::TID.sql_type(), nullable: false });
+            }
+            if need_xid {
+                columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
             }
             RowLayout::new(columns)
         });
@@ -95,10 +101,15 @@ impl Access<'_> {
         let reads = self.binding(version)?
             .leaves()
             .map(|(i, leaf)| {
-                let projection = match slots {
+                let mut projection = match slots {
                     Some(slots) => leaf.codec().projection(&leaf.leaf_slots(slots)?)?,
                     None => None,
                 };
+                if need_xid {
+                    if let Some(ids) = &mut projection {
+                        ids.push(storage_row::Layout::WRITER_XID);
+                    }
+                }
                 Ok((i, self.instance.engine().read(
                     leaf.leaf()?.base.tablet,
                     &self.snapshot,
@@ -118,11 +129,12 @@ pub(super) struct LeafCursor<'a> {
 
 impl<'a> LeafCursor<'a> {
     pub(super) fn advance(&mut self) -> error::Result<Option<values::Row>> {
-        Ok(self
-            .rows
-            .advance()?
-            .map(|row| self.table.parent_row(self.parent, row))
-            .transpose()?)
+        Ok(self.advance_with_writer()?.map(|(row, _)| row))
+    }
+
+    fn advance_with_writer(&mut self) -> error::Result<Option<(values::Row, Option<u32>)>> {
+        let Some((row, writer)) = self.rows.advance_with_writer()? else { return Ok(None) };
+        Ok(Some((self.table.parent_row(self.parent, row)?, writer)))
     }
 }
 
@@ -171,21 +183,27 @@ fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
     data: values::Row,
-    origin: Option<(&'a RowLayout, Oid)>,
+    origin: Option<(&'a RowLayout, Oid, Option<u32>)>,
 }
 
 impl RowAccess for ScanRow<'_> {
     fn column_count(&self) -> usize {
-        self.origin.map_or_else(|| self.data.column_count(), |(layout, _)| layout.len())
+        self.origin.map_or_else(|| self.data.column_count(), |(layout, ..)| layout.len())
     }
     fn value<'a>(
         &'a self,
         slot: usize,
         ty: &'a sql_types::SqlType,
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
-        if let Some((layout, oid)) = self.origin {
+        if let Some((layout, oid, writer)) = self.origin {
             if slot == self.data.column_count() {
                 return values::ScalarValueView::signed_with_type(ty, oid.into());
+            }
+            if slot > self.data.column_count() && slot < layout.len()
+                && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
+            {
+                let xid = writer.ok_or(values::Error::InvalidRow)?;
+                return values::ScalarValueView::signed_with_type(ty, i64::from(xid));
             }
             if slot == self.data.column_count() + 1 && slot < layout.len() {
                 return values::ScalarValueView::signed_with_type(ty, heap_tid(self.data.values())?);
@@ -202,10 +220,10 @@ impl Cursor for QueryCursor<'_> {
         match self {
             Self::Stored(cursors, extended) => {
                 while let Some(cursor) = cursors.as_mut_slice().first_mut() {
-                    if let Some(row) = cursor.advance()? {
+                    if let Some((row, writer)) = cursor.advance_with_writer()? {
                         return Ok(Some(ScanRow {
                             data: row,
-                            origin: extended.map(|layout| (layout, cursor.table.oid())),
+                            origin: extended.map(|layout| (layout, cursor.table.oid(), writer)),
                         }));
                     }
                     cursors.next();
@@ -343,16 +361,23 @@ impl<'tx> IndexReader for Access<'tx> {
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
         let rows = row_store::tuple_range(index, lower, upper)?;
-        let finish = move |mut values: Vec<ScalarValue>| -> error::Result<_> {
+        let need_xid = extended.as_ref().is_some_and(|layout| {
+            layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
+        });
+        let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             if let Some(layout) = extended {
                 values.push(ScalarValue::bigint(i64::from(table.oid())));
-                if layout.len() > values.len() {
+                if layout.len() > values.len() + usize::from(need_xid) {
                     values.push(ScalarValue::bigint(heap_tid(&values).map_err(|_| sql_error::invalid_row())?));
                 }
             }
+            if need_xid {
+                values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
+            }
             Ok(values)
         };
-        if key.bitmap {
+        // An unchanged covering index entry can outlive several base-row versions.
+        if key.bitmap || need_xid {
             let mut bitmap = row_store::LocatorBitmap::default();
             for row in rows {
                 check()?;
@@ -361,14 +386,14 @@ impl<'tx> IndexReader for Access<'tx> {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(bitmap.locators().map(move |id| {
                 let mut point = row_store::scan(table.codec(), read, Some(id), Some(id))?;
-                let row = point.advance()?.ok_or_else(sql_error::invalid_row)?;
-                finish(row.into_values())
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
             })));
         }
         let covering = table.index_target(*id)?.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
         Ok(Box::new(rows.map(move |row| {
             let (key, payload) = row?;
-            finish(covering.decode(table.codec(), &key, &payload)?)
+            finish(covering.decode(table.codec(), &key, &payload)?, None)
         })))
     }
 

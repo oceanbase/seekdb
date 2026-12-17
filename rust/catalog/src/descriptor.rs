@@ -21,6 +21,8 @@ use sql_types::SqlType;
 /// sign-extended negative attribute numbers only in bound read queries.
 pub const CTID_NAME: &str = "ctid";
 pub const CTID_COLUMN: u64 = (-1_i16) as u64;
+pub const XMIN_NAME: &str = "xmin";
+pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
 pub const XMAX_COLUMN: u64 = (-4_i16) as u64;
 pub const TABLE_OID_NAME: &str = "tableoid";
 pub const TABLE_OID_ATTRIBUTE: i16 = -6;
@@ -30,7 +32,7 @@ const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
     (-5, "cmax", Oid::CID),
     (XMAX_COLUMN as i16, "xmax", Oid::XID),
     (-3, "cmin", Oid::CID),
-    (-2, "xmin", Oid::XID),
+    (XMIN_COLUMN as i16, XMIN_NAME, Oid::XID),
     (CTID_COLUMN as i16, CTID_NAME, Oid::TID),
 ];
 

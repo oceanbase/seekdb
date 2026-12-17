@@ -691,11 +691,13 @@ fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
         Ok(())
     };
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
-    if let Some(locator) = heap_locator(&table) {
+    let locator = heap_locator(&table);
+    if locator.is_some() {
         system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
-        // The locator already has a storage slot.
-        columns.columns.push(locator);
     }
+    system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
+    // The locator already has a storage slot.
+    columns.columns.extend(locator);
     Ok(ReadTable {
         virtuals: table.virtual_columns().clone(),
         name: table.name.as_bytes().to_vec(),
