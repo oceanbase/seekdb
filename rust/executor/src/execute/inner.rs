@@ -204,19 +204,26 @@ impl FirstRows<'_> {
 }
 
 pub(super) struct IntegerKeys<'a> {
-    keys: Vec<i64>,
+    keys: std::collections::HashSet<i64>,
+    has_null: bool,
     _memory: Reservation<'a>,
 }
 
 impl IntegerKeys<'_> {
     pub(super) fn contains(&self, value: i64) -> bool {
-        self.keys.binary_search(&value).is_ok()
+        self.keys.contains(&value)
+    }
+
+    pub(super) fn excludes(&self, key: Option<i64>) -> bool {
+        // ALL over an empty set is true even when the left side is NULL.
+        !self.has_null && (self.keys.is_empty() || key.is_some_and(|k| !self.contains(k)))
     }
 }
 
 impl<'m, S> Prepared<'m, S> {
     pub(super) fn reuse<R: StatementReader<Storage = S>>(
         self, reader: &R, strategy: crate::plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
+        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, scalar::Error>,
     ) -> Result<Self, R::Error> {
         use crate::plan::InnerReuse;
         if strategy == InnerReuse::Scan { return Ok(self); }
@@ -231,6 +238,7 @@ impl<'m, S> Prepared<'m, S> {
             while let Some(row) = rows.advance()? {
                 control.check()?;
                 let row = row.into_row_values(&layout).map_err(scalar::Error::from)?;
+                if !keep(&row)? { continue; }
                 retained = retained.saturating_add(row_bytes(&row));
                 if retained > control.memory_budget_bytes() / 4 || reservation.resize(retained).is_err() {
                     complete = false;
@@ -318,33 +326,29 @@ impl<'m, S> Prepared<'m, S> {
         memory: &'a MemoryBudget,
     ) -> Result<Option<IntegerKeys<'a>>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
-        let mut keys = Vec::<i64>::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut has_null = false;
         let mut reservation = memory.reserve();
         while let Some(row) = rows.advance()? {
             control.check()?;
-            let value = match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
-                Some(value) => value,
-                None => continue,
+            let Some(value) = row.value(slot.0, &sql_types::Oid::INT8.sql_type())
+                .and_then(|v| v.as_i64()).map_err(scalar::Error::from)? else {
+                has_null = true;
+                continue;
             };
             if keys.len() == keys.capacity() {
                 let target = keys.len().saturating_mul(2).max(16);
-                if reservation
-                    .resize(target.saturating_mul(size_of::<i64>()))
-                    .is_err()
-                    || keys.try_reserve_exact(target - keys.len()).is_err()
-                    || reservation
-                        .resize(keys.capacity().saturating_mul(size_of::<i64>()))
-                        .is_err()
+                if reservation.resize(target.saturating_mul(24)).is_err()
+                    || keys.try_reserve(target - keys.len()).is_err()
                 {
                     return Ok(None);
                 }
             }
-            keys.push(value);
+            keys.insert(value);
         }
-        keys.sort_unstable();
-        keys.dedup();
         Ok(Some(IntegerKeys {
             keys,
+            has_null,
             _memory: reservation,
         }))
     }

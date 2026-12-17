@@ -564,7 +564,7 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = inner::prepare(inner, params, reader, control, eval, memory)?
-                    .reuse(reader, condition.reuse, control, memory)?;
+                    .reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
                 let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
                     storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
                 } else {
@@ -625,6 +625,24 @@ fn instantiate_node<R: StatementReader>(
                         *membership
                     }
                 };
+                let storage = match test {
+                    SubqueryTest::Exists { membership: None, local, outer_width, .. }
+                        if local.len() < predicates.len() => {
+                            storage.reuse(reader, crate::plan::InnerReuse::Materialize, control, memory, |row| {
+                                for &i in local {
+                                    let value = predicates[i].evaluate_with_borrowed_input(
+                                        |slot, declaration| {
+                                            let index = slot.0.checked_sub(*outer_width).ok_or(Error::MissingInput)?;
+                                            Ok(row.get(index).ok_or(Error::MissingInput)?.view(declaration)?)
+                                        }, params, eval,
+                                    )?;
+                                    if value.truth()? != scalar::Truth::True { return Ok(false); }
+                                }
+                                Ok(true)
+                            })?
+                    }
+                    _ => storage,
+                };
                 let mut keys = None;
                 let mut decision = None;
                 run(&mut |max| {
@@ -638,13 +656,17 @@ fn instantiate_node<R: StatementReader>(
                                     .map(|keys| (outer, keys));
                             }
                             if let Some((slot, set)) = &keys {
-                                let found = left
+                                let key = left
                                     .get(slot.0)
                                     .ok_or(Error::MissingInput)?
                                     .as_i64()
-                                    .map_err(Error::from)?
-                                    .is_some_and(|k| set.contains(k));
-                                if found != matches!(test, SubqueryTest::Exists { negated: true, .. }) {
+                                    .map_err(Error::from)?;
+                                let accept = match test {
+                                    SubqueryTest::Quantified { any: false, .. } => set.excludes(key),
+                                    _ => key.is_some_and(|k| set.contains(k))
+                                        != matches!(test, SubqueryTest::Exists { negated: true, .. }),
+                                };
+                                if accept {
                                     selected.push(left);
                                 }
                                 continue;
@@ -678,7 +700,11 @@ fn instantiate_node<R: StatementReader>(
                                     )?;
                                     Ok(value.truth()? == scalar::Truth::True)
                                 };
-                                for predicate in predicates {
+                                for (index, predicate) in predicates.iter().enumerate() {
+                                    if matches!(storage, inner::Prepared::Buffered { .. })
+                                        && matches!(test, SubqueryTest::Exists { local, .. } if local.contains(&index)) {
+                                        continue;
+                                    }
                                     if !matches(predicate)? {
                                         continue 'probe;
                                     }

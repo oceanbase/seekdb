@@ -103,11 +103,15 @@ impl<'a> Lowering<'a> {
         };
         self.inputs.push(columns);
         self.outer_ends.push(1);
-        let membership = self.integer_correlation(predicates, self.inputs[0].len());
+        let outer_width = self.inputs[0].len();
+        let membership = self.integer_correlation(predicates, outer_width);
+        let local = predicates.iter().enumerate().filter_map(|(i, p)|
+            (p.is_immutable() && !p.any_child(Expr::references_outer)).then_some(i)
+        ).collect();
         let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         let test = match test {
             optimizer::SubqueryTest::Exists { negated } => {
-                SubqueryTest::Exists { negated: *negated, membership }
+                SubqueryTest::Exists { negated: *negated, membership, local, outer_width }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -117,8 +121,8 @@ impl<'a> Lowering<'a> {
                     )
                 };
                 let independent = predicates.is_empty()
-                    && *any
-                    && crate::access::key_comparison(*operator) == Some(scalar::Comparison::Eq)
+                    && crate::access::key_comparison(*operator)
+                        == Some(if *any { scalar::Comparison::Eq } else { scalar::Comparison::Ne })
                     && integer(lhs)
                     && integer(right);
                 let right = match right {

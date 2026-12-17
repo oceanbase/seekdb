@@ -486,6 +486,61 @@ impl Group {
     }
 }
 
+fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>,
+    sets: &[crate::plan::GroupingSet],
+    exprs: &[AggregateExpr],
+    check: &dyn Fn() -> Result<(), E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut groups: Vec<_> = sets.iter().map(|_| std::collections::HashMap::new()).collect();
+    let mut retained = budget.reserve();
+    let mut loaded = false;
+    let mut set = 0;
+    let mut pending = Vec::new();
+    run(&mut |max| {
+        if !loaded {
+            while let Some(batch) = child(max)? {
+                check()?;
+                for row in batch {
+                    for (map, set) in groups.iter_mut().zip(sets) {
+                        let value = row.get(set.order[0].slot.0).ok_or(Error::MissingInput)?;
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            map.entry(value.as_i64().map_err(Error::from)?)
+                        {
+                            retained.grow(4 * size_of::<(Option<i64>, ScalarValue)>())?;
+                            entry.insert(value.clone());
+                        }
+                    }
+                }
+            }
+            loaded = true;
+        }
+        let mut out = Vec::new();
+        while set < sets.len() && out.len() < max.get() {
+            check()?;
+            let key = sets[set].order[0];
+            if pending.is_empty() {
+                pending.extend(std::mem::take(&mut groups[set]));
+                // Preserve the existing order within each set, sorting only distinct keys.
+                pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
+                    if key.descending { *v } else { v.map(|n| !n) }));
+            }
+            while out.len() < max.get() {
+                let Some((_, value)) = pending.pop() else { break };
+                let group = Group {
+                    key: vec![value],
+                    states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
+                };
+                out.push(group.emit(&[key], exprs)?);
+            }
+            if pending.is_empty() { set += 1; }
+        }
+        Ok((!out.is_empty()).then_some(out))
+    })
+}
+
 /// Project the input once, then sort those rows in place for each set.
 /// The current set and cursor survive pulls so LIMIT can stop between groups.
 pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
@@ -498,6 +553,9 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    if crate::plan::hash_group_keys(sets, layout, exprs) {
+        return distinct_sets(child, sets, exprs, check, budget, run);
+    }
     use crate::spill::SortRow;
     let mut rows = Vec::new();
     let mut retained = budget.reserve();

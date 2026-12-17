@@ -108,6 +108,15 @@ pub struct GroupingSet {
     pub key_count: usize,
 }
 
+/// Independent single-column integer grouping sets can deduplicate keys
+/// while consuming the input, without retaining or sorting the source rows.
+pub fn hash_group_keys(sets: &[GroupingSet], layout: &RowLayout, exprs: &[AggregateExpr]) -> bool {
+    sets.len() > 1
+        && exprs.iter().all(|e| matches!(e, AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_)))
+        && sets.iter().all(|set| set.key_count == 1 && set.order.len() == 1
+            && layout.column(set.order[0].slot.0).is_some_and(|c| c.sql_type.is_signed_integer()))
+}
+
 mod aggregate;
 pub use aggregate::AggregateCall;
 
@@ -311,6 +320,9 @@ impl<T, I> PhysicalPlan<T, I> {
 pub enum SubqueryTest {
     Exists {
         negated: bool,
+        /// Immutable inner restrictions can be evaluated during materialization.
+        local: Vec<usize>,
+        outer_width: usize,
         /// A single correlated equality can reuse the same inner key set as IN.
         membership: Option<(InputSlot, InputSlot)>,
     },

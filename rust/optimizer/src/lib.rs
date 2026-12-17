@@ -469,7 +469,14 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     // A flat scan can apply correlated predicates to each outer row. A
     // standalone join or ordered batch must instead produce its own rows
     // once, with locking and limits applied before the comparison.
-    let projected = set.is_none() && (child.relations.len() > 1 || !simple_subquery(&child));
+    // Compute an independent expression once per inner row so a quantified
+    // comparison can use its projected result as a membership key.
+    let computed_key = child.filter.is_empty()
+        && matches!(query.filter.as_slice(), [Predicate::Compare { right: Expr::Quantified { .. }, .. }])
+        && child.projection.first().is_some_and(|t| !matches!(t.expression, Expr::Column(_))
+            && !t.expression.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable))
+        && independent_probe(&child, 0);
+    let projected = set.is_none() && (computed_key || child.relations.len() > 1 || !simple_subquery(&child));
     if projected {
         if !independent_probe(&child, 0) { return Err(Unsupported); }
     } else if !simple_subquery(&child) {
