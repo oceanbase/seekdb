@@ -163,7 +163,7 @@ fn walk_query(
     visit(&access.with_common(&common), QuerySource { node: &body, ..query })
 }
 
-fn walk_definitions(
+pub(in crate::session) fn walk_definitions(
     access: &Access<'_>,
     query: QuerySource<'_>,
     types: Parameters<'_>,

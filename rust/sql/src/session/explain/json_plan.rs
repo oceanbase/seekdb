@@ -1,0 +1,304 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PostgreSQL JSON plans, derived from the same physical tree as execution.
+use super::{select, system_view, Access, Oid, Parameters, QueryRows};
+use crate::{rows::BindingId, QuerySource};
+use executor::plan::{
+    IndexSearch, Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+};
+use serde_json::{json, Value};
+
+type Node = PhysicalNode<BindingId, catalog::Oid>;
+
+pub(in crate::session) fn json_columns() -> Vec<crate::SelectColumn> {
+    vec![system_view::column(b"QUERY PLAN", Oid::JSON)]
+}
+
+pub(in crate::session) fn json_plan(
+    access: &Access<'_>,
+    query: QuerySource<'_>,
+    types: Parameters<'_>,
+    verbose: bool,
+) -> error::Result<QueryRows> {
+    let mut definitions = Vec::new();
+    let mut main = if query.node.requires_cte_materialization() {
+        if query.node.materialized_with_clause().is_recursive() {
+            return Err(sql_error::unsupported());
+        }
+        let common = crate::session::write::cte::walk_definitions(
+            access,
+            query,
+            types,
+            executor::ExecContext::default(),
+            &query.node.required_ctes(),
+            |scope, part| {
+                let (plan, columns) = describe(scope, part, types, verbose)?;
+                let definition = query
+                    .node
+                    .materialized_with_clause()
+                    .definitions()
+                    .nth(scope.common.len())
+                    .ok_or_else(sql_error::invalid_row)?;
+                let name = std::str::from_utf8(definition.name.as_text())?;
+                let mut plan = plan;
+                plan["Parent Relationship"] = json!("InitPlan");
+                plan["Subplan Name"] = json!(format!("CTE {name}"));
+                definitions.push(plan);
+                Ok((columns, Vec::new()))
+            },
+        )?;
+        let body = query.node.without_with_clause();
+        describe(
+            &access.with_common(&common),
+            QuerySource {
+                node: &body,
+                ..query
+            },
+            types,
+            verbose,
+        )?
+        .0
+    } else {
+        describe(access, query, types, verbose)?.0
+    };
+    if !definitions.is_empty() {
+        if let Some(children) = main["Plans"].as_array_mut() {
+            definitions.append(children);
+        }
+        main["Plans"] = Value::Array(definitions);
+    }
+    let text = json!([{"Plan": main}]).to_string();
+    let result = values::ScalarValue::from_bytes(&Oid::JSON.sql_type(), text.as_bytes())
+        .map_err(|_| sql_error::invalid_row())?;
+    Ok((json_columns(), vec![vec![result]]))
+}
+
+fn describe(
+    access: &Access<'_>,
+    source: QuerySource<'_>,
+    types: Parameters<'_>,
+    verbose: bool,
+) -> error::Result<(Value, Vec<crate::SelectColumn>)> {
+    let ast = source.node.as_query().ok_or_else(sql_error::unsupported)?;
+    let analyzed = select::analyze_select(
+        Some(access.resolver()?),
+        b"",
+        source,
+        select::SelectPurpose::Execute(types),
+        || Ok(access),
+    )?;
+    let input = if let [entry @ query::RangeTableEntry::Derived {
+        query,
+        column_aliases,
+        ..
+    }] = analyzed.query.relations.as_slice()
+    {
+        let prefix = std::str::from_utf8(entry.visible_name())?;
+        let mut names = Vec::new();
+        for (slot, column) in query.projection.iter().enumerate() {
+            let name = column_aliases
+                .get(slot)
+                .map_or(column.display_name.as_ref(), |alias| alias.as_ref());
+            names.push(format!("{prefix}.{}", std::str::from_utf8(name)?));
+        }
+        Some(names)
+    } else {
+        None
+    };
+    let plan = select::plan_select(analyzed)?;
+    let mut root = render(access, plan.root())?;
+    let text = |test: parser::AstExpr<'_>| {
+        let span = test.span();
+        source
+            .source
+            .get(span.start..span.end)
+            .filter(|s| !s.is_empty())
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    };
+    if let Some(predicate) = ast.filter().and_then(text) {
+        annotate(
+            plan.root(),
+            &mut root,
+            predicate,
+            ast.having().and_then(text),
+            input.filter(|_| verbose),
+        );
+    }
+    if verbose {
+        root["Output"] = json!(plan
+            .columns()
+            .iter()
+            .map(|c| String::from_utf8_lossy(&c.name))
+            .collect::<Vec<_>>());
+    }
+    Ok((root, plan.columns().to_vec()))
+}
+
+// Follow one query block down to its predicate. On the way back, track
+// projected slots, including hidden sort keys, until grouping changes the layout.
+fn annotate(
+    node: &Node,
+    plan: &mut Value,
+    predicate: &str,
+    having: Option<&str>,
+    input: Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    use executor::plan::{Projection, ProjectionItem};
+    let mut having = having;
+    if let PhysicalNode::Filter { .. } = node {
+        if let Some(test) = having.take() {
+            plan["Filter"] = json!(test);
+        } else {
+            plan["Filter"] = json!(predicate);
+            if let Some(columns) = &input {
+                plan["Output"] = json!(columns);
+            }
+            return input;
+        }
+    }
+    let child = node.unary_input()?;
+    let mut columns = annotate(
+        child,
+        plan.get_mut("Plans")?.get_mut(0)?,
+        predicate,
+        having,
+        input,
+    )?;
+    match node {
+        PhysicalNode::Projection { expressions, .. } => match expressions {
+            Projection::Prefix(len) => columns.truncate(*len),
+            Projection::Expressions { items, .. } => {
+                columns = items
+                    .iter()
+                    .map(|item| match item {
+                        ProjectionItem::Forward(slot) => columns.get(slot.0).cloned(),
+                        ProjectionItem::Constant(value) => Some(format!("{value:?}")),
+                        ProjectionItem::Compute { expr, .. } => {
+                            let mut refs = Vec::new();
+                            expr.visit_inputs(&mut |slot| refs.push(columns.get(slot.0).cloned()));
+                            let refs = refs.into_iter().collect::<Option<Vec<_>>>()?;
+                            Some(format!("expression({})", refs.join(", ")))
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+            }
+        },
+        PhysicalNode::Sort { .. }
+        | PhysicalNode::Distinct { .. }
+        | PhysicalNode::Page { .. }
+        | PhysicalNode::Limit { .. }
+        | PhysicalNode::LockRows { .. } => {}
+        _ => return None,
+    }
+    plan["Output"] = json!(columns);
+    Some(columns)
+}
+
+fn scan(access: &Access<'_>, table: &BindingId, kind: &str) -> error::Result<Value> {
+    if let Some(slot) = table.common_slot() {
+        let name = &access
+            .common
+            .get(slot)
+            .ok_or_else(sql_error::invalid_row)?
+            .name;
+        return Ok(json!({"Node Type": "CTE Scan", "CTE Name": std::str::from_utf8(name)?}));
+    }
+    if table.is_virtual() {
+        return Ok(json!({"Node Type": "Function Scan"}));
+    }
+    let relation = access.resolve(table)?;
+    Ok(json!({"Node Type": kind, "Relation Name": relation.name.as_str()}))
+}
+
+fn render(access: &Access<'_>, node: &Node) -> error::Result<Value> {
+    use PhysicalNode::*;
+    let mut children = Vec::new();
+    if let Some(input) = node.unary_input() {
+        children.push(render(access, input)?);
+    }
+    let kind = match node {
+        OneRow | Images { .. } | Projection { .. } | BindOuter { .. } => "Result",
+        Values { .. } => "Values Scan",
+        FunctionScan { .. } => "Function Scan",
+        ScalarSubquery { .. } => "Subquery Scan",
+        ProjectSet { .. } => "ProjectSet",
+        Filter { .. } => "Filter",
+        Sort { .. } => "Sort",
+        Distinct { .. } => "Unique",
+        Aggregate { .. } => "Aggregate",
+        WindowAggregates { .. } | RowNumber { .. } => "WindowAgg",
+        LockRows { .. } => "LockRows",
+        Page { .. } | Limit { .. } => "Limit",
+        Append { children: branches } => {
+            for branch in branches {
+                children.push(render(access, branch)?);
+            }
+            "Append"
+        }
+        ScalarApply { outer, probes } => {
+            children.push(render(access, outer)?);
+            for probe in probes {
+                children.push(render(access, &probe.input)?);
+            }
+            "Subquery Scan"
+        }
+        Scan {
+            table,
+            access: path,
+        } => {
+            let kind = match path {
+                ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => "Seq Scan",
+                ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => "Parallel Seq Scan",
+                ScanAccess::Secondary {
+                    key: IndexSearch::Tuple(key),
+                    ..
+                } => {
+                    if key.bitmap {
+                        "Bitmap Heap Scan"
+                    } else {
+                        "Index Only Scan"
+                    }
+                }
+                _ => "Index Scan",
+            };
+            let mut out = scan(access, table, kind)?;
+            if let ScanAccess::Secondary { index, .. } = path {
+                let relation = access.resolve(table)?;
+                if let Some(meta) = relation.indexes().iter().find(|meta| meta.oid == *index) {
+                    out["Index Name"] = json!(std::str::from_utf8(&meta.name)?);
+                }
+            }
+            return Ok(out);
+        }
+        SubqueryFilter { outer, inner, .. } | NestedLoop { outer, inner, .. } => {
+            children.push(render(access, outer)?);
+            children.push(match inner {
+                Inner::Table(table) => scan(access, table, "Seq Scan")?,
+                Inner::Query(plan) => render(access, &plan.root)?,
+            });
+            "Nested Loop"
+        }
+        IndexNestedLoopJoin(join) => {
+            children.push(render(access, &join.outer)?);
+            children.push(scan(access, &join.inner.table, "Index Scan")?);
+            "Nested Loop"
+        }
+    };
+    let mut plan = json!({"Node Type": kind});
+    if !children.is_empty() {
+        plan["Plans"] = Value::Array(children);
+    }
+    Ok(plan)
+}

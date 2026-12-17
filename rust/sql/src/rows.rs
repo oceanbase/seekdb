@@ -42,6 +42,10 @@ pub(crate) struct BindingId {
 }
 
 impl BindingId {
+    pub(crate) fn common_slot(&self) -> Option<usize> {
+        if let ScanSource::Common(slot) = self.source { Some(slot) } else { None }
+    }
+
     pub(crate) fn is_virtual(&self) -> bool {
         !matches!(self.source, ScanSource::Stored(_))
     }

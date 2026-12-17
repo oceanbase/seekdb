@@ -1,0 +1,13 @@
+--disable_query_log
+SET application_name=before_plan;
+CREATE TABLE items(k int, msg text);
+INSERT INTO items VALUES(1,'a'), (2,'b');
+EXPLAIN (FORMAT JSON) SELECT k FROM items WHERE k=2;
+EXPLAIN (VERBOSE, FORMAT JSON) WITH matched AS MATERIALIZED (
+ SELECT r.k, bool_or(r.ok) AS found FROM
+ (SELECT k, LOWER(msg) LIKE '%a%' AS ok FROM items OFFSET 0) r
+ WHERE r.ok GROUP BY r.k
+) SELECT * FROM matched;
+EXPLAIN (FORMAT JSON) SELECT set_config('application_name','example',false);
+SHOW application_name;
+DROP TABLE items;

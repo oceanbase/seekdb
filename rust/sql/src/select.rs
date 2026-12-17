@@ -164,6 +164,10 @@ pub(crate) struct SelectExplanation<'a, T> {
 }
 
 impl<T, I> CompiledQuery<T, I> {
+    pub(crate) fn root(&self) -> &PhysicalNode<T, I> {
+        &self.plan.root
+    }
+
     pub fn timeout_hint_us(&self) -> Option<u64> {
         self.timeout_hint_us
     }

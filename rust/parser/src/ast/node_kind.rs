@@ -69,6 +69,8 @@ pub enum NodeKind {
     ExplainPlanRegress,
     ExplainCostsOff,
     ExplainVerboseCostsOff,
+    ExplainPgJson,
+    ExplainPgVerboseJson,
     ExplainTraditional,
     ExplainJson,
     ExplainPretty,

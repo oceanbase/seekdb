@@ -26,7 +26,7 @@ use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
 mod conflict;
-mod cte;
+pub(super) mod cte;
 use conflict::Conflict;
 
 /// When a query feeds a write it owns the user parameters. Projected rows

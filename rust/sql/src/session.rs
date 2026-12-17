@@ -458,6 +458,14 @@ impl Session {
             Statement::Copy(_) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { .. }) } => {
+                let inputs = if query.node.requires_cte_materialization() {
+                    self.describe_writable_query(query, hints, count)?.0
+                } else {
+                    compile_read(&self.read_access()?, query, hints)?.parameter_types(count)
+                };
+                (inputs, explain::json_columns())
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) } => {
                 let plan = compile_read(&self.read_access()?, query, hints)
                     .map_err(|err| parsed.locate(err))?;
@@ -760,6 +768,14 @@ impl Session {
             }
             Statement::Copy(copy) => self.prepare_copy(copy),
             Statement::Ddl(command) => self.ddl(command, &parsed),
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { verbose }) } => {
+                let (types, _) = execution_parameters(prepared);
+                let rows = self.with_read_access(
+                    |access, _| explain::json_plan(access, query, types, verbose),
+                    |_, _, rows| Ok(rows),
+                ).map_err(|err| parsed.locate(err))?;
+                self.emit_rows(rows, &mut emit)
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { verbose }) } => {
                 let (types, _) = execution_parameters(prepared);
                 let rows = self.with_read_access(
