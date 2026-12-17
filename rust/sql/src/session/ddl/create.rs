@@ -84,7 +84,11 @@ impl Session {
             }
         }
         table.resolve_types(resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
-        if table.partition.is_some() {
+        // Recomputing stored columns creates a new heap tuple even when
+        // the primary key is unchanged. Keep that key as a separate index.
+        let stored_generation = columns.columns.iter().any(|c| !c.storage.virtual_only
+            && (c.generated || columns.generated.iter().any(|(name, _)| *name == c.name)));
+        if table.partition.is_some() || stored_generation {
             if let Some(key) = columns.columns.iter_mut().find(|c| c.key_position != 0) {
                 key.key_position = 0;
                 columns.indexes.push(crate::ddl::definition::primary(
@@ -449,7 +453,7 @@ impl Session {
             } else {
                 let target = row_store::IndexTarget {
                     predicate: catalog::compile_index_predicate(
-                        predicate.as_deref(), Some(crate::compile_row_expression), table.codec(),
+                        predicate.as_deref(), Some(crate::compile_row_expression), table.codec(), table.virtual_columns(),
                     )?,
                     tablet: table.leaf()?.base.tablet,
                     column,
@@ -460,6 +464,7 @@ impl Session {
                         &parts,
                         Some(crate::compile_row_expression),
                         table.codec(),
+                        table.virtual_columns(),
                     )?,
                 };
                 ddl.create_projected_index(

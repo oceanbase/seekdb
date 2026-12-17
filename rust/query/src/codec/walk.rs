@@ -417,6 +417,9 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(result.oid());
                 return Ok(&mut []);
             }
+            // Anonymous ROW constructors have no persistent attribute numbers.
+            // Their operands are still walked and checked below.
+            Function::Record if result.builtin() == Some(Oid::TEXT) => {}
             Function::Record | Function::RecordLiteral | Function::WholeRow(_) => {
                 if result.builtin().is_some() {
                     return Err(Error::Unsupported);

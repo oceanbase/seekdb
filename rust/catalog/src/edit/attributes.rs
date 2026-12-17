@@ -26,6 +26,10 @@ pub struct RevisionDependencies {
 }
 
 impl RevisionDependencies {
+    pub fn affects_indexes(&self, table: &Table) -> bool {
+        table.indexes.iter().any(|index| self.indexes.contains(&index.oid))
+    }
+
     pub fn has_statistics_changes(&self) -> bool {
         !self.statistics.is_empty()
     }
@@ -88,12 +92,16 @@ impl CatalogEdit<'_> {
                     if dep.classid == Class::DEF.oid {
                         impact.indexes.insert(dep.objid);
                     } else if dep.classid == Statistics::DEF.oid {
-                        impact.statistics.insert(dep.objid);
+                        // A field selection on another table's composite column
+                        // also depends on this attribute, but is bound to that table.
+                        if read.require::<Statistics>(dep.objid)?.stxrelid == oid {
+                            impact.statistics.insert(dep.objid);
+                        }
                     } else if dep.classid == Constraint::DEF.oid {
                         let row = read.require::<Constraint>(dep.objid)?;
                         match row.contype.as_str() {
                             "f" => impact.foreign_keys.insert(row.oid),
-                            "c" => impact.checks.insert(row.oid),
+                            "c" if row.conrelid == oid => impact.checks.insert(row.oid),
                             "x" => impact.indexes.insert(row.conindid),
                             _ => false,
                         };

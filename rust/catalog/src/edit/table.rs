@@ -110,11 +110,11 @@ impl TableEdit {
         {
             let id = column.definition.storage.id;
             if index.column == id
-                || index.predicate.as_ref().is_some_and(|expr| expr.references_column(query::CatalogColumnId(id)))
+                || index.predicate.as_ref().is_some_and(|expr| expr.explicitly_references_column(query::CatalogColumnId(id)))
                 || index.parts.iter().any(|part| match part {
                     crate::IndexPart::Column(key, _) | crate::IndexPart::Included(key) => *key == id,
                     crate::IndexPart::Expression(expr, _) => {
-                        expr.value.references_column(query::CatalogColumnId(id))
+                        expr.value.explicitly_references_column(query::CatalogColumnId(id))
                     }
                 })
             {

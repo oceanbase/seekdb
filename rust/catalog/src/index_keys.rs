@@ -160,10 +160,13 @@ pub fn compile_index_predicate(
     predicate: Option<&Expr>,
     compiler: Option<RowExpressionCompiler>,
     codec: &RowCodec,
+    virtuals: &query::VirtualColumns,
 ) -> Result<Option<row_store::RowExpression>> {
     predicate.map(|expr| {
         let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
-        compiler.ok_or(Error::UnsupportedConstraint)?(expr, &ids)
+        let mut expanded = expr.clone();
+        virtuals.expand_row(&mut expanded);
+        compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, &ids)
     }).transpose()
 }
 
@@ -171,6 +174,7 @@ pub fn compile_parts(
     parts: &[IndexPart],
     compiler: Option<RowExpressionCompiler>,
     codec: &RowCodec,
+    virtuals: &query::VirtualColumns,
 ) -> Result<Vec<KeyPart>> {
     if parts.is_empty() {
         return Ok(Vec::new());
@@ -188,7 +192,9 @@ pub fn compile_parts(
                 key.order,
             )),
             IndexPart::Expression(expr, order) => {
-                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
+                let mut expanded = expr.value.clone();
+                virtuals.expand_row(&mut expanded);
+                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, &ids)?;
                 Ok(match &expr.record {
                     Some(key) => KeyPart::Record(eval, key.clone(), *order),
                     None => KeyPart::Expression(eval, *order),

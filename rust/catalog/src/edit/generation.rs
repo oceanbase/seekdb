@@ -77,6 +77,14 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    /// Layout descriptors predate the replacement generation expressions.
+    /// Recompile index programs from the final catalog before rebuilding them.
+    pub fn rewrite_descriptor(&self, oid: Oid) -> Result<crate::Relation, Error> {
+        let reader = self.writer().read;
+        let class = reader.require::<Class>(oid)?;
+        reader.open(&class)?.descriptor(Some(reader))
+    }
+
     pub fn resolve_virtuals(
         &self,
         table: &mut crate::Relation,

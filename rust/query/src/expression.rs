@@ -671,6 +671,16 @@ impl Expr {
             || self.any_child(|child| child.references_beyond(depth))
     }
 
+    /// Whole-row references depend on the relation's row type. Only an
+    /// explicit reference to a virtual attribute disallows an index.
+    pub fn explicitly_references_column(&self, id: super::CatalogColumnId) -> bool {
+        match self {
+            Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),
+            Self::Call { function: crate::Function::WholeRow(_), .. } => false,
+            _ => self.any_child(|operand| operand.explicitly_references_column(id)),
+        }
+    }
+
     pub fn references_column(&self, id: super::CatalogColumnId) -> bool {
         match self {
             Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),

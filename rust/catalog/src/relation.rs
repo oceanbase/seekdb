@@ -204,7 +204,7 @@ impl Table {
         self.descriptor(None)
     }
 
-    fn descriptor(self, reader: Option<Reader<'_>>) -> Result<Relation> {
+    pub(crate) fn descriptor(self, reader: Option<Reader<'_>>) -> Result<Relation> {
         let base = self.write_target();
         i64::try_from(self.revision.get())?;
         let (defaults, virtuals) = match reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
@@ -241,11 +241,11 @@ impl Table {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {
-                (encoding, crate::compile_parts(&index.parts, self.compiler, &codec)?)
+                (encoding, crate::compile_parts(&index.parts, self.compiler, &codec, &virtuals)?)
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
+                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, &virtuals)?)
             };
             let mut exclusion_fields = Vec::new();
             if matches!(index.access, crate::IndexAccess::GistExclusion(_)) {
@@ -269,7 +269,7 @@ impl Table {
                 column: index.column,
             });
             targets.push(IndexTarget {
-                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec)?,
+                predicate: crate::compile_index_predicate(index.predicate.as_deref(), self.compiler, &codec, &virtuals)?,
                 parts,
                 tablet: index.tablet,
                 column: index.column,

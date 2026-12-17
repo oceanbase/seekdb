@@ -358,7 +358,7 @@ impl<'a> Alteration<'a> {
             }) else {
                 continue;
             };
-            if !target.definition.storage.virtual_only {
+            if !target.definition.storage.virtual_only || self.dependencies.affects_indexes(table) {
                 return StorageAction::Rewrite;
             }
             if !target.definition.nullable {
@@ -914,6 +914,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 StorageAction::Metadata if !checks.is_empty() => StorageAction::Validate,
                 other => other,
             };
+            if action == StorageAction::Rewrite && target.codec().has_virtual_columns() && !target.indexes().is_empty() {
+                target = self.with_catalog(|catalog| Ok(catalog.rewrite_descriptor(table_id)?))?.in_schema(&namespace);
+            }
             if action != StorageAction::Metadata {
                 return Ok(Some(RowWork {
                     source,
