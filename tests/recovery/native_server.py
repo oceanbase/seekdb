@@ -201,6 +201,12 @@ def run_error_fields(binary, work):
             cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
             expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
+            # A hash must never consume the WHERE clause as a line comment.
+            query = "UPDATE items SET amount = 8 # 3 WHERE false"
+            diag = expect_error(cursor, query, "42601")
+            assert diag.statement_position == str(query.index("#") + 1)
+            cursor.execute("SELECT amount FROM items ORDER BY id")
+            assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
             assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
             cursor.execute("UPDATE items SET amount=20 WHERE id=2")

@@ -71,6 +71,58 @@ mod tests {
     }
 
     #[test]
+    fn postgres_rejects_mysql_infix_operators_without_changing_function_calls() {
+        use crate::BinaryOperator::{BitXor, IntegerDivide, LogicalXor, Modulo};
+        let expression = |sql: &str, postgres| parse(
+            sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
+            ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
+        );
+        for (sql, expected) in [
+            ("2 ^ 3", BitXor),
+            ("5 DIV 2", IntegerDivide),
+            ("5 mod 2", Modulo),
+            ("true XoR false", LogicalXor),
+        ] {
+            let error = expression(sql, true).err().expect(sql);
+            assert_eq!(error.kind, ParseErrorKind::Syntax, "{sql}");
+            assert_eq!(error.diagnostic.span.start, sql.find(' ').unwrap() + 1, "{sql}");
+            let parsed = expression(sql, false).unwrap();
+            assert_eq!(parsed.root().binary_expression().unwrap().0, expected, "{sql}");
+        }
+        let modulo = expression("MOD(5, 2)", true).unwrap();
+        let call = modulo.root().function_syntax().unwrap();
+        assert_eq!(call.name, "mod");
+        assert_eq!(call.arguments.len(), 2);
+        let remainder = expression("5 % 2", true).unwrap();
+        assert_eq!(remainder.root().binary_expression().unwrap().0, Modulo);
+    }
+
+    #[test]
+    fn postgres_does_not_treat_hash_as_a_comment() {
+        let sql = b"UPDATE t SET n = 1 # 2 WHERE id = 3";
+        let postgres = SqlMode { postgres: true, ..SqlMode::default() };
+        let statement = |sql: &[u8], mode| {
+            parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+        };
+        let error = statement(sql, postgres).err().expect("WHERE must not be discarded");
+        assert_eq!(error.kind, ParseErrorKind::Syntax);
+        assert_eq!(sql[error.diagnostic.span.start], b'#');
+        assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
+        let prefix = b"# comment\nSELECT 1";
+        assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
+        assert_eq!(classify_statement(prefix, SqlMode::default()).kind, crate::StatementClass::Select);
+        for mode in [postgres, SqlMode::default()] {
+            assert!(statement(b"SELECT '# ^ DIV MOD XOR' /* # */ -- #", mode).is_ok());
+        }
+        let scan = crate::scan_sql(sql, crate::ScanOptions {
+            mode: postgres, parameterize: true, filter_hints: false, format: false,
+            batch_statement: false, preserve_case: true,
+        });
+        assert!(scan.error.is_empty());
+        assert_eq!(scan.sql, b"UPDATE t SET n = ? # ? WHERE id = ?");
+    }
+
+    #[test]
     fn substr_is_an_ordinary_postgres_function() {
         let parse_expression = |sql: &str, postgres| {
             parse(

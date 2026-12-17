@@ -179,7 +179,7 @@ peg::parser! {
             / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* "\""
             / "`" ("``" / !"`" [_])* "`"
             / "/*" !"!" (!"*/" [_])* "*/"
-            / ("--" &(space() / ![_]) / "#") (!"\n" [_])*
+            / line_comment()
         rule executable_comment_start() -> (usize,usize)
             = start:position!() "/*!" ([b'0'..=b'9']*<5>)? content:position!() { (start,content) }
         pub rule executable_comments() -> Vec<ExecutableComment> = spans:(
@@ -199,9 +199,9 @@ peg::parser! {
         rule syntax_text(value: rule<&'input [u8]>) -> &'input str
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule space() = [b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c']
+        rule line_comment() = ("--" &(space() / ![_]) / "#" enabled(!mode.postgres)) (!"\n" [_])*
         rule block_comment() = "/*" !"!" (!"*/" [_])* "*/"
-        rule _() = quiet!{(space() / block_comment()
-            / ("--" &(space() / ![_]) / "#") (!"\n" [_])*)*}
+        rule _() = quiet!{(space() / block_comment() / line_comment())*}
         rule hint_gap() = quiet!{(space() / !"/*+" block_comment())*}
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
         rule word() = [b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\x80'..=b'\xff'] cont()*
@@ -777,9 +777,11 @@ peg::parser! {
             }
             left:(@) op:syntax_text(<$("+" / "-")>) _ right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s } / kw("div") { "div" } / kw("mod") { "mod" }) right:@ { Node::binary(op.into(),left?,right?) }
+            left:(@) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
+                / enabled(!mode.postgres) kw("div") { "div" }
+                / enabled(!mode.postgres) kw("mod") { "mod" }) right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) "^" _ right:@ { Node::binary("^".into(),left?,right?) }
+            left:(@) "^" enabled(!mode.postgres) _ right:@ { Node::binary("^".into(),left?,right?) }
             --
             value:simple_expr(level) { Ok(value) }
         } {? value }
@@ -823,7 +825,7 @@ peg::parser! {
             ops.into_iter().rev().try_fold(value, |value, start| { Node::unary("not", value, start) })
         }
         rule and_expr(level: usize) -> Node = left:not_expr(level) rest:((kw("and") / "&&" _) right:not_expr(level) { right })* {? boolean_chain("and", left, rest) }
-        rule xor_expr(level: usize) -> Node = left:and_expr(level) rest:(kw("xor") right:and_expr(level) { ("xor".into(), right) })* {? chain(left, rest) }
+        rule xor_expr(level: usize) -> Node = left:and_expr(level) rest:(enabled(!mode.postgres) kw("xor") right:and_expr(level) { ("xor".into(), right) })* {? chain(left, rest) }
         rule expr(level: usize) -> Node = left:xor_expr(level) rest:((kw("or") / enabled(!mode.pipes_as_concat) "||" _) right:xor_expr(level) { right })* {? boolean_chain("or", left, rest) }
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
         rule projection_label() -> Node
