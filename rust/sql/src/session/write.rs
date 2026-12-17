@@ -643,7 +643,7 @@ impl Session {
                 let _ = engine.abort(&txn);
                 return Err(error);
             }
-            if let Err(error) = engine.commit(&txn) {
+            if let Err(error) = self.commit_transaction(&txn) {
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }

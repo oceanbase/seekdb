@@ -1194,6 +1194,14 @@ impl Session {
         Ok(())
     }
 
+    fn commit_transaction(&self, tx: &engine::Transaction) -> Result<u64, engine::Error> {
+        let engine = &self.instance.engine;
+        match self.settings.get(Key::SynchronousCommit) {
+            Some(Setting::Text(value)) if value == "off" => engine.commit_grouped(tx),
+            _ => engine.commit(tx),
+        }
+    }
+
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
         if let TransactionCommand::Begin { read_only } = command {
             if self.active.is_some() {
@@ -1208,7 +1216,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx, self.search_path()).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
+                pending.validate(&self.instance, &tx).and_then(|()| self.commit_transaction(&tx).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {

@@ -135,6 +135,7 @@ settings! {
     SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
+    SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, Text(Cow::Borrowed("UTC")), "session time zone", report = true;
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
@@ -233,6 +234,7 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
+            Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
         }
@@ -296,6 +298,14 @@ impl Key {
                 format!("invalid value for {}", self.name()),
             )
         };
+        if self == Self::SynchronousCommit {
+            let value = match text.to_ascii_lowercase().as_str() {
+                "true" | "yes" | "1" => Some("on"),
+                "false" | "no" | "0" => Some("off"),
+                _ => None,
+            };
+            if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
+        }
         if self == Self::WorkMem {
             return parse_kilobytes(text).map(Value::Integer).ok_or_else(invalid);
         }
