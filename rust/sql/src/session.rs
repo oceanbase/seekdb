@@ -782,9 +782,30 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
             };
-            let execution = compile(&access, &mut self.point_reads)?;
-            if temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
-                let owner = if temporary { None } else { access.owner };
+            let refresh = temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted);
+            let owner = if temporary { None } else { access.owner };
+            let mut execution = compile(&access, &mut self.point_reads);
+            if refresh {
+                // A nested view may have changed while we waited for its lock.
+                // Rebuild the whole reference chain under the retained locks.
+                // Never repeat execution or advance a repeatable-read snapshot.
+                for _ in 0..8 {
+                    if execution.as_ref().err().and_then(engine::transaction_failure)
+                        != Some(error::transaction::Failure::StaleSchema)
+                    {
+                        break;
+                    }
+                    let current = self.instance.engine().snapshot(owner)?;
+                    if current.version() <= access.snapshot.version() {
+                        break;
+                    }
+                    access.bindings.get_mut().clear();
+                    access.snapshot = current;
+                    execution = compile(&access, &mut self.point_reads);
+                }
+            }
+            let execution = execution?;
+            if refresh {
                 access.snapshot = self.instance.engine().snapshot(owner)?;
             }
             run(self, &access, execution)
