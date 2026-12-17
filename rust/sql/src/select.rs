@@ -352,6 +352,15 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     timeout_hint_us: Option<u64>,
 }
 
+impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
+    pub(crate) fn single_base_table(&self) -> Option<&ReadTable<C::Metadata>> {
+        match self.tables.as_slice() {
+            [table] if self.views.is_empty() => Some(table),
+            _ => None,
+        }
+    }
+}
+
 struct SelectCatalog<'a, C: ReadCatalog> {
     binder: Binder<'a>,
     sources: RefCell<ReadSources<C>>,

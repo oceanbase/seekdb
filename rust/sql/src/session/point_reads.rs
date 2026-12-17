@@ -118,7 +118,22 @@ fn compile_template(
     else {
         return None;
     };
-    let plan = compile_read(access, query, binding::state::Parameters::Prepared(&[])).ok()?;
+    // A point plan caches one table version. Reject trees before planning:
+    // the parameterized predicate cannot prune the literal's partitions.
+    let analyzed = crate::select::analyze_select(
+        Some(access.resolver().ok()?),
+        b"",
+        query,
+        crate::select::SelectPurpose::Execute(binding::state::Parameters::Prepared(&[])),
+        || Ok(access),
+    ).ok()?;
+    let base = analyzed.single_base_table()?;
+    base.primary_key?;
+    let crate::rows::Source::Stored(source, _) = &base.handle else { return None };
+    if source.is_partitioned() {
+        return None;
+    }
+    let plan = crate::select::plan_select(analyzed).ok()?;
     // The relation version covers a direct column read. A computed value
     // such as current_schema also depends on namespaces with no such table.
     if !matches!(plan.columns(), [column] if !column.computed) {

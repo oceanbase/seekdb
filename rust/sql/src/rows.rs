@@ -273,7 +273,9 @@ impl Access<'_> {
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
                 // Point plans only store a relation version. Rebind the
                 // projection and predicate when grants are column-specific.
-                if r.is_view() || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some() {
+                if r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()
+                    || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()
+                {
                     Ok(None)
                 } else {
                     Ok(Some(r.open_for_scan()?))
