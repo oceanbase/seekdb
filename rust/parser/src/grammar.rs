@@ -2621,7 +2621,7 @@ peg::parser! {
         rule index_options(fulltext: bool) -> Node = values:((index_option() / enabled(fulltext) value:fulltext_option() { value })*) {
             Node::list(Kind::TableOptions,values.into_iter().filter(|value| value.kind!=Kind::Missing).collect())
         }
-        rule pg_partition_element() -> Node = check_constraint()
+        rule pg_partition_element() -> Node = check_constraint() / foreign_key()
             / name:ident() (kw("with") kw("options"))? options:pg_column_attribute()* {
                 Node::new(Kind::PgPartitionColumn,options).text(name.text).at(name.start,name.end)
             }
@@ -3222,7 +3222,7 @@ peg::parser! {
         rule schema_element() -> Node
             = start:position!() &(kw("create") !kw("schema")) element:ddl() end:position!() {?
                 match element.kind() {
-                    Kind::CreateSequence | Kind::CreateTable | Kind::CreateIndex |
+                    Kind::CreateSequence | Kind::CreateTable | Kind::CreatePartition | Kind::CreateIndex |
                     Kind::CreateView | Kind::CreateStatementTrigger => Ok(element.at(start,end)),
                     _ => Err("schema element"),
                 }

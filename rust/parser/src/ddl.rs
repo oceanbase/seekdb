@@ -1639,6 +1639,7 @@ impl Node {
         Some(match self.kind {
             Kind::CreateSequence => TableNameSyntax::from_relation(&self.children[0]),
             Kind::CreateTable => self.create_table()?.name,
+            Kind::CreatePartition => self.create_partition()?.0,
             Kind::CreateIndex => self.create_index()?.table,
             Kind::CreateView => TableNameSyntax::from_relation(self.view_definition()?.relation),
             Kind::CreateStatementTrigger => match self.statement_trigger()? {

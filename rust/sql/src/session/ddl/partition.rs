@@ -296,7 +296,12 @@ impl Session {
                     options.partition = self.prepare_partition_key(tx, target, unlogged, partition)?;
                     Ok(options)
                 })
-                .map(|merged| super::merged_constraints(notices, merged))
+                .and_then(|merged| {
+                    super::merged_constraints(notices, merged);
+                    let keys = options.iter().filter_map(Node::foreign_key)
+                        .map(|key| crate::ddl::definition::ForeignKey { inline: None, key }).collect();
+                    self.add_foreign_keys(ddl, target, keys)
+                })
             } else {
                 ddl.alter_partition(parent, target, |map| bind(map).map(Some))
             };

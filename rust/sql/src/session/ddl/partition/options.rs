@@ -34,6 +34,8 @@ impl Session {
             .compile_settings()
             .binding(target.schema.as_bytes(), false);
         for element in options {
+            // Bind the foreign key after the new partition and its indexes exist.
+            if element.foreign_key().is_some() { continue; }
             if let Some(check) = element.check_constraint() {
                 result
                     .checks

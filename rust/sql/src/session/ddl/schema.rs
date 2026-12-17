@@ -71,7 +71,7 @@ impl Session {
             }
             let order = match node.kind() {
                 NodeKind::CreateSequence => 0,
-                NodeKind::CreateTable => 1,
+                NodeKind::CreateTable | NodeKind::CreatePartition => 1,
                 NodeKind::CreateView => 2,
                 NodeKind::CreateIndex => 3,
                 NodeKind::CreateStatementTrigger => 4,
