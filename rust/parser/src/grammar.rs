@@ -1690,8 +1690,10 @@ peg::parser! {
                 / kw("begin") kw("work")? { vec![] } / kw("start") kw("transaction") options:transaction_options()? { options.unwrap_or_default() }) {
                 Node::new(Kind::Begin,options)
             }
-            / kw("commit") kw("work")? { Node::new(Kind::Commit,vec![]) }
-            / kw("rollback") kw("work")? { Node::new(Kind::Rollback,vec![]) }
+            / (kw("commit") / enabled(mode.postgres) kw("end"))
+                (kw("work") / enabled(mode.postgres) kw("transaction"))? { Node::new(Kind::Commit,vec![]) }
+            / (kw("rollback") / enabled(mode.postgres) kw("abort"))
+                (kw("work") / enabled(mode.postgres) kw("transaction"))? { Node::new(Kind::Rollback,vec![]) }
         rule if_not_exists() -> Node = kw("if") kw("not") kw("exists") { Node::new(Kind::IfNotExists, vec![]) }
         rule drop_behavior() -> u64 = kw("cascade") { 2 } / kw("restrict") { 0 } / { 0 }
         rule if_exists() -> Node = kw("if") kw("exists") { Node::new(Kind::IfExists, vec![]) }
