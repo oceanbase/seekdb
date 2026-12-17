@@ -213,6 +213,15 @@ fn check_procedure_rename(name: &str, oid: u32, sql: &str, expected: &[Vec<Scala
     codec::decode(&stored, &db.resolver(&changed)).unwrap();
     let renamed = sql.replace(name, "renamed_call");
     assert_eq!(query(&mut session, &renamed).unwrap(), expected);
+
+    // The procedure OID still has its original built-in name. A new view
+    // must use the name from this call in the current catalog snapshot.
+    query(&mut session, &format!("CREATE VIEW named_call AS {renamed}")).unwrap();
+    let snapshot = engine.catalog_snapshot(session.active.as_ref().unwrap()).unwrap();
+    let view = db.resolver(&snapshot).relation("named_call".into()).unwrap().unwrap();
+    let tree = view.view_query().unwrap();
+    assert_eq!(tree.projection[0].display_name.as_ref(), b"renamed_call");
+
     assert!(query(&mut session, sql).is_err());
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(query(&mut session, sql).unwrap(), expected);

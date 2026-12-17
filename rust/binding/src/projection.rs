@@ -58,8 +58,14 @@ pub(crate) fn names<'a>(
 
 /// Resolve before set-operation output slots replace the original expressions.
 pub(crate) fn view_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
+    // CAST and COLLATE preserve an inner column or function name. Use the
+    // name written in the query even if its OID has a different built-in name.
     let mut input = node;
-    while let Some((operand, _, _, _)) = input.named_cast() {
+    while let Some(operand) = input
+        .named_cast()
+        .map(|(operand, ..)| operand)
+        .or_else(|| input.explicit_collation().map(|(operand, _)| operand))
+    {
         input = operand;
     }
     if let Some(name) = input.column_path().and_then(|path| path.last()) {
@@ -73,15 +79,12 @@ pub(crate) fn view_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [
 
 /// Anonymous SELECT expressions need stable attribute names. Never turn
 /// source SQL (including whitespace or quoting) into a catalog identifier.
-fn implicit_name(expr: &query::Expr) -> &'static str {
-    use query::{AggregateFunction as Agg, Expr, Function};
+fn implicit_name(mut expr: &query::Expr) -> &'static str {
+    use query::{Expr, Function};
+    while let Expr::Collate { value, .. } = expr {
+        expr = value;
+    }
     match expr {
-        Expr::Call {
-            function: Function::Procedure(p),
-            ..
-        } if p.operator.is_none() => {
-            ::sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
-        }
         Expr::Call {
             function: Function::Cast | Function::CatalogCast(_),
             return_type,
@@ -92,32 +95,8 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             ..
         }
         | Expr::NullIf { .. } => "nullif",
-        Expr::Call {
-            function: Function::TypeOf(..),
-            ..
-        } => "pg_typeof",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
-        Expr::Aggregate(agg) => match agg.function {
-            query::BoundFunction::Catalog(procedure) => ::sql_types::postgres::routines::routine(procedure.oid)
-                .map_or("?column?", |routine| routine.name),
-            query::BoundFunction::Native(function) => match function {
-                Agg::Count => "count",
-                Agg::Sum => "sum",
-                Agg::Avg => "avg",
-                Agg::Min => "min",
-                Agg::Max => "max",
-                Agg::Stddev => "stddev",
-                Agg::StddevPop => "stddev_pop",
-                Agg::StddevSamp => "stddev_samp",
-                Agg::Variance => "variance",
-                Agg::VarPop => "var_pop",
-                Agg::VarSamp => "var_samp",
-                Agg::BitAnd => "bit_and",
-                Agg::BitOr => "bit_or",
-                Agg::BitXor => "bit_xor",
-            },
-        },
         _ => "?column?",
     }
 }
