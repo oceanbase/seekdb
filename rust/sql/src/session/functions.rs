@@ -692,17 +692,21 @@ Ok(self.access.resolver()?.constraint_definition(
                 }
             }
             (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
-            (IsBlocked, [pid, ids]) =>{let pid=pid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let ids=ids.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-
-                let owners =
-                    backend_ids(std::str::from_utf8(ids).map_err(|_| sql_error::invalid_row())?)?;
-                let blocked = self
-                    .access
-                    .instance
-                    .engine()
-                    .client_is_blocked_by(pid as u32, &owners);
+            (BlockingPids, [pid]) => {
+                let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let clients = self.access.instance.engine().blocking_clients(pid as u32);
+                let array = sql_types::postgres::Array {
+                    lower: 1,
+                    elements: clients.into_iter().map(|id| Some((id as i32).to_string())).collect(),
+                };
+                Ok(text(array.to_string()))
+            }
+            (IsBlocked, [pid, ids]) => {
+                let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let owners = backend_ids(text_arg(ids)?)?;
+                let blocked = self.access.instance.engine().blocking_clients(pid as u32)
+                    .iter().any(|id| owners.contains(id));
                 Ok(ScalarValue::bigint(blocked.into()))
-
             }
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 

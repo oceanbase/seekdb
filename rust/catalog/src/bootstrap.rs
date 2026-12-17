@@ -587,7 +587,8 @@ fn procedure(p: Routine) -> Proc {
         proname: p.name.into(),
         proowner: Oid(10),
         proparallel: match p.implementation {
-            Implementation::Sleep => "s",
+            Implementation::Sleep
+            | Implementation::Session(sql_types::postgres::routines::SessionFunction::BlockingPids) => "s",
             _ => "u",
         }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,

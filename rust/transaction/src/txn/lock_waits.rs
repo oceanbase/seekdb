@@ -380,23 +380,23 @@ impl Engine {
             .collect()
     }
 
-    pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
+    pub fn blocking_clients(&self, client: u32) -> BTreeSet<u32> {
         let state = self.reader.state.read().unwrap();
+        let mut clients = BTreeSet::new();
         let mut owners = Vec::new();
         for (&id, entry) in state.transactions.active_entries() {
             if entry.outcome() == Outcome::Active && entry.workspace().client_id == client {
-                if state.live.lock_waits.advisory.blocking_clients(id).any(|holder| candidates.contains(&holder)) {
-                    return true;
-                }
+                // Session advisory locks can survive their granting transaction.
+                clients.extend(state.live.lock_waits.advisory.blocking_clients(id));
                 state.blockers(id, &mut owners);
             }
         }
-        owners.into_iter().any(|owner| {
-            state.transactions.get(&owner).is_some_and(|entry| {
-                let holder = entry.workspace().client_id;
-                holder != client && candidates.contains(&holder)
-            })
-        })
+        clients.extend(owners.into_iter().filter_map(|owner| {
+            state.transactions.get(&owner).map(|entry| entry.workspace().client_id)
+        }));
+        clients.remove(&client);
+        clients.remove(&0);
+        clients
     }
 
     /// Reserve a schema resource until the transaction is decided, waiting at

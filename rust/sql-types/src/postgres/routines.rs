@@ -340,6 +340,7 @@ pub enum SessionFunction {
     AdvisoryUnlockAll,
     CurrentSetting,
     SetConfig,
+    BlockingPids,
     IsBlocked,
     MakeInterval,
     JsonbSet,
@@ -419,7 +420,7 @@ impl SessionFunction {
             Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
-            | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
+            | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::BlockingPids | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
             _ => Volatility::Stable,
         }
     }
@@ -810,6 +811,7 @@ routines! {
     2077: current_setting(TEXT) -> TEXT, Session(CurrentSetting);
     3294: current_setting(TEXT,BOOL) -> TEXT, Session(CurrentSetting);
     2078: set_config(TEXT,TEXT,BOOL) -> TEXT, Session(SetConfig);
+    2561: pg_blocking_pids(INT4) -> INT4_ARRAY, Session(BlockingPids);
     3378: pg_isolation_test_session_is_blocked(INT4,INT4_ARRAY) -> BOOL, Session(IsBlocked);
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
     714: int2(INT8) -> INT2, Convert;

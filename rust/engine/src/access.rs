@@ -345,8 +345,8 @@ impl StorageEngine {
         self.engine.lock_waiting_clients()
     }
 
-    pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
-        self.engine.client_is_blocked_by(client, candidates)
+    pub fn blocking_clients(&self, client: u32) -> std::collections::BTreeSet<u32> {
+        self.engine.blocking_clients(client)
     }
 
     pub fn lock_object(
