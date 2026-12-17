@@ -1622,7 +1622,7 @@ peg::parser! {
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
-            materialized:(enabled(mode.postgres && !recursive && level == 0) kw("materialized"))? "(" _
+            materialized:(enabled(mode.postgres && level == 0) kw("materialized"))? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
                   &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
