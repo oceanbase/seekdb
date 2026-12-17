@@ -245,6 +245,24 @@ impl<T, I> CompiledQuery<T, I> {
         description
     }
 
+    /// Only the main scan is supplied by the writer. Nested reads, including
+    /// reads of the same relation, retain the original statement snapshot.
+    pub(crate) fn returning_input(&mut self) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
+        let PhysicalNode::Projection { input, .. } = &mut self.plan.root else {
+            return Err(sql_error::unsupported());
+        };
+        let PhysicalNode::ScalarApply { outer, .. } = input.as_mut() else {
+            return Err(sql_error::unsupported());
+        };
+        if matches!(outer.as_ref(), PhysicalNode::Scan { .. }) {
+            **outer = PhysicalNode::Images { rows: Vec::new() };
+        }
+        let PhysicalNode::Images { rows } = outer.as_mut() else {
+            return Err(sql_error::unsupported());
+        };
+        Ok(rows)
+    }
+
     pub fn execute<R>(
         &self, parameters: &[ScalarValue], reader: &R, control: ExecContext<'_>,
         eval: scalar::EvalContext<'_>,
@@ -291,6 +309,7 @@ fn describe_node<'a, T, I>(
     write!(description, "{:indent$}", "")?;
     match node {
         PhysicalNode::OneRow => write!(description, "One row"),
+        PhysicalNode::Images { .. } => write!(description, "Returning rows"),
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
         PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
         PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),

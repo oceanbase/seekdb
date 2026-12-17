@@ -23,6 +23,7 @@ use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod scan;
+pub(crate) use scan::append_system_columns;
 mod tuple;
 pub(crate) use tuple::path_probe;
 mod write;

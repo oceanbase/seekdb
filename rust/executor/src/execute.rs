@@ -405,6 +405,13 @@ fn instantiate<R: StatementReader>(
             let mut pending = Some(vec![Vec::new()]);
             run(&mut |_| Ok(pending.take()))
         }
+        PhysicalNode::Images { rows } => {
+            let mut rows = rows.iter();
+            send_rows(Scan(|| {
+                check()?;
+                Ok(rows.next().cloned())
+            }), run)
+        }
         PhysicalNode::Values { rows } => {
             let mut rows = rows.iter();
             send_rows(
@@ -752,6 +759,7 @@ fn validate_tables<R: StatementReader>(
         PhysicalNode::FunctionScan { .. } => {}
         PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
         | PhysicalNode::OneRow
+        | PhysicalNode::Images { .. }
         | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;

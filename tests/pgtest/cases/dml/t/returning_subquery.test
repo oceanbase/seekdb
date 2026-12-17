@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE alerts(id int PRIMARY KEY, grp int, seen boolean);
+INSERT INTO alerts VALUES(1,10,false),(2,10,false),(3,20,false);
+WITH chosen AS (SELECT grp FROM alerts WHERE id=1),
+related AS (UPDATE alerts s SET seen=true FROM chosen c WHERE s.grp=c.grp AND s.id<>1 RETURNING s.id)
+UPDATE alerts a SET seen=true WHERE a.id=1 RETURNING a.id,a.seen,(SELECT count(*) FROM related)::bigint AS changed;
+SELECT * FROM alerts ORDER BY id;
+UPDATE alerts SET seen=false WHERE id=99 RETURNING id,(SELECT grp FROM alerts);
+UPDATE alerts a SET grp=grp+10 WHERE id IN (1,3) RETURNING a.id,a.grp,(SELECT count(*) FROM alerts old WHERE old.grp=a.grp) AS old_total;
+--error 21000
+DELETE FROM alerts WHERE id=1 RETURNING id,(SELECT grp FROM alerts);
+SELECT count(*) AS remaining FROM alerts;
+DELETE FROM alerts WHERE id=3 RETURNING id,(SELECT count(*) FROM alerts) AS before_delete;
+INSERT INTO alerts VALUES(4,40,true) RETURNING id,xmax=0 AS inserted,(SELECT count(*) FROM alerts) AS before_insert;
+DROP TABLE alerts;

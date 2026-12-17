@@ -143,6 +143,14 @@ pub(crate) enum QueryCursor<'a> {
     Virtual { layout: &'a RowLayout, rows: std::slice::Iter<'a, Vec<ScalarValue>> },
 }
 
+pub(crate) fn append_system_columns(table: &Relation, values: &mut Vec<ScalarValue>) -> error::Result<()> {
+    values.push(ScalarValue::bigint(i64::from(table.oid())));
+    if super::has_heap_locator(table) {
+        values.push(ScalarValue::bigint(heap_tid(values).map_err(|_| sql_error::invalid_row())?));
+    }
+    Ok(())
+}
+
 // Pack the allocator's one-based heap locator into PostgreSQL's 32:16
 // block/offset format. Offset zero is invalid. Reject overflow, never wrap.
 fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {

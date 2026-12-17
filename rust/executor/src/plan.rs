@@ -372,6 +372,8 @@ pub enum PhysicalNode<T, I> {
     FunctionScan { function: Arc<PhysicalExpr>, ordinality: bool },
     Append { children: Vec<Self> },
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
+    /// Already evaluated row images from the statement's writer.
+    Images { rows: Vec<Vec<ScalarValue>> },
     ScalarSubquery { input: Box<Self>, result_type: SqlType },
     ScalarApply { outer: Box<Self>, probes: Vec<ScalarProbe<T, I>> },
     Scan { table: T, access: ScanAccess<I> },
@@ -423,6 +425,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::FunctionScan { .. }
             | Self::ScalarApply { .. }
             | Self::OneRow
+            | Self::Images { .. }
             | Self::Values { .. }
             | Self::Scan { .. }
             | Self::IndexNestedLoopJoin(_)

@@ -42,7 +42,12 @@ pub(super) struct WritePlan {
 
 struct Returning {
     columns: Vec<crate::SelectColumn>,
-    expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    projection: ReturningProjection,
+}
+
+enum ReturningProjection {
+    Row(Vec<std::sync::Arc<scalar::PhysicalExpr>>),
+    Query(Box<super::ReadPlan>),
 }
 
 struct WriteResult {
@@ -75,16 +80,26 @@ impl WritePlan {
             };
             let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
             let mut expressions = Vec::new();
-            let read = crate::select::plan_observing_rewrite(analyzed, |query| {
-                if !query.subqueries.is_empty() || query.grouping.is_some() || query.relations.len() != 1 {
+            let mut needs_query = false;
+            let mut read = crate::select::plan_observing_rewrite(analyzed, |query| {
+                if query.grouping.is_some() || query.relations.len() != 1 {
                     return Err(sql_error::unsupported());
                 }
+                needs_query = !query.subqueries.is_empty();
+                if needs_query { return Ok(()); }
                 for item in &query.projection {
                     expressions.push(codegen::row_expression(&item.expression, &slots)?);
                 }
                 Ok(())
             })?;
-            plan.returning = Some(Returning { columns: read.columns().to_vec(), expressions });
+            let columns = read.columns().to_vec();
+            let projection = if needs_query {
+                read.returning_input()?;
+                ReturningProjection::Query(Box::new(read))
+            } else {
+                ReturningProjection::Row(expressions)
+            };
+            plan.returning = Some(Returning { columns, projection });
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
@@ -189,6 +204,11 @@ impl WritePlan {
             Some(source) => source.parameter_types(count),
             None => self.target.parameter_types(count),
         };
+        if let Some(Returning { projection: ReturningProjection::Query(read), .. }) = &self.returning {
+            for (slot, inferred) in types.iter_mut().zip(read.parameter_types(count)) {
+                if slot.is_none() { *slot = inferred; }
+            }
+        }
         if let Some(conflict) = &self.conflict {
             for (slot, inferred) in types.iter_mut().zip(&conflict.parameters) {
                 if slot.is_none() { slot.clone_from(inferred); }
@@ -467,26 +487,51 @@ impl Session {
         self.fire_triggers(writer, &table, event, false)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let rows = functions.evaluate(|eval| {
-                images.into_iter().map(|(image, action)| {
-                    control.check()?;
-                    // INSERT creates an unlocked tuple. ON CONFLICT DO UPDATE
-                    // retains the current transaction's lock on the new version.
-                    let image = if matches!(plan.target.kind, crate::WriteKind::Insert) {
-                        let mut values = image.into_values();
-                        let xmax = match action {
-                            catalog::TriggerEvent::Insert => 0,
-                            catalog::TriggerEvent::Update => writer.tx.id() as u32,
-                            _ => return Err(sql_error::invalid_row()),
-                        };
-                        values.push(ScalarValue::bigint(i64::from(xmax)));
-                        values::Row::from_values(values)
-                    } else { image };
-                    output.expressions.iter().map(|expr| {
-                        Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
+            let project = |image: values::Row, action, system: bool| -> error::Result<values::Row> {
+                control.check()?;
+                if !system && !matches!(plan.target.kind, crate::WriteKind::Insert) { return Ok(image); }
+                let mut values = image.into_values();
+                if system {
+                    crate::rows::append_system_columns(&table, &mut values)?;
+                }
+                if matches!(plan.target.kind, crate::WriteKind::Insert) {
+                    let xmax = match action {
+                        catalog::TriggerEvent::Insert => 0,
+                        catalog::TriggerEvent::Update => writer.tx.id() as u32,
+                        _ => return Err(sql_error::invalid_row()),
+                    };
+                    values.push(ScalarValue::bigint(i64::from(xmax)));
+                }
+                Ok(values::Row::from_values(values))
+            };
+            let rows = match output.projection {
+                ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
+                    images.into_iter().map(|(image, action)| {
+                        let image = project(image, action, false)?;
+                        expressions.iter().map(|expr| {
+                            Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
+                        }).collect::<error::Result<Vec<_>>>()
                     }).collect::<error::Result<Vec<_>>>()
-                }).collect::<error::Result<Vec<_>>>()
-            })?;
+                })?,
+                ReturningProjection::Query(mut read) => {
+                    let input = read.returning_input()?;
+                    for (image, action) in images {
+                        input.push(project(image, action, true)?.into_values());
+                    }
+                    let mut rows = Vec::new();
+                    let mut retained = 0;
+                    functions.evaluate(|eval| {
+                        read.execute(&parameters, access, control, eval, |mut batches| {
+                            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                                control.account_rows(&mut retained, &batch)?;
+                                rows.extend(batch);
+                            }
+                            Ok(())
+                        })
+                    })?;
+                    rows
+                }
+            };
             changed = rows.len() as u64;
             Some((output.columns, rows))
         } else { None };
