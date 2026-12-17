@@ -169,7 +169,14 @@ impl<'sql> TailInput<'sql> {
                             else {
                                 return Ok(None);
                             };
-                            expression
+                            // A whole ORDER BY expression names the first matching target,
+                            // even when evaluating that target has side effects.
+                            output
+                                .iter()
+                                .enumerate()
+                                .find(|(_, column)| column.expression == expression)
+                                .map(|(index, column)| column.reference(crate::OutputOrdinal(index)))
+                                .unwrap_or(expression)
                         }
                     }
                 }
@@ -253,7 +260,7 @@ fn find_output_column(
         for (_, column) in matches {
             let left = &first.expression;
             let right = &column.expression;
-            if left == right && left.is_immutable() {
+            if left == right {
                 continue;
             }
             // Shared expressions with equal bound operands can carry plan cache constraints.

@@ -69,6 +69,16 @@ SELECT DISTINCT set_config('application_name',current_setting('application_name'
 SELECT current_setting('application_name') AS app;
 SELECT set_config('application_name','unreachable',false) AS skipped FROM session_input LIMIT 0;
 SELECT current_setting('application_name') AS preserved;
+SELECT DISTINCT concat(suffix,'!') AS label FROM session_input ORDER BY concat(suffix,'!') DESC;
+SELECT count(*) AS n, concat(suffix,'!') AS label FROM session_input
+  GROUP BY concat(suffix,'!') ORDER BY concat(suffix,'!');
+SELECT current_setting('application_name') AS app, current_setting('application_name') AS app
+  FROM session_input ORDER BY app LIMIT 1;
+--error 42702
+SELECT concat(suffix,'a') AS label, concat(suffix,'b') AS label FROM session_input ORDER BY label;
+SELECT set_config('application_name',current_setting('application_name') || 's',false) AS app
+  FROM session_input ORDER BY set_config('application_name',current_setting('application_name') || 's',false) LIMIT 1;
+SELECT current_setting('application_name') AS app;
 SELECT set_config('application_name', 'system', false) AS app, current_setting('application_name') AS visible
   FROM pg_settings WHERE name='port';
 UPDATE session_input SET suffix=set_config('application_name',concat(65::regproc),false) WHERE id=1;
