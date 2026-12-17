@@ -54,12 +54,56 @@ fn text(value: &str) -> ScalarValue {
 }
 
 #[test]
+fn jsonb_path_operators_take_an_array_and_named_calls_take_text_keys() {
+    for oid in [
+        procedure::JSONB_EXTRACT_PATH,
+        procedure::JSONB_EXTRACT_PATH_TEXT,
+    ] {
+        let mut call = description(oid);
+        let mut operator = call.clone();
+        operator.operator_oid = Some(
+            sql_types::postgres::builtins::OPERATORS
+                .iter()
+                .find(|entry| entry.procedure.oid == oid)
+                .unwrap()
+                .oid,
+        );
+        FunctionManager::prepare(operator.clone()).unwrap();
+        operator.argument_types[1] = Oid::TEXT.sql_type();
+        assert_eq!(
+            FunctionManager::prepare(operator),
+            Err(PrepareError::ArgumentType(1))
+        );
+        assert_eq!(
+            FunctionManager::prepare(call.clone()),
+            Err(PrepareError::ArgumentType(1))
+        );
+        call.argument_types = Box::new([
+            Oid::JSONB.sql_type(),
+            Oid::TEXT.sql_type(),
+            Oid::TEXT.sql_type(),
+        ]);
+        let function = FunctionManager::prepare(call).unwrap();
+        let input = ScalarValue::from_bytes(&Oid::JSONB.sql_type(), br#"{"x":{"y":5}}"#).unwrap();
+        let result =
+            with_context(|context| function.invoke(&[input, text("x"), text("y")], &context));
+        assert_eq!(result.unwrap(), text("5"));
+    }
+}
+
+#[test]
 fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
     for signature in PROCEDURES {
         let expected = signature.kind == ProcedureKind::Function
             && signature.executable
             && !signature.support_only;
-        let actual = FunctionManager::prepare(description(signature.oid));
+        // pg_proc declares the array, but ordinary calls are prepared
+        // after expanding the variadic tail into individual arguments.
+        let mut call = description(signature.oid);
+        if signature.variadic != Oid::INVALID {
+            *call.argument_types.last_mut().unwrap() = signature.variadic.sql_type();
+        }
+        let actual = FunctionManager::prepare(call);
         assert_eq!(actual.is_ok(), expected, "{signature:?} -> {actual:?}");
     }
     let mut call = description(procedure::LOWER);
