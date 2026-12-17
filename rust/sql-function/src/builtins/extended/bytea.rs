@@ -51,7 +51,7 @@ pub(crate) fn decode(value: &ScalarValue, format: &ScalarValue) -> Result<Scalar
 
 pub(crate) fn input(input: &str) -> Result<ScalarValue, Error> {
     match input.strip_prefix(r"\x") {
-        Some(hex) => decode_text(hex, "hex").map_err(|_| Error::InvalidText),
+        Some(hex) => decode_text(hex, "hex"),
         None => decode_text(input, "escape"),
     }
 }

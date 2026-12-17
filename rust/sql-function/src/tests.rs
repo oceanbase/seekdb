@@ -317,8 +317,12 @@ fn text_decoding_rejects_invalid_input_and_keeps_binary_output_intact() {
             )
         };
         assert_eq!(bytea(r"\x00Ff"), Ok(ScalarValue::binary([0, 255].into())));
-        assert_eq!(bytea(r"\xF"), Err(FunctionError::InvalidText));
-        assert_eq!(bytea(r"\x中"), Err(FunctionError::InvalidText));
+        for input in [r"\xF", r"\x中"] {
+            let Err(FunctionError::Function(diagnostic)) = bytea(input) else {
+                panic!("expected invalid hexadecimal input for {input}");
+            };
+            assert_eq!(diagnostic.state, sql_error::SqlState::INVALID_PARAMETER_VALUE);
+        }
     });
 }
 
