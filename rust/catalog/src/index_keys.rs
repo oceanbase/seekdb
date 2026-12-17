@@ -41,7 +41,7 @@ pub enum IndexPart {
 pub struct IndexExpression {
     pub(crate) value: Expr,
     record: Option<row_store::RecordKey>,
-    name: std::borrow::Cow<'static, str>,
+    pub(crate) name: std::borrow::Cow<'static, str>,
 }
 
 impl IndexExpression {
@@ -64,16 +64,14 @@ impl IndexPart {
         } else {
             None
         };
-        let name = if key.is_some() {
-            match &value {
-                Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
-                    reader.require::<Proc>(*oid)?.proname.into(),
-                Expr::Call { function: query::Function::Record, .. } => "row".into(),
-                Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
-                _ => "expr".into(),
-            }
-        } else {
-            "expr".into()
+        let name = match &value {
+            Expr::Call { function: query::Function::Sql { oid, .. }, .. } =>
+                reader.require::<Proc>(*oid)?.proname.into(),
+            Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_none() =>
+                reader.require::<Proc>(p.oid)?.proname.into(),
+            Expr::Call { function: query::Function::Record, .. } => "row".into(),
+            Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
+            _ => "expr".into(),
         };
         Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name }), order))
     }

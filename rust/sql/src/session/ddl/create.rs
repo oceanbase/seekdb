@@ -331,7 +331,10 @@ impl Session {
             explicit
         } else {
             let fields = index.keys.iter().map(|key| {
-                std::str::from_utf8(key.plain_name.unwrap_or(b"expr"))
+                match key.plain_name {
+                    Some(name) => std::str::from_utf8(name),
+                    None => Ok(key.expression.function_call().map_or("expr", |(_, name, _)| name)),
+                }
             }).chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
                 .collect::<Result<Vec<_>, _>>()?;
             generated = ddl.choose_index_name(name, &fields, exclusion)?;

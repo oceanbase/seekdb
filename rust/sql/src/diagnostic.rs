@@ -163,6 +163,18 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MissingMember("database", _) => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::MissingMember("schema", _) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::PartitionKeyExpression(kind) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(format!("{kind} constraints cannot be used when partition keys include expressions."));
+                return Ok(report);
+            }
+            Catalog::PartitionKeyMissing(kind, table, key) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(format!(
+                    r#"{kind} constraint on table "{table}" lacks column "{key}" which is part of the partition key."#
+                ));
+                return Ok(report);
+            }
             Catalog::PublicationColumnList(..) => {
                 let mut report = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, catalog.to_string());
                 report.detail = Some("Column lists cannot be specified in publications containing FOR TABLES IN SCHEMA elements.".into());

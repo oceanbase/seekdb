@@ -483,6 +483,10 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
+    #[error("unsupported {0} constraint with partition key definition")]
+    PartitionKeyExpression(&'static str),
+    #[error("{0} constraint on partitioned table must include all partitioning columns")]
+    PartitionKeyMissing(&'static str, String, String),
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("cannot truncate a table referenced in a foreign key constraint")]

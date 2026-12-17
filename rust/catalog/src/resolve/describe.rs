@@ -504,7 +504,12 @@ impl Resolver<'_, '_> {
         index.indkey.split_ascii_whitespace().map(|key| {
             if key == "0" {
                 let expr = expressions.next().ok_or(Error::InvalidCatalog)?;
-                self.render_expression(index.indrelid, expr, pretty).map(|sql| format!("({sql})"))
+                let sql = self.render_expression(index.indrelid, expr, pretty)?;
+                Ok(match expr {
+                    query::Expr::Call { function: query::Function::Sql { .. }, .. } => sql,
+                    query::Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_none() => sql,
+                    _ => format!("({sql})"),
+                })
             } else {
                 self.key_names(index.indrelid, key)?.pop().ok_or(Error::InvalidCatalog)
             }
@@ -594,14 +599,6 @@ impl Resolver<'_, '_> {
         if class.relam == crate::opclass::GIN {
             let op = self.reader.require::<OperatorClass>(index.single_class()?)?;
             let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
-            if op.is_trigram() && index.indexprs.is_some() {
-                let parts = self.reader.index_parts(&index)?.parts;
-                if matches!(parts.first(), Some(crate::IndexPart::Expression(expr, _)) if matches!(&expr.value, query::Expr::Call { .. })) {
-                    if let Some(inner) = key.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-                        *key = inner.to_owned();
-                    }
-                }
-            }
             if op.opcdefault == 0 {
                 key.push(' ');
                 key.push_str(&self.opclass_label(&op)?);

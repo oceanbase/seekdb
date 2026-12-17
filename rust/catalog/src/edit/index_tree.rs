@@ -131,7 +131,7 @@ impl Definition {
                     .ok_or(Error::InvalidCatalog)?
                     .attname
                     .as_str(),
-                IndexPart::Expression(_, _) => "expr",
+                IndexPart::Expression(expr, _) => expr.name.as_ref(),
             });
         }
         if self.primary() {
@@ -149,18 +149,20 @@ impl Definition {
         if self.unique && base.relkind == "p" {
             let partition = reader.require::<Partitioned>(base.oid)?;
             let attributes = reader.attributes(base.oid)?;
+            let kind = if self.primary() { "PRIMARY KEY" } else { "UNIQUE" };
             for key in partition.partattrs.split_whitespace() {
                 let number: i64 = key.parse().map_err(|_| Error::InvalidCatalog)?;
+                if number == 0 {
+                    return Err(Error::PartitionKeyExpression(kind));
+                }
                 let attr = attributes
                     .iter()
                     .find(|a| a.attnum == number)
-                    .ok_or(Error::UnsupportedConstraint)?;
-                if !self
-                    .parts
-                    .iter()
-                    .any(|part| matches!(part, IndexPart::Column(id, _) if *id == attr._id as u64))
+                    .ok_or(Error::InvalidCatalog)?;
+                if !self.parts.iter().any(|part| matches!(part, IndexPart::Column(id, options)
+                    if *id == attr._id as u64 && options.collation.is_none()))
                 {
-                    return Err(Error::UnsupportedConstraint);
+                    return Err(Error::PartitionKeyMissing(kind, base.relname.clone(), attr.attname.clone()));
                 }
             }
         }
