@@ -497,7 +497,7 @@ fn transaction(failure: Failure) -> Diagnostic {
             "transaction is read only",
         ),
         DuplicateKey { .. } => (SqlState::UNIQUE_VIOLATION, "duplicate key"),
-        StatementTimedOut => (SqlState::QUERY_CANCELED, "statement timeout"),
+        StatementTimedOut => (SqlState::QUERY_CANCELED, "canceling statement due to statement timeout"),
         Cancelled => (
             SqlState::QUERY_CANCELED,
             "canceling statement due to user request",

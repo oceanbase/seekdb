@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sql_function::{ExecutionControl, ExecutionInterruption, FunctionError};
 
@@ -66,6 +66,24 @@ impl<'a> ExecControl<'a> {
 
     pub fn deadline(self) -> Option<Instant> {
         self.deadline.map(|(deadline, _)| deadline)
+    }
+
+    pub(crate) fn sleep(self, duration: Duration) -> Result<(), ExecutionInterruption> {
+        // Cancellation and disconnect flags do not wake the executing thread.
+        const POLL: Duration = Duration::from_millis(10);
+        let start = Instant::now();
+        loop {
+            self.check()?;
+            let remaining = duration.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            let mut interval = remaining.min(POLL);
+            if let Some(deadline) = self.deadline() {
+                interval = interval.min(deadline.saturating_duration_since(Instant::now()));
+            }
+            std::thread::sleep(interval);
+        }
     }
 
     pub fn check(self) -> Result<(), ExecutionInterruption> {

@@ -27,14 +27,15 @@ impl From<Eval> for error::Error {
     }
 }
 
-pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
-    use ExecutionInterruption::*;
-    let message = match reason {
-        TransactionTimedOut => "transaction timeout",
-        TimedOut => "statement timeout",
-        Cancelled | Disconnected => "query canceled",
-    };
-    Diagnostic::error(SqlState::QUERY_CANCELED, message)
+impl ExecutionInterruption {
+    pub fn diagnostic(self) -> Diagnostic {
+        let message = match self {
+            Self::TransactionTimedOut => "transaction timeout",
+            Self::TimedOut => "canceling statement due to statement timeout",
+            Self::Cancelled | Self::Disconnected => "query canceled",
+        };
+        Diagnostic::error(SqlState::QUERY_CANCELED, message)
+    }
 }
 
 impl AssignmentDiagnostic {

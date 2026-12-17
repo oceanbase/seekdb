@@ -500,6 +500,7 @@ impl<'a> Lowering<'a> {
             Expr::Call { function, operands, return_type, .. } => {
                 use sql_types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
+                    (Implementation::Sleep, [seconds]) => PhysicalExprKind::Sleep(self.expression(seconds)?),
                     (Implementation::ClockTimestamp, []) => PhysicalExprKind::ClockTimestamp,
                     (Implementation::RandomUuid, []) => PhysicalExprKind::RandomUuid,
                     (Implementation::Random, []) => PhysicalExprKind::Random,

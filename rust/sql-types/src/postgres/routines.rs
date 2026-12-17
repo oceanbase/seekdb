@@ -365,7 +365,7 @@ impl Implementation {
         match self {
             Self::Session(function) => function.volatility(),
             Self::ConvertTo | Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::ExtractZoned | Self::JsonbAgg => Volatility::Stable,
-            Self::ReferentialTrigger | Self::ClockTimestamp | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
+            Self::ReferentialTrigger | Self::Sleep | Self::ClockTimestamp | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
         }
@@ -476,6 +476,7 @@ pub enum Implementation {
     ConcatWithCast,
     NextValue,
     SerialSequence,
+    Sleep,
     ClockTimestamp,
     RandomUuid,
     Random,
@@ -631,6 +632,7 @@ routines! {
     2321: md5(BYTEA) -> TEXT, Md5;
     400: hashtext(TEXT) -> INT4, HashText;
     448: hashtextextended(TEXT,INT8) -> INT8, HashTextExtended;
+    2626: pg_sleep(FLOAT8) -> VOID, Sleep;
     2649: clock_timestamp() -> TIMESTAMPTZ, ClockTimestamp;
     3432: gen_random_uuid() -> UUID, RandomUuid;
     1598: random() -> FLOAT8, Random;

@@ -865,6 +865,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Parameter {
         slot: usize,
     },
+    Sleep(T),
     ClockTimestamp,
     RandomUuid,
     Random,
@@ -1053,6 +1054,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
+            Self::Sleep(value) => PhysicalExprKind::Sleep(map(value)?),
             Self::ClockTimestamp => PhysicalExprKind::ClockTimestamp,
             Self::RandomUuid => PhysicalExprKind::RandomUuid,
             Self::Random => PhysicalExprKind::Random,
@@ -1237,6 +1239,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::CharacterLength(value)
             | Self::ToDouble(value)
             | Self::NegateDouble(value)
+            | Self::Sleep(value)
             | Self::Sqrt(value)
             | Self::ToBinary(value)
             | Self::TryInteger(value)
@@ -1691,6 +1694,17 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
             }
+            PhysicalExprKind::Sleep(id) => match operand(id)?.view()? {
+                ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
+                ScalarValueView::Float64 { value, .. } => {
+                    if value > 0.0 {
+                        let duration = std::time::Duration::try_from_secs_f64(value).unwrap_or(std::time::Duration::MAX);
+                        context.control.sleep(duration).map_err(Error::Interrupted)?;
+                    }
+                    Ok(ScalarValue::binary(Default::default()))
+                }
+                _ => Err(Error::TypeMismatch),
+            },
             PhysicalExprKind::ClockTimestamp => {
                 let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map_err(|_| Error::TemporalFieldOverflow)?;

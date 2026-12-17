@@ -579,11 +579,18 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
     })
 }
 
-fn procedure(p: &ProcedureSignature) -> Proc {
+fn procedure(p: Routine) -> Proc {
+    use sql_types::postgres::routines::Implementation;
+
     Proc {
         oid: p.oid,
         proname: p.name.into(),
-        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+        proowner: Oid(10),
+        proparallel: match p.implementation {
+            Implementation::Sleep => "s",
+            _ => "u",
+        }.into(),
+        prosecdef: 0, proleakproof: 0, proacl: None,
         prolang: Oid(12),
         prosrc: p.name.into(),
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
@@ -594,7 +601,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         proargtypes: argument_vector(p.args),
         proisstrict: p.implementation.strict().into(),
         proretset:
-            matches!(p.implementation, sql_types::postgres::routines::Implementation::Session(f) if f.returns_set())
+            matches!(p.implementation, Implementation::Session(f) if f.returns_set())
                 .into(),
         provolatile: p.implementation.volatility().code().into(),
         prokind: if p.implementation.is_aggregate() { "a" } else { "f" }.into(),
