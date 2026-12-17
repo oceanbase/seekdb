@@ -412,6 +412,8 @@ pub enum Error {
     SequencePermission(String),
     #[error("permission denied for {0} {1}")]
     RelationPermission(&'static str, String),
+    #[error("permission denied for function {0}")]
+    ReferencePermission(String, String),
     #[error("invalid privilege type {0} for {1}")]
     InvalidRelationPrivilege(&'static str, &'static str),
     #[error("cannot use IN SCHEMA clause when using GRANT/REVOKE ON SCHEMAS")]

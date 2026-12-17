@@ -116,6 +116,7 @@ impl Datum {
 
 #[derive(Default)]
 struct BlockFrame {
+    function: Option<(String, Vec<usize>)>,
     // Keep only changed transition fields. Untouched columns retain their
     // exact physical values rather than round-tripping through PL text.
     changes: BTreeMap<String, BTreeMap<String, ScalarValue>>,
@@ -510,7 +511,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending);
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some(oid));
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
@@ -581,7 +582,7 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
-        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending))?;
+        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending), None)?;
         if !matches!(result, None | Some(Datum::Void)) {
             return Err(sql_error::syntax());
         }
@@ -762,7 +763,7 @@ impl Session {
             let ddl = self.ddl_context(tx)?.within_statement(table.oid());
             let mut notices = Notices::default();
             self.block_depth.set(depth + 1);
-            let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, Some(pending));
+            let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, Some(pending), None);
             self.block_depth.set(depth);
             self.notices.borrow_mut().extend(notices.0);
             let returned = result?;
@@ -825,7 +826,7 @@ impl Session {
         let ddl = self.ddl_context(tx)?.within_statement(table.oid());
         let mut notices = Notices::default();
         let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
-            variables, Some(pending));
+            variables, Some(pending), None);
         self.notices.borrow_mut().extend(notices.0);
         match result? {
             Some(Datum::Null) => Ok(()),
@@ -833,6 +834,7 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn interpret_block(
         &self,
         ddl: &Ddl<'_>,
@@ -841,6 +843,7 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         variables: BTreeMap<String, Variable>,
         pending: Option<&mut crate::rows::DeferredChecks>,
+        function: Option<Oid>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
             source,
@@ -855,7 +858,15 @@ impl Session {
                 "unsupported PL/pgSQL statement",
             )
         })?;
+        let function = if let Some(oid) = function {
+            let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
+            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+            let name = resolver.object_name(Oid::REGPROCEDURE, oid)?;
+            let lines = source.iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i)).collect();
+            Some((name, lines))
+        } else { None };
         let mut frame = BlockFrame {
+            function,
             changes: BTreeMap::new(),
             variables,
             checks: pending.as_ref().map(|_| Default::default()),
@@ -1151,7 +1162,7 @@ impl Session {
                         .ok_or_else(sql_error::syntax)?
                         .assign(value)?;
                 }
-                BlockStatement::Raise { info, exception, format, arguments, options } => {
+                BlockStatement::Raise { offset, info, exception, format, arguments, options } => {
                     let mut chars = std::str::from_utf8(format)?.chars().peekable();
                     let mut args = arguments.into_iter();
                     let mut text = String::new();
@@ -1191,6 +1202,10 @@ impl Session {
                         let mut report = sql_error::Diagnostic::error(
                             state.unwrap_or(sql_error::SqlState::RAISE_EXCEPTION), text);
                         report.constraint = constraint;
+                        if let Some((function, lines)) = &frame.function {
+                            let line = 1 + lines.partition_point(|n| n < offset);
+                            report.context = Some(format!("PL/pgSQL function {function} line {line} at RAISE"));
+                        }
                         return Err(report.into());
                     }
                     let state = state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION);

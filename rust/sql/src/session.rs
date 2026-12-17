@@ -1243,6 +1243,11 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn reference_query(&self, tx: &engine::Transaction, fk: &catalog::ForeignKey) -> error::Result<String> {
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        Ok(self.instance.catalog()?.reference_query(&snapshot, fk)?)
+    }
+
     pub(crate) fn statement_catalog(&self) -> error::Result<catalog::DatabaseCatalog<'_>> {
         self.instance.catalog()
     }

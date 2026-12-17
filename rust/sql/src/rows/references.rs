@@ -54,7 +54,18 @@ pub(super) fn probe_values<'a>(
 ) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
     let mut result = std::borrow::Cow::Borrowed(values);
     for &(slot, function) in &fk.casts {
-        let converted = session.reference_function(tx, function, std::slice::from_ref(&values[slot]), pending)?;
+        let converted = match session.reference_function(tx, function, std::slice::from_ref(&values[slot]), pending) {
+            Ok(value) => value,
+            Err(err) => {
+                let mut report = err.downcast::<sql_error::Diagnostic>()?;
+                let query = session.reference_query(tx, fk)?;
+                report.context = Some(match report.context {
+                    Some(context) => format!("{context}\n{query}"),
+                    None => query,
+                });
+                return Err(report.into());
+            }
+        };
         result.to_mut()[slot] = converted;
     }
     Ok(result)

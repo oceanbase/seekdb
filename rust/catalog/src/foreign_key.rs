@@ -374,8 +374,18 @@ impl DatabaseCatalog<'_> {
                     Err(e) => Err(e),
                 }
             };
-            if readable(&parent, &key.referenced)? && readable(&reader.require::<Class>(key.child)?, &key.columns)? {
+            if parent.relrowsecurity == 0 && readable(&parent, &key.referenced)? && readable(&reader.require::<Class>(key.child)?, &key.columns)? {
                 return Ok(());
+            }
+        }
+        let equality = self.reference_equalities(snapshot, key)?;
+        for &(_, oid) in key.casts.iter().chain(&equality) {
+            let function = reader.require::<Proc>(oid)?;
+            if function.proacl.is_some() && !reader.has_acl(&function, parent.relowner, Privileges::EXECUTE, Default::default())? {
+                if !key.casts.is_empty() || parent.relkind == "p" {
+                    return Err(Error::ReferencePermission(function.proname, self.reference_query(snapshot, key)?));
+                }
+                return Err(Error::RelationPermission("function", function.proname));
             }
         }
         if let Some(access) = reader.column_access(&parent, parent.relowner, Privileges::UPDATE, true)? {
@@ -384,6 +394,43 @@ impl DatabaseCatalog<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Reconstruct the parameterized lookup for error context. Parameters
+    /// appear in REFERENCES order and never include user values.
+    pub fn reference_query(&self, snapshot: &dyn catalog_storage::View, key: &ForeignKey) -> Result<String> {
+        let read = self.reader(snapshot);
+        let parent = read.require::<Class>(key.parent)?;
+        let ns = read.require::<Namespace>(parent.relnamespace)?;
+        let quoted = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let only = if parent.relkind == "p" { "" } else { "ONLY " };
+        let mut predicates = Vec::new();
+        let cols = read.attributes(parent.oid)?;
+        let index = key.index.map(|id| read.require::<IndexEntry>(id)).transpose()?;
+        for (i, &id) in key.referenced.iter().enumerate() {
+            let attr = cols.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
+            let mut operator = "pg_catalog.=".to_owned();
+            if let Some(index) = &index {
+                let class = index.indkey.split_whitespace().zip(index.indclass.split_whitespace())
+                    .find(|(num, _)| num.parse::<i64>().ok() == Some(attr.attnum))
+                    .and_then(|(_, id)| id.parse().ok()).map(Oid).ok_or(Error::InvalidCatalog)?;
+                if class >= Oid(FIRST) {
+                    let class = read.require::<OperatorClass>(class)?;
+                    let op = read.require::<Operator>(class.operator(read, 3)?.amopopr)?;
+                    let schema = read.require::<Namespace>(op.oprnamespace)?;
+                    operator = format!("{}.{}", schema.nspname, op.oprname);
+                }
+            }
+            let mut param = format!("${}", i + 1);
+            if key.casts.iter().any(|&(slot, _)| slot == i) {
+                let ty = read.require::<TypeDefinition>(attr.atttypid)?;
+                let schema = read.require::<Namespace>(ty.typnamespace)?;
+                param.push_str(&format!("::{}.{}", schema.nspname, ty.typname));
+            }
+            predicates.push(format!("{} OPERATOR({operator}) {param}", quoted(&attr.attname)));
+        }
+        Ok(format!(r#"SQL statement "SELECT 1 FROM {only}{}.{} x WHERE {} FOR KEY SHARE OF x""#,
+            quoted(&ns.nspname), quoted(&parent.relname), predicates.join(" AND ")))
     }
 
     /// Map each non-native equality member back to REFERENCES order.
