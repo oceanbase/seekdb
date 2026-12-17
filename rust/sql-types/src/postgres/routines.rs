@@ -238,6 +238,7 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     JsonbArrayElements,
+    JsonbEach,
     JsonbEachText,
     JsonbObjectKeys,
     CurrentSchemas,
@@ -383,6 +384,7 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
+            Self::JsonbEach => &[("key", Oid::TEXT), ("value", Oid::JSONB)],
             Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
@@ -405,7 +407,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
@@ -414,7 +416,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::StringToArray | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -634,6 +636,7 @@ routines! {
     3956: json_array_length(JSON) -> INT4, JsonArrayLength;
     3207: jsonb_array_length(JSONB) -> INT4, JsonArrayLength;
     3931: jsonb_object_keys(JSONB) -> TEXT, Session(JsonbObjectKeys);
+    3208: jsonb_each(JSONB) -> RECORD, Session(JsonbEach);
     3932: jsonb_each_text(JSONB) -> RECORD, Session(JsonbEachText);
     3219: jsonb_array_elements(JSONB) -> JSONB, Session(JsonbArrayElements);
     2517: bool_and(BOOL) -> BOOL, BoolAnd;

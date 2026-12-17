@@ -1,0 +1,27 @@
+key	value	ty	missing
+a	[true, 1]	jsonb	f
+b	false	jsonb	f
+j	null	jsonb	f
+n	2	jsonb	f
+o	{}	jsonb	f
+s	"str"	jsonb	f
+key	value
+	"empty key"
+a	"quote\""
+b	{"x": true}
+number	12345678901234567890123456789.0100
+n
+0
+n
+0
+id	k	v	missing
+1	a	"hello"	f
+1	b	{"nested": 1}	f
+2	NULL	NULL	t
+3	NULL	NULL	t
+4	z	null	f
+id	entries
+1	2
+2	0
+3	0
+4	1

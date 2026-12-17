@@ -111,12 +111,22 @@ pub fn array_length(input: &str) -> Result<usize, Error> {
     Ok(serde_json::Deserializer::from_str(input).deserialize_seq(Length)?)
 }
 
-/// Normalized JSONB has unique keys in PostgreSQL order. Preserve that order
-/// and the original number tokens while converting values as for ->>.
-pub fn object_entries(input: &str, keys_only: bool) -> Result<Vec<(String, Option<String>)>, Error> {
+pub enum ObjectOutput {
+    Keys,
+    Text,
+    Jsonb,
+}
+
+/// Normalized JSONB has unique keys in PostgreSQL order. Keep raw value
+/// tokens for jsonb_each, including JSON null and arbitrary precision numbers.
+pub fn object_entries(input: &str, output: ObjectOutput) -> Result<Vec<(String, Option<String>)>, Error> {
     serde_json::Deserializer::from_str(input).deserialize_map(ObjectFields)?
         .into_iter().map(|(name, raw)| {
-            let value = if keys_only { None } else { extract_value(Some(raw), true)? };
+            let value = match output {
+                ObjectOutput::Keys => None,
+                ObjectOutput::Text => extract_value(Some(raw), true)?,
+                ObjectOutput::Jsonb => Some(raw.get().to_owned()),
+            };
             Ok((name, value))
         }).collect()
 }

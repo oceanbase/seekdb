@@ -826,20 +826,27 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
-            (op @ (SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys), [raw]) => {
+            (op @ (SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys), [raw]) => {
+                use ::json::postgres::ObjectOutput;
                 let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
                     return Ok(Box::new(std::iter::empty()));
                 };
-                let keys = matches!(op, SessionFunction::JsonbObjectKeys);
+                let output = match op {
+                    SessionFunction::JsonbEach => ObjectOutput::Jsonb,
+                    SessionFunction::JsonbEachText => ObjectOutput::Text,
+                    _ => ObjectOutput::Keys,
+                };
+                let keys = matches!(output, ObjectOutput::Keys);
                 let input = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
                 if !input.starts_with('{') {
-                    let message = if !keys { "cannot call jsonb_each_text on a non-object" }
+                    let message = if matches!(output, ObjectOutput::Jsonb) { "cannot call jsonb_each on a non-object" }
+                        else if !keys { "cannot call jsonb_each_text on a non-object" }
                         else if input.starts_with('[') { "cannot call jsonb_object_keys on an array" }
                         else { "cannot call jsonb_object_keys on a scalar" };
                     return Err(scalar::Error::Function(Box::new(Diagnostic::error(
                         SqlState::INVALID_PARAMETER_VALUE, message))));
                 }
-                let fields = ::json::postgres::object_entries(input, keys).map_err(|_| scalar::Error::InvalidText)?;
+                let fields = ::json::postgres::object_entries(input, output).map_err(|_| scalar::Error::InvalidText)?;
                 Ok(Box::new(fields.into_iter().map(move |(key, value)| {
                     let mut row = vec![system_view::text(&key)];
                     if !keys {
