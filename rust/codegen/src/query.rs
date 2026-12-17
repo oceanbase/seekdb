@@ -283,12 +283,24 @@ fn lower_probes<C: PlanCatalog>(
 ) -> Result<Vec<executor::plan::ScalarProbe<C::Table, C::Index>>, C::Error> {
     use executor::plan::ProbeKind;
     let mut plans = Vec::with_capacity(probes.len());
-    for probe in probes {
-        let (input, slots, _) = join_inputs(probe.input, outer_slots, &mut Vec::new(), catalog, parameters)?;
+    for mut probe in probes {
+        let policy = match &mut probe.input {
+            LogicalPlan::Scan { lock, .. } => lock.take(),
+            _ => None,
+        };
+        let (input, slots, origins) = join_inputs(probe.input, outer_slots, &mut Vec::new(), catalog, parameters)?;
+        let lock = if let Some(policy) = policy {
+            // BindOuter prefixes the candidate's physical key with the parent row.
+            let prefix: usize = outer_slots.iter().map(Vec::len).sum();
+            let (key, policy) = row_lock(policy, &origins[0], &slots[0])?;
+            Some((prefix + key, policy))
+        } else {
+            None
+        };
         let mut child = Lowering::correlated(
             outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(), outer_slots.len(),
         ).with_scalars(probe.children.len());
-        if probe.kind == query::SubqueryKind::Scalar && probe.limit.count == Some(1) && probe.limit.offset == 0
+        if lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.count == 1
             && probe.children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             let width = outer_slots.iter().map(Vec::len).sum();
@@ -316,7 +328,7 @@ fn lower_probes<C: PlanCatalog>(
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: nested };
         }
         let projection = ProjectionSpec {
-            projection: vec![probe.target], filter: probe.predicates, order: probe.order,
+            projection: vec![probe.target], filter: probe.predicates, order: probe.order, lock,
             ..Default::default()
         };
         let plan = lower::project_query(|call| catalog.aggregate(call), projection, child, root, probe.limit)?;

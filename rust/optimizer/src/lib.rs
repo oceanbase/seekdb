@@ -234,6 +234,26 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
     }
 }
 
+// A nested EXISTS may refer to the locking query's candidate row without
+// correlating that query to the surrounding UPDATE. Such a scalar query
+// chooses one row for the whole statement, even with SKIP LOCKED.
+fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
+    let outside = |expr: &Expr| expr.references_beyond(depth);
+    !query.projection.iter().any(|item| outside(&item.expression))
+        && !query.order.iter().any(|key| outside(&key.expression))
+        && !query.filter.iter().any(|p| p.any_operand(outside))
+        && query.sources.nodes.iter().all(|(_, source)| match source {
+            Source::Table(_) => true,
+            Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_operand(outside)),
+        })
+        && query.relations.iter().all(|relation| match relation {
+            RangeTableEntry::Table(_) => true,
+            RangeTableEntry::Generator { argument, .. } => !outside(argument),
+            _ => false,
+        })
+        && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
+}
+
 fn plan_probes<'sql>(
     query: &mut Query<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
@@ -261,6 +281,12 @@ fn plan_probes<'sql>(
         for predicate in &mut child.filter {
             nested_membership(predicate, true);
         }
+        let policy = child.lock.take();
+        if policy.is_some() && (kind != SubqueryKind::Scalar || child.projection.iter().any(|col|
+            col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_)))) {
+            return Err(Unsupported);
+        }
+        let independent = (child.subqueries.is_empty() || policy.is_some()) && independent_probe(&child, 0);
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
@@ -277,22 +303,12 @@ fn plan_probes<'sql>(
             target.expression = Expr::Boolean(true);
             target.sql_type = target.expression.try_return_type().cloned();
         }
-        // An independent scalar subquery has one result for the whole
-        // statement, even if its projection calls a volatile function.
-        let independent = children.is_empty()
-            && !target.expression.references_outer()
-            && !order.iter().any(|key| key.expression.references_outer())
-            && !child.filter.iter().any(|p| p.any_child(Expr::references_outer))
-            && child.sources.nodes.iter().all(|(_, source)| match source {
-                Source::Table(_) => true,
-                Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(Expr::references_outer)),
-            })
-            && child.relations.iter().all(|relation| match relation {
-                RangeTableEntry::Table(_) => true,
-                RangeTableEntry::Generator { argument, .. } => !argument.references_outer(),
-                _ => false,
-            });
-        Ok(ScalarProbe { kind, children, order, limit, independent, input: source(&mut child)?, predicates: child.filter, target })
+        let mut input = source(&mut child)?;
+        if policy.is_some() {
+            let LogicalPlan::Scan { lock, .. } = &mut input else { return Err(Unsupported) };
+            *lock = policy;
+        }
+        Ok(ScalarProbe { kind, children, order, count, independent, input, predicates: child.filter, target })
     }).collect()
 }
 

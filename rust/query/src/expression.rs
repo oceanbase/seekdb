@@ -791,7 +791,12 @@ impl Expr {
     }
 
     pub fn references_outer(&self) -> bool {
-        matches!(self, Self::OuterColumn { .. }) || self.any_child(Self::references_outer)
+        self.references_beyond(0)
+    }
+
+    pub fn references_beyond(&self, depth: usize) -> bool {
+        matches!(self, Self::OuterColumn { levels, .. } | Self::OuterOutput { levels, .. } if *levels > depth)
+            || self.any_operand(|child| child.references_beyond(depth))
     }
 
     pub fn references_column(&self, id: super::CatalogColumnId) -> bool {
