@@ -62,7 +62,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     if !common_tables.is_empty() {
         frame.ctes = Some(&ctes);
     }
-    let Some(from) = bind_write_from(delete.sources(), frame, context.query, WriteTargetMode::DeleteRows, catalog)? else {
+    let Some(from) = bind_write_from(delete.sources(), frame, context.query, WriteTargetMode::DeleteRows, context.target, catalog)? else {
         return Ok(None);
     };
     let Some(targets) = delete_write_targets(delete.targets(), &from.scope, context.query)? else {

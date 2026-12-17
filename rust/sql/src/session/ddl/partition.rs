@@ -145,12 +145,13 @@ impl Session {
                 }) {
                     return Err(pseudo(Oid::UNKNOWN).into());
                 }
-                let expr = binding::bind_partition_key(
+                let expr = binding::bind_row_expression(
                     node,
                     table.clone(),
                     name.table.as_bytes(),
                     context,
                     &lookup,
+                    query::RowExpressionKind::PartitionKey,
                 )?;
                 if let Some(ty) = expr
                     .sql_type()
@@ -271,7 +272,7 @@ impl Session {
                     .binding(parent.schema.as_bytes(), false);
                 let eval_datum = |item: &Node, i: usize| {
                     let ty = map.key_type(i);
-                    let value = binding::bind_partition_bound(item, context, &lookup)?;
+                    let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
                     if matches!(value, query::Expr::Null) {
                         return Ok(Datum::Null);
                     }

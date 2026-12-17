@@ -112,7 +112,7 @@ impl Session {
         let mut programs = Vec::with_capacity(args.len());
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {
             let ty = ty.as_ref().ok_or_else(sql_error::unsupported)?;
-            let expr = binding::bind_execute_argument(node, context, &catalog)?;
+            let expr = binding::bind_scalar_expression(node, context, &catalog, binding::ScalarUse::ExecuteArgument)?;
             let input = expr.sql_type().and_then(|ty| ty.builtin());
             let value =
                 binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {

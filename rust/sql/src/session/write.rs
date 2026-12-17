@@ -61,7 +61,6 @@ impl WritePlan {
                         return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
                     }
                     table.catalog.schema = parent.schema_name.as_bytes().to_vec();
-                    table.name = target.source.name.as_text().to_vec();
                     let plan = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
                     children.push(plan);
                 }

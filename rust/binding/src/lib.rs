@@ -25,6 +25,8 @@ mod constraint;
 mod cte;
 pub mod ddl;
 mod defaults;
+mod expressions;
+pub use expressions::{bind_row_expression, bind_scalar_expression, ScalarUse};
 mod delete;
 mod grouping;
 pub mod index_expression;
@@ -239,6 +241,9 @@ pub struct ValuesTargetColumn<'a> {
 }
 
 pub struct StatementContext<'a> {
+    /// The relation already resolved and authorized as the DML target.
+    /// A nested SELECT must not inherit it as its own target.
+    pub target: Option<&'a catalog_types::Table>,
     pub query: BindingContext<'a>,
     pub safe_updates: bool,
 }
@@ -284,9 +289,9 @@ fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         NodeKind::Delete => {
             delete::bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
         }
-        NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, catalog)
+        NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, context.target, catalog)
             .map(|insert| insert.map(BoundStatement::Insert)),
-        NodeKind::Update => update::bind_update(syntax, original_sql, context.query, catalog)
+        NodeKind::Update => update::bind_update(syntax, original_sql, context.query, context.target, catalog)
             .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
     }
@@ -997,14 +1002,15 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     frame: namespace::QueryScope<'_, 'sql>,
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<BoundFrom<'sql>>> {
     let named = match sources {
         [source] => source.as_named_table(),
         _ => None,
     };
-    if let Some(target) = named.filter(|_| frame.ctes.is_none()) {
-        return Ok(bind_write_target(target, frame.original_sql, context, mode, catalog)?
+    if let Some(target) = named.filter(|_| resolved.is_some() || frame.ctes.is_none()) {
+        return Ok(bind_write_target(target, frame.original_sql, context, mode, resolved, catalog)?
             .filter(|table| !table.has_triggers)
             .map(|table| BoundFrom {
                 scope: RangeTable(vec![table]),
@@ -1039,12 +1045,16 @@ fn bind_write_target<'sql, C: BindingCatalog>(
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<ScopedTable<'sql>>> {
     let Some(source) = source_names(target, context) else {
         return Ok(None);
     };
-    let lookup = read_catalog_tables([&source], catalog, false, false).pop().expect("one write target");
+    let lookup = match resolved {
+        Some(table) => Ok(RelationLookup::Table(table.clone())),
+        None => read_catalog_tables([&source], catalog, false, false).pop().expect("one write target"),
+    };
     let Some(mut table) = bind_catalog_write_target(
         source, lookup, original_sql, ViewScope::root(context.view_definitions), context, mode, catalog,
     )? else {
@@ -1129,104 +1139,6 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     };
     assert_eq!(names.len(), lookups.len());
     lookups
-}
-
-/// Schema expressions see exactly one table, without subquery scopes or parameters.
-pub fn bind_row_expression(
-    node: &Node,
-    table: catalog_types::Table,
-    name: &[u8],
-    mut context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
-) -> error::Result<Expr> {
-    context.set_catalog_mode(true);
-    context.view_definition = true;
-    let mut tables = RangeTable::default();
-    let source = SourceName {
-        only: false,
-        offset: None,
-        schema: table.schema.clone(),
-        name: name.to_vec(),
-        alias: None,
-        schema_explicit: false,
-        index_hints: None,
-        sampling: None,
-    };
-    append_relation(
-        &mut tables,
-        source,
-        Ok(RelationLookup::Table(table)),
-        context,
-    )?
-    .ok_or_else(sql_error::unsupported)?;
-    bind_schema_expression(node, &tables, context, catalog)
-}
-
-/// EXECUTE arguments are scalar expressions in the caller's session,
-/// with no tables from the prepared statement in scope.
-pub fn bind_execute_argument(
-    node: &Node,
-    mut context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
-) -> error::Result<Expr> {
-    context.set_catalog_mode(true);
-    if node.contains_subquery() {
-        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-            "cannot use subquery in EXECUTE parameter").at_offset(node.span().start).into());
-    }
-    bind_schema_expression(node, &[], context, catalog)
-}
-
-pub fn bind_default(
-    node: &Node,
-    mut context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
-) -> error::Result<Expr> {
-    context.set_catalog_mode(true);
-    context.view_definition = true;
-    defaults::bind_expression(node, context, catalog, defaults::ScalarUse::Default)
-}
-
-pub fn bind_partition_bound(
-    node: &Node,
-    mut context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
-) -> error::Result<Expr> {
-    context.set_catalog_mode(true);
-    context.view_definition = true;
-    defaults::bind_expression(node, context, catalog, defaults::ScalarUse::PartitionBound)
-}
-
-pub fn bind_partition_key(
-    node: &Node,
-    table: catalog_types::Table,
-    name: &[u8],
-    context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
-) -> error::Result<Expr> {
-    use sql_error::{Diagnostic, SqlState};
-    if node.window_call().is_some() {
-        return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,
-            "window functions are not allowed in partition key expressions").into());
-    }
-    if aggregate::AggregateInput::read(node, context, 0).is_some() {
-        return Err(Diagnostic::error(SqlState::GROUPING_ERROR,
-            "aggregate functions are not allowed in partition key expressions").into());
-    }
-    if node.contains_subquery() {
-        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-            "cannot use subquery in partition key expression").into());
-    }
-    let value = bind_row_expression(node, table, name, context, catalog)?;
-    if value.contains_set_returning_call() {
-        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-            "set-returning functions are not allowed in partition key expressions").into());
-    }
-    if value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
-        return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
-            "functions in partition key expression must be marked IMMUTABLE").into());
-    }
-    Ok(value)
 }
 
 fn bind_schema_expression(

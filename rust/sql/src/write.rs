@@ -34,7 +34,6 @@ pub(crate) struct WriteTable<T> {
     pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub catalog: Table,
-    pub name: Vec<u8>,
     pub columns: Vec<WriteColumn>,
 }
 
@@ -72,18 +71,11 @@ pub fn prepare_write<T>(
     let table = resolve((&target.source).into(), &target.kind)?;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
+        target: Some(input),
         query: settings.binding(&input.schema, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::new(|name: &catalog_types::TableName<'_>| {
-        let matches = catalog_types::name_matches(true, &input.schema, name.schema)
-            && catalog_types::name_matches(true, &table.name, name.name);
-        Ok::<_, error::Error>(if matches {
-            catalog_types::RelationLookup::Table(input.clone())
-        } else {
-            catalog_types::RelationLookup::Missing
-        })
-    }, parameters, Some(resolver));
+    let snapshot = Snapshot::expression(resolver, parameters);
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;

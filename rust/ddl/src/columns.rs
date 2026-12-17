@@ -21,13 +21,7 @@ use catalog::{
 use catalog_types::{change::NotNullName, native_table::VersionedColumns};
 use std::collections::BTreeSet;
 
-#[derive(Clone)]
-pub enum ExpressionUse {
-    Check,
-    Index,
-    Statistics,
-    Assignment(sql_types::SqlType),
-}
+pub use query::RowExpressionKind as ExpressionUse;
 
 type Rebind<'a> =
     dyn Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a;

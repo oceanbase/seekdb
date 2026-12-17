@@ -37,6 +37,14 @@ pub struct Snapshot<'a, F> {
     parameters: Parameters<'a>,
 }
 
+type NoSources = fn(&TableName<'_>) -> error::Result<RelationLookup>;
+
+impl<'a> Snapshot<'a, NoSources> {
+    pub fn expression(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
+        Self::new(|_| Err(sql_error::unsupported()), parameters, Some(resolver))
+    }
+}
+
 impl<'a, F> Snapshot<'a, F> {
     fn resolver(&self) -> error::Result<::catalog::Resolver<'a, 'a>> {
         self.resolver

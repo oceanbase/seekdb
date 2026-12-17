@@ -46,42 +46,10 @@ impl Session {
                 name,
                 bind: Box::new(move |table, slot| {
                     let ty = table.codec().columns()[slot].column_type.sql_type.clone();
-                    let value = self.bind_row_expression(
-                        owner,
-                        resolver,
-                        table.metadata(),
-                        expression,
-                        ddl::ExpressionUse::Assignment(ty),
-                    )?;
-                    if value
-                        .exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-                    {
-                        return Err(sql_error::Diagnostic::error(
-                            sql_error::SqlState::INVALID_OBJECT_DEFINITION,
-                            "generation expression is not immutable",
-                        )
-                        .into());
-                    }
-                    if table.codec().is_virtual(slot) {
-                        if let Some(dependency) = value.virtual_dependency() {
-                            let kind = match dependency {
-                                query::VirtualDependency::Function => "function",
-                                query::VirtualDependency::Type => "type",
-                            };
-                            let mut error = sql_error::Diagnostic::error(
-                                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                                format!("generation expression uses user-defined {kind}"),
-                            );
-                            error.detail = Some(format!(
-                                "Virtual generated columns that make use of user-defined {kind}s are not yet supported."
-                            ));
-                            if expression.span().start > 0 {
-                                return Err(error.at_offset(expression.span().start).into());
-                            }
-                            return Err(error.into());
-                        }
-                    }
-                    Ok(value)
+                    self.bind_row_expression(
+                        owner, resolver, table.metadata(), expression,
+                        ddl::ExpressionUse::Generated { ty, virtual_column: table.codec().is_virtual(slot) },
+                    )
                 }),
             })
             .collect()
@@ -142,48 +110,6 @@ impl Session {
         let context = self
             .compile_settings()
             .binding(name.schema.as_bytes(), false);
-        let value = binding::bind_row_expression(
-            expression,
-            table,
-            name.table.as_bytes(),
-            context,
-            &lookup,
-        )?;
-        if value.contains_set_returning_call() {
-            let location = match usage {
-                ddl::ExpressionUse::Check => "check constraints",
-                ddl::ExpressionUse::Index => "index expressions",
-                ddl::ExpressionUse::Statistics => "statistics expressions",
-                ddl::ExpressionUse::Assignment(_) => "column expressions",
-            };
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                format!("set-returning functions are not allowed in {location}"),
-            ).into());
-        }
-        if let ddl::ExpressionUse::Assignment(ty) = usage {
-            return binding::assignment_expression(&lookup, value, ty);
-        }
-        if matches!(usage, ddl::ExpressionUse::Index)
-            && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-        {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_OBJECT_DEFINITION,
-                "functions in index expression must be marked IMMUTABLE",
-            )
-            .into());
-        }
-        if matches!(usage, ddl::ExpressionUse::Check)
-            && !matches!(value, query::Expr::Null)
-            && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type())
-        {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::DATATYPE_MISMATCH,
-                "argument of CHECK must be type boolean",
-            )
-            .into());
-        }
-
-        Ok(value)
+        binding::bind_row_expression(expression, table, name.table.as_bytes(), context, &lookup, usage)
     }
 }

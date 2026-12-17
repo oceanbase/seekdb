@@ -63,7 +63,7 @@ pub(crate) fn set<'a>(
             Some(resolver),
         );
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-        let input = binding::bind_default(node, context, &lookup)?;
+        let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;
         let literal = node
             .literal()

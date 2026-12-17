@@ -120,6 +120,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
+    resolved: Option<&catalog_types::Table>,
     catalog: &C,
 ) -> error::Result<Option<BoundUpdate<'sql>>> {
     let Some(update) = syntax.as_update() else {
@@ -143,7 +144,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         frame.ctes = Some(&ctes);
     }
     let mode = crate::view::WriteTargetMode::AssignColumns;
-    let Some(from) = bind_write_from(update.sources(), frame, context, mode, catalog)? else {
+    let Some(from) = bind_write_from(update.sources(), frame, context, mode, resolved, catalog)? else {
         return Ok(None);
     };
     if let [table] = &from.scope[..] {
