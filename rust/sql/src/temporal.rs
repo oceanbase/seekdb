@@ -75,7 +75,8 @@ impl TemporalConverter for DateOrder {
                     .num_days(),
                 0,
             ),
-            (TemporalKind::DateTime, Some(clock)) => {
+            (TemporalKind::DateTime, clock) => {
+                let clock = clock.unwrap_or("00:00:00");
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M:%S%.f")
                     .map_err(|_| TemporalConversionError::Invalid)?;
                 let digits = clock
