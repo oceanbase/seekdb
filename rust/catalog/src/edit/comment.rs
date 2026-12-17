@@ -18,6 +18,7 @@ use super::*;
 
 pub enum CommentTarget<'a> {
     Table,
+    View,
     Sequence,
     Column(&'a str),
     Index,
@@ -52,12 +53,17 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let kinds: &[&str] = match target {
             CommentTarget::Sequence => &["S"],
+            CommentTarget::View => &["v"],
             CommentTarget::Index => &["i", "I"],
             CommentTarget::Column(_) => &["r", "p", "v"],
             CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p"],
         };
         let class = self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
             .map_err(|error| match error {
+                Error::WrongObjectType if matches!(target, CommentTarget::View) =>
+                    Error::WrongRelationKind(name.table.into(), "view"),
+                Error::WrongObjectType if matches!(target, CommentTarget::Table) =>
+                    Error::WrongRelationKind(name.table.into(), "table"),
                 Error::NotOwner(_, name) if matches!(target, CommentTarget::Constraint(_)) =>
                     Error::NotOwner("relation", name),
                 other => other,
@@ -81,7 +87,7 @@ impl CatalogEdit<'_> {
                         name.into(), "table", format!(r#""{}""#, class.relname)))?;
                 ObjectAddress::constraint(row.oid)
             }
-            CommentTarget::Table | CommentTarget::Index | CommentTarget::Sequence => ObjectAddress::relation(class.oid),
+            CommentTarget::Table | CommentTarget::View | CommentTarget::Index | CommentTarget::Sequence => ObjectAddress::relation(class.oid),
         };
         w.set_comment(address, text)
     }

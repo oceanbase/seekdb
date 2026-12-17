@@ -21,6 +21,35 @@ pub enum ViewChange<'a> {
     SetSchema(&'a str),
 }
 
+impl Reader<'_> {
+    /// Existing output slots retain their identities, defaults, comments and
+    /// ACLs. Only the row type contract is supplied by the replacement rule.
+    fn check_view_columns(self, old: &[Attribute], new: &[Attribute]) -> Result<(), Error> {
+        if new.len() < old.len() {
+            return Err(Error::DropViewColumns);
+        }
+        let resolver = self.resolver();
+        for (before, after) in old.iter().zip(new) {
+            let name = &before.attname;
+            if *name != after.attname {
+                return Err(Error::RenameViewColumn(name.clone(), after.attname.clone()));
+            }
+            if before.atttypid != after.atttypid || before.atttypmod != after.atttypmod {
+                let label = |a: &Attribute| resolver.format_type(a.atttypid, Some(a.atttypmod as i32));
+                return Err(Error::ChangeViewColumnType(name.clone(), label(before)?, label(after)?));
+            }
+            if before.attcollation != after.attcollation {
+                return Err(Error::ChangeViewColumnCollation(
+                    name.clone(),
+                    resolver.collation_name(before.attcollation)?,
+                    resolver.collation_name(after.attcollation)?,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl CatalogEdit<'_> {
     pub fn stage_create_view(
         &self,
@@ -64,7 +93,7 @@ impl CatalogEdit<'_> {
         }
         class.reloptions = super::options::apply(None, options)?;
         class.relnatts = query.projection.len().try_into()?;
-        let mut attributes = query
+        let attributes = query
             .projection
             .iter()
             .enumerate()
@@ -82,14 +111,7 @@ impl CatalogEdit<'_> {
         let mut change = None;
         let old_rule = if let Some(old) = &previous {
             let columns = w.read.attributes(old.oid)?;
-            // Defaults belong to the view columns, independent of the SELECT rule.
-            for (new, old) in attributes.iter_mut().zip(&columns) {
-                new.atthasdef = old.atthasdef;
-                new.attacl.clone_from(&old.attacl);
-            }
-            if !attributes.starts_with(&columns) {
-                return Err(Error::InvalidViewReplacement);
-            }
+            w.read.check_view_columns(&columns, &attributes)?;
             if attributes.len() > columns.len() {
                 let width = columns.len();
                 let mut projection: Vec<_> = (0..width).map(Some).collect();

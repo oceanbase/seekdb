@@ -232,8 +232,16 @@ pub enum Error {
     RuleExists(String, String),
     #[error(r#"rule "{0}" for relation "{1}" does not exist"#)]
     MissingRule(String, String),
-    #[error("cannot drop, rename or change type of existing view columns")]
-    InvalidViewReplacement,
+    #[error("cannot drop columns from view")]
+    DropViewColumns,
+    #[error(r#"cannot change name of view column "{0}" to "{1}""#)]
+    RenameViewColumn(String, String),
+    #[error(r#"cannot change data type of view column "{0}" from {1} to {2}"#)]
+    ChangeViewColumnType(String, String, String),
+    #[error(r#"cannot change collation of view column "{0}" from "{1}" to "{2}""#)]
+    ChangeViewColumnCollation(String, String, String),
+    #[error(r#""{0}" is not a {1}"#)]
+    WrongRelationKind(String, &'static str),
     #[error("composite type {0} cannot be made a member of itself")]
     RecursiveType(String),
     #[error("column does not exist")]

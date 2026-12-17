@@ -2614,6 +2614,7 @@ impl Node {
 
 pub enum CommentTarget<'a> {
     Table,
+    View,
     Sequence,
     Column(&'a str),
     Index,
@@ -2628,6 +2629,7 @@ impl Node {
         let owner = TableNameSyntax::from_relation(nodes.next()?);
         let target = match self.value {
             0 => CommentTarget::Table,
+            6 => CommentTarget::View,
             4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,

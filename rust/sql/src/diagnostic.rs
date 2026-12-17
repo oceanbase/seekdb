@@ -373,7 +373,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
             Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) | Catalog::DuplicateDomainConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::InvalidViewReplacement | Catalog::RecursiveType(_) => Some(SqlState::INVALID_TABLE_DEFINITION),
+            Catalog::RenameViewColumn(..) => {
+                let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
+                report.hint = Some("Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.".into());
+                return Ok(report);
+            }
+            Catalog::DropViewColumns | Catalog::ChangeViewColumnType(..)
+            | Catalog::ChangeViewColumnCollation(..) | Catalog::RecursiveType(_) => Some(SqlState::INVALID_TABLE_DEFINITION),
+            Catalog::WrongRelationKind(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::MissingForeignColumn(_) | Catalog::UndefinedColumn(_) | Catalog::MissingColumn | Catalog::UnknownAttribute(..) | Catalog::UnknownAttributeNumber(..) =>
                 Some(SqlState::UNDEFINED_COLUMN),
             Catalog::NumberedTableColumn | Catalog::IncludedColumnStatistics(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),

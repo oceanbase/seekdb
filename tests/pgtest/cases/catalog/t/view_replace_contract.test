@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE ROLE v_reader;
+CREATE TABLE src(a int,b numeric(10,1),d text COLLATE "C");
+CREATE VIEW replace_v AS SELECT a,b,d FROM src;
+--error 42P01
+COMMENT ON VIEW missing_v IS 'gone';
+--error 42809
+COMMENT ON VIEW src IS 'oops';
+--error 42809
+COMMENT ON TABLE replace_v IS 'oops';
+COMMENT ON VIEW replace_v IS 'ticket';
+COMMENT ON COLUMN replace_v.d IS 'letters';
+GRANT SELECT(d) ON replace_v TO v_reader;
+ALTER VIEW replace_v ALTER d SET DEFAULT 'kept';
+--error 42P16
+CREATE OR REPLACE VIEW replace_v AS SELECT a FROM src;
+--error 42P16
+CREATE OR REPLACE VIEW replace_v AS SELECT a AS changed,b,d FROM src;
+--error 42P16
+CREATE OR REPLACE VIEW replace_v AS SELECT a::numeric AS a,b,d FROM src;
+--error 42P16
+CREATE OR REPLACE VIEW replace_v AS SELECT a,b::numeric(10,2) AS b,d FROM src;
+--error 42P16
+CREATE OR REPLACE VIEW replace_v AS SELECT a,b,d COLLATE "POSIX" FROM src;
+CREATE OR REPLACE VIEW replace_v AS SELECT a,b,d,0 AS x FROM src;
+--kill
+--start
+SELECT obj_description('replace_v'::regclass,'pg_class') AS note,col_description('replace_v'::regclass,3) AS label;
+INSERT INTO replace_v(a) VALUES(1);
+SET ROLE v_reader;
+SELECT d FROM replace_v;
+--error 42501
+SELECT a FROM replace_v;
+--error 42501
+COMMENT ON VIEW replace_v IS NULL;
+RESET ROLE;
+BEGIN;
+COMMENT ON VIEW replace_v IS 'changed';
+ROLLBACK;
+SELECT obj_description('replace_v'::regclass,'pg_class') AS note;
+COMMENT ON VIEW replace_v IS NULL;
+SELECT obj_description('replace_v'::regclass,'pg_class') AS note;
+DROP VIEW replace_v;
+DROP TABLE src;
+DROP ROLE v_reader;

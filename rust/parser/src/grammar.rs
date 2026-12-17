@@ -2889,6 +2889,7 @@ peg::parser! {
                         (if domain.is_some() { 5 } else { 3 }, Some(Node::name(constraint)))
                     }
                     / kw("sequence") { (4,None) }
+                    / kw("view") { (6,None) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
                 name:relation_name() kw("is") comment:(value:string() {Some(value)} / kw("null") {None}) {?
                 let mut name = name;

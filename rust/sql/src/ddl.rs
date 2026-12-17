@@ -340,6 +340,7 @@ pub(crate) fn prepare_ddl<'a>(
                     return Ok(Some(DdlStatement::CommentDomainConstraint(owner, name, text)));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
+                parser::CommentTarget::View => catalog::CommentTarget::View,
                 parser::CommentTarget::Sequence => catalog::CommentTarget::Sequence,
                 parser::CommentTarget::Index => catalog::CommentTarget::Index,
                 parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
