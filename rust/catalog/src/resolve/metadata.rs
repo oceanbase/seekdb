@@ -369,6 +369,12 @@ impl Resolver<'_, '_> {
                     rows.push(vec![
                         database.clone(), ns, name,
                         self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                        // information_schema matches the literal entries in pg_class.reloptions.
+                        text(match c.view_check_value() {
+                            Some("local") => "LOCAL",
+                            Some("cascaded") => "CASCADED",
+                            _ => "NONE",
+                        }),
                         yes_no(capabilities.events.updatable()),
                         yes_no(capabilities.events.inserts()),
                         yes_no(capabilities.triggers.updates()),

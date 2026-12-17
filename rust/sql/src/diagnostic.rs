@@ -373,6 +373,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 Some(SqlState::INVALID_TABLE_DEFINITION)
             }
             Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) | Catalog::DuplicateDomainConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::InvalidViewCheck(reason) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.hint = Some((*reason).into());
+                return Ok(report);
+            }
             Catalog::RenameViewColumn(..) => {
                 let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
                 report.hint = Some("Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.".into());

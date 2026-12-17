@@ -17,6 +17,34 @@ use super::*;
 use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCheckOption {
+    Local,
+    Cascaded,
+}
+
+impl ViewCheckOption {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("local") {
+            Some(Self::Local)
+        } else if value.eq_ignore_ascii_case("cascaded") {
+            Some(Self::Cascaded)
+        } else {
+            None
+        }
+    }
+}
+
+impl Class {
+    pub(crate) fn view_check_value(&self) -> Option<&str> {
+        self.reloptions
+            .as_deref()?
+            .trim_matches(['{', '}'])
+            .split(',')
+            .find_map(|item| item.strip_prefix("check_option="))
+    }
+}
+
 pub struct ViewMapping {
     pub source: RelationRef<'static>,
     pub columns: Vec<ViewColumn>,
@@ -33,7 +61,10 @@ impl ViewMapping {
     pub const NO_SOURCE: &'static str =
         "Views that do not select from a single table or view are not automatically updatable.";
 
-    pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
+    pub const NO_COLUMNS: &'static str =
+        "Views that have no updatable columns are not automatically updatable.";
+
+    fn validate(query: &Query<'_>) -> std::result::Result<(), &'static str> {
         if query.options.distinct {
             return Err("Views containing DISTINCT are not automatically updatable.");
         }
@@ -77,26 +108,59 @@ impl ViewMapping {
                 "Views that return set-returning functions are not automatically updatable.",
             );
         }
-        if query.relations.len() != 1 || !query.subqueries.is_empty() {
+        if !matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
+            || !query.subqueries.is_empty()
+        {
             return Err(Self::NO_SOURCE);
         }
+        Ok(())
+    }
+
+    pub(crate) fn validate_check(query: &Query<'_>) -> Result<()> {
+        Self::validate(query).map_err(Error::InvalidViewCheck)?;
+        if !query
+            .projection
+            .iter()
+            .any(|t| Self::target(&t.expression).is_ok())
+        {
+            return Err(Error::InvalidViewCheck(Self::NO_COLUMNS));
+        }
+        Ok(())
+    }
+
+    fn target(expression: &Expr) -> std::result::Result<u64, &'static str> {
+        match expression {
+            Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
+                Some(query::CatalogColumnId(TABLE_OID_COLUMN)) => {
+                    Err("View columns that refer to system columns are not updatable.")
+                }
+                Some(id) => Ok(id.0),
+                None => Err(
+                    "View columns that are not columns of their base relation are not updatable.",
+                ),
+            },
+            Expr::Call {
+                function: Function::WholeRow(_),
+                ..
+            } => Err("View columns that return whole-row references are not updatable."),
+            _ => Err("View columns that are not columns of their base relation are not updatable."),
+        }
+    }
+
+    pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
+        Self::validate(&query)?;
         let Some(RangeTableEntry::Table(source)) = query.relations.pop() else {
             return Err(Self::NO_SOURCE);
         };
-        let columns = query.projection.into_iter().map(|entry| {
-            let expression = entry.expression;
-            let target = match &expression {
-                Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
-                    Some(query::CatalogColumnId(TABLE_OID_COLUMN)) => Err("View columns that refer to system columns are not updatable."),
-                    Some(id) => Ok(id.0),
-                    None => Err("View columns that are not columns of their base relation are not updatable."),
-                },
-                Expr::Call { function: Function::WholeRow(_), .. } =>
-                    Err("View columns that return whole-row references are not updatable."),
-                _ => Err("View columns that are not columns of their base relation are not updatable."),
-            };
-            ViewColumn { expression, target }
-        }).collect();
+        let columns = query
+            .projection
+            .into_iter()
+            .map(|entry| {
+                let expression = entry.expression;
+                let target = Self::target(&expression);
+                ViewColumn { expression, target }
+            })
+            .collect();
         Ok(Self {
             source,
             columns,

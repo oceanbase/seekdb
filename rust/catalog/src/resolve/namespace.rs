@@ -564,6 +564,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(None)
     }
 
+    pub fn view_check_option(&self) -> Option<crate::ViewCheckOption> {
+        self.class.view_check_value().and_then(crate::ViewCheckOption::parse)
+    }
+
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
         if !self.is_view() || SystemView::from_oid(self.oid()).is_some() {

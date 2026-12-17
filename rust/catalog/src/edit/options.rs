@@ -82,6 +82,10 @@ impl CatalogEdit<'_> {
         changes: &[RelationOption<'_>],
     ) -> Result<(), Error> {
         let view = self.lock_class(name, "v", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        if changes.iter().any(|option| option.name == "check_option" && option.value.is_some()) {
+            let (query, _) = self.writer().read.view_definition(&view)?;
+            crate::ViewMapping::validate_check(&query)?;
+        }
         self.update_options(&view, changes)
     }
 

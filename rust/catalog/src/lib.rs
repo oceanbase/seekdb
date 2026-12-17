@@ -67,7 +67,7 @@ pub use index_keys::{IndexExpression, IndexPart, compile_index_predicate, compil
 mod rule;
 pub use rule::{InsertField, InsertProjection};
 mod view;
-pub use view::{SystemView, ViewColumn, ViewMapping};
+pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
 pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, StatementTrigger, TriggerEvent, TriggerProgram};
 mod expression;
@@ -228,6 +228,8 @@ pub enum Error {
     ProtectedCreation(String, String),
     #[error("view definition is not supported")]
     UnsupportedView,
+    #[error("WITH CHECK OPTION is supported only on automatically updatable views")]
+    InvalidViewCheck(&'static str),
     #[error(r#"rule "{0}" for relation "{1}" already exists"#)]
     RuleExists(String, String),
     #[error(r#"rule "{0}" for relation "{1}" does not exist"#)]

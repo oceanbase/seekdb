@@ -20,7 +20,7 @@ use query::{codec, Query, TargetEntry};
 use sql_types::SqlType;
 
 mod update;
-pub use update::{ViewColumn, ViewMapping};
+pub use update::{ViewCheckOption, ViewColumn, ViewMapping};
 pub(crate) use update::WriteCapabilities;
 
 macro_rules! system_views {
@@ -175,6 +175,7 @@ system_views! {
         ("table_schema", Oid::NAME, false),
         ("table_name", Oid::NAME, false),
         ("view_definition", Oid::TEXT, true),
+        ("check_option", Oid::TEXT, false),
         ("is_updatable", Oid::TEXT, false),
         ("is_insertable_into", Oid::TEXT, false),
         ("is_trigger_updatable", Oid::TEXT, false),
