@@ -40,6 +40,7 @@ pub(crate) struct GroupScope<'a> {
 pub(crate) struct GroupingInput<'sql> {
     keys: Vec<(ParsedSortKey<'sql>, GroupKey<'sql>)>,
     rollup: bool,
+    set_sizes: Option<Vec<usize>>,
 }
 
 enum GroupKey<'sql> {
@@ -51,10 +52,12 @@ enum GroupKey<'sql> {
 impl<'sql> GroupingInput<'sql> {
     pub(crate) fn read(grouping: ParsedGrouping<'sql>, context: BindingContext<'_>) -> Option<Self> {
         let mut keys = Vec::new();
+        let set_sizes = grouping.set_sizes();
         for sort in grouping.keys() {
             let mut pending = vec![(sort.expression, 0)];
             while let Some((node, depth)) = pending.pop() {
                 let key = if let Some(row) = node.row_expression() {
+                    if set_sizes.is_some() { return None; }
                     if depth >= MAX_EXPRESSION_DEPTH {
                         return None;
                     }
@@ -77,6 +80,7 @@ impl<'sql> GroupingInput<'sql> {
         Some(Self {
             keys,
             rollup: grouping.rollup(),
+            set_sizes,
         })
     }
 
@@ -128,12 +132,58 @@ impl<'sql> GroupingInput<'sql> {
                     || (sort.nulls == NullPlacement::Default && !descending),
             });
         }
+        let mut sets = Vec::new();
+        if let Some(sizes) = &self.set_sizes {
+            let mut inputs = std::mem::take(&mut keys).into_iter();
+            for &size in sizes {
+                let mut members = Vec::with_capacity(size);
+                for key in inputs.by_ref().take(size) {
+                    let index = keys.iter().position(|k| k.expression == key.expression)
+                        .unwrap_or_else(|| { keys.push(key); keys.len() - 1 });
+                    if !members.contains(&index) { members.push(index); }
+                }
+                sets.push(members);
+            }
+        }
         Ok(Some(Grouping {
+            sets,
             keys,
             explicit_direction,
             rollup: self.rollup,
         }))
     }
+}
+
+pub(crate) fn check_grouping_arguments(
+    projection: &[TargetEntry<'_>],
+    grouping: Option<&Grouping>,
+    having: &[query::Predicate],
+    order: &[SortKey],
+) -> error::Result<()> {
+    let matches_key = |expr: &Expr| grouping.is_some_and(|group| group.keys.iter().any(|key| {
+        match &key.expression {
+            Expr::OutputRef { index, .. } => projection.get(index.0).is_some_and(|entry| entry.expression == *expr),
+            key => key == expr,
+        }
+    }));
+    let invalid = |expr: &Expr| {
+        let mut invalid = false;
+        expr.visit_group_inputs(&[], &mut |node| {
+            if let Expr::Aggregate(agg) = node {
+                invalid |= agg.function == query::AggregateFunction::Grouping
+                    && !agg.arguments.iter().all(matches_key);
+            }
+        });
+        invalid
+    };
+    if projection.iter().any(|entry| invalid(&entry.expression))
+        || having.iter().any(|test| test.any_operand(invalid))
+        || order.iter().any(|key| invalid(&key.expression))
+    {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
+            "arguments to GROUPING must be grouping expressions of the associated query level").into());
+    }
+    Ok(())
 }
 
 fn output(index: usize, column: &TargetEntry<'_>) -> Expr {

@@ -554,8 +554,10 @@ fn generate_block<'sql, C: PlanCatalog>(
             input,
             having,
             keys,
+            sets,
             columns,
         } => {
+            spec.group_sets = sets;
             spec.group_keys = keys;
             spec.having = having;
             spec.projection = columns;

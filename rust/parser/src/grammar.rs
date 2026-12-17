@@ -1739,7 +1739,18 @@ peg::parser! {
                 / kw("sql_calc_found_rows") { Kind::FoundRows } / kw("straight_join") { Kind::StraightJoin }) { Node::new(kind,vec![]) }
             / (kw("sql_no_cache") / kw("sql_cache") / kw("high_priority") / kw("sql_small_result")
                 / kw("sql_big_result") / kw("sql_buffer_result")) { Node::missing() }
-        rule group_by(level: usize) -> Node = kw("group") kw("by") keys:((value:expr(level)
+        rule grouping_set(level: usize) -> Node
+            = values:("(" _ items:(expr(level) ** ("," _)) ")" _ { items }
+                / item:expr(level) { vec![item] }) {
+                Node::new(Kind::SortList, values.into_iter().map(|value|
+                    Node::new(Kind::SortKey, vec![value])).collect())
+            }
+        rule group_by(level: usize) -> Node
+            = enabled(mode.postgres) kw("group") kw("by") kw("grouping") kw("sets") "(" _
+                sets:(grouping_set(level) ++ ("," _)) ")" _ {
+                Node::new(Kind::GroupBy, vec![Node::new(Kind::GroupingSets, sets)])
+            }
+            / kw("group") kw("by") keys:((value:expr(level)
                 direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })? {
                     let mut children=vec![value];children.extend(direction.map(|kind| Node::new(kind,vec![])));
                     Node::new(Kind::SortKey,children)

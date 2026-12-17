@@ -813,6 +813,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
+    if context.catalog_types {
+        grouping::check_grouping_arguments(&projection, grouping.as_ref(), &having, &order)?;
+    }
     let lock_targets = lock::check_targets(query, &scope, context)?;
     Ok(Some(Query {
         options,

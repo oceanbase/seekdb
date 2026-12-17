@@ -64,6 +64,7 @@ impl<'sql> AggregateInput<'sql> {
             NodeKind::BoolAnd if context.catalog_types => AggregateFunction::BoolAnd,
             NodeKind::BoolOr if context.catalog_types => AggregateFunction::BoolOr,
             NodeKind::Every if context.catalog_types => AggregateFunction::Every,
+            NodeKind::Grouping if context.catalog_types => AggregateFunction::Grouping,
             NodeKind::Count => AggregateFunction::Count,
             NodeKind::JsonbObjectAgg if context.catalog_types => AggregateFunction::JsonbObjectAgg,
             NodeKind::JsonbAgg if context.catalog_types => AggregateFunction::JsonbAgg,
@@ -97,7 +98,7 @@ impl<'sql> AggregateInput<'sql> {
                 Vec::new()
             }
             [] => return None,
-            args if args.len() == 1 || (args.len() == 2 && matches!(function, AggregateFunction::StringAgg | AggregateFunction::JsonbObjectAgg)) || (function == AggregateFunction::Count && distinct) => args
+            args if function == AggregateFunction::Grouping || args.len() == 1 || (args.len() == 2 && matches!(function, AggregateFunction::StringAgg | AggregateFunction::JsonbObjectAgg)) || (function == AggregateFunction::Count && distinct) => args
                 .iter()
                 .map(|arg| OperandInput::read_nested(arg, context, false, depth + 1))
                 .collect::<Option<Vec<_>>>()?,
@@ -130,6 +131,10 @@ impl<'sql> AggregateInput<'sql> {
             return Ok(None);
         }
         self.function.check_supported(self.distinct)?;
+        if self.function == AggregateFunction::Grouping && self.arguments.len() > 31 {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "GROUPING must have fewer than 32 arguments").into());
+        }
         // HAVING aggregate arguments can refer to any input column.
         let argument_scope = if location == ColumnScope::Having {
             ColumnScope::HavingAggregate
@@ -264,6 +269,9 @@ pub(crate) fn result_type(
     context: BindingContext<'_>,
 ) -> Option<(SqlType, ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
+    if function == AggregateFunction::Grouping {
+        return Some((Oid::INT4.sql_type(), ColumnWidth::Default));
+    }
     if function == Count {
         return Some((Oid::INT8.sql_type(), ColumnWidth::declared(20, 20)));
     }

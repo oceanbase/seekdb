@@ -61,8 +61,13 @@ pub struct SortKey<'a> {
 pub struct Grouping<'a>(&'a Node);
 
 impl<'a> Grouping<'a> {
-    pub fn keys(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
-        grouping_keys(self.0).iter().map(sort_key)
+    pub fn keys(&self) -> impl Iterator<Item = SortKey<'a>> {
+        grouping_keys(self.0).map(sort_key)
+    }
+
+    pub fn set_sizes(&self) -> Option<Vec<usize>> {
+        child(self.0, Kind::GroupingSets).map(|sets|
+            sets.children.iter().map(|set| set.children.len()).collect())
     }
 
     pub fn rollup(&self) -> bool {
@@ -1082,8 +1087,10 @@ pub(crate) fn projection_alias_form(projection: &Node) -> AliasForm {
 pub(crate) fn projection_alias(projection: &Node) -> &Node {
     &projection.children[0].children[1]
 }
-pub(crate) fn grouping_keys(grouping: &Node) -> &[Node] {
-    list(grouping, Kind::SortList)
+pub(crate) fn grouping_keys(grouping: &Node) -> impl Iterator<Item = &Node> {
+    let lists = child(grouping, Kind::GroupingSets).unwrap_or(grouping);
+    lists.children.iter().filter(|node| node.kind == Kind::SortList)
+        .flat_map(|list| list.children.iter())
 }
 pub(crate) fn grouping_with_rollup(grouping: &Node) -> bool {
     child(grouping, Kind::Rollup).is_some()

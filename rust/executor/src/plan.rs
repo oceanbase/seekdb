@@ -100,11 +100,15 @@ impl SortKey {
     }
 }
 
-mod aggregate;
-pub use aggregate::AggregateCall;
+/// The grouping columns lead the sort. Ordered aggregate inputs follow.
+pub struct GroupingSet {
+    pub order: Vec<SortKey>,
+    pub key_count: usize,
+}
 
 #[derive(Debug)]
 pub enum AggregateExpr {
+    Grouping(Vec<InputSlot>),
     GroupKey(InputSlot),
     Call(AggregateCall),
     Extremum { slot: InputSlot, maximum: bool },
@@ -392,6 +396,7 @@ pub enum PhysicalNode<T, I> {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
+        sets: Vec<GroupingSet>,
         expressions: Vec<AggregateExpr>,
     },
     WindowAggregates {

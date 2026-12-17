@@ -48,6 +48,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub filter: Vec<Predicate>,
     pub having: Vec<Predicate>,
     pub group_keys: Vec<SortKey>,
+    pub group_sets: Vec<Vec<usize>>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub distinct_on: usize,
@@ -233,7 +234,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         columns.push(column);
     }
     let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
-    let needs_projection = has_aggregate && query.projection.iter().any(|t| {
+    let needs_projection = (has_aggregate || !query.group_sets.is_empty()) && query.projection.iter().any(|t| {
         !matches!(t.expression, Expr::Aggregate(_)) && !slot_expressions.contains(&&t.expression)
     });
     // A grouped ORDER BY can reference an unselected group key. Forward it
@@ -371,6 +372,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 let slot = scalar::InputSlot(slots.len());
                 let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
+                    (AggregateFunction::Grouping, arguments) => {
+                        let members = arguments.iter().map(|argument| {
+                            slot_expressions[..group_keys.len()].iter().position(|key| *key == argument)
+                                .map(scalar::InputSlot).ok_or(LoweringError::Unsupported)
+                        }).collect::<Result<Vec<_>, _>>()?;
+                        aggregates.push(AggregateExpr::Grouping(members));
+                        continue;
+                    }
                     (AggregateFunction::Count, []) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -452,9 +461,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
     if !aggregates.is_empty() && (aggregates.len() != target_count || !windows.is_empty()) {
         return Err(LoweringError::Unsupported);
     }
-    if !query.having.is_empty() && aggregates.is_empty() {
-        // A constant HAVING still forms a single group without GROUP BY,
-        // including when the input is empty.
+    if (!query.having.is_empty() || !query.group_sets.is_empty()) && aggregates.is_empty() {
+        // A constant projection or HAVING still needs one row per group,
+        // including an empty grouping set over an empty input.
         aggregates.push(AggregateExpr::CountAll);
     }
     let mut has_hidden_columns = !hidden_keys.is_empty();
@@ -612,7 +621,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
     if grouped || !window_plans.is_empty() || ordering.is_some() {
         let input_layout = Arc::new(RowLayout::new(columns));
         if grouped {
-            if !group_order.is_empty() {
+            let mut sets = Vec::with_capacity(query.group_sets.len());
+            for members in &query.group_sets {
+                let mut order = members.iter().map(|&i| group_keys.get(i).copied()
+                    .ok_or(LoweringError::Unsupported)).collect::<Result<Vec<_>, _>>()?;
+                order.extend_from_slice(&group_order[group_keys.len()..]);
+                sets.push(executor::plan::GroupingSet { order, key_count: members.len() });
+            }
+            if sets.is_empty() && !group_order.is_empty() {
                 root = PhysicalNode::Sort {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
@@ -623,6 +639,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 keys: group_keys,
+                sets,
                 expressions: aggregates,
             };
             if !group_probes.is_empty() {

@@ -169,6 +169,7 @@ impl TargetEntry<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AggregateFunction {
+    Grouping,
     ArrayAgg,
     JsonbAgg,
     JsonbObjectAgg,
@@ -196,6 +197,7 @@ impl AggregateFunction {
     pub fn name(self) -> &'static str {
         use AggregateFunction::*;
         match self {
+            Grouping => "grouping",
             BoolAnd => "bool_and",
             BoolOr => "bool_or",
             Every => "every",

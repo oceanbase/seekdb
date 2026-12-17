@@ -267,6 +267,7 @@ pub enum NodeKind {
     FullJoin,
     ColumnList,
     GroupBy,
+    GroupingSets,
     WithRollup,
     Rollup,
     DefaultInt,

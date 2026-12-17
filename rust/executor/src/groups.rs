@@ -342,7 +342,7 @@ impl Group {
                       _=>return Err(Error::InvalidProgram.into()),
                     }continue;
                 }
-                AggregateExpr::GroupKey(_) => continue,
+                AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_) => continue,
                 AggregateExpr::CountDistinct(slot) => {
                     let value = row.get(slot.0).ok_or(Error::MissingInput)?;
                     if value.is_null() { continue; }
@@ -441,11 +441,15 @@ impl Group {
                 AggregateExpr::NumericSum(_) | AggregateExpr::JsonbAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
-                    let index = keys
-                        .iter()
-                        .position(|key| key.slot == *input)
-                        .ok_or(Error::InvalidRow)?;
-                    self.key[index].clone()
+                    keys.iter().position(|key| key.slot == *input)
+                        .map_or(ScalarValue::NULL, |index| self.key[index].clone())
+                }
+                AggregateExpr::Grouping(inputs) => {
+                    // Omitted keys set a bit even if the input value itself was NULL.
+                    let mask = inputs.iter().fold(0i64, |bits, input| {
+                        (bits << 1) | i64::from(!keys.iter().any(|key| key.slot == *input))
+                    });
+                    ScalarValue::bigint(mask)
                 }
                 AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::CountDistinct(_) => ScalarValue::bigint(
                     i64::try_from(state.unwrap_or_default())
@@ -466,6 +470,73 @@ impl Group {
         }
         Ok(row)
     }
+}
+
+/// Project the input once, then sort those rows in place for each set.
+/// The current set and cursor survive pulls so LIMIT can stop between groups.
+pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>,
+    sets: &[crate::plan::GroupingSet],
+    layout: &RowLayout,
+    exprs: &[AggregateExpr],
+    eval: scalar::EvalContext<'_>,
+    check: &dyn Fn() -> Result<(), E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    use crate::spill::SortRow;
+    let mut rows = Vec::new();
+    let mut retained = budget.reserve();
+    let mut memory = budget.reserve();
+    let mut loaded = false;
+    let mut set = 0;
+    let mut cursor = 0;
+    let mut bound = Vec::new();
+    run(&mut |max| {
+        if !loaded {
+            while let Some(batch) = child(max)? {
+                check()?;
+                for row in batch {
+                    let row = SortRow::new(row, rows.len(), false)?;
+                    retained.grow(row.retained_bytes().saturating_add(size_of::<SortRow>()))?;
+                    rows.push(row);
+                }
+            }
+            loaded = true;
+        }
+        let mut out = Vec::new();
+        while set < sets.len() && out.len() < max.get() {
+            check()?;
+            let spec = &sets[set];
+            let keys = &spec.order[..spec.key_count];
+            if cursor == 0 {
+                bound = SortKey::bind_all(&spec.order, layout)?;
+                if !bound.is_empty() {
+                    crate::operators::sort(&mut rows, &bound, check)?;
+                }
+            }
+            // Only the empty grouping set produces a group on empty input.
+            if !rows.is_empty() || keys.is_empty() {
+                let first = rows.get(cursor).map(SortRow::values).transpose()?.unwrap_or_default();
+                let mut group = Group::new(first, keys, exprs)?;
+                memory.resize(group.bytes())?;
+                while let Some(row) = rows.get(cursor) {
+                    if cursor.is_multiple_of(1024) { check()?; }
+                    let values = row.values()?;
+                    if !same_group(&group.key, values, &bound[..keys.len()])? { break; }
+                    group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
+                    cursor += 1;
+                }
+                out.push(group.emit(keys, exprs)?);
+                memory.resize(0)?;
+            }
+            if cursor == rows.len() {
+                set += 1;
+                cursor = 0;
+            }
+        }
+        Ok((!out.is_empty()).then_some(out))
+    })
 }
 
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(

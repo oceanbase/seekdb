@@ -699,9 +699,13 @@ fn instantiate<R: StatementReader>(
                 crate::groups::distinct(child, keys, input_layout, memory, run)
             })
         }
-        PhysicalNode::Aggregate { input, input_layout, keys, expressions } => {
+        PhysicalNode::Aggregate { input, input_layout, keys, sets, expressions } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
+                if sets.is_empty() {
+                    crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
+                } else {
+                    crate::groups::grouping_sets(child, sets, input_layout, expressions, eval, &check, memory, run)
+                }
             })
         }
         PhysicalNode::WindowAggregates { input, input_layout, partition, expressions, outputs } => {

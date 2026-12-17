@@ -134,6 +134,9 @@ pub struct BindingWarning {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Grouping {
+    /// Each set indexes the distinct grouping keys. An empty outer list
+    /// denotes an ordinary GROUP BY, while an empty inner list is ().
+    pub sets: Vec<Vec<usize>>,
     pub keys: Vec<SortKey>,
     pub explicit_direction: bool,
     pub rollup: bool,

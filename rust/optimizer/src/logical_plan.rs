@@ -100,6 +100,7 @@ pub enum LogicalPlan<'sql> {
     },
     Aggregate {
         input: Box<Self>,
+        sets: Vec<Vec<usize>>,
         having: Vec<Predicate>,
         keys: Vec<SortKey>,
         columns: Vec<TargetEntry<'sql>>,
