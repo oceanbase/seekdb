@@ -844,8 +844,10 @@ impl<'sql> OperandInput<'sql> {
                             return crate::overload::call(*function, values, result.sql_type()).map(Some);
                         }
                         Self::Call(schema, name, _, args) => {
-                            return crate::overload::bind_at(catalog, *schema,
-                                sql_types::postgres::routines::CallName::Function(name), values, args).map(Some);
+                            let mut value = crate::overload::bind_at(catalog, *schema,
+                                sql_types::postgres::routines::CallName::Function(name), values, args)?;
+                            crate::overload::bind_json_rows(scope.tables, catalog, &mut value)?;
+                            return Ok(Some(value));
                         }
                         Self::Trim(TrimFunction::Trim, _, _) => {
                             // SQL TRIM stores direction first and the input last.

@@ -18,7 +18,7 @@ mod identity;
 pub use identity::{procedure_input, type_input};
 
 mod record;
-pub(crate) use record::whole_row;
+pub(crate) use record::{bind_json_rows, whole_row};
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;

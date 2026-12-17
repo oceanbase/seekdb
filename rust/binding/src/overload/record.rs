@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve the named composite at binding time. Record values use the same
+//! Resolve named composites and anonymous rows at binding time. Record values use the same
 //! physical representation as stored composite columns.
 use super::*;
 use sql_types::postgres::Oid;
@@ -26,7 +26,7 @@ fn construct(function: Function, fields: Vec<Expr>, oid: Oid) -> error::Result<E
         sql: None,
         function,
         operands: fields.into(),
-        return_type:named(oid),
+        return_type: if oid == Oid::RECORD { oid.sql_type() } else { named(oid) },
         nullable:false,
     })
 }
@@ -37,17 +37,25 @@ pub(crate) fn whole_row(
     catalog: &dyn Builtins,
 ) -> error::Result<Option<Expr>> {
     for table in tables {
-        let query::RangeTableEntry::Table(relation) = &table.relation else {
-            continue;
-        };
-        if relation.alias.as_deref().unwrap_or(&relation.name) != name {
+        use query::RangeTableEntry;
+        if table.relation.visible_name() != name {
             continue;
         }
-        let text =
-            |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| sql_error::unsupported());
-        let Some(oid) = catalog.type_oid(Some(&text(&relation.schema)?), &text(&relation.name)?)?
-        else {
-            return Ok(None);
+        let oid = match &table.relation {
+            RangeTableEntry::Table(relation) if relation.id != catalog_types::Oid::INVALID => {
+                let text = |bytes: &[u8]| {
+                    String::from_utf8(bytes.to_vec()).map_err(|_| sql_error::unsupported())
+                };
+                let Some(oid) = catalog.type_oid(Some(&text(&relation.schema)?), &text(&relation.name)?)?
+                else {
+                    return Ok(None);
+                };
+                oid
+            }
+            // Materialized CTEs have a scan handle but no catalog row type.
+            RangeTableEntry::Table(_) | RangeTableEntry::Derived { .. }
+            | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,
+            _ => continue,
         };
         let fields = table
             .columns
@@ -60,43 +68,52 @@ pub(crate) fn whole_row(
     Ok(None)
 }
 
-pub(super) fn array(
+// Anonymous records have no catalog descriptor to look up at execution.
+// Expand JSONB value arguments while their output labels are still in scope.
+pub(crate) fn bind_json_rows(
+    tables: &crate::Scope<'_>,
     catalog: &dyn Builtins,
-    value: Expr,
-    target: SqlType,
-    element: Oid,
-) -> error::Result<Expr> {
-    if value.sql_type().as_ref() == Some(&target) {
-        return Ok(value);
-    }
-    if matches!(value, Expr::Null) {
-        return super::call(Function::Cast, vec![value], target);
-    }
-    let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
-    if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }
-    let input = std::str::from_utf8(&literal.bytes)?;
-    let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
-        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
-    if array.lower != 1 { return Err(sql_error::unsupported()); }
-    let mut fields = Vec::with_capacity(array.elements.len());
-    for text in array.elements {
-        let expr = match text {
-            None => Expr::Null,
-            Some(value) => Expr::Literal(Box::new(query::Literal {
-                bytes: value.into_bytes().into_boxed_slice(),
-                return_type: literal.return_type.clone(),
-                form: LiteralForm::Text,
-            })),
+    expr: &mut Expr,
+) -> error::Result<()> {
+    use query::AggregateFunction;
+    use sql_types::postgres::routines::SessionFunction;
+    let (values, keys): (&mut [Expr], bool) = match expr {
+        Expr::Call { function, operands, .. } => match function.implementation() {
+            Some(Implementation::Session(SessionFunction::ToJsonb(_) | SessionFunction::JsonBuildArray)) => (operands, false),
+            Some(Implementation::Session(SessionFunction::JsonBuildObject)) => (operands, true),
+            _ => return Ok(()),
+        },
+        Expr::Aggregate(agg) => match agg.function {
+            AggregateFunction::JsonbAgg => (&mut agg.arguments, false),
+            AggregateFunction::JsonbObjectAgg => (&mut agg.arguments, true),
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    for (i, value) in values.iter_mut().enumerate() {
+        if keys && i % 2 == 0 {
+            continue;
+        }
+        let Expr::Call { function: Function::WholeRow(id), return_type, operands, .. } = value else {
+            continue;
         };
-        fields.push(cast(catalog, expr, element, Coercion::Explicit)?);
+        if return_type.oid() != Oid::RECORD {
+            continue;
+        }
+        let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
+        let columns = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
+        let mut args = Vec::with_capacity(2 * operands.len());
+        for (column, field) in columns.zip(operands.iter_mut()) {
+            args.push(crate::scalar::text_literal(std::borrow::Cow::Borrowed(&column.name), None,
+                LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
+            args.push(std::mem::replace(field, Expr::Null));
+        }
+        *value = super::bind(catalog, Some("pg_catalog"), CallName::Function("jsonb_build_object"), args)?;
     }
-    Ok(Expr::Call {
-        sql: None, function: Function::ArrayConstructor, operands: fields.into(),
-        return_type: target, nullable: false,
-    })
+    Ok(())
 }
 
-pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
+pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid) -> error::Result<Expr> {
     let fields = catalog.composite_fields(oid)?;
     if value.sql_type() == Some(named(oid)) {
         return Ok(value);

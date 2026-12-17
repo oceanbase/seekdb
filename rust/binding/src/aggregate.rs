@@ -193,6 +193,7 @@ impl<'sql> AggregateInput<'sql> {
             if let Some(catalog) = parameters.builtins() {
                 let name = self.function.name();
                 let mut value = crate::overload::function(catalog, name, arguments)?;
+                crate::overload::bind_json_rows(scope.tables, catalog, &mut value)?;
                 if let Expr::Aggregate(agg) = &mut value {
                     agg.filter = filter;
                     agg.order = order;
