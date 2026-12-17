@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use pgwire::api::portal::Format;
-use pgwire::api::results::DataRowEncoder;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
 use values::ScalarValue;
@@ -34,7 +33,7 @@ pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
-    encoder: Option<DataRowEncoder>,
+    encoder: Option<types::RowEncoder>,
     pending: BytesMut,
     count: usize,
     temporal_formats: Option<pgwire::types::format::FormatOptions>,
@@ -124,17 +123,10 @@ impl<'a> Rows<'a> {
                     fields.iter().map(Into::into).collect(),
                 ))?;
             }
-            self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
+            self.encoder = Some(types::RowEncoder::new(columns, fields));
         }
         for row in batch {
-            let row = types::encode(
-                self.encoder.as_mut().unwrap(),
-                columns,
-                &row,
-                names,
-                self.zone,
-                self.format,
-            )?;
+            let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, self.zone)?;
             self.append(&row)?;
             self.count += 1;
             // Let the client consume the first row even if producing the next

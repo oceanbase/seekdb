@@ -184,49 +184,96 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
         .collect()
 }
 
-pub(super) fn encode(
-    encoder: &mut DataRowEncoder,
-    columns: &[SelectColumn],
-    values: &[ScalarValue],
-    names: sql::ObjectNames<'_>,
-    zone: chrono_tz::Tz,
-    format: &Format,
-) -> error::Result<DataRow> {
-    if columns.len() != values.len() {
-        return Err(sql_error::invalid_row());
-    }
-    for (slot, (column, value)) in columns.iter().zip(values).enumerate() {
-        if column.descriptor.sql_type.oid() == Oid::REGPROC
-            && format.format_for(slot) == FieldFormat::Text
-            && !value.is_null()
-        {
-            let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(sql_error::invalid_row)?;
-            let label = column.procedure_label(Oid(id))?;
-            encoder.encode_field(&Object(id, label.into_owned())).map_err(|_| sql_error::invalid_row())?;
-            continue;
+// Result-local only. Object labels still use the current execution snapshot.
+pub(super) struct RowEncoder {
+    row: DataRowEncoder,
+    columns: Vec<ColumnEncoding>,
+}
+
+struct ColumnEncoding {
+    base: SqlType,
+    format: FieldFormat,
+    text: TextOutput,
+    procedure_label: bool,
+}
+
+#[derive(Clone, Copy)]
+enum TextOutput {
+    Plain,
+    Json,
+    Network,
+    Geometry,
+    Interval,
+    Snapshot,
+    Point,
+    RecordArray,
+    Array,
+}
+
+impl ColumnEncoding {
+    fn new(ty: &SqlType, format: FieldFormat) -> Self {
+        let base = ty.base_type();
+        let text = match base.oid() {
+            Oid::JSON | Oid::JSONB => TextOutput::Json,
+            Oid::INET | Oid::CIDR => TextOutput::Network,
+            Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => TextOutput::Geometry,
+            Oid::INTERVAL => TextOutput::Interval,
+            Oid::PG_SNAPSHOT => TextOutput::Snapshot,
+            Oid::POINT => TextOutput::Point,
+            _ if base.record_element().is_some() => TextOutput::RecordArray,
+            oid if oid.array_element().is_some() => TextOutput::Array,
+            _ => TextOutput::Plain,
+        };
+        Self {
+            base: base.clone(),
+            format,
+            text,
+            procedure_label: ty.oid() == Oid::REGPROC && format == FieldFormat::Text,
         }
-        encode_value(
-            encoder,
-            &column.descriptor.sql_type,
-            value,
-            Some(names),
-            zone,
-            format.format_for(slot),
-        )?;
     }
-    Ok(encoder.take_row())
+}
+
+impl RowEncoder {
+    pub(super) fn new(columns: &[SelectColumn], fields: Vec<FieldInfo>) -> Self {
+        let columns = columns.iter().zip(&fields)
+            .map(|(column, field)| ColumnEncoding::new(&column.descriptor.sql_type, field.format()))
+            .collect();
+        Self { row: DataRowEncoder::new(fields.into()), columns }
+    }
+
+    pub(super) fn encode(
+        &mut self,
+        columns: &[SelectColumn],
+        values: &[ScalarValue],
+        names: sql::ObjectNames<'_>,
+        zone: chrono_tz::Tz,
+    ) -> error::Result<DataRow> {
+        if columns.len() != values.len() || self.columns.len() != values.len() {
+            return Err(sql_error::invalid_row());
+        }
+        for ((encoding, column), value) in self.columns.iter().zip(columns).zip(values) {
+            if encoding.procedure_label && !value.is_null() {
+                let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(sql_error::invalid_row)?;
+                let label = column.procedure_label(Oid(id))?;
+                self.row.encode_field(&Object(id, label.into_owned())).map_err(|_| sql_error::invalid_row())?;
+            } else {
+                encode_value(&mut self.row, encoding, value, Some(names), zone)?;
+            }
+        }
+        Ok(self.row.take_row())
+    }
 }
 
 fn encode_value(
     encoder: &mut DataRowEncoder,
-    ty: &SqlType,
+    encoding: &ColumnEncoding,
     value: &ScalarValue,
     names: Option<sql::ObjectNames<'_>>,
     zone: chrono_tz::Tz,
-    format: FieldFormat,
 ) -> error::Result<()> {
-    let ty = ty.base_type();
+    let ty = &encoding.base;
+    let format = encoding.format;
     let oid = ty.oid();
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
@@ -275,51 +322,51 @@ fn encode_value(
             if text.contains('\0') {
                 return Err(sql_error::invalid_row());
             }
-                match Some(oid) {
-                    Some(Oid::JSON | Oid::JSONB) => encoder.encode_field(&super::catalog_value::JsonField(text)),
-                    Some(ty @ (Oid::INET | Oid::CIDR)) => {
-                        let value = sql_types::postgres::Network::parse(text, ty == Oid::CIDR)
-                            .ok_or_else(sql_error::invalid_row)?;
-                        encoder.encode_field(&super::catalog_value::NetworkField(value))
-                    }
-                    Some(ty @ (Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON)) => {
-                        let geometry = sql_types::postgres::Geometry::parse(text, ty).map_err(|_| sql_error::invalid_row())?;
-                        encoder.encode_field(&super::catalog_value::GeometryField(geometry))
-                    }
-                    Some(Oid::INTERVAL) => {
-                        let interval = sql::interval::parse(text).map_err(|_| sql_error::invalid_row())?;
-                        encoder.encode_field(&super::catalog_value::IntervalField(interval))
-                    }
-                    Some(Oid::PG_SNAPSHOT) => {
-                        let snapshot = sql_types::postgres::PgSnapshot::parse(text).ok_or_else(sql_error::invalid_row)?;
-                        encoder.encode_field(&super::catalog_value::SnapshotField(snapshot))
-                    }
-                    Some(Oid::POINT) => {
-                        let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
-                        encoder.encode_field(&super::catalog_value::PointField(point))
-                    }
-                    // The array is already formatted. Passing it as a
-                    // string to an array encoder would quote the entire
-                    // value as one element. Keep the real OID on the field.
-                    _ if ty.record_element().is_some() => {
-                        if format != FieldFormat::Text {
-                            return Err(sql_error::unsupported());
-                        }
-                        encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
-                    }
-                    Some(ty) if ty.array_element().is_some() => {
-                        let mut array = sql_types::postgres::Array::parse(text, ty).ok_or_else(sql_error::invalid_row)?;
-                        if ty == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
-                            for item in array.elements.iter_mut().flatten() {
-                                let id = item.parse().map_err(|_| sql_error::invalid_row())?;
-                                *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
-                            }
-                        }
-                        encoder.encode_field(&ArrayField { ty, array })
-                    }
-                    _ => encoder.encode_field(&text),
+            match encoding.text {
+                TextOutput::Json => encoder.encode_field(&super::catalog_value::JsonField(text)),
+                TextOutput::Network => {
+                    let value = sql_types::postgres::Network::parse(text, oid == Oid::CIDR)
+                        .ok_or_else(sql_error::invalid_row)?;
+                    encoder.encode_field(&super::catalog_value::NetworkField(value))
                 }
+                TextOutput::Geometry => {
+                    let geometry = sql_types::postgres::Geometry::parse(text, oid).map_err(|_| sql_error::invalid_row())?;
+                    encoder.encode_field(&super::catalog_value::GeometryField(geometry))
+                }
+                TextOutput::Interval => {
+                    let interval = sql::interval::parse(text).map_err(|_| sql_error::invalid_row())?;
+                    encoder.encode_field(&super::catalog_value::IntervalField(interval))
+                }
+                TextOutput::Snapshot => {
+                    let snapshot = sql_types::postgres::PgSnapshot::parse(text).ok_or_else(sql_error::invalid_row)?;
+                    encoder.encode_field(&super::catalog_value::SnapshotField(snapshot))
+                }
+                TextOutput::Point => {
+                    let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
+                    encoder.encode_field(&super::catalog_value::PointField(point))
+                }
+                // The array is already formatted. Passing it as a
+                // string to an array encoder would quote the entire
+                // value as one element. Keep the real OID on the field.
+                TextOutput::RecordArray => {
+                    if format != FieldFormat::Text {
+                        return Err(sql_error::unsupported());
+                    }
+                    encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
+                }
+                TextOutput::Array => {
+                    let mut array = sql_types::postgres::Array::parse(text, oid).ok_or_else(sql_error::invalid_row)?;
+                    if oid == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                        for item in array.elements.iter_mut().flatten() {
+                            let id = item.parse().map_err(|_| sql_error::invalid_row())?;
+                            *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
+                        }
+                    }
+                    encoder.encode_field(&ArrayField { ty: oid, array })
+                }
+                TextOutput::Plain => encoder.encode_field(&text),
             }
+        }
         ScalarValueView::Binary { bytes, .. } if oid == Oid::UUID => {
             let id = sql_types::postgres::Uuid::from_slice(bytes).map_err(|_| sql_error::invalid_row())?;
             encoder.encode_field(&super::catalog_value::UuidField(id))
@@ -660,7 +707,7 @@ mod tests {
                 assert_eq!(values[0].as_bytes().unwrap(), Some(binary.as_slice()));
                 let field = FieldInfo::new("c".into(), None, None, Type::CHAR, format);
                 let mut encoder = DataRowEncoder::new(vec![field].into());
-                encode_value(&mut encoder, &declaration, &values[0], None, chrono_tz::UTC, format).unwrap();
+                encode_value(&mut encoder, &ColumnEncoding::new(&declaration, format), &values[0], None, chrono_tz::UTC).unwrap();
                 let expected = [&(payload.len() as i32).to_be_bytes(), payload].concat();
                 assert_eq!(encoder.take_row().data.as_ref(), expected);
             }
@@ -689,7 +736,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &state, &member, None, chrono_tz::UTC, FieldFormat::Binary).unwrap();
+        encode_value(&mut encoder, &ColumnEncoding::new(&state, FieldFormat::Binary), &member, None, chrono_tz::UTC).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
