@@ -27,12 +27,15 @@ use sql::SelectColumn;
 
 use super::types;
 
+// An executor batch can be a single row. Bound buffering across batches of one statement.
+const ROW_BUFFER_LIMIT: usize = 32 * 1024;
+
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<DataRowEncoder>,
-    frame: BytesMut,
+    pending: BytesMut,
     count: usize,
     temporal_formats: Option<pgwire::types::format::FormatOptions>,
     zone: chrono_tz::Tz,
@@ -49,7 +52,7 @@ impl<'a> Rows<'a> {
             format,
             expected,
             encoder: None,
-            frame: BytesMut::new(),
+            pending: BytesMut::new(),
             count: 0,
             temporal_formats: None,
             zone: chrono_tz::UTC,
@@ -124,21 +127,46 @@ impl<'a> Rows<'a> {
             self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
         }
         for row in batch {
-            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, &row,names,self.zone,self.format)?;
-            self.send(&frame)?;
+            let row = types::encode(
+                self.encoder.as_mut().unwrap(),
+                columns,
+                &row,
+                names,
+                self.zone,
+                self.format,
+            )?;
+            self.append(&row)?;
             self.count += 1;
+            if self.pending.len() >= ROW_BUFFER_LIMIT {
+                self.flush()?;
+            }
         }
         Ok(())
     }
 
+    pub(super) fn send(&mut self, message: &impl Message) -> error::Result<()> {
+        self.append(message)?;
+        self.flush()
+    }
+
+    fn append(&mut self, message: &impl Message) -> error::Result<()> {
+        let start = self.pending.len();
+        // pgwire can append the message tag before rejecting an oversized frame.
+        message.encode(&mut self.pending).map_err(|_| {
+            self.pending.truncate(start);
+            sql_error::invalid_row().into()
+        })
+    }
+
     // The handler flushes pgwire before entering SQL execution. It is the only
     // writer on this worker until the synchronous executor returns.
-    pub(super) fn send(&mut self, message: &impl Message) -> error::Result<()> {
-        self.frame.clear();
-        message
-            .encode(&mut self.frame)
-            .map_err(|_| sql_error::invalid_row())?;
-        if let Err(error) = write_frame(self.socket, &self.frame) {
+    pub(super) fn flush(&mut self) -> error::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let result = write_frame(self.socket, &self.pending);
+        self.pending.clear();
+        if let Err(error) = result {
             // A partial frame cannot be followed by a protocol error response.
             let _ = self.socket.shutdown(Shutdown::Both);
             return Err(sql::OutputError(error).into());

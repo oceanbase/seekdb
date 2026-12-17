@@ -412,6 +412,8 @@ impl QueryHandler {
         let reply = session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
             output.write(columns, batch, names)
         });
+        // Complete rows precede both CommandComplete and ErrorResponse.
+        output.flush().map_err(errors::query_error)?;
         if reply.is_ok() {
             output.report(&mut session).map_err(errors::query_error)?;
         }
