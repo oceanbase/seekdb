@@ -223,6 +223,19 @@ Ok(self.access.resolver()?.partition_key(Oid(id as u32))?.map_or(ScalarValue::NU
             (PartitionConstraint, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
             }
+            (RelationIsUpdatable, [id, triggers]) => {
+                let mask = self.access.resolver()?.relation_is_updatable(
+                    oid_arg(id)?, triggers.as_i64() == Ok(Some(1)),
+                )?;
+                Ok(ScalarValue::bigint(mask.into()))
+            }
+            (ColumnIsUpdatable, [id, number, triggers]) => {
+                let number = number.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                let granted = self.access.resolver()?.column_is_updatable(
+                    oid_arg(id)?, number.try_into()?, triggers.as_i64() == Ok(Some(1)),
+                )?;
+                Ok(ScalarValue::boolean(granted))
+            }
             (PartitionRoot, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
                     .map_or(ScalarValue::NULL, |oid| ScalarValue::bigint((*oid).into())))

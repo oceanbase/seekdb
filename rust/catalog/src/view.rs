@@ -177,6 +177,9 @@ system_views! {
         ("view_definition", Oid::TEXT, true),
         ("is_updatable", Oid::TEXT, false),
         ("is_insertable_into", Oid::TEXT, false),
+        ("is_trigger_updatable", Oid::TEXT, false),
+        ("is_trigger_deletable", Oid::TEXT, false),
+        ("is_trigger_insertable_into", Oid::TEXT, false),
     ];
     InfoColumns 13545 "columns" 13547 13207 [
         ("table_catalog", Oid::NAME, false),

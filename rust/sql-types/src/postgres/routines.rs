@@ -224,6 +224,8 @@ pub enum SessionFunction {
     ToRegnamespace,
     ToRegrole,
     PartitionRoot,
+    RelationIsUpdatable,
+    ColumnIsUpdatable,
     PartitionKey,
     PartitionConstraint,
     GenerateSeries,
@@ -620,6 +622,8 @@ routines! {
     3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, Session(PartitionAncestors);
     3352: pg_get_partkeydef(OID) -> TEXT, Session(PartitionKey);
     3408: pg_get_partition_constraintdef(OID) -> TEXT, Session(PartitionConstraint);
+    3842: pg_relation_is_updatable(REGCLASS,BOOL) -> INT4, Session(RelationIsUpdatable);
+    3843: pg_column_is_updatable(REGCLASS,INT2,BOOL) -> BOOL, Session(ColumnIsUpdatable);
     3424: pg_partition_root(REGCLASS) -> REGCLASS, Session(PartitionRoot);
     6121: pg_relation_is_publishable(REGCLASS) -> BOOL, Session(Publishable);
     395: array_to_string(ANYARRAY,TEXT) -> TEXT, ArrayToString;

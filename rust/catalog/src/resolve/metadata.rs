@@ -21,6 +21,21 @@ fn text(input: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 impl Resolver<'_, '_> {
+    pub fn relation_is_updatable(self, oid: Oid, triggers: bool) -> Result<i32> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(0) };
+        let mut writes = crate::view::WriteCapabilities::new(triggers);
+        Ok(writes.get(self.reader, &class)?.events.mask())
+    }
+
+    pub fn column_is_updatable(self, oid: Oid, number: i16, triggers: bool) -> Result<bool> {
+        if number <= 0 {
+            return Ok(false);
+        }
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(false) };
+        let mut writes = crate::view::WriteCapabilities::new(triggers);
+        Ok(writes.get(self.reader, &class)?.column(number as u64).updatable())
+    }
+
     pub fn object_acl(self, class: Oid, id: Oid, sub: i32) -> Result<Option<String>> {
         let read = self.reader;
         Ok(match class {
@@ -342,24 +357,27 @@ impl Resolver<'_, '_> {
                     rows.push(vec![ns, text(base.relname), name, ScalarValue::NULL, text(sql)]);
                 }
                 (InfoTables, "r" | "p" | "v") => {
-                    let columns = writes.columns(reader, &c)?;
+                    let capabilities = writes.get(reader, &c)?;
                     rows.push(vec![
                         database.clone(), ns, name,
                         text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
-                        yes_no(columns.is_none_or(|cols| cols.iter().any(|col| col.insert))),
+                        yes_no(capabilities.events.inserts()),
                     ]);
                 }
                 (InfoViews, "v") => {
-                    let columns = writes.columns(reader, &c)?.unwrap_or_default();
+                    let capabilities = writes.get(reader, &c)?;
                     rows.push(vec![
                         database.clone(), ns, name,
                         self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
-                        yes_no(columns.iter().any(|col| col.update)),
-                        yes_no(columns.iter().any(|col| col.insert)),
+                        yes_no(capabilities.events.updatable()),
+                        yes_no(capabilities.events.inserts()),
+                        yes_no(capabilities.triggers.updates()),
+                        yes_no(capabilities.triggers.deletes()),
+                        yes_no(capabilities.triggers.inserts()),
                     ]);
                 }
                 (InfoColumns, "r" | "p" | "v") => {
-                    let columns = writes.columns(reader, &c)?;
+                    let capabilities = writes.get(reader, &c)?;
                     for a in reader.attributes(c.oid)? {
                         if a.attisdropped != 0 {
                             continue;
@@ -434,7 +452,7 @@ impl Resolver<'_, '_> {
                             text(if identity.is_some_and(|id| id.options.cycle) { "YES" } else { "NO" }),
                             text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),
                             generation,
-                            yes_no(columns.is_none_or(|cols| cols.get((a.attnum - 1) as usize).is_some_and(|col| col.update))),
+                            yes_no(capabilities.column(a.attnum as u64).updatable()),
                         ]);
                     }
                 }

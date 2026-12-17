@@ -105,78 +105,144 @@ impl ViewMapping {
     }
 }
 
+/// pg_relation_is_updatable returns one bit per PostgreSQL CmdType.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ColumnWrites {
-    pub insert: bool,
-    pub update: bool,
+pub(crate) struct Events(u8);
+
+impl Events {
+    const UPDATE: u8 = 1 << 2;
+    const INSERT: u8 = 1 << 3;
+    const DELETE: u8 = 1 << 4;
+    const ALL: Self = Self(Self::INSERT | Self::UPDATE | Self::DELETE);
+
+    pub fn mask(self) -> i32 {
+        self.0.into()
+    }
+
+    pub fn inserts(self) -> bool {
+        self.0 & Self::INSERT != 0
+    }
+    pub fn updates(self) -> bool {
+        self.0 & Self::UPDATE != 0
+    }
+    pub fn deletes(self) -> bool {
+        self.0 & Self::DELETE != 0
+    }
+    pub fn updatable(self) -> bool {
+        self.updates() && self.deletes()
+    }
 }
 
-/// Scoped to one metadata scan. Memoize each view in a chain once and
-/// preserve separate capabilities for aliases of different source columns.
+#[derive(Default)]
+pub(crate) struct RelationWrites {
+    pub events: Events,
+    pub triggers: Events,
+    /// Tables accept every user attribute. View slots map to the events
+    /// supported by the corresponding attribute of their direct source.
+    columns: Option<Vec<Events>>,
+}
+
+impl RelationWrites {
+    pub fn column(&self, number: u64) -> Events {
+        match &self.columns {
+            None => self.events,
+            Some(columns) => number
+                .checked_sub(1)
+                .and_then(|n| columns.get(n as usize))
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn instead_triggers(reader: Reader<'_>, class: &Class) -> Result<Events> {
+    let mut events = Events::default();
+    if class.relhastriggers != 0 {
+        for trigger in reader.children::<Trigger>(Oid(2701), class.oid)? {
+            let kind = trigger.tgtype;
+            // pg_trigger uses separate timing, row and operation bits.
+            if kind & (64 | 1) != (64 | 1) {
+                continue;
+            }
+            if kind & 4 != 0 {
+                events.0 |= Events::INSERT;
+            }
+            if kind & 8 != 0 {
+                events.0 |= Events::DELETE;
+            }
+            if kind & 16 != 0 {
+                events.0 |= Events::UPDATE;
+            }
+        }
+    }
+    Ok(events)
+}
+
+/// Memoize shared view chains within a single metadata scan and snapshot.
 #[derive(Default)]
 pub(crate) struct WriteCapabilities {
-    views: BTreeMap<Oid, Vec<ColumnWrites>>,
+    include_triggers: bool,
+    relations: BTreeMap<Oid, RelationWrites>,
 }
 
 impl WriteCapabilities {
-    pub(crate) fn columns(
-        &mut self,
-        reader: Reader<'_>,
-        class: &Class,
-    ) -> Result<Option<&[ColumnWrites]>> {
-        if matches!(class.relkind.as_str(), "r" | "p") {
-            return Ok(None);
+    pub fn new(include_triggers: bool) -> Self {
+        Self {
+            include_triggers,
+            ..Default::default()
         }
+    }
+
+    pub fn get(&mut self, reader: Reader<'_>, class: &Class) -> Result<&RelationWrites> {
         self.resolve(reader, class, 0)?;
-        Ok(Some(&self.views[&class.oid]))
+        Ok(&self.relations[&class.oid])
     }
 
     fn resolve(&mut self, reader: Reader<'_>, class: &Class, depth: usize) -> Result<()> {
-        if self.views.contains_key(&class.oid) {
+        if self.relations.contains_key(&class.oid) {
             return Ok(());
         }
         if depth >= 64 {
-            return Err(Error::InvalidCatalog);
+            return Err(Error::UnsupportedView);
         }
-        let mut fields = Vec::new();
-        if class.relkind == "v" && SystemView::from_oid(class.oid).is_none() {
+        let mut writes = RelationWrites::default();
+        if matches!(class.relkind.as_str(), "r" | "p") {
+            writes.events = Events::ALL;
+        } else if class.relkind == "v" && SystemView::from_oid(class.oid).is_none() {
+            writes.triggers = instead_triggers(reader, class)?;
+            if self.include_triggers {
+                writes.events = writes.triggers;
+            }
+            for rule in reader.children::<Rewrite>(Oid(2693), class.oid)? {
+                if rule.is_instead != 0 && rule.ev_qual == "<>" {
+                    writes.events.0 |= match rule.ev_type.as_str() {
+                        "2" => Events::UPDATE,
+                        "3" => Events::INSERT,
+                        "4" => Events::DELETE,
+                        _ => continue,
+                    };
+                }
+            }
             let (query, _) = reader.view_definition(class)?;
-            let width = query.projection.len();
+            let mut columns = vec![writes.events; query.projection.len()];
             if let Ok(mapping) = ViewMapping::analyze(query) {
                 let base = reader.require::<Class>(mapping.source.id)?;
-                let table = matches!(base.relkind.as_str(), "r" | "p");
-                if !table {
-                    self.resolve(reader, &base, depth + 1)?;
-                }
-                for field in mapping.columns {
-                    fields.push(match field.target {
-                        Err(_) => ColumnWrites::default(),
-                        Ok(_) if table => ColumnWrites {
-                            insert: true,
-                            update: true,
-                        },
-                        Ok(id) => id
-                            .checked_sub(1)
-                            .and_then(|slot| self.views[&base.oid].get(slot as usize))
-                            .copied()
-                            .unwrap_or_default(),
-                    });
+                self.resolve(reader, &base, depth + 1)?;
+                let source = &self.relations[&base.oid];
+                // DELETE only needs a writable source, even if every
+                // projected column is an expression.
+                writes.events.0 |= source.events.0 & Events::DELETE;
+                for (column, field) in columns.iter_mut().zip(mapping.columns) {
+                    if let Ok(id) = field.target {
+                        column.0 |= source.column(id).0;
+                    }
+                    column.0 |= source.events.0 & Events::DELETE;
+                    writes.events.0 |= column.0;
                 }
             }
-            // An unconditional INSTEAD rule consumes NEW even when the
-            // defining SELECT has no automatically writable columns.
-            if reader
-                .children::<Rewrite>(Oid(2693), class.oid)?
-                .iter()
-                .any(|r| r.ev_type == "3" && r.is_instead != 0 && r.ev_qual == "<>")
-            {
-                fields.resize(width, ColumnWrites::default());
-                for f in &mut fields {
-                    f.insert = true;
-                }
-            }
+            writes.columns = Some(columns);
         }
-        self.views.insert(class.oid, fields);
+        self.relations.insert(class.oid, writes);
         Ok(())
     }
 }
