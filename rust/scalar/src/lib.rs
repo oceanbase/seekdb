@@ -282,6 +282,8 @@ pub enum BinaryOp {
     MulSigned,
     DivSigned(DivisionByZero),
     ModSigned(DivisionByZero),
+    BitAndSigned,
+    BitOrSigned,
     Floating(FloatingOperation, DivisionByZero),
     RoundDecimal,
     TruncateDecimal,
@@ -469,7 +471,7 @@ impl BinaryOp {
                     Err(error) => Err(Error::Decimal(error)),
                 }
             }
-            AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
+            AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) | BitAndSigned | BitOrSigned => {
                 let (
                     ScalarValueView::Signed { value: left, .. },
                     ScalarValueView::Signed { value: right, .. },
@@ -478,6 +480,8 @@ impl BinaryOp {
                     return Err(Error::TypeMismatch);
                 };
                 let operation = match self {
+                    BitAndSigned => return Ok(ScalarValue::bigint(left & right)),
+                    BitOrSigned => return Ok(ScalarValue::bigint(left | right)),
                     AddSigned => IntegerOperation::Add,
                     SubSigned => IntegerOperation::Sub,
                     MulSigned => IntegerOperation::Mul,

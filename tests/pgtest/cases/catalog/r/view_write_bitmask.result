@@ -1,0 +1,17 @@
+grouped	nested	mask	signed	missing
+0	1	5	-6	NULL
+short	medium	wide
+smallint	integer	bigint
+large	explicit_op	named
+2147483655	2	5
+id	flags	writable
+1	28	t
+2	16	f
+id	flags
+1	28
+2	20
+3	8
+4	NULL
+id	flags	writable
+1	28	t
+2	20	t

@@ -402,6 +402,8 @@ pub enum Implementation {
     Negate,
     Compare(super::Comparison),
     Arithmetic(Arithmetic),
+    BitAnd,
+    BitOr,
     Round,
     Trunc,
     Ceil,
@@ -956,6 +958,10 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     }
 }
 
+const fn integer_binary(oid: u32, name: &'static str, args: &'static [Oid; 2], implementation: Implementation) -> Routine {
+    Routine { operator: None, oid: Oid(oid), name, args, result: args[0], implementation }
+}
+
 /// All operator procedures, shared by bootstrap, binding and stored queries.
 pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
     super::OPERATORS.iter().map(|op| (op.oid, op.operation.symbol(), Routine::from(op)))
@@ -963,6 +969,12 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
         .chain([(Oid(654), "||", CONCAT), (Oid(375), "||", ARRAY_CONCAT),
             (Oid(2779), "||", TEXT_ANY_CAT), (Oid(2780), "||", ANY_TEXT_CAT)])
         .chain([
+            (Oid(1874), "&", integer_binary(1892, "int2and", &[Oid::INT2; 2], Implementation::BitAnd)),
+            (Oid(1875), "|", integer_binary(1893, "int2or", &[Oid::INT2; 2], Implementation::BitOr)),
+            (Oid(1880), "&", integer_binary(1898, "int4and", &[Oid::INT4; 2], Implementation::BitAnd)),
+            (Oid(1881), "|", integer_binary(1899, "int4or", &[Oid::INT4; 2], Implementation::BitOr)),
+            (Oid(1886), "&", integer_binary(1904, "int8and", &[Oid::INT8; 2], Implementation::BitAnd)),
+            (Oid(1887), "|", integer_binary(1905, "int8or", &[Oid::INT8; 2], Implementation::BitOr)),
             (Oid(2750), "&&", array_predicate(2747, "arrayoverlap", ArrayPredicate::Overlap)),
             (Oid(2751), "@>", array_predicate(2748, "arraycontains", ArrayPredicate::Contains)),
             (Oid(2752), "<@", array_predicate(2749, "arraycontained", ArrayPredicate::ContainedBy)),

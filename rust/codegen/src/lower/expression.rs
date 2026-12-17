@@ -407,6 +407,12 @@ impl<'a> Lowering<'a> {
                             .map(|arg| self.expression(arg))
                             .collect::<Result<_, _>>()?,
                     },
+                    (Implementation::BitAnd, [left, right]) => PhysicalExprKind::Binary(
+                        BinaryOp::BitAndSigned, self.expression(left)?, self.expression(right)?,
+                    ),
+                    (Implementation::BitOr, [left, right]) => PhysicalExprKind::Binary(
+                        BinaryOp::BitOrSigned, self.expression(left)?, self.expression(right)?,
+                    ),
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
