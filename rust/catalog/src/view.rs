@@ -126,7 +126,8 @@ system_views! {
     ];
     Activity 12083 "pg_stat_activity" 12085 11 [
         ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
-        ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false), ("state", Oid::TEXT, true),
+        ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false),
+        ("wait_event_type", Oid::TEXT, true), ("state", Oid::TEXT, true),
         ("backend_type", Oid::TEXT, false),
     ];
     UserMappings 12094 "pg_user_mappings" 12096 11 [

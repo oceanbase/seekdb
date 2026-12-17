@@ -164,6 +164,10 @@ impl AdvisoryLocks {
         self.rollback(tx, 0);
     }
 
+    pub(super) fn waiting_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
+        self.waiting.iter().map(|request| request.tx)
+    }
+
     pub(super) fn blocking_clients(&self, tx: TxId) -> impl Iterator<Item = u32> + '_ {
         self.waiting
             .iter()

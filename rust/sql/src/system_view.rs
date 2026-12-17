@@ -51,12 +51,13 @@ impl Backends {
         self.0.lock().unwrap().remove(&pid);
     }
 
-    pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
+    pub(crate) fn rows(&self, waiting: &std::collections::BTreeSet<u32>) -> Vec<Vec<ScalarValue>> {
         self.0.lock().unwrap().iter().map(|(&pid, backend)| {
             let active = backend.active.load(std::sync::atomic::Ordering::Relaxed);
             vec![
                 ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
                 ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
+                if waiting.contains(&(pid as u32)) { text("Lock") } else { ScalarValue::NULL },
                 text(if active { "active" } else { "idle" }), text("client backend"),
             ]
         }).collect()

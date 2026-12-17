@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE target(id int primary key, n int);
+INSERT INTO target VALUES (1,1);
+--source include/ddl_sessions.inc
+BEGIN;
+UPDATE target SET n=2 WHERE id=1;
+--switch waiter
+--send
+UPDATE target SET n=3 WHERE id=1;
+--source include/wait_for_ddl_lock.inc
+SELECT count(*) AS blocked FROM pg_stat_activity WHERE datname=current_database() AND state='active' AND wait_event_type='Lock';
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS released FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock';
+SELECT n FROM target;
+BEGIN;
+SELECT pg_try_advisory_xact_lock(1122) AS held;
+--switch waiter
+--send
+SELECT pg_advisory_xact_lock(1122) AS resumed;
+--source include/wait_for_ddl_lock.inc
+SELECT count(*) AS advisory_waiters FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock';
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS released FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock';
+--disconnect observer
+--disconnect waiter
+DROP TABLE target;

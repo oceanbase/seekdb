@@ -364,6 +364,22 @@ impl super::Snapshot {
 }
 
 impl Engine {
+    /// Take one consistent snapshot of queued lock requests. A release watch
+    /// without a waiting transaction is not a lock wait.
+    pub fn lock_waiting_clients(&self) -> BTreeSet<u32> {
+        let state = self.reader.state.read().unwrap();
+        let waits = &state.live.lock_waits;
+        waits.waits.keys().copied().filter(|&id| waits.waiting_edge(id).is_some())
+            .chain(waits.object_lock_waiters.values().map(|wait| wait.tx))
+            .chain(waits.schema_lock_waiters.iter().copied())
+            .chain(waits.advisory.waiting_transactions())
+            .filter_map(|id| state.transactions.get(&id))
+            .filter(|entry| entry.outcome() == Outcome::Active)
+            .map(|entry| entry.workspace().client_id)
+            .filter(|&client| client != 0)
+            .collect()
+    }
+
     pub fn client_is_blocked_by(&self, client: u32, candidates: &[u32]) -> bool {
         let state = self.reader.state.read().unwrap();
         let mut owners = Vec::new();
