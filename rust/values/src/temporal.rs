@@ -115,9 +115,33 @@ fn numeric_offset(text: &[u8]) -> Option<i32> {
 }
 
 impl Temporal {
+    /// PostgreSQL reserves both endpoints. Preserve them across epoch and
+    /// time zone conversions so comparisons use the ordinary signed order.
+    pub fn timestamp_infinity(micros: i64) -> Option<&'static str> {
+        match micros {
+            i64::MAX => Some("infinity"),
+            i64::MIN => Some("-infinity"),
+            _ => None,
+        }
+    }
+
+    pub fn parse_timestamp_infinity(input: &[u8]) -> Option<i64> {
+        let text = input.trim_ascii();
+        if text.eq_ignore_ascii_case(b"infinity") || text.eq_ignore_ascii_case(b"+infinity") {
+            Some(i64::MAX)
+        } else if text.eq_ignore_ascii_case(b"-infinity") {
+            Some(i64::MIN)
+        } else {
+            None
+        }
+    }
+
     /// ISO PostgreSQL wire and cast representation of a UTC instant.
     pub fn timestamptz_text(micros: i64, offset: i32) -> Option<String> {
         use std::fmt::Write;
+        if let Some(text) = Self::timestamp_infinity(micros) {
+            return Some(text.to_owned());
+        }
         let local = micros.checked_add(i64::from(offset) * MICROS_PER_SECOND)?;
         let mut text = Self::DateTime(Some(local)).iso_text()?;
         let seconds = offset.unsigned_abs();
@@ -139,6 +163,9 @@ impl Temporal {
         precision: FractionalSecondsPrecision,
         zone: Option<&dyn TimestampTimeZone>,
     ) -> Option<i64> {
+        if let Some(value) = Self::parse_timestamp_infinity(input) {
+            return Some(value);
+        }
         let text = input.trim_ascii();
         let (civil, offset) = match text
             .get(10..)?

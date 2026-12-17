@@ -54,6 +54,11 @@ impl TemporalConverter for DateOrder {
         kind: TemporalKind,
         text: &[u8],
     ) -> Result<TemporalValue, TemporalConversionError> {
+        if kind == TemporalKind::DateTime {
+            if let Some(value) = values::Temporal::parse_timestamp_infinity(text) {
+                return Ok(TemporalValue::Valid { value, scale: 0 });
+            }
+        }
         let text = std::str::from_utf8(text).map_err(|_| TemporalConversionError::Invalid)?;
         if text.trim().eq_ignore_ascii_case("epoch") {
             return Ok(TemporalValue::Valid { value: 0, scale: 0 });

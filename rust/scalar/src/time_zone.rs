@@ -76,6 +76,9 @@ pub(super) fn convert(
         })?;
     let clock = NamedTimeZone::new(zone);
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
+    if values::Temporal::timestamp_infinity(micros).is_some() {
+        return Ok(ScalarValue::bigint(micros));
+    }
     let seconds = micros.div_euclid(1_000_000);
     let offset = if to_local {
         clock.offset_at_utc(seconds)?
@@ -113,6 +116,9 @@ pub(super) fn truncate(
     let unit = std::str::from_utf8(unit.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
+    if values::Temporal::timestamp_infinity(micros).is_some() {
+        return Ok(ScalarValue::bigint(micros));
+    }
     let offset = zone
         .map(|z| z.offset_at_utc(micros.div_euclid(SECOND)))
         .transpose()?

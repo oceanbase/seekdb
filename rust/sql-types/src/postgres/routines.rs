@@ -167,6 +167,7 @@ casts! {
     10163: CHAR => INT4, Explicit, 77;
     10164: INT4 => CHAR, Explicit, 78;
     10176: TIMESTAMP => DATE, Assignment, 2029;
+    10178: TIMESTAMP => TIMESTAMPTZ, Implicit, 2028;
     10179: TIMESTAMPTZ => DATE, Assignment, 1178;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, 2027;
     10208: REGPROC => REGPROCEDURE, Implicit, 0;

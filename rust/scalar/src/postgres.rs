@@ -80,6 +80,9 @@ fn render_view(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error>
             Temporal::Date(n.try_into().ok()).iso_text().ok_or(Error::InvalidTemporal)?
         }
         ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
+            if let Some(text) = Temporal::timestamp_infinity(n) {
+                return Ok(text.to_owned());
+            }
             Temporal::DateTime(Some(n)).iso_text().ok_or(Error::InvalidTemporal)?
         }
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
@@ -335,6 +338,11 @@ fn convert(
             if target == source && result.typmod() == source_type.typmod() {
                 return Ok(value);
             }
+            if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && target != Oid::DATE
+                && value.as_i64()?.and_then(Temporal::timestamp_infinity).is_some()
+            {
+                return Ok(value);
+            }
             let mut literal = if source == Oid::TIMESTAMPTZ && target != source {
                 let micros = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
                 let offset = zone
@@ -350,6 +358,11 @@ fn convert(
             } else {
                 render_view(view, source)?
             };
+            if target != Oid::DATE {
+                if let Some(n) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
+                    return Ok(ScalarValue::bigint(n));
+                }
+            }
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
             }
@@ -470,7 +483,9 @@ fn convert(
             Ok(ScalarValue::bigint(i64::from(n as u32)))
         }
         Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR | Oid::CHAR => {
-            let mut s = if source == Oid::TIMESTAMPTZ {
+            let mut s = if source == Oid::TIMESTAMPTZ
+                && value.as_i64()?.and_then(Temporal::timestamp_infinity).is_none()
+            {
                 let micros = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
                 let offset = zone
                     .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
@@ -860,6 +875,9 @@ pub(super) fn timestamp_difference(left: &ScalarValue, right: &ScalarValue) -> R
     let (Some(left), Some(right)) = (left.as_i64()?, right.as_i64()?) else {
         return Ok(ScalarValue::NULL);
     };
+    if Temporal::timestamp_infinity(left).is_some() || Temporal::timestamp_infinity(right).is_some() {
+        return Err(Error::TemporalFieldOverflow);
+    }
     let diff = left.checked_sub(right).ok_or(Error::TemporalFieldOverflow)?;
     const DAY: i64 = 86_400_000_000;
     let days = i32::try_from(diff / DAY).map_err(|_| Error::TemporalFieldOverflow)?;
@@ -939,6 +957,9 @@ pub(super) fn shift_timestamp(
     };
     let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let interval = pg_interval::Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal)?;
+    if Temporal::timestamp_infinity(utc).is_some() {
+        return Ok(ScalarValue::bigint(utc));
+    }
     let sign = if subtract { -1i64 } else { 1 };
     let checked = |v: Option<i64>| v.ok_or(Error::TemporalFieldOverflow);
     // Months and days advance the local calendar separately. Resolve the
