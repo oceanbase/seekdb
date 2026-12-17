@@ -453,7 +453,18 @@ fn instantiate<R: StatementReader>(
                     child,
                     None,
                     |left, _| {
-                        let context = EvalContext { outer: Some(left), ..eval };
+                        // A lateral child may reference both its left input
+                        // and ancestors of the enclosing correlated query.
+                        let prefixed;
+                        let outer = if condition.parent_width == 0 {
+                            left
+                        } else {
+                            let parent = eval.outer.unwrap_or_default()
+                                .get(..condition.parent_width).ok_or(Error::MissingInput)?;
+                            prefixed = [parent, left].concat();
+                            &prefixed
+                        };
+                        let context = EvalContext { outer: Some(outer), ..eval };
                         let inner::Prepared::Rows { values, _memory, .. } =
                             inner::prepare(inner, params, reader, control, context, memory)?
                         else { return Err(R::invalid_row()) };

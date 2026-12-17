@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE candidates(id int primary key, k int);
+CREATE TABLE attempts(id int primary key, k int, step int);
+INSERT INTO candidates VALUES(1,9),(2,2),(3,7);
+INSERT INTO attempts VALUES(20,9,2),(21,9,5),(22,2,1);
+SELECT EXISTS (SELECT 1 FROM candidates a JOIN LATERAL (SELECT b.step FROM attempts b WHERE b.k=a.k ORDER BY b.id DESC LIMIT 1) d ON true WHERE a.id=1 AND NOT EXISTS (SELECT 1 FROM attempts c WHERE c.k=a.k AND c.step>d.step)) AS eligible;
+SELECT EXISTS (SELECT 1 FROM candidates a JOIN LATERAL (SELECT b.step FROM attempts b WHERE b.k=a.k ORDER BY b.id ASC LIMIT 1) d ON true WHERE a.id=1 AND NOT EXISTS (SELECT 1 FROM attempts c WHERE c.k=a.k AND c.step>d.step)) AS eligible;
+SELECT p.id,EXISTS (SELECT 1 FROM candidates a JOIN LATERAL (SELECT b.step FROM attempts b WHERE b.k=a.k AND b.step>=p.id ORDER BY b.id DESC LIMIT 1) d ON true WHERE a.k=p.k) AS ready FROM candidates p ORDER BY p.id;
+DROP TABLE attempts,candidates;

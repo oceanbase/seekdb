@@ -143,8 +143,9 @@ fn input<C: PlanCatalog>(
         }
         LogicalPlan::Inline { input, schema, alias, name, lateral } => {
             let child = if lateral && !previous.is_empty() {
-                if !parents.is_empty() { return Err(Unsupported.into()); }
-                generate_block(*input, catalog, false, previous)?.0
+                let mut scopes = parents.to_vec();
+                scopes.push(previous);
+                generate_block(*input, catalog, false, &scopes)?.0
             } else {
                 generate(*input, catalog, false)?.0
             };
@@ -399,12 +400,12 @@ fn generate_block<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
-    parent: &[Vec<u64>],
+    parents: &[&[Vec<u64>]],
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     if let LogicalPlan::Page { input, limit } = node {
         use executor::plan::RowBound;
         use query::{BoundParameter, Expr};
-        let (mut plan, origins) = generate_block(*input, catalog, parallel, parent)?;
+        let (mut plan, origins) = generate_block(*input, catalog, parallel, parents)?;
         let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, Unsupported> {
             let (slot, ty) = match value.expression {
                 Expr::SignedInteger { value, .. } =>
@@ -470,12 +471,12 @@ fn generate_block<'sql, C: PlanCatalog>(
         spec.filter = predicates;
         node = *input;
     }
-    if !parent.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. }) {
+    if !parents.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. }) {
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
-        let (source, slots, origins) = join_inputs(node, &[parent], &mut Vec::new(), catalog, &mut parameters)?;
-        let lowering = Lowering::correlated(&[parent], &slots);
+        let (source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
+        let lowering = Lowering::correlated(parents, &slots);
         let root = PhysicalNode::BindOuter { input: Box::new(source) };
         let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
         plan.parameter_types.extend(parameters);
@@ -522,14 +523,11 @@ fn generate_block<'sql, C: PlanCatalog>(
             };
             let mut parameters = Default::default();
             let target = take_lock(&mut outer);
-            let mut scopes = Vec::new();
-            if !parent.is_empty() {
-                if target.is_some() { return Err(Unsupported.into()); }
-                scopes.push(parent);
-            }
+            if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
+            let mut scopes = parents.to_vec();
             let (mut root, slots, origins) = join_inputs(outer, &scopes, &mut filters, catalog, &mut parameters)?;
             bind_lock(&mut spec, target, &origins, &slots)?;
-            if !parent.is_empty() {
+            if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
             }
             let mut lower = Lowering::correlated(&scopes, &slots).with_scalars(probes.len());
