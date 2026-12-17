@@ -63,11 +63,7 @@ impl<'a> DatabaseCatalog<'a> {
     where
         'a: 's,
     {
-        let reader = match self.cache {
-            Some(cache) => cache.reader(self, snapshot),
-            None => self.local(snapshot),
-        };
-        reader.resolver()
+        Reader { cache: self.cache, ..self.local(snapshot) }.resolver()
     }
 }
 

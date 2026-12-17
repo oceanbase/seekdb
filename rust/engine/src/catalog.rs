@@ -65,9 +65,6 @@ impl View for Snapshot {
     fn cache_generation(&self, slot: u16) -> Option<u64> {
         self.cache_generation(slot)
     }
-    fn has_transaction_writes(&self) -> bool {
-        self.has_transaction_writes()
-    }
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>> {
         Ok(self
             .tablets

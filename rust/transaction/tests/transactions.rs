@@ -94,6 +94,33 @@ fn write(
 }
 
 #[test]
+fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
+    let (_dir, engine) = new_engine();
+    let initial = engine.snapshot(None).unwrap();
+    let generation = initial.cache_generation(7).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+    let after_dml = engine.snapshot(Some(&tx)).unwrap();
+    assert_eq!(after_dml.cache_generation(7), Some(generation));
+    assert_eq!(engine.catalog_snapshot(&tx).unwrap().cache_generation(7), Some(generation));
+
+    engine.invalidate_on_commit(&tx, &[7]).unwrap();
+    let private = engine.catalog_snapshot(&tx).unwrap();
+    assert_eq!(private.cache_generation(7), None);
+    assert_eq!(engine.snapshot(Some(&tx)).unwrap().cache_generation(7), None);
+    assert_eq!(after_dml.cache_generation(7), Some(generation));
+    assert_eq!(engine.snapshot(None).unwrap().cache_generation(7), Some(generation));
+
+    engine.commit(&tx).unwrap();
+    assert_eq!(private.cache_generation(7), None);
+    assert_eq!(after_dml.cache_generation(7), None);
+    assert_eq!(initial.cache_generation(7), None);
+    let now = engine.snapshot(None).unwrap();
+    assert!(now.cache_generation(7).unwrap() > generation);
+    assert_eq!(after_dml.cache_generation(8), now.cache_generation(8));
+}
+
+#[test]
 fn pinned_decisions_are_stable_at_an_applied_boundary() {
     let (_dir, engine) = new_engine();
     engine.set_memory_budget(0);

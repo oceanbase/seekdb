@@ -504,6 +504,8 @@ pub struct Snapshot {
     view: ReadView,
     statement: Option<u64>,
     branch: Option<Arc<BranchRead>>,
+    // Captured with the read view, before commit or rollback can retire the workspace.
+    private_catalog: bool,
     _reservation: Arc<SnapshotReservation>,
 }
 
@@ -599,26 +601,12 @@ impl Snapshot {
     /// A latest-only cache may serve this view only if the key hasn't
     /// changed since its snapshot. Never export private writes to that cache.
     pub fn cache_generation(&self, slot: u16) -> Option<u64> {
-        self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
-    }
-
-    /// Whole plans can depend on several catalog keys, including overloads.
-    /// Data-only commits leave the catalog generation unchanged.
-    pub fn catalog_generation(&self) -> Option<u64> {
-        self.visible_generation(|live| live.last_invalidation)
-    }
-
-    fn visible_generation(&self, generation: impl FnOnce(&LiveState) -> u64) -> Option<u64> {
-        if self.has_transaction_writes() {
+        if self.private_catalog || self.branch.is_some() {
             return None;
         }
         let state = self.handles.reader.state.read().unwrap();
         let version = generation(&state.live);
         (version <= self.version()).then_some(version)
-    }
-
-    pub fn has_transaction_writes(&self) -> bool {
-        self.branch.is_some() || self.view.transaction.is_some_and(|own| own.sequence != 0)
     }
 
     pub fn reader(&self) -> &Arc<Reader> {
@@ -2281,6 +2269,9 @@ impl Reader {
             view,
             statement: None,
             branch: None,
+            // Catalog writers register invalidations before changing records.
+            // Ordinary row writes leave the catalog visible to this view unchanged.
+            private_catalog: transaction.is_some_and(|entry| !entry.workspace().invalidations.is_empty()),
             _reservation: pin,
         }
     }
@@ -3770,7 +3761,7 @@ impl Engine {
                         view: ReadView { version: pin.version, transaction: Some(OwnWrites {
                             tx: tx.id, sequence: 0, view_clock: 0,
                         }) },
-                        statement: None, branch: None, _reservation: pin,
+                        statement: None, branch: None, private_catalog: false, _reservation: pin,
                     });
                 }
             }

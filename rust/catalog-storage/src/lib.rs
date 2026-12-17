@@ -101,8 +101,8 @@ pub trait View: Sync {
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
+    /// None when the snapshot sees private catalog changes or predates the slot.
     fn cache_generation(&self, slot: u16) -> Option<u64>;
-    fn has_transaction_writes(&self) -> bool;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>>;
     fn scan(

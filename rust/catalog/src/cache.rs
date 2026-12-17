@@ -119,18 +119,6 @@ impl Cache {
         Ok(value)
     }
 
-    pub(super) fn reader<'a>(
-        &'a self,
-        catalog: DatabaseCatalog<'a>,
-        snapshot: &'a dyn View,
-    ) -> Reader<'a> {
-        let mut reader = catalog.local(snapshot);
-        if !snapshot.has_transaction_writes() {
-            reader.cache = Some(self);
-        }
-        reader
-    }
-
     #[cfg(any(test, feature = "catalog-test"))]
     pub fn open(
         &self,
