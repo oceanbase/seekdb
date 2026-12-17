@@ -426,10 +426,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut rows = row_store::scan(table.codec(), &source, None, None)?;
             while let Some(row) = rows.advance()? {
                 if row.values()[slot].is_null() {
-                    let name = &table.codec().columns()[slot].name;
-                    return Err(catalog::Error::ExistingNull(
-                        String::from_utf8_lossy(name).into_owned(), table.name.clone(),
-                    ).into());
+                    return Err(table.existing_null(slot).into());
                 }
             }
         }

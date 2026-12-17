@@ -252,8 +252,8 @@ pub enum Error {
     UndefinedColumn(String),
     #[error(r#"column "{0}" named in key does not exist"#)]
     MissingKeyColumn(String),
-    #[error(r#"column "{0}" of relation "{1}" contains null values"#)]
-    ExistingNull(String, String),
+    #[error(r#"column "{column}" of relation "{table}" contains null values"#)]
+    ExistingNull { schema: String, table: String, column: String },
     #[error(r#"could not create exclusion constraint "{name}""#)]
     ExclusionBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"could not create unique index "{name}""#)]

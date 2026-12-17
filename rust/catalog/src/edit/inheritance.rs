@@ -62,7 +62,8 @@ impl CatalogEdit<'_> {
                 let relation = read.cached_relation(&owner, || read.open(&owner))?;
                 let slot = relation.codec().columns().iter().position(|c| c.id == attr._id as u64)
                     .ok_or(Error::InvalidCatalog)?;
-                scans.push((relation, slot));
+                let schema = read.require::<Namespace>(owner.relnamespace)?;
+                scans.push((relation.in_schema(&schema.nspname), slot));
             }
             let mut next = row.clone();
             next.convalidated = 1;

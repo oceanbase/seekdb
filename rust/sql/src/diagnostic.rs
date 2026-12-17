@@ -414,7 +414,13 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 ));
                 return Ok(report);
             }
-            Catalog::ExistingNull(_, _) => Some(SqlState::NOT_NULL_VIOLATION),
+            Catalog::ExistingNull { schema, table, column } => {
+                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
+                report.schema = Some(schema.clone());
+                report.table = Some(table.clone());
+                report.column = Some(column.clone());
+                return Ok(report);
+            }
             Catalog::MissingKeyColumn(_) => Some(SqlState::UNDEFINED_COLUMN),
             Catalog::ExclusionBuildConflict { name, key } => {
                 let mut report = Diagnostic::error(SqlState::EXCLUSION_VIOLATION, catalog.to_string());

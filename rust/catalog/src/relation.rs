@@ -314,6 +314,14 @@ impl StatementTrigger {
 }
 
 impl Relation {
+    pub fn existing_null(&self, slot: usize) -> Error {
+        Error::ExistingNull {
+            schema: self.schema_name.to_string(),
+            table: self.name.clone(),
+            column: String::from_utf8_lossy(&self.codec().columns()[slot].name).into_owned(),
+        }
+    }
+
     pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
         self.triggers.as_deref().unwrap_or_default().iter()
             .filter(move |t| t.kind & 1 != 0 && t.kind & (event as i64) != 0)

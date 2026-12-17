@@ -103,8 +103,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let Some(row_store::Error::NotNull { slot }) = error.downcast_ref() else {
                     return error;
                 };
-                let name = &target.codec().columns()[*slot].name;
-                catalog::Error::ExistingNull(String::from_utf8_lossy(name).into_owned(), target.name.clone()).into()
+                target.existing_null(*slot).into()
             })
         };
         if action == StorageAction::Validate {
