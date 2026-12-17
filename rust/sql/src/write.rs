@@ -165,7 +165,7 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
         query::BoundWrite::Update { filter, assignments } => {
             for assignment in assignments {
                 access.require(assignment.column.0, Privileges::UPDATE)?;
-                if let query::AssignmentValue::Scalar(expr) = &assignment.value {
+                for expr in assignment.value.expressions() {
                     expr.read_columns(&mut reads);
                 }
             }

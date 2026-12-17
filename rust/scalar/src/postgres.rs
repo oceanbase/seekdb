@@ -653,6 +653,66 @@ pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array { lower: 1, elements }.to_string())
 }
 
+/// Apply ordered writes to a one-dimensional array. Find the entire range
+/// before allocating the result so extending both ends moves old values once.
+pub fn assign_array(
+    base: &ScalarValue,
+    ty: Oid,
+    max_bytes: usize,
+    changes: impl Iterator<Item = Result<(ScalarValue, ScalarValue), Error>>,
+) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    let mut array = match base.as_bytes()? {
+        Some(bytes) => Array::parse(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?, ty)
+            .ok_or(Error::InvalidText)?,
+        None => Array { lower: 1, elements: Vec::new() },
+    };
+    let mut lower = i64::from(array.lower);
+    let mut upper = lower + array.elements.len() as i64 - 1;
+    let mut edits = Vec::new();
+    for change in changes {
+        let (index, value) = change?;
+        let index = index.as_i64()?.ok_or_else(|| Error::Function(Box::new(Diagnostic::error(
+            SqlState::NULL_VALUE_NOT_ALLOWED, "array subscript in assignment must not be null",
+        ))))?;
+        if upper < lower {
+            (lower, upper) = (index, index);
+        } else {
+            lower = lower.min(index);
+            upper = upper.max(index);
+        }
+        let text = (!value.is_null()).then(|| render(&value, element)).transpose()?;
+        edits.push((index, text));
+    }
+    // The PostgreSQL array limit is MaxAllocSize divided by sizeof(Datum).
+    const MAX_ITEMS: i64 = ((1 << 30) - 1) / 8;
+    let count = upper - lower + 1;
+    if count > MAX_ITEMS {
+        return Err(Error::Function(Box::new(Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!("array size exceeds the maximum allowed ({MAX_ITEMS})")))));
+    }
+    if upper >= i64::from(i32::MAX) {
+        return Err(Error::Function(Box::new(Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!("array lower bound is too large: {lower}")))));
+    }
+    let count = count as usize;
+    // Every unassigned gap requires at least the four bytes of NULL.
+    if count.saturating_sub(array.elements.len() + edits.len()) > max_bytes / 4 {
+        return Err(Error::ProgramLimit);
+    }
+    let prefix = if array.elements.is_empty() { 0 } else {
+        (i64::from(array.lower) - lower) as usize
+    };
+    array.elements.resize_with(count, || None);
+    array.elements.rotate_right(prefix);
+    array.lower = lower.try_into().map_err(|_| Error::ProgramLimit)?;
+    for (index, value) in edits {
+        array.elements[(index - lower) as usize] = value;
+    }
+    Ok(text(array.to_string()))
+}
+
 pub(super) fn array(
     op: super::BinaryOp,
     left: &ScalarValue,

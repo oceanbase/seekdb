@@ -19,6 +19,10 @@ use super::PrimaryKeySelection;
 
 pub enum WriteValue {
     Expression(Arc<PhysicalExpr>),
+    ArrayElements {
+        ty: sql_types::Oid,
+        changes: Vec<[Arc<PhysicalExpr>; 2]>,
+    },
     NextValue,
 }
 

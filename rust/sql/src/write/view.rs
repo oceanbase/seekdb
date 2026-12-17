@@ -180,7 +180,7 @@ impl WriteView {
                     filter,
                 } => {
                     for assignment in assignments {
-                        if let AssignmentValue::Scalar(expr) = &mut assignment.value {
+                        for expr in assignment.value.expressions_mut() {
                             expr.substitute_columns(&mut replace);
                         }
                     }

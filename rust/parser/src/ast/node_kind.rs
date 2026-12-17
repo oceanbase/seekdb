@@ -189,6 +189,7 @@ pub enum NodeKind {
     CollectionType,
     ArrayLiteral,
     ArrayConstructor,
+    ArrayTarget,
     ArrayComparison,
     ArrayMembership,
     MapLiteral,

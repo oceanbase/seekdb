@@ -1,0 +1,11 @@
+id	k	items
+1	1	{1,-2,3}
+2	4	{1,2,3}
+[Failing row contains (1, 1, {-1,-2,3}).]
+id	k	items
+1	2	{2,-2,3}
+2	4	{1,2,3}
+[Failing row contains (1, 2, {3,-2,5}).]
+id	k	items
+1	2	{2,-2,5}
+2	4	{1,2,3}

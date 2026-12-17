@@ -235,6 +235,14 @@ impl Node {
         Some(Delete { syntax: self })
     }
 
+    pub fn array_assignment_target(&self) -> Option<(&Node, &Node)> {
+        if let (Kind::ArrayTarget, [column, key]) = (self.kind, self.children.as_slice()) {
+            Some((column, key))
+        } else {
+            None
+        }
+    }
+
     pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| {

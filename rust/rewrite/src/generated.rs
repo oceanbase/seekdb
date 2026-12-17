@@ -15,7 +15,7 @@
 //! Substitute virtual columns only after view definitions have been expanded.
 //! The stored query retains its dependency on the generated column itself.
 use query::{
-    codec::Oid, AssignmentValue, BoundWrite, Query, RangeTableEntry, SetInput, Source,
+    codec::Oid, BoundWrite, Query, RangeTableEntry, SetInput, Source,
     VirtualColumns,
 };
 use std::collections::BTreeMap;
@@ -110,7 +110,7 @@ pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
             filter,
         } => {
             for assignment in assignments {
-                if let AssignmentValue::Scalar(expr) = &mut assignment.value {
+                for expr in assignment.value.expressions_mut() {
                     columns.expand_row(expr);
                 }
             }

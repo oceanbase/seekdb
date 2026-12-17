@@ -143,6 +143,17 @@ fn lower(
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
+        AssignmentValue::ArrayElements(elements) => {
+            let ty = assignment.target_type.oid();
+            let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
+            let changes = elements.into_iter().map(|[key, value]| {
+                Ok([
+                    lowering.assignment(&key, sql_types::Oid::INT4.sql_type())?,
+                    lowering.assignment(&value, element.sql_type())?,
+                ])
+            }).collect::<Result<Vec<_>, LoweringError>>()?;
+            WriteValue::ArrayElements { ty, changes }
+        }
         AssignmentValue::Scalar(expr) => WriteValue::Expression(column.assignment(lowering, &expr, assignment.target_type)?),
     };
     Ok(Assignment { slot: scalar::InputSlot(slot), value })

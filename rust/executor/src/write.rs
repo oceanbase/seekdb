@@ -23,6 +23,8 @@ use scalar::{AssignmentSite, Error, EvalContext};
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
     type Storage;
+    /// Bound sparse updates before expanding an array to fill missing slots.
+    const MAX_ROW_BYTES: usize;
     type Row<'row>: RowAccess;
     type Error: From<Error> + From<ReadInterruption>;
 
@@ -70,6 +72,7 @@ pub fn execute_write<W: StatementWriter>(
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
                     let value = match &assignment.value {
                         WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
+                        WriteValue::ArrayElements { .. } => return Err(Error::InvalidProgram.into()),
                         WriteValue::Expression(value) => value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?,
                     };
                     row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
@@ -102,9 +105,21 @@ pub fn execute_write<W: StatementWriter>(
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
+                    // All right-hand sides and subscripts use the statement's
+                    // original row, including repeated writes to one array.
+                    let context = EvalContext { assignment_site, ..eval };
                     let value = match &assignment.value {
                         WriteValue::NextValue => writer.next_value(storage, assignment.slot.0)?,
-                        WriteValue::Expression(value) => value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?,
+                        WriteValue::Expression(value) => value.evaluate_row_with_parameters(&before, parameters, context)?,
+                        WriteValue::ArrayElements { ty, changes } => {
+                            let base = before.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?;
+                            scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, changes.iter().map(|[index, value]| {
+                                Ok((
+                                    index.evaluate_row_with_parameters(&before, parameters, context)?,
+                                    value.evaluate_row_with_parameters(&before, parameters, context)?,
+                                ))
+                            }))?
+                        }
                     };
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }

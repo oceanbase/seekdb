@@ -224,6 +224,7 @@ impl StatementRows<'_, '_> {
 
 impl StatementWriter for StatementRows<'_, '_> {
     type Storage = Relation;
+    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
     type Row<'row> = Row;
     type Error = error::Error;
     fn layout(storage: &Relation) -> &RowLayout {

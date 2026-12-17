@@ -1586,7 +1586,15 @@ peg::parser! {
             let end = wildcard.unwrap_or_else(|| names.last().unwrap().end); Node::column(names, wildcard.is_some(), start, end)
         }
         rule expr_or_default() -> Node = kw("default") !"(" { Node::new(Kind::Default, vec![]) } / expr(0)
-        rule assignment() -> Node = column:column() "=" _ value:expr_or_default() { Node::new(Kind::Assignment, vec![column, value]) }
+        rule assignment() -> Node = column:column()
+            key:(enabled(mode.postgres) start:position!() "[" _ key:expr(0) "]" end:position!() _ { (start,key,end) })?
+            "=" _ value:expr_or_default() {
+                let target = match key {
+                    Some((start, key, end)) => Node::new(Kind::ArrayTarget, vec![column, key]).at(start, end),
+                    None => column,
+                };
+                Node::new(Kind::Assignment, vec![target, value])
+            }
         rule assignments() -> Vec<Node> = values:(assignment() ++ ("," _)) { values }
         rule row() -> Node = "(" _ first:expr_or_default()? rest:("," _ value:expr_or_default() { value })* ")" _ {
             let mut values:Vec<Node>=first.into_iter().collect();

@@ -21,7 +21,7 @@ use sql_types::Oid;
 
 mod postgres;
 pub mod record;
-pub use postgres::{diagnostic_value, input as postgres_input, render as postgres_text, text_array};
+pub use postgres::{assign_array, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod diagnostic;
 mod assignment;
 mod diagnostics;
