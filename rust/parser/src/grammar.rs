@@ -2262,7 +2262,7 @@ peg::parser! {
         // PostgreSQL uses a restricted expression for an unparenthesized
         // column default. Parentheses still accept the full expression grammar.
         rule column_default_expr() -> Node
-            = enabled(mode.postgres) left:bit_or(0) tails:(!kw("is") tail:comparison_tail(0) { tail })* {?
+            = enabled(mode.postgres) left:bit_or(0) tails:(!(kw("is") kw("not")? kw("null")) tail:comparison_tail(0) { tail })* {?
                 tails.into_iter().try_fold(left, |value, tail| tail.apply(value))
             }
             / enabled(!mode.postgres) value:expr(0) { value }
