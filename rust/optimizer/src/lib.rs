@@ -49,12 +49,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
-            SetOperator::UnionAll => false,
+            SetOperator::UnionAll | SetOperator::Except => false,
             _ => return Err(Unsupported),
         };
         match set.input {
             SetInput::Values { rows, .. } => LogicalPlan::Values { cells: rows },
-            SetInput::Compound(branches) => LogicalPlan::Append {
+            SetInput::Compound(branches) => LogicalPlan::Set {
+                difference: set.operator == SetOperator::Except,
                 branches: branches.into_iter().map(|b| optimize(b.query)).collect::<Result<_, _>>()?,
             },
             _ => return Err(Unsupported),

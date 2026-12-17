@@ -14,10 +14,10 @@
 
 use std::sync::Arc;
 
-use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
+use executor::plan::{PhysicalNode, PhysicalPlan, Projection, SortKey};
 use query::Expr;
-use scalar::InputSlot;
-use sql_types::{ColumnDesc, RowLayout, SqlType};
+use scalar::{InputSlot, PhysicalExpr, ScalarValue};
+use sql_types::{ColumnDesc, Oid, RowLayout, SqlType};
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
@@ -54,6 +54,53 @@ pub(crate) fn generate_set_values<T, I>(
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;
     finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
+}
+
+// Sort exclusion rows ahead of left rows with the same SQL key. DISTINCT
+// then keeps a left row exactly when no exclusion row matched, including
+// keys containing NULL. The source flag is private to this operation.
+pub(crate) fn except<T, I>(
+    branches: Vec<PhysicalNode<T, I>>,
+    output: &[ColumnDesc],
+) -> Result<PhysicalNode<T, I>, LoweringError> {
+    if branches.len() < 2 {
+        return Err(LoweringError::Unsupported);
+    }
+    let flag = Oid::BOOL.sql_type();
+    let mut layout = output.to_vec();
+    layout.push(ColumnDesc::new(flag.clone(), false));
+    let mut children = Vec::with_capacity(branches.len());
+    for (index, branch) in branches.into_iter().enumerate() {
+        let mut fields = output.iter().enumerate()
+            .map(|(i, column)| PhysicalExpr::input(InputSlot(i), column.sql_type.clone()))
+            .collect::<Vec<_>>();
+        fields.push(PhysicalExpr::constant(ScalarValue::boolean(index == 0), flag.clone()));
+        children.push(PhysicalNode::Projection {
+            input: Box::new(branch),
+            expressions: Projection::bind(fields, &layout, 0)?,
+        });
+    }
+    let keys: Vec<_> = (0..layout.len()).map(|i| SortKey {
+        slot: InputSlot(i), descending: false, nulls_first: true,
+    }).collect();
+    let distinct = keys[..output.len()].to_vec();
+    let input_layout = Arc::new(RowLayout::new(layout));
+    let sorted = PhysicalNode::Sort {
+        input: Box::new(PhysicalNode::Append { children }),
+        input_layout: input_layout.clone(),
+        keys,
+    };
+    let grouped = PhysicalNode::Distinct {
+        input: Box::new(sorted), input_layout, keys: distinct,
+    };
+    let kept = PhysicalNode::Filter {
+        input: Box::new(grouped),
+        predicates: vec![PhysicalExpr::input(InputSlot(output.len()), flag)],
+    };
+    Ok(PhysicalNode::Projection {
+        input: Box::new(kept),
+        expressions: Projection::Prefix(output.len()),
+    })
 }
 
 pub(crate) fn finish_set<T, I>(

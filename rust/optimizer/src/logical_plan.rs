@@ -53,7 +53,7 @@ pub enum LogicalPlan<'sql> {
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },
-    Append { branches: Vec<Self> },
+    Set { branches: Vec<Self>, difference: bool },
     Values {
         cells: Vec<Expr>,
     },
