@@ -480,6 +480,7 @@ pub enum Implementation {
     TimezoneLocal,
     TimezoneUtc,
     Power,
+    IntervalScale { reversed: bool, divide: bool },
     TimestampDifference,
     Extract,
     ExtractZoned,
@@ -991,6 +992,18 @@ const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], 
 }
 
 const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
+    (Oid(1583), "*", Routine {
+        oid: Oid(1618), operator: None, name: "interval_mul", args: &[Oid::INTERVAL, Oid::FLOAT8],
+        result: Oid::INTERVAL, implementation: Implementation::IntervalScale { reversed: false, divide: false },
+    }),
+    (Oid(1584), "*", Routine {
+        oid: Oid(1624), operator: None, name: "mul_d_interval", args: &[Oid::FLOAT8, Oid::INTERVAL],
+        result: Oid::INTERVAL, implementation: Implementation::IntervalScale { reversed: true, divide: false },
+    }),
+    (Oid(1585), "/", Routine {
+        oid: Oid(1326), operator: None, name: "interval_div", args: &[Oid::INTERVAL, Oid::FLOAT8],
+        result: Oid::INTERVAL, implementation: Implementation::IntervalScale { reversed: false, divide: true },
+    }),
     (Oid(1100), "+", Routine {
         oid: Oid(1141), operator: None, name: "date_pli", args: &[Oid::DATE, Oid::INT4],
         result: Oid::DATE, implementation: Implementation::DateShift { subtract: false, reversed: false },

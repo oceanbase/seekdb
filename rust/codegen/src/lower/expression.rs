@@ -571,6 +571,11 @@ impl<'a> Lowering<'a> {
                             self.expression(zone)?, self.expression(time)?),
                     (Implementation::Power, [base, exponent]) =>
                         PhysicalExprKind::Binary(BinaryOp::Power, self.expression(base)?, self.expression(exponent)?),
+                    (Implementation::IntervalScale { reversed, divide }, [left, right]) => {
+                        let (span, factor) = if reversed { (right, left) } else { (left, right) };
+                        PhysicalExprKind::Binary(BinaryOp::IntervalScale { divide },
+                            self.expression(span)?, self.expression(factor)?)
+                    }
                     (Implementation::TimestampDifference, [left, right]) =>
                         PhysicalExprKind::Binary(BinaryOp::TimestampDifference, self.expression(left)?, self.expression(right)?),
                     (Implementation::Extract | Implementation::ExtractZoned, [unit, value]) => {

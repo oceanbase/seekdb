@@ -138,7 +138,7 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
     }
 
     if !input.contains(['m', 'M', 'u', 'U']) {
-        return Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal);
+        return crate::interval::parse(input);
     }
 
     // pg_interval lacks subsecond units. Keep those fields in integer
@@ -250,7 +250,7 @@ fn convert(
                 return Err(Error::InvalidTemporal);
             }
             let interval = parse_interval(input)?;
-            Ok(text(interval.to_postgres()))
+            Ok(text(crate::interval::render(interval)))
         }
         Oid::PG_SNAPSHOT => {
             let snapshot = sql_types::postgres::PgSnapshot::parse(&render_view(view, source)?)
@@ -984,7 +984,14 @@ pub(super) fn shift_timestamp(
         return Ok(ScalarValue::NULL);
     };
     let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-    let interval = pg_interval::Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal)?;
+    let interval = crate::interval::parse(input)?;
+    if crate::interval::infinity(&interval).is_some() {
+        let end = if (interval.months < 0) != subtract { i64::MIN } else { i64::MAX };
+        if Temporal::timestamp_infinity(utc).is_some() && utc != end {
+            return Err(Error::TemporalFieldOverflow);
+        }
+        return Ok(ScalarValue::bigint(end));
+    }
     if Temporal::timestamp_infinity(utc).is_some() {
         return Ok(ScalarValue::bigint(utc));
     }
@@ -1179,11 +1186,7 @@ pub fn make_interval([years, months, weeks, days, hours, minutes]: [i32; 6], sec
     if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&micros) { return None; }
     let base = (i64::from(hours) * 60 + i64::from(minutes)).checked_mul(60_000_000)?;
     let time = base.checked_add(micros as i64)?;
-    let mut rendered = pg_interval::Interval::new(months, days, time).to_postgres();
-    if rendered.contains('.') {
-        rendered.truncate(rendered.trim_end_matches('0').trim_end_matches('.').len());
-    }
-    Some(text(rendered))
+    Some(crate::interval::value_of(pg_interval::Interval::new(months, days, time)))
 }
 
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {

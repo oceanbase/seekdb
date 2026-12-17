@@ -259,7 +259,7 @@ fn encode_value(
                         encoder.encode_field(&super::catalog_value::GeometryField(geometry))
                     }
                     Some(Oid::INTERVAL) => {
-                        let interval = pg_interval::Interval::from_postgres(text).map_err(|_| sql_error::invalid_row())?;
+                        let interval = scalar::interval::parse(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::IntervalField(interval))
                     }
                     Some(Oid::PG_SNAPSHOT) => {
@@ -380,7 +380,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         }
                         let interval: pg_interval::Interval = postgres_types::FromSql::from_sql(&pg_type, raw)
                             .map_err(|_| invalid())?;
-                        Some(ScalarValue::binary(interval.to_postgres().into_bytes().into()))
+                        Some(ScalarValue::binary(scalar::interval::render(interval).into_bytes().into()))
                     } else {
                         let input = std::str::from_utf8(raw)
                             .map_err(|_| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid UTF-8 in interval"))?;

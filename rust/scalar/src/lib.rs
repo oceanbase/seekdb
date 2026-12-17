@@ -23,7 +23,7 @@ pub use sql_function::ExecutionInterruption;
 pub use diagnostic::interruption_diagnostic;
 pub use sql_types::postgres::Comparison;
 
-use sql_types::postgres::routines::SessionFunction;
+pub mod interval;
 mod postgres;
 mod time_zone;
 pub use time_zone::NamedTimeZone;
@@ -371,6 +371,7 @@ pub enum BinaryOp {
     DateTrunc { zoned: bool },
     TimeZone { to_local: bool },
     Power,
+    IntervalScale { divide: bool },
     TimestampDifference,
     Extract(sql_types::Oid),
     DateShift { subtract: bool },
@@ -599,6 +600,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                 };
                 postgres::quantize(op, n, places)
             }
+            IntervalScale { divide } => interval::scale(left_view, right.to_double()?, divide),
             Power => postgres::power(left_view.to_double()?, right.to_double()?),
             Floating(operation, zero) => operation.apply(left_view, right, zero),
             Numeric(operation) => postgres::numeric(operation, left_view, right),

@@ -39,6 +39,10 @@ impl ToSql for IntervalField {
 
 impl ToSqlText for IntervalField {
     fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        if let Some(value) = scalar::interval::infinity(&self.0) {
+            out.extend_from_slice(value.as_bytes());
+            return Ok(IsNull::No);
+        }
         let start = out.len();
         let result = self.0.to_sql_text(ty, out, options)?;
         // pgwire pads fractions to six places in the default style.
