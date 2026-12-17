@@ -52,7 +52,13 @@ use point_reads::PointReads;
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
-pub struct ObjectNames<'a>(Option<&'a Access<'a>>);
+pub struct ObjectNames<'a>(Option<Labels<'a>>);
+
+#[derive(Clone, Copy)]
+enum Labels<'a> {
+    Live(&'a Access<'a>),
+    Saved(&'a std::collections::BTreeMap<(Oid, u32), String>),
+}
 
 impl ObjectNames<'_> {
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
@@ -63,7 +69,10 @@ impl ObjectNames<'_> {
                 return Ok(ty.display_name().into());
             }
         }
-        Ok(self.0.ok_or_else(sql_error::invalid_row)?.resolver()?.object_name(kind, catalog::Oid(id))?)
+        match self.0.ok_or_else(sql_error::invalid_row)? {
+            Labels::Live(access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
+            Labels::Saved(map) => map.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
+        }
     }
 }
 
@@ -969,7 +978,7 @@ impl Session {
                 plan.execute(parameters, access, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
                         let output = functions.output_columns(columns, &batch)?;
-                        emit(&output, batch, ObjectNames(Some(access)))?;
+                        emit(&output, batch, ObjectNames(Some(Labels::Live(access))))?;
                     }
                     Ok(())
                 })

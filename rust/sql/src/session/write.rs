@@ -60,6 +60,49 @@ struct WriteResult {
     returned: Option<super::QueryRows>,
 }
 
+// Sending rows before commit would expose failed retries. Resolve symbolic
+// OIDs while the final statement still holds its relation locks.
+fn returning_labels(
+    access: &Access<'_>,
+    returned: Option<&super::QueryRows>,
+) -> error::Result<std::collections::BTreeMap<(sql_types::Oid, u32), String>> {
+    use sql_types::Oid;
+    let mut labels = std::collections::BTreeMap::new();
+    let Some((columns, rows)) = returned else { return Ok(labels) };
+    let mut save = |kind, id| -> error::Result<()> {
+        if let std::collections::btree_map::Entry::Vacant(entry) = labels.entry((kind, id)) {
+            entry.insert(access.resolver()?.object_name(kind, catalog::Oid(id))?);
+        }
+        Ok(())
+    };
+    for (slot, column) in columns.iter().enumerate() {
+        let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
+        match kind {
+            Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
+            | Oid::REGPROCEDURE | Oid::REGOPERATOR => {
+                for row in rows {
+                    if let Some(id) = row[slot].as_i64().map_err(scalar::Error::from)? {
+                        save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
+                    }
+                }
+            }
+            Oid::REGCLASS_ARRAY => {
+                for row in rows {
+                    if let Some(bytes) = row[slot].as_bytes().map_err(scalar::Error::from)? {
+                        let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
+                            .ok_or_else(sql_error::invalid_row)?;
+                        for id in array.elements.iter().flatten() {
+                            save(Oid::REGCLASS, id.parse().map_err(|_| sql_error::invalid_row())?)?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(labels)
+}
+
 impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
@@ -75,7 +118,7 @@ impl Returning {
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
         let analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
-        slots.push(catalog::XMIN_COLUMN);
+        slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
         let image_width = table.codec().columns().len();
         let image_start = slots.len();
         if !images.is_empty() {
@@ -335,7 +378,8 @@ impl WritePlan {
             let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
             let result = self.target.execute(writer, table, mutation, eval, control)?;
             let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
-            for (row, _, _) in &mut images[before..] {
+            for image in &mut images[before..] {
+                let row = &mut image.row;
                 let mut values = row.values().to_vec();
                 values.extend_from_slice(captured);
                 *row = values::Row::from_values(values);
@@ -446,16 +490,17 @@ impl Session {
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let implicit = self.autocommit() && self.active.is_none();
-        let result = self.with_statement(implicit, |session, access, writer, control, pending| {
+        let (result, labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let result = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
             }
-            Ok(result)
+            let labels = returning_labels(access, result.returned.as_ref())?;
+            Ok((result, labels))
         })?;
         self.publish_settings(result.settings);
         if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames(None))?;
+            emit(&columns, rows, super::ObjectNames(Some(super::Labels::Saved(&labels))))?;
         }
         Ok(result.reply)
     }
@@ -607,10 +652,9 @@ impl Session {
         self.fire_triggers(writer, &table, event, false, pending)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let project = |image: values::Row, action, old_xmin: Option<u32>, system: bool| -> error::Result<values::Row> {
+            let project = |image: values::Row, action, old_xmin: Option<u32>, leaf: catalog::Oid, system: bool| -> error::Result<values::Row> {
                 control.check()?;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
-                if !system && !insert && !output.images && !output.needs_xmin && output.source_width == 0 { return Ok(image); }
                 let mut values = image.into_values();
                 let xmin = if output.needs_xmin {
                     let xid = match action {
@@ -622,7 +666,9 @@ impl Session {
                     ScalarValue::NULL
                 };
                 if system {
+                    let slot = values.len();
                     crate::rows::append_system_columns(&table, &mut values)?;
+                    values[slot] = ScalarValue::bigint(leaf.into());
                     values.push(xmin.clone());
                 }
                 if insert {
@@ -636,14 +682,16 @@ impl Session {
                 }
                 if !system {
                     // Joined writes append captured source columns after the target.
-                    values.insert(table.codec().columns().len() + usize::from(insert), xmin);
+                    let slot = table.codec().columns().len() + usize::from(insert);
+                    values.insert(slot, xmin);
+                    values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
                 }
                 Ok(values::Row::from_values(values))
             };
             let rows = match output.projection {
                 ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
-                    images.into_iter().map(|(image, action, old_xmin)| {
-                        let image = project(image, action, old_xmin, false)?;
+                    images.into_iter().map(|image| {
+                        let image = project(image.row, image.event, image.old_xmin, image.table, false)?;
                         expressions.iter().map(|expr| {
                             Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
                         }).collect::<error::Result<Vec<_>>>()
@@ -651,8 +699,8 @@ impl Session {
                 })?,
                 ReturningProjection::Query(mut read) => {
                     let input = read.returning_input()?;
-                    for (image, action, old_xmin) in images {
-                        input.push(project(image, action, old_xmin, true)?.into_values());
+                    for image in images {
+                        input.push(project(image.row, image.event, image.old_xmin, image.table, true)?.into_values());
                     }
                     let mut rows = Vec::new();
                     let mut retained = 0;

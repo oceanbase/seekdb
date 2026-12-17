@@ -1,0 +1,7 @@
+--disable_query_log
+create table stock(id int primary key) partition by list(id);
+create table fruit partition of stock for values in (1,2);
+create table other_stock partition of stock default;
+insert into stock values (1),(3) returning tableoid::regclass,*;
+update stock set id=2 where id=1 returning tableoid::regclass,id;
+delete from stock where id=3 returning tableoid::regclass,id;

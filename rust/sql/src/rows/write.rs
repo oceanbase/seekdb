@@ -46,7 +46,16 @@ pub(crate) struct Writer<'a> {
     pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
-    pub(crate) returned: Option<Vec<(Row, catalog::TriggerEvent, Option<u32>)>>,
+    pub(crate) returned: Option<Vec<ReturnedRow>>,
+}
+
+/// Preserve the actual relation after partition routing. The value image
+/// itself is already mapped back into the named target's column order.
+pub(crate) struct ReturnedRow {
+    pub row: Row,
+    pub event: catalog::TriggerEvent,
+    pub old_xmin: Option<u32>,
+    pub table: catalog::Oid,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -340,7 +349,10 @@ impl StatementRows<'_, '_> {
                 values.resize(2 * width, ScalarValue::NULL);
                 values.extend_from_within(..width);
             }
-            rows.push((Row::from_values(values), catalog::TriggerEvent::Insert, None));
+            rows.push(ReturnedRow {
+                row: Row::from_values(values), event: catalog::TriggerEvent::Insert,
+                old_xmin: None, table: storage.oid(),
+            });
         }
         Ok(true)
     }
@@ -437,7 +449,10 @@ impl StatementWriter for StatementRows<'_, '_> {
                 values.extend_from_slice(row);
                 values.resize(3 * row.len(), ScalarValue::NULL);
             }
-            rows.push((Row::from_values(values), catalog::TriggerEvent::Delete, old_xmin));
+            rows.push(ReturnedRow {
+                row: Row::from_values(values), event: catalog::TriggerEvent::Delete,
+                old_xmin: old_xmin, table: storage.oid(),
+            });
         }
         Ok(true)
     }
@@ -528,7 +543,10 @@ impl StatementWriter for StatementRows<'_, '_> {
                 values.extend_from_slice(old);
                 values.extend_from_within(..width);
             }
-            rows.push((Row::from_values(values), catalog::TriggerEvent::Update, None));
+            rows.push(ReturnedRow {
+                row: Row::from_values(values), event: catalog::TriggerEvent::Update,
+                old_xmin: None, table: dest.oid(),
+            });
         }
         if self.writer.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;
