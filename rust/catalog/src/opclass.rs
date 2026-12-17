@@ -1,0 +1,310 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Operator class signatures from PostgreSQL 19. The seed also provides
+//! the fixed OIDs for indexed lookups of default classes.
+use super::*;
+
+pub(crate) const BTREE: Oid = Oid(403);
+const HASH: Oid = Oid(405);
+const GIST: Oid = Oid(783);
+const SPGIST: Oid = Oid(4000);
+
+/// Access methods that can own a stored index. All use native tablet
+/// storage. The catalog method determines legal keys and operator classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexAccess {
+    Btree,
+    Gist,
+    Spgist,
+}
+
+impl IndexAccess {
+    pub(crate) fn oid(self) -> Oid {
+        match self {
+            Self::Btree => BTREE,
+            Self::Gist => GIST,
+            Self::Spgist => SPGIST,
+        }
+    }
+
+    pub(crate) fn from_oid(oid: Oid) -> Result<Self> {
+        match oid {
+            BTREE => Ok(Self::Btree),
+            GIST => Ok(Self::Gist),
+            SPGIST => Ok(Self::Spgist),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+}
+
+const FAMILIES: &[(u32, Oid, &str)] = &[
+    (2593, GIST, "box_ops"),
+    (5000, SPGIST, "box_ops"),
+    (397, BTREE, "array_ops"),
+    (2099, BTREE, "money_ops"),
+    (424, BTREE, "bool_ops"),
+    (426, BTREE, "bpchar_ops"),
+    (427, HASH, "bpchar_ops"),
+    (428, BTREE, "bytea_ops"),
+    (429, BTREE, "char_ops"),
+    (434, BTREE, "datetime_ops"),
+    (1970, BTREE, "float_ops"),
+    (435, HASH, "date_ops"),
+    (627, HASH, "array_ops"),
+    (1974, BTREE, "network_ops"),
+    (1988, BTREE, "numeric_ops"),
+    (1976, BTREE, "integer_ops"),
+    (1977, HASH, "integer_ops"),
+    (1989, BTREE, "oid_ops"),
+    (1990, HASH, "oid_ops"),
+    (1994, BTREE, "text_ops"),
+    (1995, HASH, "text_ops"),
+    (2040, HASH, "timestamp_ops"),
+    (2095, BTREE, "text_pattern_ops"),
+    (2097, BTREE, "bpchar_pattern_ops"),
+    (2222, HASH, "bool_ops"),
+    (2229, HASH, "text_pattern_ops"),
+    (2231, HASH, "bpchar_pattern_ops"),
+    (2994, BTREE, "record_ops"),
+    (3194, BTREE, "record_image_ops"),
+    (6194, HASH, "record_ops"),
+];
+
+const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+    (10062, GIST, "box_ops", 2593, Oid::BOX, true),
+    (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
+    (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
+    (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),
+    (1979, BTREE, "int2_ops", 1976, Oid::INT2, true),
+    (1981, BTREE, "oid_ops", 1989, Oid::OID, true),
+    (3122, BTREE, "date_ops", 434, Oid::DATE, true),
+    (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
+    (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
+    (10015, BTREE, "inet_ops", 1974, Oid::INET, true),
+    (10009, BTREE, "cidr_ops", 1974, Oid::INET, false),
+    (3126, BTREE, "text_ops", 1994, Oid::TEXT, true),
+    (3128, BTREE, "timestamp_ops", 434, Oid::TIMESTAMP, true),
+    (4217, BTREE, "text_pattern_ops", 2095, Oid::TEXT, false),
+    (
+        4218,
+        BTREE,
+        "varchar_pattern_ops",
+        2095,
+        Oid::TEXT,
+        false,
+    ),
+    (
+        4219,
+        BTREE,
+        "bpchar_pattern_ops",
+        2097,
+        Oid::BPCHAR,
+        false,
+    ),
+    (10000, BTREE, "array_ops", 397, Oid::ANYARRAY, true),
+    (10001, HASH, "array_ops", 627, Oid::ANYARRAY, true),
+    (10003, BTREE, "bool_ops", 424, Oid::BOOL, true),
+    (10004, BTREE, "bpchar_ops", 426, Oid::BPCHAR, true),
+    (10005, HASH, "bpchar_ops", 427, Oid::BPCHAR, true),
+    (10006, BTREE, "bytea_ops", 428, Oid::BYTEA, true),
+    (10007, BTREE, "char_ops", 429, Oid::CHAR, true),
+    (10012, BTREE, "float4_ops", 1970, Oid::FLOAT4, true),
+    (3123, BTREE, "float8_ops", 1970, Oid::FLOAT8, true),
+    (10011, HASH, "date_ops", 435, Oid::DATE, true),
+    (10019, HASH, "int2_ops", 1977, Oid::INT2, true),
+    (10020, HASH, "int4_ops", 1977, Oid::INT4, true),
+    (10021, HASH, "int8_ops", 1977, Oid::INT8, true),
+    (10028, BTREE, "name_ops", 1994, Oid::NAME, true),
+    (10029, HASH, "name_ops", 1995, Oid::NAME, true),
+    (10031, HASH, "oid_ops", 1990, Oid::OID, true),
+    (10034, BTREE, "record_ops", 2994, Oid::RECORD, true),
+    (10035, HASH, "record_ops", 6194, Oid::RECORD, true),
+    (
+        10036,
+        BTREE,
+        "record_image_ops",
+        3194,
+        Oid::RECORD,
+        false,
+    ),
+    (10037, HASH, "text_ops", 1995, Oid::TEXT, true),
+    (10044, BTREE, "varchar_ops", 1994, Oid::TEXT, false),
+    (10045, HASH, "varchar_ops", 1995, Oid::TEXT, false),
+    (10046, HASH, "timestamp_ops", 2040, Oid::TIMESTAMP, true),
+    (10048, HASH, "bool_ops", 2222, Oid::BOOL, true),
+    (10058, HASH, "text_pattern_ops", 2229, Oid::TEXT, false),
+    (
+        10059,
+        HASH,
+        "varchar_pattern_ops",
+        2229,
+        Oid::TEXT,
+        false,
+    ),
+    (
+        10060,
+        HASH,
+        "bpchar_pattern_ops",
+        2231,
+        Oid::BPCHAR,
+        false,
+    ),
+];
+
+pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
+    FAMILIES.iter().map(|&(id, method, name)| OperatorFamily {
+        oid: Oid(id),
+        opfmethod: method,
+        opfname: name.into(),
+        opfnamespace: Oid(11),
+        opfowner: Oid(10),
+    })
+}
+
+pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
+    match (method, input) {
+        (BTREE, Oid::NAME) => Some(Oid::CSTRING),
+        _ => None,
+    }
+}
+
+pub(crate) fn btree_family(input: Oid) -> Option<Oid> {
+    CLASSES.iter().find_map(|&(_, method, _, family, ty, default)| {
+        (method == BTREE && default && ty == input).then_some(Oid(family))
+    })
+}
+
+pub(crate) fn classes() -> impl Iterator<Item = OperatorClass> {
+    CLASSES.iter().map(
+        |&(id, method, name, family, input, default)| OperatorClass {
+            oid: Oid(id),
+            opcmethod: method,
+            opcname: name.into(),
+            opcnamespace: Oid(11),
+            opcowner: Oid(10),
+            opcfamily: Oid(family),
+            opcintype: input,
+            opcdefault: default.into(),
+            opckeytype: index_key_type(method, input).map_or(Oid::INVALID, std::convert::identity),
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexMethod {
+    Btree,
+    Hash,
+}
+
+impl IndexMethod {
+    pub(crate) fn from_oid(oid: Oid) -> Result<Self> {
+        match oid {
+            BTREE => Ok(Self::Btree),
+            HASH => Ok(Self::Hash),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+
+    pub fn strategies(self) -> usize {
+        match self {
+            Self::Btree => 5,
+            Self::Hash => 1,
+        }
+    }
+
+    /// Partition bounds use the B-tree comparator or the seeded hash
+    /// support procedure. Both take two arguments.
+    pub fn partition_support(self, input: Oid) -> (u64, [Oid; 2], Oid) {
+        match self {
+            Self::Btree => (1, [input, input], Oid::INT4),
+            Self::Hash => (2, [input, Oid::INT8], Oid::INT8),
+        }
+    }
+
+    pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
+        let (_, arguments, result) = self.partition_support(input);
+        function.prolang == Proc::SQL && function.proargtypes == argument_vector(&arguments)
+            && function.prorettype == result && function.proretset == 0
+    }
+
+    pub(crate) fn oid(self) -> Oid {
+        match self {
+            Self::Btree => BTREE,
+            Self::Hash => HASH,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Btree => "btree",
+            Self::Hash => "hash",
+        }
+    }
+}
+
+impl partition::Strategy {
+    pub fn index_method(self) -> IndexMethod {
+        match self {
+            Self::Hash => IndexMethod::Hash,
+            Self::Range | Self::List => IndexMethod::Btree,
+        }
+    }
+}
+
+impl OperatorClass {
+    pub(crate) fn operator(&self, reader: Reader<'_>, strategy: i64) -> Result<AccessOperator> {
+        let key = member_key(self.opcfamily, self.opcintype, strategy);
+        reader
+            .lookup::<AccessOperator>(Oid(2653), &key)?
+            .ok_or(Error::InvalidCatalog)
+    }
+
+    pub(crate) fn support(&self, reader: Reader<'_>) -> Result<AccessProcedure> {
+        self.support_member(reader)?.ok_or(Error::UnsupportedConstraint)
+    }
+
+    pub(crate) fn support_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
+        let method = IndexMethod::from_oid(self.opcmethod)?;
+        let number = match method {
+            IndexMethod::Btree => 1,
+            IndexMethod::Hash => 2,
+        };
+        let key = member_key(self.opcfamily, self.opcintype, number);
+        reader.lookup::<AccessProcedure>(Oid(2655), &key)
+    }
+
+    pub(crate) fn default_oid(method: Oid, ty: Oid) -> Option<Oid> {
+        let input = match ty {
+            Oid::VARCHAR => Oid::TEXT,
+            Oid::CIDR => Oid::INET,
+            ty if ty.category() == "A" => Oid::ANYARRAY,
+            ty => ty,
+        };
+        CLASSES
+            .iter()
+            .find(|(_, m, _, _, t, default)| *m == method && *t == input && *default)
+            .map(|entry| Oid(entry.0))
+    }
+
+    pub(crate) fn accepts(&self, ty: Oid) -> bool {
+        match Oid::as_builtin(self.opcintype) {
+            Some(Oid::INET) => matches!(ty, Oid::INET | Oid::CIDR),
+            Some(Oid::OID) => matches!(ty, Oid::INT4 | Oid::OID),
+            Some(Oid::TEXT) => matches!(ty, Oid::TEXT | Oid::VARCHAR),
+            Some(Oid::ANYARRAY) => ty.category() == "A",
+            input => input == Some(ty),
+        }
+    }
+}

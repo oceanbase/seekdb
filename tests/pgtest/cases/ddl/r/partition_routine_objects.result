@@ -1,0 +1,7 @@
+result
+5
+class	deptype
+pg_class	n
+pg_attrdef	n
+pg_constraint	n
+pg_rewrite	n

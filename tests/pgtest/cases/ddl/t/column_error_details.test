@@ -1,0 +1,84 @@
+--disable_query_log
+CREATE ROLE submitter;
+CREATE TABLE posted(k int PRIMARY KEY,v int NOT NULL CHECK(v>0),note text DEFAULT 'private');
+INSERT INTO posted VALUES(1,10,'private');
+CREATE TABLE link(n int REFERENCES posted);
+CREATE TABLE later(n int REFERENCES posted DEFERRABLE INITIALLY DEFERRED);
+GRANT SELECT(k),UPDATE(v),INSERT(k,v) ON posted TO submitter;
+GRANT INSERT(n) ON link,later TO submitter;
+SET ROLE submitter;
+--error 23514
+UPDATE posted SET v=-1;
+--echo check [$pg_error_detail]
+--error 23502
+INSERT INTO posted(k) VALUES(2);
+--echo not_null [$pg_error_detail]
+--error 23503
+INSERT INTO link VALUES(42);
+--echo missing [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+BEGIN;
+INSERT INTO later VALUES(42);
+--error 23503
+COMMIT;
+--echo deferred [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+RESET ROLE;
+REVOKE SELECT(k) ON posted FROM submitter;
+SET ROLE submitter;
+--error 23505
+INSERT INTO posted(k,v) VALUES(1,10);
+--echo duplicate [$pg_error_detail]
+RESET ROLE;
+GRANT SELECT(n) ON link TO submitter;
+SET ROLE submitter;
+--error 23503
+INSERT INTO link VALUES(42);
+--echo readable [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+RESET ROLE;
+--echo cleared [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+DROP TABLE later,link;
+DROP TABLE posted;
+DROP ROLE submitter;
+CREATE ROLE changer;
+CREATE TABLE one_parent(id int PRIMARY KEY);
+CREATE TABLE refs(k int REFERENCES one_parent);
+INSERT INTO one_parent VALUES (1);
+INSERT INTO refs VALUES(1);
+GRANT DELETE ON one_parent TO changer;
+SET ROLE changer;
+--error 23503
+DELETE FROM one_parent;
+--echo parent_hidden [$pg_error_detail]
+RESET ROLE;
+GRANT SELECT(id) ON one_parent TO changer;
+SET ROLE changer;
+--error 23503
+DELETE FROM one_parent;
+--echo parent_visible [$pg_error_detail]
+RESET ROLE;
+DROP TABLE refs,one_parent;
+CREATE TABLE parts(id int,b int NOT NULL,hidden text) PARTITION BY LIST(id);
+CREATE TABLE p1 PARTITION OF parts FOR VALUES IN (1);
+CREATE TABLE p2 PARTITION OF parts FOR VALUES IN (2);
+INSERT INTO parts VALUES(1,10,'private');
+GRANT UPDATE(id,b),SELECT(id) ON parts TO changer;
+SET ROLE changer;
+--error 23502
+UPDATE parts SET id=2,b=NULL;
+--echo partition [$pg_error_detail]
+RESET ROLE;
+DROP TABLE parts;
+DROP ROLE changer;
+CREATE SCHEMA acct;
+CREATE TABLE acct.pk(a int,b int,PRIMARY KEY(a,b));
+CREATE TABLE acct.fk(a int,b int,CONSTRAINT paired FOREIGN KEY(a,b) REFERENCES acct.pk MATCH FULL);
+--error 23503
+INSERT INTO acct.fk VALUES(1,NULL);
+--echo partial [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+CREATE TABLE acct.child(a int,b int);
+INSERT INTO acct.child VALUES(1,2);
+ALTER TABLE acct.child ADD CONSTRAINT late FOREIGN KEY(a,b) REFERENCES acct.pk NOT VALID;
+--error 23503
+ALTER TABLE acct.child VALIDATE CONSTRAINT late;
+--echo validation [$pg_error_detail] [$pg_error_schema][$pg_error_table][$pg_error_constraint]
+DROP TABLE acct.fk,acct.child,acct.pk;
+DROP SCHEMA acct;

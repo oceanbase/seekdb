@@ -109,6 +109,7 @@ macro_rules! fixtures {
                         nullability: ResultNullability::Propagate, collation: ResultCollation::FromArguments,
                         comparison: None, executable: true, support_only: false,
                     },
+                    implementation: sql_types::postgres::routines::Implementation::Builtin,
                     function: $name,
                 }),)+
                 _ => None,

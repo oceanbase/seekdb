@@ -1,0 +1,32 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION rewrite_changed(target_rel regclass, cmd text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    prior_node oid;
+BEGIN
+    prior_node := relfilenode FROM pg_class WHERE oid = target_rel;
+    EXECUTE cmd;
+    RETURN prior_node <> (SELECT relfilenode FROM pg_class WHERE oid = target_rel);
+END;
+$$//
+--delimiter ;
+CREATE TABLE meter(label text);
+INSERT INTO meter VALUES ('a'),(NULL);
+SELECT rewrite_changed('meter', $$ALTER TABLE meter ADD unit text, ADD n int DEFAULT 41$$) AS changed;
+--kill
+--start
+BEGIN;
+SAVEPOINT original;
+SELECT rewrite_changed('meter', $$ALTER TABLE meter ADD seq serial, ADD note text$$) AS changed;
+SELECT * FROM meter ORDER BY seq;
+ROLLBACK TO original;
+SELECT * FROM meter ORDER BY label;
+--error 42701
+SELECT rewrite_changed('meter', $$ALTER TABLE meter ADD other serial, ADD label text$$);
+ROLLBACK TO original;
+SELECT * FROM meter ORDER BY label;
+COMMIT;
+SELECT rewrite_changed('meter', $$ALTER TABLE meter ADD note text, ADD seq serial$$) AS changed;
+SELECT * FROM meter ORDER BY seq;
+DROP TABLE meter;
+DROP FUNCTION rewrite_changed(regclass, text);

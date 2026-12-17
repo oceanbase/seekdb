@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE hosts(id int primary key);
+CREATE TABLE details(id int primary key, k int);
+INSERT INTO hosts VALUES (1),(2),(3);
+INSERT INTO details VALUES (11,1),(12,2),(13,2);
+SELECT h.id,(SELECT d.id FROM details d WHERE d.k=h.id) AS detail,(SELECT d.id FROM details d, hosts t WHERE t.id=h.id AND d.k=t.id) AS paired FROM hosts h WHERE h.id<>2 ORDER BY 1;
+--error 21000
+SELECT h.id,(SELECT d.id FROM details d WHERE d.k=h.id) FROM hosts h WHERE h.id=2;
+DROP TABLE hosts;
+DROP TABLE details;

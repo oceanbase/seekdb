@@ -1,0 +1,71 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE generated_values(id int primary key, x int, doubled int GENERATED ALWAYS AS (x*2) STORED);
+INSERT INTO generated_values(id,x) VALUES(1,3),(2,4),(3,NULL);
+SELECT * FROM generated_values ORDER BY id;
+ALTER TABLE generated_values ADD amount int DEFAULT 5, ADD total int GENERATED ALWAYS AS (amount+x) STORED;
+SELECT * FROM generated_values ORDER BY id;
+--kill
+--start
+UPDATE generated_values SET x=5 WHERE id=1;
+INSERT INTO generated_values VALUES(4,10,DEFAULT,6,DEFAULT);
+INSERT INTO generated_values VALUES(5,7);
+UPDATE generated_values SET doubled=DEFAULT WHERE id=1;
+SELECT * FROM generated_values ORDER BY id;
+SELECT attname,attgenerated,atthasdef FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='generated_values' AND a.attnum>0 ORDER BY attnum;
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 428C9
+INSERT INTO generated_values(id,doubled) VALUES (5,1);
+--error 428C9
+UPDATE generated_values SET doubled=30;
+--error 42601
+ALTER TABLE generated_values ALTER doubled SET DEFAULT 7;
+--error 42P17
+ALTER TABLE generated_values ADD other int GENERATED ALWAYS AS (total+1) STORED;
+--error 42P17
+ALTER TABLE generated_values ADD rnd float8 GENERATED ALWAYS AS (random()) STORED;
+--error 0A000
+ALTER TABLE generated_values ALTER x TYPE bigint;
+--error 0A000
+ALTER TABLE generated_values ALTER x TYPE int USING x+1;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die rejected generation changed catalog state
+}
+ALTER TABLE generated_values RENAME x TO qty;
+UPDATE generated_values SET qty=10 WHERE id=1;
+SELECT * FROM generated_values ORDER BY id;
+--error 2BP01
+ALTER TABLE generated_values DROP qty;
+ALTER TABLE generated_values DROP qty CASCADE;
+--kill
+--start
+SELECT * FROM generated_values ORDER BY id;
+DROP TABLE generated_values;
+CREATE TABLE sales(x int, v int GENERATED ALWAYS AS (x*2) STORED NOT NULL UNIQUE, CONSTRAINT lim CHECK(v<20));
+INSERT INTO sales(x) VALUES(3),(4);
+--error 23505
+UPDATE sales SET x=3 WHERE x=4;
+--error 23514
+UPDATE sales SET x=10 WHERE x=4;
+--error 23502
+UPDATE sales SET x=NULL;
+UPDATE sales SET x=7 WHERE x=4;
+SELECT * FROM sales WHERE v=14;
+SELECT * FROM sales ORDER BY x;
+--kill
+--start
+SELECT * FROM sales ORDER BY x;
+ALTER TABLE sales DROP v;
+SELECT * FROM sales ORDER BY x;
+DROP TABLE sales;
+--error 42P17
+CREATE TABLE circular(x int, t int GENERATED ALWAYS AS (t + 1) STORED);
+--error 42P17
+CREATE TABLE circular(x int GENERATED ALWAYS AS (y+1) STORED, y int GENERATED ALWAYS AS (3) STORED);
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left generated column metadata
+}

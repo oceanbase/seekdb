@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE items(k int, active int) PARTITION BY RANGE(k);
+CREATE TABLE sale PARTITION OF items DEFAULT;
+BEGIN;
+INSERT INTO sale VALUES (1,1);
+--switch waiter
+--send
+CREATE UNIQUE INDEX one_active ON items(k) WHERE active=1;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--error 23505
+INSERT INTO items VALUES (1,1);
+INSERT INTO items VALUES (1,0);
+BEGIN;
+DROP INDEX one_active;
+--switch waiter
+--send
+INSERT INTO items VALUES (1,1);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT k,active FROM items ORDER BY active;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE items;

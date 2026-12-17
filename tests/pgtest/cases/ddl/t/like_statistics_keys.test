@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE origin (n int, removed text, label text);
+CREATE STATISTICS mixed ON (n || label) FROM origin;
+ALTER TABLE origin DROP COLUMN removed;
+CREATE STATISTICS column_keys ON n,label FROM origin;
+CREATE TABLE target (extra int, LIKE origin INCLUDING ALL);
+DROP TABLE origin;
+SELECT pg_get_statisticsobjdef_columns(oid) AS definition FROM pg_statistic_ext WHERE stxname='target_expr_stat';
+SELECT s.stxrelid::regclass AS relation, array_agg(a.attname ORDER BY u.ord DESC) AS keys
+FROM pg_statistic_ext s CROSS JOIN LATERAL unnest(s.stxkeys::int2[]) WITH ORDINALITY AS u(attnum,ord)
+JOIN pg_attribute a ON a.attrelid=s.stxrelid AND a.attnum=u.attnum
+WHERE s.stxrelid='target'::regclass GROUP BY s.stxrelid ORDER BY s.stxrelid::regclass::text;
+DROP TABLE target;

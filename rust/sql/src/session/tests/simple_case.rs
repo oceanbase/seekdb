@@ -92,7 +92,7 @@ fn simple_case_infers_one_selector_type_across_multiple_when_arms() {
         let mut rows = Vec::new();
         let parameters = [ScalarValue::integer(input)];
         session
-            .query(sql, Some((&prepared, &parameters)), false, |_, batch| {
+            .query(sql, Some((&prepared, &parameters)), false, |_, batch, _| {
                 rows.extend(batch);
                 Ok(())
             })

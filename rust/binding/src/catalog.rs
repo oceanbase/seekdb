@@ -14,16 +14,61 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use sql_function::resolve::FunctionCatalog;
 use ::sql_types::postgres::Oid;
+use sql_function::resolve::FunctionCatalog;
 
-/// Binding and function resolution share one catalog snapshot.
+/// Parse external array syntax before resolving each non-null element
+/// through the same search path and snapshot as a scalar regclass.
+pub fn regclass_array_input(
+    text: &str,
+    mut resolve: impl FnMut(&str) -> error::Result<Oid>,
+) -> error::Result<String> {
+    let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or_else(|| {
+        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"malformed array literal: "{text}""#))
+    })?;
+    for name in array.elements.iter_mut().flatten() {
+        *name = resolve(name)?.0.to_string();
+    }
+    Ok(array.to_string())
+}
+
+/// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn parameter_inference(&self) -> &crate::ParameterInference;
-    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn current_schema(&self) -> error::Result<Option<&str>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
+    fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
+    fn composite_fields(
+        &self,
+        oid: Oid,
+    ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
+    fn regclass_input(&self, text: &str) -> error::Result<Oid>;
+    fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
+    fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(None)
+    }
+    fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
+        Err(sql_error::unsupported())
+    }
+    fn is_enum(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
+        -> error::Result<Option<Oid>>;
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
+    fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
+    fn type_label(&self, oid: Oid) -> error::Result<String>;
+    fn operator_function(&self, schema: Option<&str>, symbol: &str,
+        left: Oid, right: Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
+    fn require_execute(&self, oid: Oid) -> error::Result<()>;
+    fn function_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>>;
 }
 
 pub trait CatalogSnapshot {

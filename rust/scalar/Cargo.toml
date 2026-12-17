@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
+regex = "1"
 thiserror = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }

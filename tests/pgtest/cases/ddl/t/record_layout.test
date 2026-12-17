@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TYPE sensor AS (id int);
+CREATE TYPE envelope AS (payload sensor);
+ALTER TYPE sensor ALTER ATTRIBUTE id TYPE bigint;
+ALTER TYPE sensor ALTER ATTRIBUTE id TYPE int;
+CREATE TABLE history(item envelope);
+INSERT INTO history VALUES (ROW(ROW(5)::sensor)::envelope);
+--error 0A000
+ALTER TYPE sensor ALTER ATTRIBUTE id TYPE bigint;
+SELECT item FROM history;
+DROP TABLE history;
+DROP TYPE envelope;
+CREATE TABLE metrics(a int, b int);
+--delimiter //
+CREATE FUNCTION as_sensor(int) RETURNS sensor IMMUTABLE LANGUAGE plpgsql AS $$BEGIN RETURN ROW($1); END$$//
+--delimiter ;
+SELECT as_sensor(4) AS original;
+CREATE STATISTICS sensor_stats (mcv) ON as_sensor(a), b FROM metrics;
+--kill
+--start
+--error 0A000
+ALTER TYPE sensor ALTER ATTRIBUTE id TYPE bigint;
+SELECT as_sensor(6) AS unchanged;
+DROP STATISTICS sensor_stats;
+ALTER TYPE sensor ALTER ATTRIBUTE id TYPE bigint;
+SELECT atttypid::regtype AS field_type FROM pg_attribute WHERE attrelid='sensor'::regclass AND attname='id';
+DROP TYPE sensor CASCADE;
+DROP TABLE metrics;
+
+CREATE TYPE point_label AS (n int, label text);
+CREATE FUNCTION point_n(p point_label) RETURNS int LANGUAGE SQL AS $$SELECT (p).n$$;
+CREATE FUNCTION make_point(label text) RETURNS point_label LANGUAGE SQL AS $$SELECT (1,label)::public.point_label$$;
+ALTER TYPE point_label ALTER ATTRIBUTE label TYPE varchar;
+ALTER TYPE point_label ALTER ATTRIBUTE n TYPE bigint;
+SELECT point_n('(2,two)') AS n, make_point('one') AS constructed;
+--kill
+--start
+SELECT point_n('(3,three)') AS n, make_point('second') AS constructed;
+--error 0A000
+ALTER TYPE point_label ALTER ATTRIBUTE n TYPE date;
+SELECT point_n('(4,four)') AS n, make_point('third') AS constructed;
+DROP FUNCTION point_n;
+DROP FUNCTION make_point;
+DROP TYPE point_label;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL 19 pg_aggregate declarations for the registered COUNT and SUM overloads.
+//! PostgreSQL 19 pg_aggregate declarations for the registered aggregates.
 
 use super::*;
 use ::sql_types::postgres::builtins::procedure::*;
@@ -66,38 +66,141 @@ fn integer_sum(function: Oid, transition: Oid, moving: Oid, inverse: Oid) -> Agg
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 8] {
+fn extremum(function: Oid, transition: Oid, state: Oid, sort: Oid) -> Aggregate {
+    Aggregate {
+        aggsortop: sort,
+        ..ordinary(function, transition, transition, state)
+    }
+}
+
+fn integer_average(function: Oid, transition: Oid, inverse: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: INT8_AVG,
+        aggmtransfn: transition,
+        aggminvtransfn: inverse,
+        aggmfinalfn: INT8_AVG,
+        aggmtranstype: Oid::INT8_ARRAY,
+        agginitval: Some("{0,0}".into()),
+        aggminitval: Some("{0,0}".into()),
+        ..ordinary(function, transition, INT4_AVG_COMBINE, Oid::INT8_ARRAY)
+    }
+}
+
+fn float_average(function: Oid, transition: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: FLOAT8_AVG,
+        agginitval: Some("{0,0,0}".into()),
+        ..ordinary(function, transition, FLOAT8_COMBINE, Oid::FLOAT8_ARRAY)
+    }
+}
+
+fn bigint_aggregate(function: Oid, finalize: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: finalize,
+        aggserialfn: INT8_AVG_SERIALIZE,
+        aggdeserialfn: INT8_AVG_DESERIALIZE,
+        aggmtransfn: INT8_AVG_ACCUM,
+        aggminvtransfn: INT8_AVG_ACCUM_INV,
+        aggmfinalfn: finalize,
+        aggtransspace: 48,
+        aggmtranstype: Oid::INTERNAL,
+        aggmtransspace: 48,
+        ..ordinary(function, INT8_AVG_ACCUM, INT8_AVG_COMBINE, Oid::INTERNAL)
+    }
+}
+
+fn numeric_aggregate(function: Oid, finalize: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: finalize,
+        aggserialfn: NUMERIC_AVG_SERIALIZE,
+        aggdeserialfn: NUMERIC_AVG_DESERIALIZE,
+        aggmtransfn: NUMERIC_AVG_ACCUM,
+        aggminvtransfn: NUMERIC_ACCUM_INV,
+        aggmfinalfn: finalize,
+        aggtransspace: 128,
+        aggmtranstype: Oid::INTERNAL,
+        aggmtransspace: 128,
+        ..ordinary(function, NUMERIC_AVG_ACCUM, NUMERIC_AVG_COMBINE, Oid::INTERNAL)
+    }
+}
+
+pub(super) fn entries() -> [Aggregate; 51] {
     [
+        extremum(MIN_ANYENUM, ENUM_SMALLER, Oid::ANYENUM, Oid(3518)),
+        extremum(MIN_INT2, INT2SMALLER, Oid::INT2, Oid(95)),
+        extremum(MIN_INT4, INT4SMALLER, Oid::INT4, Oid(97)),
+        extremum(MIN_INT8, INT8SMALLER, Oid::INT8, Oid(412)),
+        extremum(MIN_FLOAT4, FLOAT4SMALLER, Oid::FLOAT4, Oid(622)),
+        extremum(MIN_FLOAT8, FLOAT8SMALLER, Oid::FLOAT8, Oid(672)),
+        extremum(MIN_NUMERIC, NUMERIC_SMALLER, Oid::NUMERIC, Oid(1754)),
+        extremum(MIN_TEXT, TEXT_SMALLER, Oid::TEXT, Oid(664)),
+        extremum(MIN_BPCHAR, BPCHAR_SMALLER, Oid::BPCHAR, Oid(1058)),
+        extremum(MIN_OID, OIDSMALLER, Oid::OID, Oid(609)),
+        extremum(MIN_DATE, DATE_SMALLER, Oid::DATE, Oid(1095)),
+        extremum(MIN_TIMESTAMP, TIMESTAMP_SMALLER, Oid::TIMESTAMP, Oid(2062)),
+        extremum(MIN_TIMESTAMPTZ, TIMESTAMPTZ_SMALLER, Oid::TIMESTAMPTZ, Oid(1322)),
+        extremum(MIN_MONEY, CASHSMALLER, Oid::MONEY, Oid(902)),
+        extremum(MIN_PG_LSN, PG_LSN_SMALLER, Oid::PG_LSN, Oid(3224)),
+        extremum(MIN_XID8, XID8_SMALLER, Oid::XID8, Oid(5073)),
+        extremum(MIN_BYTEA, BYTEA_SMALLER, Oid::BYTEA, Oid(1957)),
+        extremum(MAX_ANYENUM, ENUM_LARGER, Oid::ANYENUM, Oid(3519)),
+        extremum(MAX_INT2, INT2LARGER, Oid::INT2, Oid(520)),
+        extremum(MAX_INT4, INT4LARGER, Oid::INT4, Oid(521)),
+        extremum(MAX_INT8, INT8LARGER, Oid::INT8, Oid(413)),
+        extremum(MAX_FLOAT4, FLOAT4LARGER, Oid::FLOAT4, Oid(623)),
+        extremum(MAX_FLOAT8, FLOAT8LARGER, Oid::FLOAT8, Oid(674)),
+        extremum(MAX_NUMERIC, NUMERIC_LARGER, Oid::NUMERIC, Oid(1756)),
+        extremum(MAX_TEXT, TEXT_LARGER, Oid::TEXT, Oid(666)),
+        extremum(MAX_BPCHAR, BPCHAR_LARGER, Oid::BPCHAR, Oid(1060)),
+        extremum(MAX_OID, OIDLARGER, Oid::OID, Oid(610)),
+        extremum(MAX_DATE, DATE_LARGER, Oid::DATE, Oid(1097)),
+        extremum(MAX_TIMESTAMP, TIMESTAMP_LARGER, Oid::TIMESTAMP, Oid(2064)),
+        extremum(MAX_TIMESTAMPTZ, TIMESTAMPTZ_LARGER, Oid::TIMESTAMPTZ, Oid(1324)),
+        extremum(MAX_MONEY, CASHLARGER, Oid::MONEY, Oid(903)),
+        extremum(MAX_PG_LSN, PG_LSN_LARGER, Oid::PG_LSN, Oid(3225)),
+        extremum(MAX_XID8, XID8_LARGER, Oid::XID8, Oid(5074)),
+        extremum(MAX_BYTEA, BYTEA_LARGER, Oid::BYTEA, Oid(1959)),
+        Aggregate {
+            aggfinalfn: ARRAY_AGG_FINALFN,
+            aggfinalextra: 1,
+            aggserialfn: ARRAY_AGG_SERIALIZE,
+            aggdeserialfn: ARRAY_AGG_DESERIALIZE,
+            aggtransspace: -1,
+            ..ordinary(ARRAY_AGG, ARRAY_AGG_TRANSFN, ARRAY_AGG_COMBINE, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: STRING_AGG_FINALFN,
+            aggserialfn: STRING_AGG_SERIALIZE,
+            aggdeserialfn: STRING_AGG_DESERIALIZE,
+            aggtransspace: -1,
+            ..ordinary(STRING_AGG, STRING_AGG_TRANSFN, STRING_AGG_COMBINE, Oid::INTERNAL)
+        },
+        integer_average(AVG_INT2, INT2_AVG_ACCUM, INT2_AVG_ACCUM_INV),
+        integer_average(AVG_INT4, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),
+        float_average(AVG_FLOAT4, FLOAT4_ACCUM),
+        float_average(AVG_FLOAT8, FLOAT8_ACCUM),
+        Aggregate {
+            aggfinalfn: INTERVAL_AVG,
+            aggserialfn: INTERVAL_AVG_SERIALIZE,
+            aggdeserialfn: INTERVAL_AVG_DESERIALIZE,
+            aggmtransfn: INTERVAL_AVG_ACCUM,
+            aggminvtransfn: INTERVAL_AVG_ACCUM_INV,
+            aggmfinalfn: INTERVAL_AVG,
+            aggtransspace: 40,
+            aggmtranstype: Oid::INTERNAL,
+            aggmtransspace: 40,
+            ..ordinary(AVG_INTERVAL, INTERVAL_AVG_ACCUM, INTERVAL_AVG_COMBINE, Oid::INTERNAL)
+        },
         count(COUNT_STAR, INT8INC, INT8DEC),
         count(COUNT_ANY, INT8INC_ANY, INT8DEC_ANY),
         integer_sum(SUM_INT2, INT2_SUM, INT2_AVG_ACCUM, INT2_AVG_ACCUM_INV),
         integer_sum(SUM_INT4, INT4_SUM, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),
         ordinary(SUM_FLOAT4, FLOAT4PL, FLOAT4PL, Oid::FLOAT4),
         ordinary(SUM_FLOAT8, FLOAT8PL, FLOAT8PL, Oid::FLOAT8),
-        Aggregate {
-            aggfinalfn: NUMERIC_POLY_SUM,
-            aggserialfn: INT8_AVG_SERIALIZE,
-            aggdeserialfn: INT8_AVG_DESERIALIZE,
-            aggmtransfn: INT8_AVG_ACCUM,
-            aggminvtransfn: INT8_AVG_ACCUM_INV,
-            aggmfinalfn: NUMERIC_POLY_SUM,
-            aggtransspace: 48,
-            aggmtranstype: Oid::INTERNAL,
-            aggmtransspace: 48,
-            ..ordinary(SUM_INT8, INT8_AVG_ACCUM, INT8_AVG_COMBINE, Oid::INTERNAL)
-        },
-        Aggregate {
-            aggfinalfn: NUMERIC_SUM,
-            aggserialfn: NUMERIC_AVG_SERIALIZE,
-            aggdeserialfn: NUMERIC_AVG_DESERIALIZE,
-            aggmtransfn: NUMERIC_AVG_ACCUM,
-            aggminvtransfn: NUMERIC_ACCUM_INV,
-            aggmfinalfn: NUMERIC_SUM,
-            aggtransspace: 128,
-            aggmtranstype: Oid::INTERNAL,
-            aggmtransspace: 128,
-            ..ordinary(SUM_NUMERIC, NUMERIC_AVG_ACCUM, NUMERIC_AVG_COMBINE, Oid::INTERNAL)
-        },
+        bigint_aggregate(SUM_INT8, NUMERIC_POLY_SUM),
+        bigint_aggregate(AVG_INT8, NUMERIC_POLY_AVG),
+        numeric_aggregate(SUM_NUMERIC, NUMERIC_SUM),
+        numeric_aggregate(AVG_NUMERIC, NUMERIC_AVG),
     ]
 }
 
@@ -112,8 +215,11 @@ fn aggregate_rows_reference_installed_functions_and_nullable_initial_values() ->
         .shared(&snapshot)
         .database(DEFAULT_DATABASE)?;
     let aggregates = reader.all::<Aggregate>()?;
-    assert_eq!(aggregates.len(), 8);
+    assert_eq!(aggregates.len(), entries().len());
     for aggregate in aggregates {
+        let definition = reader.resolver().aggregate(aggregate.aggfnoid)?;
+        assert_eq!(definition.transition, aggregate.aggtransfn);
+        assert_eq!(definition.final_function, aggregate.aggfinalfn);
         assert_eq!(reader.require::<Proc>(aggregate.aggfnoid)?.prokind, ProcedureKind::Aggregate);
         for function in [
             aggregate.aggtransfn,

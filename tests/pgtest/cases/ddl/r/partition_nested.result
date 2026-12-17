@@ -1,0 +1,51 @@
+relname	relkind	relispartition	logical	keydef
+branch	p	t	t	RANGE (v)
+low	p	t	t	LIST (abs(n))
+other	r	t	f	NULL
+rest	r	t	f	NULL
+tip	r	t	f	NULL
+tree	p	f	t	LIST (k)
+pg_partition_root
+tree
+branch	low
+((k IS NOT NULL) AND (k = 'a'::text))	((k IS NOT NULL) AND (k = 'a'::text) AND (v IS NOT NULL) AND (v >= 0) AND (v < 5))
+k	v	n
+a	1	10
+a	2	7
+a	3	7
+k	v	n
+a	1	10
+a	2	7
+a	3	7
+k	v	n
+a	1	10
+a	2	7
+a	3	7
+a	9	10
+k	v	n
+a	1	10
+a	2	7
+a	3	7
+a	9	10
+b	2	10
+k	v	n
+a	2	7
+a	2	10
+a	3	7
+k	v	n
+b	1	10
+b	2	10
+k	v	n
+b	1	10
+b	2	10
+k	v	n
+a	2	7
+a	2	10
+a	3	7
+b	1	10
+b	2	10
+k	v	n
+b	1	10
+b	2	10
+leftover
+0

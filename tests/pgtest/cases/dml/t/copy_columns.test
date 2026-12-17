@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TABLE events(gone int, id int PRIMARY KEY, note text, active bool DEFAULT true);
+ALTER TABLE events DROP COLUMN gone;
+--error 42703
+COPY events(gone) TO STDOUT;
+--error 42701
+COPY events(id,id) FROM STDIN;
+SELECT id,note,active FROM events;
+DROP TABLE events;

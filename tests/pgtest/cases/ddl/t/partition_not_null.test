@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE p(k int,v int, w int) PARTITION BY LIST(k);
+CREATE TABLE a PARTITION OF p FOR VALUES IN(1);
+CREATE TABLE b(k int,v int NOT NULL, w int);
+ALTER TABLE p ATTACH PARTITION b FOR VALUES IN(2);
+ALTER TABLE p ALTER COLUMN v SET NOT NULL, ALTER COLUMN w SET NOT NULL;
+CREATE TABLE c PARTITION OF p FOR VALUES IN(3);
+ALTER TABLE p RENAME COLUMN w TO payload;
+ALTER TABLE p ADD CONSTRAINT positive CHECK (v > 0);
+--error 23514
+INSERT INTO p VALUES (1,-1,1);
+ALTER TABLE p DROP CONSTRAINT positive;
+--kill
+--start
+SELECT r.relname,conname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b','c','d') ORDER BY r.relname,conname;
+ALTER TABLE p DETACH PARTITION c;
+ALTER TABLE p DROP CONSTRAINT p_v_not_null;
+SELECT r.relname,conname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b','c','d') ORDER BY r.relname,conname;
+ALTER TABLE p ALTER payload DROP NOT NULL;
+SELECT r.relname,conname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b','c','d') ORDER BY r.relname,conname;
+ALTER TABLE p ALTER v SET NOT NULL;
+CREATE TABLE d(k int,v int NOT NULL,payload int);
+ALTER TABLE p ATTACH PARTITION d FOR VALUES IN(4);
+SELECT r.relname,conname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b','c','d') ORDER BY r.relname,conname;
+ALTER TABLE p ALTER COLUMN v DROP NOT NULL;
+SELECT r.relname,conname,conislocal,coninhcount FROM pg_constraint JOIN pg_class r ON conrelid=r.oid WHERE r.relname IN ('p','a','b','c','d') ORDER BY r.relname,conname;
+INSERT INTO p VALUES(1,NULL,NULL),(4,NULL,NULL);
+--error 23502
+INSERT INTO p VALUES(2,NULL,NULL);
+--error 23502
+INSERT INTO c VALUES(3,NULL,NULL);
+SELECT * FROM p ORDER BY k;
+DROP TABLE p,c;

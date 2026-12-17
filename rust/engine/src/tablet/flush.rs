@@ -202,7 +202,7 @@ impl TabletStore {
         let result = (|| {
             check_deadline(deadline)?;
             if minimum != 0 {
-                let through = self.pin(tablet)?.published_through();
+                let through = self.pin(tablet)?.flushed_through();
                 if through >= minimum {
                     return Ok(through);
                 }
@@ -227,7 +227,7 @@ impl TabletStore {
                 None => self.resume_resident_eviction(engine, tablet, deadline)?,
             };
             if compact && deadline.is_none_or(|end| Instant::now() < end) {
-                self.compact_history(engine.reader(), tablet)?;
+                self.compact_history(engine, tablet)?;
             }
             if through < minimum {
                 Err(Error::CutoffPending)
@@ -252,11 +252,9 @@ impl TabletStore {
             return Ok(0);
         };
         evict_until(deadline.into(), || {
-            match engine.evict_installed_tablet_rows(coverage, EVICTION_BATCH) {
-                // Another publisher may advance the root during reclamation.
-                Err(transaction::Error::PhysicalMergeRequired) => Ok((0, false)),
-                result => result.map_err(Error::transaction),
-            }
+            engine
+                .evict_installed_tablet_rows(coverage, EVICTION_BATCH)
+                .map_err(Error::transaction)
         })?;
         Ok(coverage.through)
     }

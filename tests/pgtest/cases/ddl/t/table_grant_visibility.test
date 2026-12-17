@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE viewer;
+CREATE TABLE prices(id int PRIMARY KEY, n int);
+INSERT INTO prices VALUES(1,12);
+GRANT SELECT ON prices TO viewer;
+--source include/ddl_sessions.inc
+--switch waiter
+SET ROLE viewer;
+SELECT n FROM prices WHERE id=1;
+SELECT n FROM prices WHERE id=1;
+--switch default
+BEGIN;
+REVOKE SELECT ON prices FROM viewer;
+ROLLBACK;
+--switch waiter
+SELECT n FROM prices WHERE id=1;
+--switch default
+REVOKE SELECT ON prices FROM viewer;
+--switch waiter
+--error 42501
+SELECT n FROM prices WHERE id=1;
+--switch default
+GRANT SELECT ON prices TO viewer;
+--switch waiter
+SELECT n FROM prices WHERE id=1;
+RESET ROLE;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE prices;
+DROP ROLE viewer;

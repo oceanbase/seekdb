@@ -1,0 +1,73 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE batch(id int primary key, a int, b int, x int);
+CREATE UNIQUE INDEX batch_a ON batch(a);
+INSERT INTO batch VALUES (1,2,3,4),(2,3,NULL,6);
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 23502
+ALTER TABLE batch ALTER a SET NOT NULL, ALTER b SET NOT NULL, ADD c int;
+--error 42701
+ALTER TABLE batch ADD c int, ADD c int;
+--error 0A000
+ALTER TABLE batch ALTER a TYPE bigint, ALTER a TYPE smallint;
+--error 42703
+ALTER TABLE batch ADD y int, ALTER y TYPE bigint;
+--error 23502
+ALTER TABLE batch ALTER a TYPE bigint, ADD y int, ALTER y SET NOT NULL;
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die failed ALTER changed table, indexes or dependencies
+}
+--let $roots = SELECT oid,relfilenode FROM pg_class WHERE relname='batch' OR relname='batch_a'
+--let $old = query_digest("$roots")
+ALTER TABLE batch ADD x int DEFAULT 7, DROP x, ADD c int DEFAULT 5 CONSTRAINT req NOT NULL, ALTER c SET DEFAULT 8;
+SELECT * FROM batch ORDER BY id;
+UPDATE batch SET b=9 WHERE id=2;
+ALTER TABLE batch ALTER a SET NOT NULL, ALTER b SET NOT NULL;
+if ($old != query_digest("$roots")) {
+  --die metadata or validation changed storage
+}
+--source include/all_catalog_state.inc
+--let $previous = $all_catalog_state
+BEGIN;
+SAVEPOINT s;
+ALTER TABLE batch ALTER a TYPE bigint, ALTER b TYPE smallint, ADD v int DEFAULT 12, ALTER v SET DEFAULT 34, DROP x;
+SELECT * FROM batch ORDER BY id;
+ROLLBACK TO s;
+COMMIT;
+--source include/all_catalog_state.inc
+if ($previous != $all_catalog_state) {
+  --die rollback did not restore original batch layout
+}
+ALTER TABLE batch ALTER a TYPE bigint, ALTER b TYPE smallint, ADD v int DEFAULT 12, ALTER v SET DEFAULT 34, DROP x;
+if ($old == query_digest("$roots")) {
+  --die type changes did not replace storage
+}
+INSERT INTO batch(id,a,b) VALUES(4,7,8);
+--error 23505
+INSERT INTO batch(id,a,b) VALUES(5,7,9);
+ALTER TABLE batch ADD PRIMARY KEY(a), ALTER id TYPE bigint, DROP CONSTRAINT batch_pkey, ADD z int DEFAULT 6 CONSTRAINT req_z NOT NULL;
+--kill
+--start
+SELECT * FROM batch ORDER BY id;
+SELECT conname FROM pg_constraint WHERE conname='req' OR conname='req_z' ORDER BY conname;
+SELECT attnum,attisdropped FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.oid WHERE c.relname='batch' ORDER BY attnum;
+DROP TABLE batch;
+CREATE TABLE src(id int, x int, y int);
+CREATE VIEW vx AS SELECT x FROM src;
+CREATE VIEW vy AS SELECT y FROM src;
+--error 2BP01
+ALTER TABLE src DROP x CASCADE, DROP y RESTRICT;
+SELECT * FROM vx;
+SELECT * FROM vy;
+DROP VIEW vy;
+ALTER TABLE src DROP x CASCADE, DROP y RESTRICT;
+--error 42P01
+SELECT * FROM vx;
+DROP TABLE src;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die batch left catalog objects
+}

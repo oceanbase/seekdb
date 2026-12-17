@@ -113,8 +113,10 @@ fn arithmetic(
                 left,
                 right,
             })?;
-            ScalarValue::signed_integer(width, value)
-                .map_err(|_| FunctionError::SignedOutOfRange { width, value })
+            ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
+                width,
+                value: value.into(),
+            })
         }
         (Float32 { .. } | Float64 { .. }, Float32 { .. } | Float64 { .. }) => {
             // Mixed float48/float84 procedures compute in double precision.
@@ -146,7 +148,7 @@ pub(crate) fn negate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
             ScalarValue::signed_integer(width, negative).map_err(|_| {
                 FunctionError::SignedOutOfRange {
                     width,
-                    value: negative,
+                    value: negative.into(),
                 }
             })
         }

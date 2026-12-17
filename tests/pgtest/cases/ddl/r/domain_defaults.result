@@ -1,0 +1,16 @@
+i	a	b	c	more
+1	7	9	NULL	7
+2	NULL	9	NULL	7
+i	a	b	c	more
+1	7	9	NULL	7
+2	7	9	NULL	7
+3	7	9	NULL	7
+4	7	7	NULL	7
+typdefault	parsed
+(3 + 4)	(3 + 4)
+attname	atthasdef
+i	f
+a	f
+b	f
+c	t
+more	f

@@ -1,0 +1,14 @@
+relname	relpersistence
+child	p
+durable	p
+history	u
+self_ref	u
+transient	u
+relname	relpersistence
+child	p
+durable	p
+history	p
+self_ref	p
+transient parent	p
+pid	tid
+1	10

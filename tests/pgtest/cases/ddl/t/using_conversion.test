@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE sample(k int DEFAULT 2 CHECK(k<=5), b bool);
+INSERT INTO sample VALUES(1,true),(2,false),(3,null);
+SELECT k,b IS TRUE AS t,b IS FALSE AS f,b IS NOT TRUE AS nt,b IS NOT FALSE AS nf,b IS UNKNOWN AS u FROM sample ORDER BY k;
+--error 42804
+ALTER TABLE sample ALTER k TYPE bool;
+--error 42804
+ALTER TABLE sample ALTER k TYPE bool USING k::integer;
+ALTER TABLE sample ALTER b TYPE text USING CASE WHEN b IS TRUE THEN 'yes' WHEN b IS FALSE THEN 'no' ELSE 'unknown' END;
+--error 42804
+ALTER TABLE sample ALTER k TYPE bool USING k%2=0;
+ALTER TABLE sample ALTER k DROP DEFAULT;
+--error 42883
+ALTER TABLE sample ALTER k TYPE bool USING k%2=0;
+SELECT k,b FROM sample ORDER BY k;
+ALTER TABLE sample DROP CONSTRAINT sample_k_check;
+--error 42704
+ALTER TABLE sample DROP CONSTRAINT sample_k_check;
+ALTER TABLE sample ALTER k TYPE bool USING k%2=0;
+--kill
+--start
+SELECT k,b FROM sample ORDER BY b;
+DROP TABLE sample;

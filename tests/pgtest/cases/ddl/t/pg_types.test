@@ -1,0 +1,19 @@
+--disable_query_log
+--error 42P16
+CREATE TABLE unknowntab (u unknown);
+--error 42P16
+CREATE TYPE unknown_comptype AS (u unknown);
+--error 42701
+CREATE TABLE bad(xmin int);
+CREATE TABLE attmp(a int);
+--error 42701
+ALTER TABLE attmp ADD COLUMN ctid int;
+ALTER TABLE attmp ADD COLUMN b name;
+ALTER TABLE attmp ADD COLUMN n oidvector;
+INSERT INTO attmp VALUES (1,'item','1 2 3');
+CREATE TABLE class_copy AS SELECT * FROM pg_class WHERE relkind='r';
+--kill
+--start
+SELECT * FROM attmp;
+SELECT relname,relkind,relhasindex FROM class_copy WHERE relname='pg_class';
+DROP TABLE attmp,class_copy;

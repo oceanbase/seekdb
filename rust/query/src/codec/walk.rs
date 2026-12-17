@@ -109,7 +109,9 @@ impl<C: Catalog> Context<'_, C> {
             self.expr(&mut key.expression)?;
         }
         if let Some(limit) = &mut q.limit {
-            self.expr(&mut limit.count.expression)?;
+            if let Some(count) = &mut limit.count {
+                self.expr(&mut count.expression)?;
+            }
             if let Some(offset) = &mut limit.offset {
                 self.expr(&mut offset.expression)?;
             }
@@ -153,12 +155,26 @@ impl<C: Catalog> Context<'_, C> {
         kind: ProcedureKind,
     ) -> Result<(), Error<C::Error>> {
         let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        let expected = if routine.result == TypeOid::ANYENUM {
+            arguments.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
+                .map(|ty| ty.oid()).ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYARRAY {
+            arguments.first().and_then(Expr::sql_type).and_then(|ty| ty.oid().array_type())
+                .ok_or(Error::InvalidDefinition)?
+        } else {
+            routine.result
+        };
         if routine.kind != kind
-            || result.map(|ty| ty.oid()) != Some(routine.result)
+            || result.map(|ty| ty.oid()) != Some(expected)
             || !routine.accepts_arity(arguments.len())
             || arguments.iter().enumerate().any(|(index, arg)| {
                 let ty = routine.argument_type(index);
-                ty != TypeOid::ANY && arg.sql_type().is_some_and(|input| input.oid() != ty)
+                match ty {
+                    TypeOid::ANY => false,
+                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
+                    TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
+                    _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
+                }
             })
         {
             return Err(Error::InvalidDefinition);
@@ -210,7 +226,14 @@ impl<C: Catalog> Context<'_, C> {
     fn predicate(&mut self, p: &mut Predicate) -> Result<(), Error<C::Error>> {
         match p {
             Predicate::Compare { operator, left, right, .. } => {
-                self.comparison(*operator, left, std::slice::from_ref(right))?;
+                match operator {
+                    ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
+                    ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
+                        if self.row_expression && left.sql_type().is_some_and(|ty| {
+                            ty.is_composite() && right.sql_type().as_ref() == Some(&ty)
+                        }) => {}
+                    _ => self.comparison(*operator, left, std::slice::from_ref(right))?,
+                }
             }
             Predicate::Between {
                 subject,
@@ -238,43 +261,393 @@ impl<C: Catalog> Context<'_, C> {
         values.iter_mut().try_for_each(|e| self.expr(e))
     }
 
-    fn expr(&mut self, expr: &mut Expr) -> Result<(), Error<C::Error>> {
+    // Finish validating and remapping each call before descending. The
+    // catalog lookup and record reconstruction frames must not accumulate
+    // at every level of a deeply nested expression.
+    fn call_operands<'e>(
+        &mut self,
+        function: &mut Function,
+        sql: &mut Option<std::sync::Arc<SqlFunction>>,
+        operands: &'e mut Box<[Expr]>,
+        result: &SqlType,
+    ) -> Result<&'e mut [Expr], Error<C::Error>> {
+        match *function {
+            Function::RegprocLiteral => {
+                let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
+                    return Err(Error::InvalidDefinition);
+                };
+                if result.builtin() != Some(sql_types::postgres::Oid::REGPROC) {
+                    return Err(Error::InvalidDefinition);
+                }
+                let oid = Oid::try_from(*value).map_err(|_| Error::InvalidDefinition)?;
+                if self.catalog.user_procedure(oid).map_err(Error::Catalog)? {
+                    self.references.procedures.insert(oid);
+                }
+            }
+            Function::RegclassLiteral => {
+                let [Expr::SignedInteger { value, .. }] = operands.as_ref() else {
+                    return Err(Error::InvalidDefinition);
+                };
+                if result.builtin() != Some(sql_types::postgres::Oid::REGCLASS) {
+                    return Err(Error::InvalidDefinition);
+                }
+                let oid = Oid::try_from(*value).map_err(|_| Error::InvalidDefinition)?;
+                // A numeric input can name an unassigned OID. Never
+                // acquire a dependency if that OID is allocated later.
+                if self.direction == Direction::Store &&
+                    !self.catalog.relation_exists(oid).map_err(Error::Catalog)? {
+                    *function = Function::Cast;
+                } else {
+                    self.references.relations.entry(oid).or_default();
+                }
+            }
+            Function::Sql { oid, supplied } => {
+                // Scalar SQL bodies currently have a closed, builtin-only
+                // call graph. Check before loading to prevent cycles.
+                if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
+                    return Err(Error::Unsupported);
+                }
+                let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                // Binding may precede the catalog edit snapshot. Do not
+                // serialize a different program from the one used to build
+                // a physical key, even when both calls have the same OID.
+                if self.direction == Direction::Store && sql.as_ref().is_some_and(|bound| bound != &def) {
+                    return Err(Error::StaleDefinition);
+                }
+                let defaults = def.omitted_arguments(supplied).ok_or(Error::InvalidDefinition)?;
+                let expected = match self.direction {
+                    Direction::Store => def.args.len(),
+                    Direction::Load => supplied,
+                };
+                if def.returns_set || def.result.oid() != result.oid()
+                    || expected != operands.len()
+                    || operands.iter().zip(&def.args).any(|(v, ty)| {
+                        v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
+                    })
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+                // Persist only explicit arguments. A view must follow a
+                // replacement's defaults and depend on the procedure itself.
+                if !defaults.is_empty() && self.column_map.is_none() {
+                    let mut args = std::mem::take(operands).into_vec();
+                    match self.direction {
+                        Direction::Store => args.truncate(supplied),
+                        Direction::Load => args.extend_from_slice(defaults),
+                    }
+                    *operands = args.into();
+                }
+                *sql = Some(def);
+                self.references.procedures.insert(oid);
+                return Ok(&mut operands[..supplied]);
+            }
+            Function::Procedure(proc) => {
+                let routine = self.catalog.resolve_procedure(proc).map_err(Error::Catalog)?;
+                if routine.kind != ProcedureKind::Function {
+                    return Err(Error::InvalidDefinition);
+                }
+                let mut array_type = None;
+                use sql_types::postgres::Oid;
+                let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
+                    result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                    result.oid()
+                } else {
+                    routine.result
+                };
+                if !routine.accepts_arity(operands.len())
+                    || expected != result.oid()
+                    || operands.iter().enumerate().any(|(index, v)| {
+                        let ty = &routine.argument_type(index);
+                        let actual = || v.sql_type().and_then(|t| t.base_type().builtin());
+                        if *ty == Oid::ANY {
+                            return false;
+                        }
+                        if *ty == Oid::ANYCOMPATIBLEARRAY {
+                            return actual() != Some(expected);
+                        }
+                        if *ty == Oid::ANYCOMPATIBLE {
+                            return actual() != expected.array_element();
+                        }
+                        if *ty == sql_types::postgres::Oid::ANYNONARRAY {
+                            // The binder inserts a text assignment cast on the
+                            // polymorphic side of textanycat and anytextcat.
+                            return routine.implementation != sql_types::postgres::routines::Implementation::ConcatWithCast
+                                || v.sql_type().and_then(|t| t.builtin()) != Some(sql_types::postgres::Oid::TEXT);
+                        }
+                        if *ty == sql_types::postgres::Oid::ANYELEMENT {
+                            return v.try_return_type().is_none();
+                        }
+                        if *ty == sql_types::postgres::Oid::ANYARRAY {
+                            let Some(actual) = v.try_return_type().and_then(|t| t.builtin()) else {
+                                return true;
+                            };
+                            return actual.category() != "A"
+                                || array_type.replace(actual).is_some_and(|t| t != actual);
+                        }
+                        v.sql_type().is_some_and(|arg| arg.base_type().oid() != *ty)
+                    })
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::WholeRow(relation) if !self.row_expression => {
+                // Persist the range-table identity, not a snapshot of the
+                // attributes. The row type is the stable dependency even
+                // after CREATE OR REPLACE VIEW adds output columns.
+                let Some(Slot::Base(oid)) = self.scope(0)?.slots.get(relation.0) else {
+                    return Err(Error::InvalidDefinition);
+                };
+                let source = &self.relations[oid];
+                if source.row_type != result.oid() {
+                    return Err(Error::InvalidDefinition);
+                }
+                *operands = match self.direction {
+                    Direction::Store => Box::default(),
+                    Direction::Load if operands.is_empty() => source.attributes.range(1..)
+                        .map(|(_, (id, ty))| Ok(Expr::Column(ColumnRef::Column(Var {
+                            relation,
+                            identity: ColumnIdentity::Catalog(*id),
+                            column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+                            width: catalog_types::ColumnWidth::Default,
+                            generated: false,
+                        }))))
+                        .collect::<Result<_, _>>()?,
+                    Direction::Load => return Err(Error::InvalidDefinition),
+                };
+                self.references.row_types.insert(result.oid());
+                return Ok(&mut []);
+            }
+            Function::Record | Function::RecordLiteral | Function::WholeRow(_) => {
+                if result.builtin().is_some() {
+                    return Err(Error::Unsupported);
+                }
+                let fields = self.catalog.record_fields(result.oid()).map_err(Error::Catalog)?.slots;
+                self.references.row_types.insert(result.oid());
+                // Persist positional holes so a dropped attribute never shifts the
+                // values of its neighbours. Missing trailing fields predate ADD.
+                let mut original = std::mem::take(operands).into_vec().into_iter();
+                let mut mapped = Vec::with_capacity(fields.len());
+                for ty in fields {
+                    let value = match (self.direction, &ty) {
+                        (Direction::Store, None) => Expr::Null,
+                        (Direction::Store, Some(_)) => original.next().ok_or(Error::InvalidDefinition)?,
+                        (Direction::Load, None) => { original.next(); continue; }
+                        (Direction::Load, Some(_)) => original.next().unwrap_or(Expr::Null),
+                    };
+                    let mut value = value;
+                    if let (Some(expected), Some(actual)) = (ty, value.sql_type()) {
+                        if expected != actual && self.direction == Direction::Load
+                            && matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_)))
+                        {
+                            // A routine can construct a row from arguments of
+                            // its original declaration after the target changes.
+                            if *function == Function::RecordLiteral {
+                                // Reparse an unknown text field as its new type.
+                                // Casting through the old type would, for example,
+                                // round a fractional numeric instead of rejecting it.
+                                let Expr::Call { function: Function::Cast, return_type, operands, .. } = &mut value
+                                    else { return Err(Error::InvalidDefinition) };
+                                if expected.builtin().is_none() ||
+                                    !matches!(operands.as_ref(), [Expr::Literal(_) | Expr::Null])
+                                {
+                                    return Err(Error::InvalidDefinition);
+                                }
+                                *return_type = expected;
+                            } else {
+                                self.adapt_record_value(&mut value, &actual, expected)?;
+                            }
+                        } else if expected.oid() != actual.oid() {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
+                    mapped.push(value);
+                }
+                if original.next().is_some() { return Err(Error::InvalidDefinition); }
+                *operands = mapped.into();
+            }
+            Function::RecordInput(oid) => {
+                let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                if result.oid() != oid || !matches!(input.sql_type().and_then(|ty| ty.builtin()),
+                    Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.catalog.record_fields(oid).map_err(Error::Catalog)?;
+                self.references.row_types.insert(oid);
+            }
+            // Standalone stored row programs have no session snapshot.
+            Function::DomainCast(_) if self.row_expression => return Err(Error::Unsupported),
+            Function::DomainCast(oid) => {
+                let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)
+                    || input.sql_type().as_ref() != Some(result.base_type())
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.references.row_types.insert(oid);
+            }
+            Function::EnumCast(oid) => {
+                if result.oid() != oid || operands.len() != 1 {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.references.row_types.insert(oid);
+            }
+            Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
+                return Err(Error::InvalidDefinition)
+            }
+            Function::ArrayConstructor => {
+                let element = if let Some(element) = result.record_element() {
+                    if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.row_types.insert(element);
+                    element
+                } else {
+                    result.oid().array_element().ok_or(Error::InvalidDefinition)?
+                };
+                if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(element)) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::ArrayComparison { procedure, .. } => {
+                let proc = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+                let [input, array] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
+                    || result.oid() != Oid::BOOL || procedure.operator.is_none()
+                    || array.sql_type().map(|ty| ty.oid()) != Some(Oid::TEXT_ARRAY)
+                    || !matches!(Function::Procedure(procedure).implementation(),
+                        Some(sql_types::postgres::routines::Implementation::Regex { .. }))
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::ArrayElement | Function::ArrayMember => {
+                let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
+                let element = array.sql_type().and_then(|t| t.oid().array_element())
+                    .ok_or(Error::InvalidDefinition)?;
+                if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::MinMax { .. } if operands.is_empty() || operands.iter().any(|v| {
+                v.sql_type().map(|ty| ty.oid()) != Some(result.oid())
+            }) => return Err(Error::InvalidDefinition),
+            Function::CatalogCast { cast, .. } => {
+                if operands.len() != 1
+                    || operands[0].sql_type().map(|ty| ty.base_type().oid()) != Some(cast.source)
+                    || result.oid() != cast.target
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.catalog.check_cast(cast).map_err(Error::Catalog)?;
+            }
+            Function::NullIf(operator) => {
+                let [left, right] = operands.as_ref() else {
+                    return Err(Error::InvalidDefinition);
+                };
+                self.comparison(operator, left, std::slice::from_ref(right))?;
+                if left.sql_type().as_ref() != Some(result) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            _ => {}
+        }
+        Ok(operands)
+    }
+
+    // Recheck the same cast during ALTER and when loading the original
+    // definition after restart. Keep the stored program and its OIDs intact.
+    fn adapt_record_value(
+        &self, value: &mut Expr, from: &SqlType, to: SqlType,
+    ) -> Result<(), Error<C::Error>> {
+        if !self.catalog.record_assignment(from, &to).map_err(Error::Catalog)? {
+            return Err(Error::InvalidDefinition);
+        }
+        let inner = std::mem::replace(value, Expr::Null);
+        let function = if matches!(inner, Expr::Call { function: Function::Field(_), .. }) {
+            Function::Cast
+        } else {
+            Function::AssignmentCast
+        };
+        *value = Expr::Call {
+            function, sql: None, operands: Box::new([inner]),
+            return_type: to, nullable: true,
+        };
+        Ok(())
+    }
+
+    pub(super) fn expr(&mut self, expr: &mut Expr) -> Result<(), Error<C::Error>> {
+        self.visit_expr(expr, true)
+    }
+
+    pub(super) fn visit_expr(
+        &mut self, expr: &mut Expr, preserve_result: bool,
+    ) -> Result<(), Error<C::Error>> {
+        if self.row_expression
+            && matches!(
+                expr,
+                Expr::Window(_) | Expr::Aggregate(_) | Expr::Subquery { .. }
+            )
+        {
+            return Err(Error::Unsupported);
+        }
+        if self.row_expression
+            && matches!(expr, Expr::Call { function, .. } if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::ViewDefinition)))
+        {
+            return Err(Error::Unsupported);
+        }
         match expr {
+            // A default is evaluated by the writer with transaction time.
+            // Index and CHECK programs do not carry an execution clock.
+            Expr::StatementTimestamp { .. } if self.row_expression && self.levels.is_empty() => return Ok(()),
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
+            Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
+                let [value] = operands.as_mut() else { return Err(Error::InvalidDefinition) };
+                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
+                let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
+                // A runtime record is dense. Persist the original attribute
+                // number so dropping an earlier field cannot change the target.
+                let mut live = record.slots.iter().enumerate()
+                    .filter_map(|(i, ty)| ty.as_ref().map(|ty| (i + 1, ty))).enumerate();
+                let (index, (number, field)) = match self.direction {
+                    Direction::Store => live.nth(*slot),
+                    Direction::Load => live.find(|(_, (number, _))| *number == *slot),
+                }.ok_or(Error::InvalidDefinition)?;
+                if self.direction == Direction::Store && field != return_type {
+                    return Err(Error::StaleDefinition);
+                }
+                self.references.relations.entry(record.relation).or_default()
+                    .insert(number.try_into().map_err(|_| Error::InvalidDefinition)?);
+                if self.column_map.is_none() {
+                    *slot = match self.direction {
+                        Direction::Store => number,
+                        Direction::Load => index,
+                    };
+                }
+                self.expr(value)?;
+                // Preserve the bound consumer's input type after a field change.
+                if field != return_type {
+                    let prior = std::mem::replace(return_type, field.clone());
+                    if preserve_result {
+                        self.adapt_record_value(expr, field, prior)?;
+                    }
+                }
+                return Ok(());
+            }
             Expr::Call {
                 function,
+                sql,
                 operands,
                 return_type,
                 ..
             } => {
-                match *function {
-                    Function::Procedure(procedure) => {
-                        self.call(procedure, operands, Some(return_type), ProcedureKind::Function)?;
-                    }
-                    Function::CatalogCast(cast) => {
-                        if operands.len() != 1
-                            || operands[0].sql_type().map(|ty| ty.oid()) != Some(cast.source)
-                            || return_type.oid() != cast.target
-                        {
-                            return Err(Error::InvalidDefinition);
-                        }
-                        self.catalog.check_cast(cast).map_err(Error::Catalog)?;
-                    }
-                    Function::Cast if operands.len() != 1 => {
-                        return Err(Error::InvalidDefinition)
-                    }
-                    Function::NullIf(operator) => {
-                        let [left, right] = operands.as_ref() else {
-                            return Err(Error::InvalidDefinition);
-                        };
-                        self.comparison(operator, left, std::slice::from_ref(right))?;
-                        if left.sql_type().as_ref() != Some(return_type) {
-                            return Err(Error::InvalidDefinition);
-                        }
-                    }
-                    Function::Cast => {}
-                }
+                let children = self.call_operands(function, sql, operands, return_type)?;
+                return self.expressions(children);
+            }
+            Expr::Collate { value, target } => {
+                self.expr(value)?;
+                let source = value.sql_type().ok_or(Error::InvalidDefinition)?;
+                return self.catalog.check_collation(&source, target).map_err(Error::Catalog);
             }
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
@@ -299,7 +672,7 @@ impl<C: Catalog> Context<'_, C> {
                 }
             }
             Expr::Row(_) | Expr::Coalesce { .. }
-            | Expr::Collate { .. } | Expr::Quantified { .. } | Expr::ConvertCharset { .. } => {}
+            | Expr::Quantified { .. } | Expr::ConvertCharset { .. } => {}
             Expr::Null
             | Expr::Boolean(_)
             | Expr::Literal(_)

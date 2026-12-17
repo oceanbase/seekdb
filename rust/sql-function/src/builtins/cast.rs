@@ -17,7 +17,11 @@ use crate::{
     FunctionCall, FunctionContext, FunctionError,
 };
 use charset::TextCollation;
-use sql_types::{IntegerWidth, Oid, SqlType};
+use sql_types::{
+    postgres::{routines::SessionFunction, Array},
+    IntegerWidth, Oid, SqlType,
+};
+use values::{DateRepresentation, FractionalSecondsMode, Temporal};
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
 pub fn cast_integer(
@@ -40,7 +44,7 @@ pub fn cast_integer(
                     std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
                         FunctionError::IntegerDomainOutOfRange
                     }
-                    _ => FunctionError::InvalidIntegerText,
+                    _ => FunctionError::InvalidIntegerLiteral(target, text.into_owned()),
                 })?;
             exact_to_integer(target, value, overflow)
         }
@@ -66,14 +70,10 @@ fn exact_to_integer(
     let (min, max) = target.bounds();
     let clamped = value.clamp(min, max);
     if clamped != value && overflow == OverflowPolicy::Error {
-        return Err(
-            i64::try_from(value).map_or(FunctionError::IntegerDomainOutOfRange, |value| {
-                FunctionError::SignedOutOfRange {
-                    width: target,
-                    value,
-                }
-            }),
-        );
+        return Err(FunctionError::SignedOutOfRange {
+            width: target,
+            value,
+        });
     }
     Ok(ScalarValue::signed_integer(target, clamped as i64)?)
 }
@@ -122,16 +122,85 @@ fn append_text(
     Ok(())
 }
 
+pub(super) fn text(value: String) -> ScalarValue {
+    ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
+}
+
+pub fn postgres_input(
+    value: String,
+    target: Oid,
+    modifier: i32,
+) -> Result<ScalarValue, FunctionError> {
+    let result = SqlType::from_catalog(target, modifier, target.default_collation())
+        .ok_or(FunctionError::InvalidText)?;
+    convert_representation(
+        None,
+        text(value),
+        &Oid::TEXT.sql_type(),
+        Oid::UNKNOWN,
+        &result,
+    )
+}
+
+pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, FunctionError> {
+    render(None, value.view(&source.sql_type())?, source)
+}
+
 fn render(
-    context: &FunctionContext<'_>,
+    context: Option<&FunctionContext<'_>>,
     value: ScalarValueView<'_>,
     source: Oid,
 ) -> Result<String, FunctionError> {
+    if let Some(context) = context {
+        if matches!(
+            source,
+            Oid::REGTYPE
+                | Oid::REGROLE
+                | Oid::REGNAMESPACE
+                | Oid::REGPROCEDURE
+                | Oid::REGOPERATOR
+                | Oid::REGCLASS
+        ) {
+            if let Some(label) = context
+                .services
+                .session_value(SessionFunction::ObjectName(source), &[value.into_owned()])
+            {
+                return postgres_text(&label?, Oid::TEXT);
+            }
+        }
+    }
     Ok(match value {
-        ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => context
-            .services
-            .procedure_label(Oid(n as u32))?
-            .into_owned(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::MONEY => {
+            sql_types::postgres::Money(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::PG_LSN => {
+            sql_types::postgres::Lsn::unpack(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
+            sql_types::postgres::TupleId::unpack(n)
+                .ok_or(FunctionError::InvalidText)?
+                .to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::DATE => {
+            Temporal::Date(n.try_into().ok())
+                .iso_text()
+                .ok_or(FunctionError::InvalidTemporal)?
+        }
+        ScalarValueView::Signed { value: n, .. }
+            if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) =>
+        {
+            Temporal::DateTime(Some(n))
+                .iso_text()
+                .ok_or(FunctionError::InvalidTemporal)?
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => match context {
+            Some(context) => context
+                .services
+                .procedure_label(Oid(n as u32))?
+                .into_owned(),
+            None => sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned(),
+        },
+        ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
         ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => Oid(n as u32)
             .as_builtin()
@@ -185,7 +254,7 @@ pub(super) fn append_output(
             values::write_postgres_float(result, value)
                 .map_err(|_| FunctionError::InvalidProgram)?;
         }
-        _ => result.push_str(&render(context, value, source)?),
+        _ => result.push_str(&render(Some(context), value, source)?),
     }
     Ok(())
 }
@@ -248,12 +317,240 @@ pub fn convert_value(
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
-    let source = source_type.oid();
+    let source = source_type.base_type().oid();
+    let target = result.oid();
+    if target == Oid::REGCLASS && value.as_bytes().is_ok() {
+        return context.services.relation_reference(&value);
+    }
+    if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC) && value.as_bytes().is_ok()
+    {
+        return context
+            .services
+            .call(SessionFunction::ObjectId(target), &[value]);
+    }
+    if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) {
+        if source == Oid::REGCLASS_ARRAY {
+            let raw = render(Some(context), value.view(source_type)?, source)?;
+            let mut array = Array::parse(&raw, source).ok_or(FunctionError::InvalidText)?;
+            for item in array.elements.iter_mut().flatten() {
+                let oid = item
+                    .parse::<u32>()
+                    .map_err(|_| FunctionError::InvalidText)?;
+                let label = context
+                    .services
+                    .relation_reference(&ScalarValue::bigint(oid.into()))?;
+                *item = postgres_text(&label, Oid::TEXT)?;
+            }
+            return convert_representation(
+                Some(context),
+                text(array.to_string()),
+                &Oid::TEXT.sql_type(),
+                Oid::TEXT,
+                result,
+            );
+        }
+        if source == Oid::REGCLASS {
+            let label = context.services.relation_reference(&value)?;
+            return convert_representation(
+                Some(context),
+                label,
+                &Oid::TEXT.sql_type(),
+                Oid::TEXT,
+                result,
+            );
+        }
+    }
+    convert_representation(Some(context), value, source_type, source, result)
+}
+
+fn convert_representation(
+    context: Option<&FunctionContext<'_>>,
+    value: ScalarValue,
+    source_type: &SqlType,
+    source: Oid,
+    result: &SqlType,
+) -> Result<ScalarValue, FunctionError> {
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
     let view = value.view(source_type)?;
     match target {
+        Oid::INET | Oid::CIDR => {
+            let network = sql_types::postgres::Network::parse(
+                &render(context, view, source)?,
+                target == Oid::CIDR,
+            )
+            .ok_or(FunctionError::InvalidText)?;
+            Ok(text(network.to_string()))
+        }
+        Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => {
+            let geometry =
+                sql_types::postgres::Geometry::parse(&render(context, view, source)?, target)
+                    .map_err(|err| match err {
+                        sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
+                        sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
+                    })?;
+            Ok(text(geometry.to_string()))
+        }
+        Oid::INTERVAL => {
+            let input = render(context, view, source)?;
+            let input = input.trim();
+            if input.is_empty() {
+                return Err(FunctionError::InvalidTemporal);
+            }
+            let interval = if input.starts_with('P') {
+                pg_interval::Interval::from_iso(input)
+            } else if input.starts_with('@') {
+                pg_interval::Interval::from_postgres_verbose(input)
+            } else {
+                pg_interval::Interval::from_postgres(input)
+            }
+            .map_err(|_| FunctionError::InvalidTemporal)?;
+            Ok(text(interval.to_postgres()))
+        }
+        Oid::POINT => {
+            let point = sql_types::postgres::Point::parse(&render(context, view, source)?)
+                .map_err(|e| match e {
+                    sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
+                    sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
+                })?;
+            Ok(text(point.to_string()))
+        }
+        Oid::MONEY => {
+            if let ScalarValueView::Signed { value: n, .. } = view {
+                return if source == Oid::MONEY {
+                    Ok(value)
+                } else {
+                    n.checked_mul(100)
+                        .map(ScalarValue::bigint)
+                        .ok_or(FunctionError::IntegerDomainOutOfRange)
+                };
+            }
+            let input = render(context, view, source)?;
+            sql_types::postgres::Money::parse(&input)
+                .map(|n| ScalarValue::bigint(n.0))
+                .ok_or(FunctionError::InvalidText)
+        }
+        Oid::PG_LSN => {
+            let lsn = sql_types::postgres::Lsn::parse(&render(context, view, source)?)
+                .ok_or(FunctionError::InvalidText)?;
+            Ok(ScalarValue::bigint(lsn.packed()))
+        }
+        Oid::TID => {
+            let id = sql_types::postgres::TupleId::parse(&render(context, view, source)?)
+                .ok_or(FunctionError::InvalidText)?;
+            Ok(ScalarValue::bigint(id.packed()))
+        }
+        Oid::XID if source == Oid::XID8 => match view {
+            ScalarValueView::Signed { value: n, .. } => {
+                Ok(ScalarValue::bigint(i64::from(n as u32)))
+            }
+            _ => Err(FunctionError::TypeMismatch),
+        },
+        Oid::INT2_VECTOR
+        | Oid::OID_VECTOR
+        | Oid::FLOAT4_ARRAY
+        | Oid::FLOAT8_ARRAY
+        | Oid::INT4_ARRAY
+        | Oid::CHAR_ARRAY
+        | Oid::INT2_ARRAY
+        | Oid::OID_ARRAY
+        | Oid::REGCLASS_ARRAY
+        | Oid::TEXT_ARRAY => {
+            let input = render(context, view, source)?;
+            let ty = if source == Oid::INT2_VECTOR && target == Oid::INT2_ARRAY {
+                source
+            } else {
+                target
+            };
+            let array = Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?;
+            if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                Ok(text(
+                    array
+                        .elements
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ))
+            } else {
+                Ok(text(array.to_string()))
+            }
+        }
+        Oid::ACLITEM => render(context, view, source)?
+            .parse::<sql_types::postgres::acl::AclItem>()
+            .map(|item| text(item.to_string()))
+            .map_err(FunctionError::InvalidAclItem),
+        Oid::JSON => {
+            let raw = render(context, view, source)?;
+            json::validate(raw.as_bytes(), Default::default())
+                .map_err(|_| FunctionError::InvalidText)?;
+            // PostgreSQL json retains the original whitespace and duplicate keys.
+            Ok(text(raw))
+        }
+        Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
+            if target == source && result.typmod() == source_type.typmod() {
+                return Ok(value);
+            }
+            if matches!(target, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
+                && matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
+                && result.typmod() == -1
+            {
+                return Ok(value);
+            }
+            let mut literal = render(context, view, source)?;
+            if literal.trim().eq_ignore_ascii_case("epoch") {
+                return Ok(ScalarValue::bigint(0));
+            }
+            // PG accepts single-digit month/day fields. Normalize at the
+            // SQL boundary so storage still consumes canonical literals.
+            if (8..10).contains(&literal.len()) {
+                let mut fields = literal.split('-');
+                if let (Some(y), Some(m), Some(d), None) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                {
+                    if y.len() == 4
+                        && (1..=2).contains(&m.len())
+                        && (1..=2).contains(&d.len())
+                        && [y, m, d]
+                            .iter()
+                            .all(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        literal = format!("{y}-{m:0>2}-{d:0>2}");
+                    }
+                }
+            }
+            let ty = if target == Oid::DATE {
+                if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+                    literal.truncate(10);
+                }
+                sql_types::TemporalType::Date
+            } else {
+                if literal.len() == 10 {
+                    literal.push_str(" 00:00:00");
+                }
+                let precision = sql_types::FractionalSecondsPrecision::new(
+                    result.typmod().try_into().unwrap_or(6),
+                )
+                .ok_or(FunctionError::InvalidTemporal)?;
+                sql_types::TemporalType::DateTime(precision)
+            };
+            match Temporal::parse_canonical_literal(
+                literal.as_bytes(),
+                ty,
+                DateRepresentation::Epoch,
+                FractionalSecondsMode::Truncate,
+            ) {
+                Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
+                Some(Temporal::DateTime(Some(n))) => Ok(ScalarValue::bigint(n)),
+                _ if literal.as_bytes().get(4) == Some(&b'-')
+                    && literal.as_bytes().get(7) == Some(&b'-') =>
+                {
+                    Err(FunctionError::TemporalFieldOverflow)
+                }
+                _ => Err(FunctionError::InvalidTemporal),
+            }
+        }
         Oid::BOOL => boolean(view),
-        Oid::INT2 | Oid::INT4 | Oid::INT8 => {
+        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::XID8 => {
             let integer = result
                 .integer_width()
                 .ok_or(FunctionError::InvalidProgram)?;
@@ -273,8 +570,19 @@ pub fn convert_value(
                     ScalarValueView::signed_with_type(&bigint, signed)?
                 }
                 ScalarValueView::Signed { value: n, .. }
-                    if matches!(source, Oid::OID | Oid::REGPROC | Oid::REGTYPE)
-                        && target == Oid::INT4 =>
+                    if matches!(
+                        source,
+                        Oid::OID
+                            | Oid::REGPROC
+                            | Oid::REGPROCEDURE
+                            | Oid::REGOPERATOR
+                            | Oid::REGTYPE
+                            | Oid::REGCLASS
+                            | Oid::REGROLE
+                            | Oid::REGNAMESPACE
+                            | Oid::XID
+                            | Oid::CID
+                    ) && target == Oid::INT4 =>
                 {
                     ScalarValueView::signed_with_type(&bigint, n as i32 as i64)?
                 }
@@ -295,7 +603,16 @@ pub fn convert_value(
             };
             cast_integer(integer, v, OverflowPolicy::Error)
         }
-        Oid::OID | Oid::REGPROC | Oid::REGTYPE => {
+        Oid::OID
+        | Oid::REGPROC
+        | Oid::REGPROCEDURE
+        | Oid::REGOPERATOR
+        | Oid::REGTYPE
+        | Oid::REGCLASS
+        | Oid::REGROLE
+        | Oid::REGNAMESPACE
+        | Oid::XID
+        | Oid::CID => {
             if let ScalarValueView::Signed { value: n, .. } = view {
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(FunctionError::IntegerDomainOutOfRange);
@@ -330,7 +647,7 @@ pub fn convert_value(
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
-        Oid::TEXT | Oid::INT4_ARRAY | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
+        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
             let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());

@@ -1,0 +1,23 @@
+Warnings:
+NOTICE	00000	merging column "a" with inherited definition
+NOTICE	00000	merging column "b" with inherited definition
+NOTICE	00000	merging constraint "ck" with inherited definition
+attname	attstorage	attislocal	attinhcount
+a	m	t	1
+b	p	t	1
+conname	conislocal	coninhcount
+ck	t	1
+nn	t	1
+label
+checked
+a
+parent
+Warnings:
+NOTICE	00000	merging column "a" with inherited definition
+a
+other
+conname	conislocal	coninhcount
+alt_nn	t	1
+ck	f	1
+failed_tables
+0

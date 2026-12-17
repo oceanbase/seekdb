@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE consumer;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO consumer;
+--switch waiter
+--send
+CREATE TABLE after_grant(id int);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT has_table_privilege('consumer','after_grant','SELECT') AS granted;
+--switch default
+BEGIN;
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM consumer;
+--switch waiter
+--send
+CREATE TABLE after_abort(id int);
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+SELECT has_table_privilege('consumer','after_abort','SELECT') AS retained;
+--switch default
+--disconnect observer
+--disconnect waiter
+DROP OWNED BY consumer;
+DROP ROLE consumer;
+DROP TABLE after_grant, after_abort;

@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE FUNCTION series_key(n int) RETURNS SETOF int AS $$ SELECT 1 $$ LANGUAGE SQL IMMUTABLE;
+--error 0A000
+CREATE TABLE invalid_key (n int) PARTITION BY RANGE (series_key(n));
+DROP FUNCTION series_key(int);
+CREATE FUNCTION fixed_key() RETURNS int AS 'SELECT 7' LANGUAGE SQL IMMUTABLE;
+--error 42P17
+CREATE TABLE invalid_key (n int) PARTITION BY RANGE (fixed_key());
+DROP FUNCTION fixed_key();
+CREATE FUNCTION varying_key(n int) RETURNS int AS $$ SELECT n + random()::int $$ LANGUAGE SQL;
+--error 42P17
+CREATE TABLE invalid_key (n int) PARTITION BY LIST (varying_key(n));
+DROP FUNCTION varying_key(int);
+CREATE FUNCTION arg_order(a int, b int) RETURNS int LANGUAGE SQL AS $$ SELECT $2 - a $$;
+SELECT arg_order(1,8) AS difference;
+DROP FUNCTION arg_order(integer,integer);

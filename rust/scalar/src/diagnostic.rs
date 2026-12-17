@@ -43,14 +43,32 @@ impl AssignmentDiagnostic {
     }
 }
 
+fn integer_name(width: sql_types::IntegerWidth) -> &'static str {
+    match width {
+        sql_types::IntegerWidth::I16 => "smallint",
+        sql_types::IntegerWidth::I64 => "bigint",
+        _ => "integer",
+    }
+}
+
 fn diagnostic(error: Eval) -> Diagnostic {
     let (state, message) = match error {
         Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::TypeMismatch,
             ..
         }) => (SqlState::DATATYPE_MISMATCH, "data type mismatch"),
+        Eval::InvalidRandomBounds => (
+            SqlState::INVALID_PARAMETER_VALUE,
+            "lower bound must be less than or equal to upper bound",
+        ),
+        Eval::UndefinedRelation => (SqlState::UNDEFINED_TABLE, "relation does not exist"),
         Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
         Eval::UnknownSetting => (SqlState::UNDEFINED_OBJECT, "unknown configuration parameter"),
+        Eval::InvalidIntegerLiteral(target, input) => {
+            let name = integer_name(target);
+            return Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"invalid input syntax for type {name}: "{input}""#));
+        }
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
         Eval::NegativeSquareRoot | Eval::Decimal(DecimalError::NegativeSquareRoot) => (
@@ -60,18 +78,21 @@ fn diagnostic(error: Eval) -> Diagnostic {
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }
+        Eval::SignedOutOfRange { width, .. }
+        | Eval::Assignment(AssignmentDiagnostic {
+            issue: AssignmentIssue::OutOfRange(width),
+            ..
+        }) => return Diagnostic::error(
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            format!("{} out of range", integer_name(width)),
+        ),
         Eval::Overflow { .. }
         | Eval::FloatingOverflow { .. }
         | Eval::NegationOverflow
         | Eval::NumericFunctionOverflow
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
-        | Eval::SignedOutOfRange { .. }
-        | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange)
-        | Eval::Assignment(AssignmentDiagnostic {
-            issue: AssignmentIssue::OutOfRange,
-            ..
-        }) => (
+        | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange) => (
             SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             "numeric value out of range",
         ),
@@ -81,6 +102,8 @@ fn diagnostic(error: Eval) -> Diagnostic {
             issue: AssignmentIssue::TooLong,
             ..
         }) => (SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
+        Eval::TemporalFieldOverflow => (SqlState::DATETIME_FIELD_OVERFLOW, "date/time field value out of range"),
+        Eval::InvalidTemporal => (SqlState::INVALID_DATETIME_FORMAT, "invalid date or time"),
         Eval::Decimal(DecimalError::InvalidLiteral) => (
             SqlState::INVALID_TEXT_REPRESENTATION,
             "invalid input syntax for type numeric",
@@ -98,6 +121,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::PROGRAM_LIMIT_EXCEEDED,
             "query resource limit exceeded",
         ),
+        Eval::Function(report) => return *report,
         Eval::Interrupted(reason) => return interruption_diagnostic(reason),
         Eval::InvalidProgram
         | Eval::MissingInput

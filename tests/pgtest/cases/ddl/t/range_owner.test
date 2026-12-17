@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE maker;
+CREATE ROLE recipient;
+SET ROLE maker;
+ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+CREATE TYPE intervals AS RANGE (SUBTYPE=int8);
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON TYPES TO PUBLIC;
+SELECT typname,has_type_privilege('recipient',oid,'USAGE') AS usable FROM pg_type
+WHERE typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange') ORDER BY typname;
+--error 0LP01
+GRANT USAGE ON TYPE intervals_multirange TO recipient;
+GRANT USAGE ON TYPE intervals TO recipient;
+SELECT count(*) AS usable FROM pg_type
+WHERE typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange')
+AND has_type_privilege('recipient',oid,'USAGE');
+RESET ROLE;
+BEGIN;
+REASSIGN OWNED BY maker TO recipient;
+ROLLBACK;
+SELECT count(*) AS still_owned FROM pg_type t JOIN pg_authid r ON r.oid=t.typowner
+WHERE r.rolname='maker' AND t.typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange');
+REASSIGN OWNED BY maker TO recipient;
+DROP OWNED BY maker;
+DROP ROLE maker;
+--kill
+--start
+SELECT count(*) AS transferred FROM pg_type t JOIN pg_authid r ON r.oid=t.typowner
+WHERE r.rolname='recipient' AND t.typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange');
+--error 2BP01
+DROP ROLE recipient;
+DROP OWNED BY recipient;
+DROP ROLE recipient;
+SELECT count(*) AS leftovers FROM pg_type WHERE typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange');

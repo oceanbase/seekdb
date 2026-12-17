@@ -1,0 +1,14 @@
+Warnings:
+WARNING	22023	lowering statistics target to 10000
+attname	attstattarget
+a	10000
+b	NULL
+d	NULL
+e	NULL
+y	0
+attname	atttypid	attstattarget
+a	23	NULL
+expr	701	42
+b	2275	NULL
+count
+0

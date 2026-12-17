@@ -167,10 +167,13 @@ dependencies = [
  "kv-api",
  "query",
  "row-store",
+ "serde",
+ "serde_json",
  "sql-types",
  "storage-row",
  "tempfile",
  "thiserror",
+ "values",
 ]
 
 [[package]]
@@ -247,6 +250,16 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
  "windows-link",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf",
 ]
 
 [[package]]
@@ -351,6 +364,7 @@ dependencies = [
  "error",
  "query",
  "row-store",
+ "sql-types",
  "storage-row",
 ]
 
@@ -827,6 +841,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memtable"
+version = "0.1.0"
+dependencies = [
+ "smallvec",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,6 +919,7 @@ dependencies = [
 name = "parser"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "peg",
  "psm",
  "sql-types",
@@ -968,6 +990,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "chrono",
  "derive-new",
  "futures",
  "hex",
@@ -987,6 +1010,24 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "x509-certificate",
+]
+
+[[package]]
+name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
 ]
 
 [[package]]
@@ -1027,6 +1068,7 @@ checksum = "3902ad2ac8331c9df9985aeeb2f8b194fbbdae9d9ad5f00c33e9cf6aa1536a08"
 dependencies = [
  "array-init",
  "bytes",
+ "chrono",
  "fallible-iterator",
  "postgres-protocol",
 ]
@@ -1281,6 +1323,7 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "error",
+ "regex",
  "sql-error",
  "sql-function",
  "sql-types",
@@ -1338,21 +1381,28 @@ dependencies = [
  "async-trait",
  "bytes",
  "charset",
+ "chrono",
+ "chrono-tz",
  "error",
+ "fallible-iterator",
  "futures-channel",
  "futures-util",
  "kv",
  "kv-api",
  "libc",
  "logger",
+ "pg_interval",
  "pgwire",
+ "postgres-protocol",
  "postgres-types",
  "rand",
+ "rustix",
  "socket2",
  "sql",
  "sql-error",
  "sql-types",
  "tempfile",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
  "values",
@@ -1402,6 +1452,12 @@ checksum = "f4fb3bc3cdce07a7d7d4caa4c54f8aa967f6be41690482b54b24100a2253fa70"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "siphasher"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "slab"
@@ -1458,8 +1514,11 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog",
+ "catalog-storage",
  "catalog-types",
  "charset",
+ "chrono",
+ "chrono-tz",
  "codegen",
  "ddl",
  "engine",
@@ -1474,6 +1533,7 @@ dependencies = [
  "rewrite",
  "row-store",
  "scalar",
+ "serde_json",
  "sql-error",
  "sql-function",
  "sql-session",
@@ -1499,6 +1559,10 @@ name = "sql-function"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "fastrand",
+ "json",
+ "pg_interval",
+ "regex",
  "sql-session",
  "sql-types",
  "values",
@@ -1621,6 +1685,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a2825c78386b4ae0314074867860ba9577875de945f05992c38815cbec327f0"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "249f09e49ab1609436f34c776e84231bead18d6a955f119f939bdc1d847561bd"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]
@@ -1759,6 +1843,8 @@ version = "0.1.0"
 dependencies = [
  "checksum",
  "error",
+ "memtable",
+ "smallvec",
  "storage-row",
  "tempfile",
  "thiserror",
@@ -1838,6 +1924,7 @@ name = "variable-types"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "chrono-tz",
  "logger",
 ]
 

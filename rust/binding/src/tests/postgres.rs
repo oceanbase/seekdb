@@ -50,6 +50,15 @@ impl CatalogSnapshot for Catalog {
 }
 
 impl Builtins for Catalog {
+    fn require_execute(&self, _: Oid) -> error::Result<()> { Ok(()) }
+    fn current_schema(&self) -> error::Result<Option<&str>> { Ok(Some("public")) }
+    fn cast_function(&self, _: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Err(sql_error::unsupported())
+    }
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(oid.display_name().into())
+    }
+
     fn parameter_inference(&self) -> &ParameterInference {
         &self.inference
     }
@@ -73,7 +82,49 @@ impl Builtins for Catalog {
         })
     }
 
-    fn procedure_oids(&self, _: &str) -> error::Result<Vec<Oid>> {
+    fn composite_fields(&self, _: Oid) -> error::Result<Vec<(String, SqlType)>> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn regclass_input(&self, _: &str) -> error::Result<Oid> {
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported test lookup").into())
+    }
+
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        Ok(element.array_type())
+    }
+
+    fn operator_function(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        _: Oid,
+        _: Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(None)
+    }
+
+    fn function_candidates(
+        &self,
+        _: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>> {
+        Ok(self
+            .candidates(CallName::Function(name), args)?
+            .into_iter()
+            .map(query::Candidate::Builtin)
+            .collect())
+    }
+
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid]) -> error::Result<Option<Oid>> {
+        if !self.builtin_namespace(schema)? {
+            return Ok(None);
+        }
+        Ok(PROCEDURES.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
+    }
+
+    fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
 }
@@ -289,7 +340,7 @@ fn explicit_collations_are_validated_by_identity_even_with_the_same_ordering() {
         (r#"SELECT 1 COLLATE "C""#, SqlState::DATATYPE_MISMATCH),
         (
             "SELECT 'a' COLLATE utf8_bin",
-            SqlState::FEATURE_NOT_SUPPORTED,
+            SqlState::UNDEFINED_OBJECT,
         ),
         (
             "SELECT 1::numeric(1001,2)",
@@ -415,7 +466,7 @@ fn materializing_the_winning_overload_does_not_probe_casts_again() {
     let Expr::Call { function: query::Function::Procedure(reference), operands, .. } =
         &bound.projection[0].expression else { panic!("expected procedure") };
     assert_eq!(reference.oid, procedure::SQRT_FLOAT8);
-    let [Expr::Call { function: query::Function::CatalogCast(cast), operands, .. }] =
+    let [Expr::Call { function: query::Function::CatalogCast { cast, .. }, operands, .. }] =
         &**operands else { panic!("expected one conversion") };
     assert_eq!(cast.function, procedure::FLOAT8_FROM_INT4);
     assert!(matches!(&**operands, [Expr::SignedInteger { value: 9, .. }]));
@@ -657,7 +708,7 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
 fn aggregate_and_window_names_need_a_visible_signature() {
     for expression in [
         "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
-        "var_pop(secret)", "stddev_samp(secret) OVER ()", "rank() OVER ()",
+        "var_pop(secret)", "stddev_samp(secret) OVER ()", "dense_rank() OVER ()",
         "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
     ] {
         let sql = format!("SELECT {expression} FROM db.tab");
@@ -681,13 +732,14 @@ fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
         ("SELECT current_schema()", Oid::NAME),
         ("SELECT count(*)", Oid::INT8),
         ("SELECT row_number(*) OVER ()", Oid::INT8),
+        ("SELECT sum(1) OVER ()", Oid::INT8),
+        ("SELECT rank() OVER ()", Oid::INT8),
     ] {
         assert_eq!(declarations(sql).unwrap(), [result.sql_type()], "{sql}");
     }
     for (sql, state) in [
         ("SELECT current_schema(*)", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT count()", SqlState::WRONG_OBJECT_TYPE),
-        ("SELECT sum(1) OVER ()", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT row_number()", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT abs(1) OVER ()", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT sum(sum(1))", SqlState::GROUPING_ERROR),
@@ -791,4 +843,20 @@ fn repeated_aliases_compare_the_bound_parameter_positions() {
         .unwrap_err();
     assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_COLUMN);
     declarations("SELECT abs($1::int4) AS x, abs($1::int4) AS x ORDER BY x").unwrap();
+}
+
+#[test]
+fn ordered_array_aggregate_uses_the_element_type_and_preserves_sort_direction() {
+    inspect_query("SELECT array_agg(1 ORDER BY 2 DESC NULLS LAST)", |query| {
+        let Expr::Aggregate(aggregate) = &query.projection[0].expression else {
+            panic!("expected a bound aggregate")
+        };
+        assert_eq!(aggregate.function.oid, procedure::ARRAY_AGG);
+        assert_eq!(aggregate.return_type, Some(Oid::INT4_ARRAY.sql_type()));
+        let [key] = aggregate.order.as_slice() else {
+            panic!("expected a single ordering key")
+        };
+        assert!(key.descending && !key.nulls_first);
+        assert!(matches!(key.expression, Expr::SignedInteger { value: 2, .. }));
+    }).unwrap();
 }

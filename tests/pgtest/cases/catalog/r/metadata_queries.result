@@ -1,0 +1,49 @@
+s
+1
+2
+3
+count
+0
+array_upper	same_array	member_found
+2	t	t
+key_0	key_1	key_2	array_upper
+1	5	NULL	1
+relname	cols
+pg_attribute_relid_attnam_index	attrelid, attname
+pg_attribute_relid_attnum_index	attrelid, attnum
+roles
+root
+string_agg
+NULL
+relname
+pg_attribute
+joined
+a,b
+n
+1
+2
+visible	result_type	args	missing
+t	text	oid, integer	NULL
+size_label	enc	elements
+10 kB	UTF8	2
+x
+one
+NULL
+three
+last_element	first_schema
+c	pg_catalog
+nspname
+information_schema
+public
+attname	identity_code
+oid	NULL
+nspname	populated
+pg_catalog	t
+owner_names
+{root}
+relname	key_names
+pg_attribute_relid_attnam_index	attrelid, attname
+pg_attribute_relid_attnum_index	attrelid, attnum
+relname	relreplident
+pg_attribute	n
+pg_class	n

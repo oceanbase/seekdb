@@ -1,0 +1,26 @@
+a	b
+1	2
+a	b
+2	4
+a	b
+1	2
+3	6
+a	b
+2	4
+4	8
+remnants
+0
+row_types
+0
+Warnings:
+NOTICE	00000	merging column "b" with inherited definition
+Warnings:
+NOTICE	00000	merging column "b" with inherited definition
+a	b
+1	2
+3	6
+11	242
+a	b
+2	4
+4	8
+12	24

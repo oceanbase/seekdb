@@ -21,7 +21,7 @@ use ::sql_types::postgres::{
 };
 
 impl Resolver<'_, '_> {
-    pub(super) fn function_candidates(
+    pub(super) fn builtin_candidates(
         self,
         name: &str,
         args: &[Option<Oid>],
@@ -41,7 +41,8 @@ impl Resolver<'_, '_> {
             .procedures_named(name)?
             .into_iter()
             .filter(|row| {
-                (row.pronargs == args.len() as i64
+                row.pronamespace == PG_CATALOG
+                    && (row.pronargs == args.len() as i64
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
                     && procedure::signature(row.oid).is_none_or(|entry| !entry.support_only)
             })
@@ -49,24 +50,31 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
-    /// regproc has only a name, so every overload counts, including session functions.
-    pub fn procedure_oids(self, name: &str) -> Result<Vec<Oid>> {
-        Ok(self
-            .reader
-            .procedures_named(name)?
-            .into_iter()
-            .filter(|p| p.pronamespace == PG_CATALOG)
-            .map(|p| p.oid)
-            .collect())
-    }
-
-    /// Read names from the caller's snapshot, including overloads and support
-    /// functions which are not callable directly in a SQL expression.
-    pub fn procedure_names(self) -> Result<Vec<(Oid, String)>> {
-        Ok(self.reader.all::<Proc>()?.into_iter()
-            .filter(|row| row.pronamespace == PG_CATALOG)
-            .map(|row| (row.oid, row.proname))
-            .collect())
+    /// Build display labels once per statement. Names shared with user
+    /// routines need the same search-path lookup as a single regproc.
+    pub fn procedure_labels(self) -> Result<std::collections::BTreeMap<Oid, String>> {
+        let rows = self.reader.all::<Proc>()?;
+        let mut counts = std::collections::HashMap::new();
+        let mut user_names = std::collections::HashSet::new();
+        for row in &rows {
+            *counts.entry(row.proname.as_str()).or_insert(0usize) += 1;
+            if row.pronamespace != PG_CATALOG {
+                user_names.insert(row.proname.as_str());
+            }
+        }
+        let mut labels = std::collections::BTreeMap::new();
+        for row in &rows {
+            let name = row.proname.as_str();
+            let label = if user_names.contains(name) {
+                self.procedure_label(row.oid)?
+            } else if counts[name] > 1 {
+                format!("pg_catalog.{}", identifier::quote(row.proname.clone()))
+            } else {
+                row.unqualified_label()
+            };
+            labels.insert(row.oid, label);
+        }
+        Ok(labels)
     }
 
     fn check_signature(self, row: &Proc, signature: &ProcedureSignature) -> Result<()> {
@@ -84,6 +92,11 @@ impl Resolver<'_, '_> {
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
+            || row.pronargdefaults != 0
+            || row.proargdefaults.is_some()
+            || row.prosqlbody.is_some()
+            || row.prolang != Oid(12)
+            || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))
             || row.pronamespace != PG_CATALOG
         {
             return Err(Error::InvalidCatalog);
@@ -98,7 +111,7 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
-    fn validate_procedure(self, row: Proc) -> Result<Routine> {
+    pub(super) fn validate_procedure(self, row: Proc) -> Result<Routine> {
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;
         self.check_signature(
             &row,

@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE parent_pair (a int, b int, PRIMARY KEY (a,b));
+CREATE TABLE child_pair (x int, y int);
+INSERT INTO child_pair VALUES (NULL,2);
+--error 42703
+ALTER TABLE child_pair ADD FOREIGN KEY (x,z) REFERENCES parent_pair MATCH FULL;
+--error 42703
+ALTER TABLE child_pair ADD FOREIGN KEY (x,y) REFERENCES parent_pair(a,z);
+--error 42830
+ALTER TABLE child_pair ADD FOREIGN KEY (x) REFERENCES parent_pair(a);
+--error 23503
+ALTER TABLE child_pair ADD FOREIGN KEY (x,y) REFERENCES parent_pair MATCH FULL;
+ALTER TABLE child_pair ADD CONSTRAINT child_link FOREIGN KEY (x,y) REFERENCES parent_pair MATCH FULL NOT VALID;
+--kill
+--start
+INSERT INTO child_pair VALUES (NULL,NULL);
+--error 23503
+INSERT INTO child_pair VALUES (1,NULL);
+--error 23503
+INSERT INTO child_pair VALUES (1,2);
+--error 23503
+ALTER TABLE child_pair VALIDATE CONSTRAINT child_link;
+SELECT convalidated,confmatchtype,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname='child_link';
+DELETE FROM child_pair WHERE y=2;
+INSERT INTO parent_pair VALUES (1,2);
+INSERT INTO child_pair SELECT * FROM parent_pair;
+BEGIN;
+SAVEPOINT previous;
+ALTER TABLE child_pair VALIDATE CONSTRAINT child_link;
+SELECT convalidated FROM pg_constraint WHERE conname='child_link';
+ROLLBACK TO previous;
+SELECT convalidated FROM pg_constraint WHERE conname='child_link';
+COMMIT;
+ALTER TABLE child_pair VALIDATE CONSTRAINT child_link;
+ALTER TABLE child_pair VALIDATE CONSTRAINT child_link;
+--kill
+--start
+SELECT convalidated,confmatchtype,pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname='child_link';
+--error 23503
+UPDATE child_pair SET x=NULL WHERE y=2;
+SELECT * FROM child_pair ORDER BY x NULLS FIRST;
+DROP TABLE child_pair, parent_pair;

@@ -1,0 +1,26 @@
+--disable_query_log
+create table wb(id int primary key,x int, d int generated always as (x*2) stored);
+create view wb1 as select x,id,x+1 as e,d from wb;
+create view wb2 as select e as n from wb1;
+create view wb3 as select e,y.id from wb1 y where x<10;
+create view wb4 as select distinct id from wb1;
+create view wb5 as select id from wb4;
+create view wb6 as select max(x) as a from wb;
+create view wb7 as select 1 as c;
+select table_name,is_insertable_into from information_schema.tables where table_name like 'wb%' order by 1;
+select table_name,is_updatable,is_insertable_into from information_schema.views where table_name like 'wb%' order by 1;
+select table_name,column_name,is_updatable from information_schema.columns where table_name like 'wb%' order by 1,ordinal_position;
+--error 55000
+delete from wb4;
+--error 55000
+insert into wb5 values (3);
+--error 55000
+update wb6 set a=2;
+--error 55000
+delete from wb7;
+--error 428C9
+update wb1 set d=1;
+--error 428C9
+update wb1 set d=default;
+drop view wb2,wb3,wb5,wb4,wb1,wb6,wb7;
+drop table wb;

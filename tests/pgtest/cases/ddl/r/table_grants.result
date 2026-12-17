@@ -1,0 +1,10 @@
+relacl
+{root=arwdDxtm/root,grantor_role=a*r*w*d*D*x*t*m*/root,reader_role=r/grantor_role}
+can_read	can_grant
+f	f
+relacl
+{grantor_role=a*rw*d*D*x*t*m*/grantor_role,reader_role=r/grantor_role}
+dependents
+1
+everyone	either
+t	t

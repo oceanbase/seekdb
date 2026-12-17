@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE above_ck(a int);
+CREATE TABLE below_ck(a int CONSTRAINT pos_ck CHECK (a>0)) INHERITS(above_ck);
+ALTER TABLE above_ck ADD CONSTRAINT pos_ck CHECK (a>0) NOT VALID;
+SELECT conrelid::regclass,convalidated, conislocal, coninhcount FROM pg_constraint WHERE conname='pos_ck' ORDER BY conrelid;
+ALTER TABLE above_ck VALIDATE CONSTRAINT pos_ck;
+ALTER TABLE above_ck DROP CONSTRAINT pos_ck;
+SELECT conrelid::regclass,convalidated, conislocal, coninhcount FROM pg_constraint WHERE conname='pos_ck' ORDER BY conrelid;
+--error 42710
+ALTER TABLE above_ck ADD CONSTRAINT pos_ck CHECK (a>1);
+DROP TABLE above_ck CASCADE;

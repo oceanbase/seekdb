@@ -1,0 +1,54 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+CREATE TABLE tree (k text, v int, n int DEFAULT 10, CONSTRAINT positive CHECK(n>0)) PARTITION BY LIST(k);
+--error 42703
+CREATE TABLE branch PARTITION OF tree FOR VALUES IN ('a') PARTITION BY RANGE(missing);
+CREATE TABLE branch PARTITION OF tree (v WITH OPTIONS NOT NULL, n DEFAULT 7) FOR VALUES IN ('a') PARTITION BY RANGE(v);
+CREATE TABLE low PARTITION OF branch FOR VALUES FROM (0) TO (5) PARTITION BY LIST(abs(n));
+CREATE TABLE tip PARTITION OF low FOR VALUES IN (7,10);
+CREATE TABLE other PARTITION OF branch DEFAULT;
+CREATE TABLE rest PARTITION OF tree DEFAULT;
+SELECT relname,relkind,relispartition,relfilenode=0 AS logical,pg_get_partkeydef(oid) AS keydef FROM pg_class WHERE relname IN ('tree','branch','low','tip','other','rest') ORDER BY relname;
+SELECT pg_partition_root('tip'::regclass);
+SELECT pg_get_partition_constraintdef('branch'::regclass) AS branch, pg_get_partition_constraintdef('low'::regclass) AS low;
+INSERT INTO tree(k,v) VALUES ('a',1),('a',9),('b',2);
+INSERT INTO branch(k,v) VALUES ('a',2);
+INSERT INTO tip(k,v) VALUES ('a',3);
+--error 23514
+INSERT INTO tip VALUES ('b',1,7);
+--error 23514
+INSERT INTO tip VALUES ('a',9,7);
+--error 23514
+INSERT INTO branch VALUES ('b',1,7);
+--error 23514
+INSERT INTO tree VALUES ('a',2,8);
+--error 23514
+INSERT INTO tree VALUES ('a',2,-7);
+--error 23502
+INSERT INTO tree VALUES ('a',NULL,7);
+SELECT * FROM tip ORDER BY v;
+SELECT * FROM low ORDER BY v;
+SELECT * FROM branch ORDER BY v;
+SELECT * FROM tree ORDER BY k,v;
+--kill
+--start
+UPDATE tree SET k='b' WHERE v=1;
+UPDATE tree SET v=2, n=10 WHERE v=9;
+SELECT * FROM tip ORDER BY v,n;
+SELECT * FROM rest ORDER BY v;
+--error 23514
+UPDATE branch SET k='b' WHERE v=3;
+BEGIN;
+TRUNCATE branch;
+SELECT * FROM tree ORDER BY v;
+ROLLBACK;
+SELECT * FROM tree ORDER BY k,v,n;
+DROP TABLE low;
+SELECT * FROM tree ORDER BY k,v;
+DROP TABLE tree;
+SELECT count(*) AS leftover FROM pg_class WHERE relname IN ('tree','branch','low','tip','other','rest');
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die dropping a multi-level partition tree left catalog rows
+}

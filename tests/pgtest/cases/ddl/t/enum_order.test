@@ -1,0 +1,25 @@
+--disable_query_log
+--error 42710
+CREATE TYPE priority AS ENUM ('ok', 'ok');
+CREATE TYPE priority AS ENUM ('low', 'ok', 'high');
+SELECT enumlabel, enumsortorder FROM pg_enum WHERE enumtypid='priority'::regtype ORDER BY 2;
+CREATE TABLE choices(g int, x text);
+INSERT INTO choices VALUES (1,'high'),(1,'ok'),(2,'low'),(2,'ok'),(2,NULL);
+SELECT min(x::priority),max(x::priority) FROM choices;
+CREATE VIEW vote AS SELECT g,max(x::priority) AS best FROM choices GROUP BY g;
+--error 22P02
+SELECT 'bad'::priority;
+--error 2BP01
+DROP TYPE priority;
+BEGIN;
+DROP VIEW vote;
+DROP TYPE priority;
+SELECT count(*) AS remaining FROM pg_enum;
+ROLLBACK;
+--kill
+--start
+SELECT * FROM vote ORDER BY 1;
+DROP VIEW vote;
+DROP TYPE priority;
+SELECT count(*) AS remaining FROM pg_enum;
+DROP TABLE choices;

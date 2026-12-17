@@ -196,7 +196,7 @@ fn bind_selector(
         *operand = crate::overload::coerce(
             catalog,
             std::mem::replace(operand, Expr::Null),
-            &::sql_types::Oid::TEXT.sql_type(),
+            ::sql_types::Oid::TEXT.sql_type(),
             ::sql_types::postgres::routines::Coercion::Explicit,
         )?;
     }

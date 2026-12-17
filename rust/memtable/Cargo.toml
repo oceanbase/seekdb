@@ -1,0 +1,8 @@
+[package]
+name = "memtable"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+smallvec = "1.16.2"

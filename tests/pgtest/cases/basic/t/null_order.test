@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE ordered(a int);
+INSERT INTO ordered VALUES (NULL),(2),(1);
+SELECT a FROM ordered ORDER BY a;
+SELECT a FROM ordered ORDER BY a DESC;
+SELECT a FROM ordered ORDER BY a NULLS FIRST;
+SELECT a FROM ordered ORDER BY a DESC NULLS LAST;
+CREATE VIEW ordered_items AS SELECT a FROM ordered ORDER BY a;
+SELECT * FROM ordered_items;
+DROP VIEW ordered_items;
+DROP TABLE ordered;

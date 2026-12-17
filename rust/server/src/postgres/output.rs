@@ -25,7 +25,6 @@ use pgwire::messages::Message;
 use values::ScalarValue;
 use sql::SelectColumn;
 
-
 use super::types;
 
 pub(super) struct Rows<'a> {
@@ -35,6 +34,8 @@ pub(super) struct Rows<'a> {
     encoder: Option<DataRowEncoder>,
     frame: BytesMut,
     count: usize,
+    temporal_formats: Option<pgwire::types::format::FormatOptions>,
+    zone: chrono_tz::Tz,
 }
 
 impl<'a> Rows<'a> {
@@ -50,7 +51,37 @@ impl<'a> Rows<'a> {
             encoder: None,
             frame: BytesMut::new(),
             count: 0,
+            temporal_formats: None,
+            zone: chrono_tz::UTC,
         }
+    }
+
+    pub(super) fn notice(&mut self, notice: sql::Notice) -> error::Result<()> {
+        let sql::Notice { severity, state, message, detail } = notice;
+        let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
+        info.severity_nonlocalized = Some(severity.into());
+        info.detail = detail;
+        self.send(&pgwire::messages::response::NoticeResponse::from(info))
+    }
+
+    pub(super) fn set_temporal_format(&mut self, style: &str, interval: &str, zone: chrono_tz::Tz) {
+        self.temporal_formats = (style != "ISO, MDY" || interval != "postgres").then(|| {
+            let mut options = pgwire::types::format::FormatOptions::default();
+            options.date_style = style.to_owned();
+            options.interval_style = interval.to_owned();
+            options
+        });
+        self.zone = zone;
+    }
+
+    pub(super) fn report(&mut self, session: &mut sql::Session) -> error::Result<()> {
+        for (name, value) in session.parameter_changes() {
+            self.send(&pgwire::messages::startup::ParameterStatus::new(
+                name.to_owned(),
+                value,
+            ))?;
+        }
+        Ok(())
     }
 
     pub(super) fn count(&self) -> usize {
@@ -61,16 +92,29 @@ impl<'a> Rows<'a> {
         &mut self,
         columns: &[SelectColumn],
         batch: Vec<Vec<ScalarValue>>,
+        names: sql::ObjectNames<'_>,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
-            let fields = types::fields(columns, self.format)?;
+            let mut fields = types::fields(columns, self.format)?;
+            if let Some(options) = self.temporal_formats.take() {
+                let options = Arc::new(options);
+                fields = fields
+                    .into_iter()
+                    .map(|f| f.with_format_options(options.clone()))
+                    .collect();
+            }
             if let Some(expected) = self.expected {
                 if expected.len() != columns.len()
-                    || expected.iter().zip(columns).any(|(old, new)| {
-                        old.descriptor.sql_type != new.descriptor.sql_type
-                    })
+                    || expected
+                        .iter()
+                        .zip(columns)
+                        .any(|(old, new)| old.descriptor.sql_type != new.descriptor.sql_type)
                 {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED, "cached statement cannot change result type").into());
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "cached statement cannot change result type",
+                    )
+                    .into());
                 }
             } else {
                 self.send(&RowDescription::new(
@@ -80,7 +124,7 @@ impl<'a> Rows<'a> {
             self.encoder = Some(DataRowEncoder::new(Arc::new(fields)));
         }
         for row in batch {
-            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, &row)?;
+            let frame = types::encode(self.encoder.as_mut().unwrap(), columns, &row,names,self.zone,self.format)?;
             self.send(&frame)?;
             self.count += 1;
         }

@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE objects (id int PRIMARY KEY, val int);
+INSERT INTO objects VALUES (1,10),(2,20);
+ALTER TABLE objects ADD tag int DEFAULT 7;
+CREATE TABLE history_before (r objects);
+CREATE TABLE history_after (r objects);
+--delimiter //
+CREATE FUNCTION save_old() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history_before VALUES (OLD);
+  RETURN NEW;
+END $$//
+CREATE FUNCTION save_new() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history_after (r) VALUES (NEW);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER save_old BEFORE UPDATE ON objects FOR EACH ROW EXECUTE FUNCTION save_old();
+CREATE TRIGGER save_new AFTER UPDATE ON objects FOR EACH ROW EXECUTE FUNCTION save_new();
+SELECT tgname,tgtype FROM pg_trigger WHERE tgrelid='objects'::regclass ORDER BY tgname;
+SELECT pg_get_triggerdef(oid,true) AS definition FROM pg_trigger WHERE tgrelid='objects'::regclass ORDER BY tgname;
+--error 23505
+UPDATE objects SET id=2 WHERE id=1;
+UPDATE objects SET val=val+1;
+ALTER TABLE objects ADD COLUMN remarks text;
+--kill
+--start
+BEGIN;
+UPDATE objects SET val=99;
+ROLLBACK;
+SELECT r FROM history_before ORDER BY (r).id;
+SELECT r FROM history_after ORDER BY (r).id;
+DROP TABLE history_after,history_before;
+DROP TABLE objects;
+DROP FUNCTION save_old();
+DROP FUNCTION save_new();

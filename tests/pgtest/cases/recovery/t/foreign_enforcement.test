@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE TABLE pk(a int PRIMARY KEY);
+CREATE TABLE fk(a int);
+INSERT INTO fk VALUES(1);
+ALTER TABLE fk ADD CONSTRAINT link FOREIGN KEY (a) REFERENCES pk ON DELETE CASCADE NOT VALID;
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+SELECT conenforced,convalidated FROM pg_constraint WHERE conname='link';
+ALTER TABLE fk ALTER CONSTRAINT link NOT ENFORCED DEFERRABLE INITIALLY DEFERRED;
+SELECT conenforced,convalidated,condeferrable,condeferred FROM pg_constraint WHERE conname='link';
+--error 55000
+ALTER TABLE fk VALIDATE CONSTRAINT link;
+--error 23503
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
+INSERT INTO pk VALUES(1);
+BEGIN;
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
+--kill
+--start
+SELECT conenforced,convalidated FROM pg_constraint WHERE conname='link';
+SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+--kill
+--start
+SELECT conenforced,convalidated,condeferrable,condeferred FROM pg_constraint WHERE conname='link';
+SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
+BEGIN;
+INSERT INTO fk VALUES(2);
+--error 23503
+COMMIT;
+DELETE FROM pk WHERE a=1;
+SELECT count(*) AS cascaded FROM fk;
+ALTER TABLE fk ALTER CONSTRAINT link NOT ENFORCED NOT DEFERRABLE;
+INSERT INTO fk VALUES(2);
+--kill
+--start
+SELECT conenforced,convalidated,condeferrable,condeferred FROM pg_constraint WHERE conname='link';
+SELECT count(*) AS triggers FROM pg_trigger WHERE tgrelid IN ('fk'::regclass,'pk'::regclass);
+SELECT count(*) AS internal_edges FROM pg_depend
+WHERE classid='pg_trigger'::regclass AND refclassid='pg_constraint'::regclass
+AND refobjid=(SELECT oid FROM pg_constraint WHERE conname='link') AND deptype='i';
+--error 23503
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+DELETE FROM fk;
+ALTER TABLE fk ALTER CONSTRAINT link ENFORCED;
+--error 23503
+INSERT INTO fk VALUES(3);
+DROP TABLE fk,pk;

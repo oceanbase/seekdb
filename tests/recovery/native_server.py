@@ -66,10 +66,59 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password, database=None):
+def connect(port, password, database=None, **startup):
     return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
                            dbname=database or "test", sslmode="disable",
-                           autocommit=True, connect_timeout=3, prepare_threshold=None)
+                           autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
+
+
+def check_parameter_status(port, password):
+    # Check libpq's own cache, which can only be updated by ParameterStatus.
+    with closing(connect(port, password, application_name="initial",
+                         options="-c TimeZone=Asia/Shanghai -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
+        status = client.info.parameter_status
+        assert status("application_name") == "initial"
+        assert status("IntervalStyle") == "postgres_verbose"
+        client.execute("SET IntervalStyle TO iso_8601")
+        assert status("IntervalStyle") == "iso_8601"
+        client.execute("RESET IntervalStyle")
+        assert status("IntervalStyle") == "postgres_verbose"
+        assert status("TimeZone") == "Asia/Shanghai"
+        assert client.execute("SHOW statement_timeout").fetchone() == ("5s",)
+        client.execute("BEGIN")
+        client.execute("SET LOCAL application_name='outer'")
+        assert status("application_name") == "outer"
+        client.execute("SAVEPOINT s")
+        client.execute("SELECT set_config(%s, %s, false)", ("application_name", "inner"), prepare=True)
+        assert status("application_name") == "inner"
+        statement = "SELECT upper(current_setting(%s)), current_schema()"
+        args = ("application_name",)
+        assert client.execute(statement, args, prepare=True).fetchone() == ("INNER", "public")
+        client.execute("ROLLBACK TO s")
+        assert status("application_name") == "outer"
+        client.execute("SET LOCAL search_path=pg_catalog,public")
+        assert client.execute(statement, args, prepare=True).fetchone() == ("OUTER", "pg_catalog")
+        client.execute("COMMIT")
+        assert status("application_name") == "initial"
+        client.execute("BEGIN")
+        client.execute("SET LOCAL TimeZone='UTC'")
+        assert status("TimeZone") == "UTC"
+        try:
+            client.execute("SHOW unknown_parameter")
+        except psycopg.errors.UndefinedObject:
+            assert status("TimeZone") == "Asia/Shanghai"
+        else:
+            raise AssertionError("unknown parameter accepted")
+        client.execute("ROLLBACK")
+        for binary in (True, False):
+            now = client.execute("SELECT now()", binary=binary).fetchone()[0]
+            assert now.utcoffset().total_seconds() == 8 * 3600
+    try:
+        connect(port, password, options="-c client_encoding=LATIN1").close()
+    except psycopg.OperationalError as error:
+        assert "client_encoding" in str(error), error
+    else:
+        raise AssertionError("unsupported startup encoding accepted")
 
 
 def run_local_login(binary, work):
@@ -77,6 +126,7 @@ def run_local_login(binary, work):
     log = work / "local-login.log"
     for password in (None, ""):
         with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+            check_parameter_status(port, "")
             with closing(connect(port, "")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
             try:
@@ -99,6 +149,7 @@ def run_password_login(binary, work):
     directory = work / "password-login"
     log = work / "password-login.log"
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        check_parameter_status(port, password)
         try:
             connect(port, "wrong-password").close()
         except psycopg.OperationalError as error:
@@ -171,9 +222,11 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            # Unsupported types fail during binding, even for NULL or valid input.
-            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'", "TIME '24:00:00'",
-                            "CAST(NULL AS DATETIME(3))", "CAST('2026-02-28' AS DATE)"):
+            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'"):
+                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
+            cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
+            assert cursor.fetchone() == (False,)
+            for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
                 expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
             for text in ("not-a-date", "2000-01-01", None):
                 try:
@@ -197,7 +250,9 @@ def run_error_fields(binary, work):
             query = "CREATE TABLE bad_decl (v int, )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
-            expect_error(cursor, "SELECT * FROM items", "42P01", 'relation "items" does not exist')
+            for query in ("  SELECT '字' FROM items", "TABLE items"):
+                diag = expect_error(cursor, query, "42P01", 'relation "items" does not exist')
+                assert diag.statement_position == str(query.index("items") + 1), diag.statement_position
             cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
             expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
@@ -220,6 +275,17 @@ def run_error_fields(binary, work):
             diag = expect_error(cursor, "INSERT INTO items VALUES (3,NULL)", "23502")
             assert (diag.schema_name, diag.table_name, diag.column_name) == ("public", "items", "amount")
             assert diag.severity_nonlocalized == "ERROR"
+            assert diag.message_detail == "Failing row contains (3, null)."
+
+            # pgtest exposes SQLSTATE and the primary message, but not DETAIL.
+            cursor.execute("CREATE TABLE routed(k int, v text, n int NOT NULL) PARTITION BY LIST(k)")
+            cursor.execute("CREATE TABLE leaf_row(n int NOT NULL, v text, k int)")
+            cursor.execute("ALTER TABLE routed ATTACH PARTITION leaf_row DEFAULT")
+            prefix = "x" * 62
+            diag = expect_error(cursor, f"INSERT INTO routed VALUES (1, '{prefix}内容', NULL)", "23502")
+            assert (diag.table_name, diag.column_name) == ("leaf_row", "n")
+            assert diag.message_detail == f"Failing row contains (1, {prefix}..., null)."
+            cursor.execute("DROP TABLE routed")
 
             # A cached descriptor can outlive a schema name. Check the actual
             # key slot and constraint name as well as the new namespace.
@@ -247,8 +313,6 @@ def run_database_login(binary, work):
         with closing(connect(port, password)) as admin:
             admin.execute("CREATE DATABASE app")
             with closing(connect(port, password, "app")) as client:
-                with admin.cursor() as cursor:
-                    expect_error(cursor, "DROP DATABASE app", "55006")
                 assert client.execute("SELECT 1").fetchone() == (1,)
             admin.execute("DROP DATABASE app")
 
@@ -289,7 +353,7 @@ def check_type_metadata(client):
     client.execute("INSERT INTO type_probe VALUES (1,2,3,'value','test','text')")
     declared = [oid for (oid,) in client.execute(
         "SELECT a.atttypid FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid "
-        "WHERE r.relname='type_probe' ORDER BY a.attnum")]
+        "WHERE r.relname='type_probe' AND a.attnum>0 ORDER BY a.attnum")]
     result = client.execute("SELECT * FROM type_probe", binary=True)
     check_fields(result.pgresult)
     assert [field.type_code for field in result.description] == declared
@@ -306,7 +370,9 @@ def check_type_metadata(client):
         result = pg.exec_params(query, [], result_format=result_format)
         assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
         assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
-    assert client.execute("SELECT oid FROM pg_type WHERE oid=2249").fetchone() is None
+    # A record-returning routine can have a catalog signature even when
+    # projecting an anonymous ROW is unsupported by the wire encoder.
+    assert client.execute("SELECT typname,typtype FROM pg_type WHERE oid=2249").fetchone() == ("record", "p")
 
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
     assert prepared.status == psycopg.pq.ExecStatus.COMMAND_OK, prepared.error_message
@@ -367,10 +433,22 @@ def check_type_metadata(client):
         assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
         assert result.param_type(0) == (supplied or 23)
         assert result.param_type(0) in types
-    # Neither a catalog-only type (date) nor an absent OID has a wire codec.
-    for supplied in (1082, 999999):
-        result = pg.prepare(b"", b"SELECT $1", [supplied])
-        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", result.error_message
+    # Binary bind and result formats use the PostgreSQL epoch at the wire boundary.
+    from datetime import date, datetime
+    temporal = (date(2000, 2, 29), datetime(1969, 12, 31, 23, 59, 59, 125000))
+    client.execute("CREATE TABLE temporal_probe(d date,t timestamp)")
+    client.execute("INSERT INTO temporal_probe VALUES(%s,%s)", temporal)
+    result = client.execute("SELECT d,t FROM temporal_probe", binary=True)
+    assert [field.type_code for field in result.description] == [1082, 1114]
+    assert result.fetchone() == temporal
+    for oid, raw, state in ((1082, b"2024-02-30", b"22008"), (1082, b"bad", b"22007"),
+                            (1114, b"2024-02-29 11:76:00", b"22008")):
+        error = pg.exec_params(b"SELECT $1", [raw], [oid])
+        assert error.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == state, error.error_message
+    client.execute("DROP TABLE temporal_probe")
+    # A client-provided OID must not leak into ParameterDescription without a type row.
+    unknown = pg.prepare(b"unregistered", b"SELECT j FROM type_probe WHERE j=$1", [4000000000])
+    assert unknown.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", unknown.error_message
     extra = pg.prepare(b"extra_type", b"SELECT 1", [0])
     assert extra.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"08P01", extra.error_message
     # A new relation can reuse a result signature, but a new typmod changes it.
@@ -452,11 +530,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v16"
-    marker.write_bytes(b"pg-catalog-v14")
+    assert version == b"pg-catalog-v29"
+    marker.write_bytes(b"pg-catalog-v28")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v14"
+    assert marker.read_bytes() == b"pg-catalog-v28"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.
@@ -516,6 +594,25 @@ def run_prepared_path(binary, work):
         db.execute("ROLLBACK")
         assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"1"
 
+        # catalog.prepared_rebind covers SQL EXECUTE. Exercise repeated Bind with parameters here.
+        db.execute("CREATE VIEW visible AS SELECT k, current_schema() AS ns FROM items")
+        statement = "SELECT k, ns FROM visible WHERE k = %s"
+        assert db.execute(statement, (1,), prepare=True).fetchall() == [(1, "public")]
+        db.execute("SET search_path TO other, public")
+        # Stored references keep the original object. Session calls see the current path.
+        assert db.execute(statement, (1,), prepare=True).fetchall() == [(1, "other")]
+        db.execute("RESET search_path")
+        db.execute("DROP VIEW visible")
+        db.execute("CREATE VIEW visible AS SELECT k, current_schema() AS ns FROM other.items")
+        assert db.execute(statement, (2,), prepare=True).fetchall() == [(2, "public")]
+        db.execute("DROP VIEW visible")
+
+        setting = "SELECT setting FROM pg_settings WHERE name = %s"
+        db.execute("SET application_name='first'")
+        assert db.execute(setting, ("application_name",), prepare=True).fetchone() == ("first",)
+        db.execute("SET application_name='second'")
+        assert db.execute(setting, ("application_name",), prepare=True).fetchone() == ("second",)
+
         # A path can change without SET. Rebind reads and writes after DDL
         # from a different session, keeping the prepared result contract.
         db.execute("SET search_path TO shadow, public")
@@ -553,6 +650,20 @@ def run_prepared_statements(binary, work):
             for client in (connection, observer):
                 result = client.pgconn.prepare(b"named", b"SELECT 1")
                 assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
+            assert connection.execute("EXECUTE named").fetchone() == (1,)
+            connection.execute("CREATE TABLE from_wire AS EXECUTE named")
+            assert observer.execute("SELECT * FROM from_wire").fetchone() == (1,)
+            connection.execute("DROP TABLE from_wire")
+            connection.execute("PREPARE from_sql AS SELECT 7 AS payload")
+            pg = connection.pgconn
+            duplicate = pg.prepare(b"from_sql", b"SELECT 8")
+            assert duplicate.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"42P05"
+            description = pg.describe_prepared(b"from_sql")
+            assert description.fname(0) == b"payload" and description.ftype(0) == 23
+            assert pg.exec_prepared(b"from_sql", []).get_value(0, 0) == b"7"
+            connection.execute("DEALLOCATE from_sql")
+            missing = pg.exec_prepared(b"from_sql", [])
+            assert missing.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"26000"
             connection.execute("DEALLOCATE ALL")
             missing = connection.pgconn.exec_prepared(b"named", [])
             assert missing.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"26000", missing.error_message

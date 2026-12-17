@@ -1,0 +1,40 @@
+id
+1
+id
+2
+3
+id
+4
+5
+id
+4
+id	amount
+1	-10.051
+2	-10.05
+3	2.2999
+4	2.30
+5	99999999999999999999.9999
+relname	bound
+high	FOR VALUES FROM (2.3) TO (100000000000000000000.1234)
+low	FOR VALUES FROM (MINVALUE) TO ('-10.05')
+mid	FOR VALUES FROM ('-10.050') TO (2.30)
+ones	FOR VALUES IN (1.00, '1', '-1.0', NULL)
+constraint_def
+((amount IS NOT NULL) AND (amount >= '-10.050'::numeric) AND (amount < 2.30))
+n
+-1.00
+1
+1.0
+NULL
+n
+1.0001
+id
+2
+4
+5
+id
+2
+3
+k
+5
+11

@@ -1,0 +1,18 @@
+typname	base_type	companion	rngcollation	opcname
+bands	text	regions	950	text_pattern_ops
+score_range	int4	score_multirange	0	int4_ops
+Warnings:
+NOTICE	00000	drop cascades to type bands
+remaining
+0
+typname	typtype	typcategory	typlen	nspname
+_bands	b	A	-1	public
+_regions	b	A	-1	public
+_score_multirange	b	A	-1	public
+_score_range	b	A	-1	aux
+bands	r	R	-1	public
+regions	m	R	-1	public
+score_multirange	m	R	-1	public
+score_range	r	R	-1	aux
+Warnings:
+NOTICE	00000	drop cascades to type aux.score_range

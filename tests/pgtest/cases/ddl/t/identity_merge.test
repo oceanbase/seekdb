@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE tickets(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note text DEFAULT 'pending');
+--error 428C9
+MERGE INTO tickets t USING (SELECT 10 AS k, 'one' AS v) s ON t.id=s.k WHEN NOT MATCHED THEN INSERT (id,note) VALUES(s.k,s.v);
+MERGE INTO tickets t USING (SELECT 20 AS k, 'one' AS v) s ON t.id=s.k WHEN NOT MATCHED THEN INSERT (id,note) OVERRIDING USER VALUE VALUES(s.k,s.v);
+MERGE INTO tickets AS t USING (SELECT 30 AS k, 'thirty' AS v) AS s ON t.id=s.k WHEN NOT MATCHED THEN INSERT (id,note) OVERRIDING SYSTEM VALUE VALUES(s.k,s.v);
+SELECT id,note FROM tickets ORDER BY id;
+CREATE TABLE incoming(k int,v text);
+INSERT INTO incoming VALUES(1,'skip'),(30,'skip'),(4,'four'),(7,'ignore');
+MERGE INTO tickets t USING incoming s ON t.id=s.k WHEN MATCHED THEN DO NOTHING WHEN NOT MATCHED BY TARGET AND s.k<6 THEN INSERT(id,note) OVERRIDING SYSTEM VALUE VALUES(s.k,s.v);
+MERGE INTO tickets USING (SELECT 1 AS k) s ON tickets.id=k WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+MERGE INTO tickets USING (SELECT 2 AS k) s ON tickets.id=k WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+MERGE INTO tickets t USING (SELECT 3 AS k) s ON t.id=k WHEN NOT MATCHED THEN INSERT VALUES(DEFAULT, 'three');
+SELECT id,note FROM tickets ORDER BY id;
+SELECT last_value FROM tickets_id_seq;
+BEGIN;
+MERGE INTO tickets t USING incoming s ON t.id=s.k WHEN NOT MATCHED THEN INSERT(id,note) OVERRIDING SYSTEM VALUE VALUES(k,v);
+SELECT count(*) FROM tickets;
+ROLLBACK;
+SELECT count(*) FROM tickets;
+DROP TABLE incoming, tickets;

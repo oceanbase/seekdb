@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE ROLE caller_role;
+CREATE TYPE boxval AS (n int);
+CREATE FUNCTION mk(int) RETURNS boxval IMMUTABLE LANGUAGE SQL AS $$ SELECT row($1)::boxval $$;
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int);
+--connect caller
+SET ROLE caller_role;
+PREPARE call_mk AS SELECT 1::boxval AS from_prepared;
+EXECUTE call_mk;
+--switch default
+BEGIN;
+REVOKE EXECUTE ON FUNCTION mk(int) FROM PUBLIC;
+--switch caller
+SELECT 2::boxval AS before_commit;
+--switch default
+COMMIT;
+--switch caller
+--error 42501
+SELECT 3::boxval;
+--error 42501
+SELECT mk(3);
+--error 42501
+EXECUTE call_mk;
+--switch default
+BEGIN;
+GRANT EXECUTE ON FUNCTION mk(int) TO caller_role;
+ROLLBACK;
+--switch caller
+--error 42501
+SELECT 3::boxval;
+--switch default
+GRANT EXECUTE ON FUNCTION mk(int) TO caller_role;
+--switch caller
+SELECT 3::boxval AS after_grant;
+EXECUTE call_mk;
+DEALLOCATE call_mk;
+--switch default
+--disconnect caller
+DROP CAST (int AS boxval);
+DROP FUNCTION mk(int);
+DROP TYPE boxval;
+DROP ROLE caller_role;

@@ -1,0 +1,21 @@
+--disable_query_log
+create table wa2(a int primary key, b int default 10, t text default 'secret');
+create view wpub with (security_invoker=true) as select a from wa2 where a<b with local check option;
+create role w_actor;
+grant insert on wpub,wa2 to w_actor;
+set role w_actor;
+--error 44000
+insert into wpub values(12);
+--echo [$pg_error_detail]
+insert into wpub values(2);
+reset role;
+grant select(b) on wa2 to w_actor;
+set role w_actor;
+--error 44000
+insert into wpub values(13);
+--echo [$pg_error_detail]
+reset role;
+select * from wa2;
+drop view wpub;
+drop table wa2;
+drop role w_actor;

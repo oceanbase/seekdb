@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE networks (addr inet, subnet cidr);
+INSERT INTO networks VALUES ('192.168.20.1/24','192.168.20.0/24'),('2001:db8::2','2001:db8::/64');
+--error 22P02
+INSERT INTO networks VALUES ('127.0.0.1','10.0.0.1/8');
+--kill
+--start
+SELECT * FROM networks;
+SELECT '10.10.1.2'::inet AS addr, '10'::cidr AS subnet;
+DROP TABLE networks;

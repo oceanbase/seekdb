@@ -289,7 +289,7 @@ fn check_procedure_rename(name: &str, oid: Oid, sql: &str, expected: &[Vec<Scala
     let edit = db.edit(&transaction, &snapshot);
     // Move every overload so that implicit casts cannot select a different
     // sum overload under the old name.
-    let procedures = db.resolver(&snapshot).procedure_oids(name).unwrap();
+    let procedures = db.resolver(&snapshot).procedure_oids(None, name).unwrap();
     assert!(procedures.contains(&oid));
     for procedure in procedures {
         edit.rename_procedure_for_test(procedure, "renamed_call").unwrap();
@@ -388,7 +388,7 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
         let Expr::Call { function: Function::Procedure(procedure), .. } = &column.expression else {
             panic!("expected a catalog call for {name}");
         };
-        assert_eq!(resolver.procedure_oids(name).unwrap(), [procedure.oid]);
+        assert_eq!(resolver.procedure_oids(None, name).unwrap(), [procedure.oid]);
         assert_eq!(procedure.operator, None);
 
         let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
@@ -440,7 +440,7 @@ fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
     replace(&session, procedure::INT8DEC, Some("10"));
     let changed = engine.catalog_snapshot(tx).unwrap();
     assert_eq!(
-        database.resolver(&changed).procedure_oids("renamed_transition").unwrap(),
+        database.resolver(&changed).procedure_oids(None, "renamed_transition").unwrap(),
         [procedure::INT8DEC]
     );
     let restored = restore(&changed).unwrap();
@@ -597,7 +597,7 @@ fn stored_casts_check_identity_signatures_and_typmod_functions() {
     let bytes = store(&instance, b"SELECT 1::bigint, 1::oid, 1::numeric(6,2)").unwrap();
     let tree = load(&instance, &bytes).unwrap();
     let cast = |expression: &Expr| match expression {
-        Expr::Call { function: Function::CatalogCast(cast), .. } => *cast,
+        Expr::Call { function: Function::CatalogCast { cast, .. }, .. } => *cast,
         _ => panic!("missing catalog cast"),
     };
     let integer = cast(&tree.projection[0].expression);
@@ -695,6 +695,7 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_input() {
     let p_result = expr.return_type().clone();
     for _ in 0..130 {
         *expr = Expr::Call {
+            sql: None,
             function: Function::Procedure(p),
             operands: Box::new([std::mem::replace(expr, Expr::Null)]),
             return_type: p_result.clone(),
@@ -879,4 +880,66 @@ fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
         load(&instance, invalid.as_bytes()),
         Err(codec::Error::InvalidDefinition)
     ));
+}
+
+#[test]
+fn row_expressions_share_attribute_identity_and_reject_foreign_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE src(a int, b int, c int)").unwrap();
+    query(&mut session, "ALTER TABLE src DROP COLUMN b").unwrap();
+    let bytes = store(&instance, b"SELECT a+c, c FROM src").unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    let id = tree.relations[0].named_table().unwrap().id;
+    let values: Vec<_> = tree.projection.into_iter().map(|t| t.expression).collect();
+    let db = database(instance.main.engine());
+    let before = instance.main.engine().snapshot(None).unwrap();
+    let (stored, columns) =
+        codec::encode_expressions(id, values.clone(), &db.resolver(&before)).unwrap();
+    assert_eq!(columns.relations[&id], [1, 3].into());
+    query(&mut session, "ALTER TABLE src RENAME COLUMN c TO d").unwrap();
+    let now = instance.main.engine().snapshot(None).unwrap();
+    let resolver = db.resolver(&now);
+    let (restored, refs) = codec::decode_expressions(id, &stored, &resolver).unwrap();
+    assert!(restored == values);
+    assert_eq!(columns, refs);
+    assert!(codec::decode_expressions(id, &bytes, &resolver).is_err());
+    assert!(codec::decode(&stored, &resolver).is_err());
+    query(&mut session, "ALTER TABLE src DROP COLUMN d").unwrap();
+    let after = instance.main.engine().snapshot(None).unwrap();
+    assert!(codec::decode_expressions(id, &stored, &db.resolver(&after)).is_err());
+}
+
+#[test]
+fn stored_session_calls_keep_their_overload_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let engine = instance.main.engine();
+    let snapshot = engine.snapshot(None).unwrap();
+    let catalog = database(engine);
+    let resolver = catalog.resolver(&snapshot);
+    let bytes = store(
+        &instance,
+        b"SELECT current_schema(), current_setting('application_name')",
+    )
+    .unwrap();
+    let tree = load(&instance, &bytes).unwrap();
+    for (entry, oid, arity) in [
+        (&tree.projection[0], procedure::CURRENT_SCHEMA, 0),
+        (&tree.projection[1], procedure::CURRENT_SETTING, 1),
+    ] {
+        let Expr::Call {
+            function: Function::Procedure(p),
+            operands,
+            ..
+        } = &entry.expression
+        else {
+            panic!("stored session function lost its identity");
+        };
+        assert_eq!((p.oid, operands.len()), (oid, arity));
+    }
+    assert_eq!(codec::encode(tree, &resolver).unwrap(), bytes);
 }

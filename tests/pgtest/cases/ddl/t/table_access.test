@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE ROLE operator_role;
+CREATE TABLE measures(i int) PARTITION BY LIST(i);
+CREATE TABLE measures_one PARTITION OF measures FOR VALUES IN (1);
+GRANT SELECT, INSERT, TRUNCATE ON measures TO operator_role;
+SET ROLE operator_role;
+INSERT INTO measures VALUES(1);
+SELECT i FROM measures;
+--error 42501
+SELECT i FROM measures_one;
+TRUNCATE measures;
+RESET ROLE;
+SELECT count(*) AS remaining FROM measures_one;
+CREATE TABLE reports(i int PRIMARY KEY);
+CREATE TABLE report_lines(i int REFERENCES reports(i));
+INSERT INTO reports VALUES(5);
+INSERT INTO report_lines VALUES(5);
+CREATE VIEW summary AS SELECT i FROM reports;
+CREATE VIEW caller_report WITH (security_invoker=true) AS SELECT i FROM reports;
+GRANT SELECT ON summary, caller_report TO operator_role;
+GRANT TRUNCATE ON reports TO operator_role;
+SET ROLE operator_role;
+SELECT i FROM summary;
+--error 42501
+SELECT i FROM caller_report;
+--error 42501
+TRUNCATE reports CASCADE;
+RESET ROLE;
+SELECT i FROM report_lines;
+GRANT SELECT ON reports TO operator_role;
+GRANT TRUNCATE ON report_lines TO operator_role;
+SET ROLE operator_role;
+SELECT i FROM caller_report;
+TRUNCATE reports CASCADE;
+RESET ROLE;
+SELECT count(*) AS remaining FROM report_lines;
+DROP VIEW summary, caller_report;
+DROP TABLE report_lines, reports, measures;
+DROP ROLE operator_role;

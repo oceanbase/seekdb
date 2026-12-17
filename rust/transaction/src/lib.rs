@@ -19,7 +19,8 @@ mod change_stream;
 mod checkpoint;
 use storage_row as column_row;
 mod log;
-mod memtable;
+mod redo;
+pub use mvcc::TabletMemory;
 mod mvcc;
 mod recovery;
 mod txn;
@@ -39,9 +40,9 @@ pub use mvcc::{
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
-    BaseRow, CommitProgress, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
+    BaseRow, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
     ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, PhysicalTxPin, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
-    StatementLocks, Snapshot, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
+    StatementLocks, Snapshot, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, LockActivity, LockSnapshot, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };
 
 /// Materialize a sparse row over its validated physical predecessor.

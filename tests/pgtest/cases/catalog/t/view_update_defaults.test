@@ -1,0 +1,19 @@
+--disable_query_log
+create table def_t(k int generated always as identity,n int default 19, g int generated always as (n+1) stored);
+create view def_v as select k,n,g from def_t;
+insert into def_v default values;
+insert into def_v(n) values(default);
+insert into def_v(k,n,g) values(default,3,default);
+insert into def_v(k,n) values(default,4);
+update def_v set n=default where k=1;
+--error 428C9
+update def_v set k=default where k=2;
+select * from def_t order by k;
+alter view def_v alter n set default 99;
+create view def_v2 as select k,n from def_v;
+insert into def_v2 default values;
+insert into def_v2(n) values(default);
+update def_v2 set n=default where k=1;
+select * from def_t order by k;
+drop view def_v2,def_v;
+drop table def_t;

@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE TABLE labels (k text) PARTITION BY LIST (k);
+CREATE TABLE known PARTITION OF labels FOR VALUES IN (lower('RED'), 'bl' || 'ue',NULL);
+INSERT INTO labels VALUES ('red'),('blue'),(NULL);
+SELECT k FROM known ORDER BY k NULLS LAST;
+DROP TABLE labels;
+CREATE TABLE p (k int) PARTITION BY LIST (k);
+--error 0A000
+CREATE TABLE fail PARTITION OF p FOR VALUES IN (k);
+--error 0A000
+CREATE TABLE fail PARTITION OF p FOR VALUES IN (sum(k));
+--error 42803
+CREATE TABLE fail PARTITION OF p FOR VALUES IN (sum(1));
+--error 0A000
+CREATE TABLE fail PARTITION OF p FOR VALUES IN ((select 1));
+--error 0A000
+CREATE TABLE fail PARTITION OF p FOR VALUES IN (generate_series(1,4));
+--error 42P16
+CREATE TABLE fail PARTITION OF p FOR VALUES FROM (1) TO (2);
+--error 22012
+CREATE TABLE fail PARTITION OF p FOR VALUES IN ((1/0));
+--error 42804
+CREATE TABLE fail PARTITION OF p FOR VALUES IN ((1+1) COLLATE "POSIX");
+CREATE TABLE firsts PARTITION OF p FOR VALUES IN ('1',1, 2::int);
+--error 42P17
+CREATE TABLE fail PARTITION OF p FOR VALUES IN (0, 1+1);
+CREATE TABLE rest PARTITION OF p DEFAULT;
+--error 42P17
+CREATE TABLE fail PARTITION OF p DEFAULT;
+CREATE TABLE staged (k int);
+INSERT INTO staged VALUES (8);
+--error 23514
+ALTER TABLE p ATTACH PARTITION staged FOR VALUES IN ((4+5));
+ALTER TABLE p ATTACH PARTITION staged FOR VALUES IN ((4*2));
+SELECT relname,pg_get_expr(relpartbound,oid) AS bound FROM pg_class WHERE relname IN ('firsts','staged','rest') ORDER BY relname;
+DROP TABLE p;
+CREATE TABLE bools (a boolean) PARTITION BY LIST(a);
+--error 42804
+CREATE TABLE fail PARTITION OF bools FOR VALUES IN (1);
+CREATE TABLE bt PARTITION OF bools FOR VALUES IN (true);
+CREATE TABLE bf PARTITION OF bools FOR VALUES IN (false,NULL);
+INSERT INTO bools VALUES (true),(false),(NULL);
+SELECT relname,pg_get_expr(relpartbound,oid),pg_get_partition_constraintdef(oid) FROM pg_class WHERE relname IN ('bt','bf') ORDER BY relname;
+SELECT * FROM bt;
+SELECT * FROM bf ORDER BY a NULLS LAST;
+DROP TABLE bools;
+CREATE TABLE messages(k text) PARTITION BY RANGE (k);
+CREATE TABLE low PARTITION OF messages FOR VALUES FROM (name 'a' COLLATE "C") TO (name 'm');
+INSERT INTO messages VALUES ('b');
+SELECT * FROM low;
+DROP TABLE messages;
+--error 42P16
+CREATE TABLE invalid_key (a int, b int) PARTITION BY RANGE (((a, b)));
+--error 42P16
+CREATE TABLE invalid_key (a int, b int) PARTITION BY RANGE (a, ('unknown'));

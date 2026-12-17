@@ -15,46 +15,201 @@
 use super::*;
 use query::{codec, Query};
 
+pub enum ViewChange<'a> {
+    Rename(&'a str),
+    RenameColumn(&'a str, &'a str),
+    SetSchema(&'a str),
+}
+
+impl Reader<'_> {
+    /// Existing output slots retain their identities, defaults, comments and
+    /// ACLs. Only the row type contract is supplied by the replacement rule.
+    fn check_view_columns(self, old: &[Attribute], new: &[Attribute]) -> Result<(), Error> {
+        if new.len() < old.len() {
+            return Err(Error::DropViewColumns);
+        }
+        let resolver = self.resolver();
+        for (before, after) in old.iter().zip(new) {
+            let name = &before.attname;
+            if *name != after.attname {
+                return Err(Error::RenameViewColumn(name.clone(), after.attname.clone()));
+            }
+            if before.atttypid != after.atttypid || before.atttypmod != after.atttypmod {
+                let label = |a: &Attribute| resolver.format_type(a.atttypid, Some(a.atttypmod as i32));
+                return Err(Error::ChangeViewColumnType(name.clone(), label(before)?, label(after)?));
+            }
+            if before.attcollation != after.attcollation {
+                return Err(Error::ChangeViewColumnCollation(
+                    name.clone(),
+                    resolver.collation_name(before.attcollation)?,
+                    resolver.collation_name(after.attcollation)?,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl CatalogEdit<'_> {
-    pub fn stage_create_view(&self, name: TableName<'_>, query: Query<'_>) -> Result<(), Error> {
-        self.require_vacant_table(name)?;
+    pub fn stage_create_view(
+        &self,
+        name: TableName<'_>,
+        query: Query<'_>,
+        replace: bool,
+        options: &[crate::RelationOption<'_>],
+    ) -> Result<Option<RecordChange>, Error> {
         let w = self.writer();
-        let class = Class::relation(
-            w.oid()?,
-            name.table,
-            w.read
-                .namespace(name.schema)?
-                .ok_or(Error::SchemaNotFound)?,
-            LocalTabletId(0),
-            "v",
-            w.oid()?,
-            query.projection.len(),
-        );
+        let previous = match self.require_vacant_table(name) {
+            Ok(()) => None,
+            Err(Error::TableExists) if replace => {
+                Some(self.lock_class(name, "v", catalog_storage::ObjectLockMode::AccessExclusive)?)
+            }
+            Err(e) => return Err(e),
+        };
+        let mut class = if let Some(old) = &previous {
+            let mut new = old.clone();
+            new._revision = old._revision.checked_add(1).ok_or(Error::IdExhausted)?;
+            new
+        } else {
+            Class::relation(
+                w.oid()?,
+                name.table,
+                w.read
+                    .namespace(name.schema)?
+                    .ok_or(Error::SchemaNotFound)?,
+                LocalTabletId(0),
+                "v",
+                w.oid()?,
+                query.projection.len(),
+            )
+        };
+        if previous.is_none() {
+            class.relowner = self.actor;
+        } else {
+            self.require_owner(&class)?;
+        }
+        if temporary_schema(name.schema) {
+            class.relpersistence = "t".into();
+        }
+        class.reloptions = super::options::apply(None, options)?;
+        if class.view_check_value().is_some() {
+            crate::ViewMapping::validate_check(&query)?;
+        }
+        class.relnatts = query.projection.len().try_into()?;
         let attributes = query
             .projection
             .iter()
             .enumerate()
             .map(|(i, t)| Attribute::view_output(class.oid, i, t))
             .collect::<Result<Vec<_>, _>>()?;
+        // Catalog scans render every view in their snapshot. Reject an
+        // unsupported definition here, before it can break unrelated scans.
+        w.read.resolver().render_view(&query, false)?;
         let (bytes, references) =
             codec::encode_definition(query, &w.read.resolver()).map_err(|error| match error {
                 codec::Error::Catalog(e) => e,
                 _ => Error::UnsupportedView,
             })?;
+        self.lock_references(&references)?;
+        let mut change = None;
+        let old_rule = if let Some(old) = &previous {
+            let columns = w.read.attributes(old.oid)?;
+            w.read.check_view_columns(&columns, &attributes)?;
+            if attributes.len() > columns.len() {
+                let width = columns.len();
+                let mut projection: Vec<_> = (0..width).map(Some).collect();
+                projection.resize(attributes.len(), None);
+                change = Some(self.plan_records(old, width, projection, false)?);
+            }
+            w.change(Some(old), Some(&class))?;
+            Some(w.read.select_rule(old)?)
+        } else {
+            w.insert_relation(&class)?;
+            None
+        };
         let rule = Rewrite::select(
-            w.oid()?,
+            match &old_rule {
+                Some(old) => old.oid,
+                None => w.oid()?,
+            },
             class.oid,
             String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?,
         );
-        w.insert_relation(&class)?;
-        for attribute in attributes {
-            w.insert(&attribute)?;
+        let existing = previous.as_ref().map_or(0, |c| c.relnatts as usize);
+        for attribute in attributes.iter().skip(existing) {
+            w.insert(attribute)?;
         }
-        w.insert(&rule)?;
+        if old_rule.is_some() {
+            for dependency in w.read.outgoing(ObjectAddress::rule(rule.oid))? {
+                w.remove(&dependency)?;
+            }
+        }
+        w.change(old_rule.as_ref(), Some(&rule))?;
         for edge in rule.dependencies(&references)? {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
-        Ok(())
+        Ok(change)
+    }
+
+    pub fn stage_alter_view(
+        &self,
+        name: TableName<'_>,
+        change: ViewChange<'_>,
+    ) -> Result<(), Error> {
+        let old = self.lock_class(name, "v", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let mut new = old.clone();
+        let w = self.writer();
+        new._revision = old._revision.checked_add(1).ok_or(Error::IdExhausted)?;
+        match change {
+            ViewChange::Rename(dest) => {
+                self.require_vacant_table(TableName {
+                    schema: name.schema,
+                    table: dest,
+                })?;
+                new.relname = dest.into();
+            }
+            ViewChange::SetSchema(dest) => {
+                if dest == name.schema {
+                    return Ok(());
+                }
+                self.require_vacant_table(TableName {
+                    schema: dest,
+                    table: name.table,
+                })?;
+                new.relnamespace = w.read.namespace(dest)?.ok_or(Error::SchemaNotFound)?;
+                let object = ObjectAddress::relation(old.oid);
+                let dependency = w
+                    .read
+                    .outgoing(object)?
+                    .into_iter()
+                    .find(|d| d.refclassid == Namespace::DEF.oid && d.refobjid == old.relnamespace)
+                    .ok_or(Error::InvalidCatalog)?;
+                w.remove(&dependency)?;
+                w.record_dependency(
+                    object,
+                    ObjectAddress::namespace(new.relnamespace),
+                    DependencyKind::Normal,
+                )?;
+            }
+            ViewChange::RenameColumn(src, dest) => {
+                check_name(dest)?;
+                let attrs = w.read.attributes(old.oid)?;
+                let before = attrs
+                    .iter()
+                    .find(|a| a.attname == src)
+                    .ok_or(Error::MissingColumn)?;
+                if attrs.iter().any(|a| a.attname == dest) {
+                    return Err(Error::DuplicateColumn);
+                }
+                let mut after = before.clone();
+                after.attname = dest.into();
+                w.change(Some(before), Some(&after))?;
+            }
+        }
+        if old.relname != new.relname || old.relnamespace != new.relnamespace {
+            w.rename_row_type(&new)?;
+        }
+        w.change(Some(&old), Some(&new))
     }
 
     pub fn lock_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {

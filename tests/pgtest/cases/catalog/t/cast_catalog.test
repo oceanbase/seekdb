@@ -21,3 +21,7 @@ SELECT 2276::regtype AS pseudo_type, '"any"'::regtype::oid AS pseudo_oid;
 --error 42601
 SELECT 'any'::regtype;
 SELECT '\303'::"char"::int4 AS escaped_byte;
+--error 42704
+SELECT 'abc' LIKE 'a%'::missing_pattern_type;
+--error 42704
+SELECT 'abc' LIKE ('a%'::pg_catalog.missing_pattern_type);

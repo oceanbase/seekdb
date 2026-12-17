@@ -1,0 +1,6 @@
+conname	conforencoding	contoencoding	conproc
+latin_to_utf	8	6	iso8859_1_to_utf8
+cfgname	prsname	prsstart	nspname
+cfg	p	prsd_start	dst
+dictname	tmplname	tmpllexize	nspname
+d	t	dsimple_lexize	dst

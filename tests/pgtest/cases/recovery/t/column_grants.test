@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE ROLE limited;
+CREATE TABLE items(gone int,a int,b int);
+ALTER TABLE items DROP COLUMN gone;
+INSERT INTO items VALUES(7,8);
+GRANT SELECT(a),INSERT(b) ON items TO limited;
+CREATE VIEW prices AS SELECT b FROM items;
+GRANT SELECT(b) ON prices TO limited;
+BEGIN;
+REVOKE SELECT(a) ON items FROM limited;
+--kill
+--start
+SET ROLE limited;
+SELECT a FROM items;
+SELECT b FROM prices;
+--error 42501
+SELECT b FROM items;
+INSERT INTO items(b) VALUES(9);
+RESET ROLE;
+DROP VIEW prices;
+ALTER TABLE items DROP COLUMN b;
+ALTER TABLE items ADD COLUMN b int;
+ALTER TABLE items RENAME COLUMN a TO visible;
+--kill
+--start
+SELECT objsubid FROM pg_shdepend WHERE objid='items'::regclass AND deptype='a';
+SET ROLE limited;
+SELECT visible FROM items WHERE visible=7;
+--error 42501
+INSERT INTO items(b) VALUES(11);
+RESET ROLE;
+DROP TABLE items;
+DROP ROLE limited;

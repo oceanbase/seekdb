@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE FUNCTION start_amount() RETURNS int RETURN 11;
+CREATE DOMAIN initial_amount AS int DEFAULT start_amount();
+CREATE TABLE accounts(id int, n initial_amount);
+--connect observer
+INSERT INTO accounts(id) VALUES(1);
+--switch default
+CREATE OR REPLACE FUNCTION start_amount() RETURNS int RETURN 17;
+--switch observer
+INSERT INTO accounts(id) VALUES(2);
+--disconnect observer
+--switch default
+--error 2BP01
+DROP FUNCTION start_amount();
+--kill
+--start
+INSERT INTO accounts(id) VALUES(3);
+SELECT * FROM accounts ORDER BY id;
+DROP TABLE accounts;
+DROP DOMAIN initial_amount;
+DROP FUNCTION start_amount();
+CREATE FUNCTION seed_value() RETURNS int RETURN 3;
+CREATE DOMAIN seeded AS int DEFAULT seed_value();
+CREATE TABLE ledger(id int, value seeded);
+INSERT INTO ledger(id) VALUES(1);
+BEGIN;
+DROP FUNCTION seed_value() CASCADE;
+SELECT * FROM ledger;
+ROLLBACK;
+SELECT * FROM ledger;
+DROP FUNCTION seed_value() CASCADE;
+--kill
+--start
+SELECT * FROM ledger;
+DROP TABLE ledger;

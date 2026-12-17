@@ -25,7 +25,7 @@ use values::{ScalarValue, ScalarValueView};
 
 const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
-use super::catalog_value::{InternalChar, Procedure, Regtype, Vector};
+use super::catalog_value::{ArrayField, InternalChar, Object, SystemId};
 use super::errors::error;
 use super::numeric::{Float, Numeric};
 use super::Prepared;
@@ -74,6 +74,16 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
         );
         return Ok((pg, 4));
     }
+    if ty.is_domain() {
+        return output_type(ty.base_type());
+    }
+    if let Some(element) = ty.record_element() {
+        let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
+        return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));
+    }
+    if ty.is_composite() {
+        return Ok((Type::new("record".into(), ty.oid().0, Kind::Simple, String::new()), -1));
+    }
     Err(sql_error::unsupported())
 }
 
@@ -101,7 +111,7 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
                 format.format_for(index),
             )
             .with_type_size(len)
-            .with_type_modifier(ty.typmod()))
+            .with_type_modifier(ty.base_type().typmod()))
         })
         .collect()
 }
@@ -110,20 +120,32 @@ pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
     values: &[ScalarValue],
+    names: sql::ObjectNames<'_>,
+    zone: chrono_tz::Tz,
+    format: &Format,
 ) -> error::Result<DataRow> {
     if columns.len() != values.len() {
         return Err(sql_error::invalid_row());
     }
-    for (column, value) in columns.iter().zip(values) {
-        let ty = &column.descriptor.sql_type;
-        if ty.oid() == Oid::REGPROC && !value.is_null() {
-            let number = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
+    for (slot, (column, value)) in columns.iter().zip(values).enumerate() {
+        if column.descriptor.sql_type.oid() == Oid::REGPROC
+            && format.format_for(slot) == FieldFormat::Text
+            && !value.is_null()
+        {
+            let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(sql_error::invalid_row)?;
-            let label = column.procedure_label(Oid(number))?;
-            encoder.encode_field(&Procedure(number, &label)).map_err(|_| sql_error::invalid_row())?;
-        } else {
-            encode_value(encoder, ty, value)?;
+            let label = column.procedure_label(Oid(id))?;
+            encoder.encode_field(&Object(id, label.into_owned())).map_err(|_| sql_error::invalid_row())?;
+            continue;
         }
+        encode_value(
+            encoder,
+            &column.descriptor.sql_type,
+            value,
+            Some(names),
+            zone,
+            format.format_for(slot),
+        )?;
     }
     Ok(encoder.take_row())
 }
@@ -132,11 +154,40 @@ fn encode_value(
     encoder: &mut DataRowEncoder,
     ty: &SqlType,
     value: &ScalarValue,
+    names: Option<sql::ObjectNames<'_>>,
+    zone: chrono_tz::Tz,
+    format: FieldFormat,
 ) -> error::Result<()> {
+    let ty = ty.base_type();
     let oid = ty.oid();
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
+        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR)=>{
+            let id=u32::try_from(value).map_err(|_|sql_error::invalid_row())?;
+            let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
+            encoder.encode_field(&Object(id,label))
+        }
+        ScalarValueView::Signed{value,..} if oid==Oid::MONEY=>encoder.encode_field(&super::catalog_value::MoneyField(value)),
+        ScalarValueView::Signed{value:days,..} if oid==Oid::DATE=>{
+            let date=chrono::DateTime::from_timestamp(days.checked_mul(86400).ok_or_else(sql_error::invalid_row)?,0).ok_or_else(sql_error::invalid_row)?.date_naive();
+            encoder.encode_field(&date)
+        }
+        ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
+                use chrono::TimeZone;
+                if oid==Oid::TIMESTAMPTZ {
+                    let local = chrono::DateTime::from_timestamp_micros(micros)
+                        .ok_or_else(sql_error::invalid_row)?
+                        .naive_utc();
+                    let instant = zone
+                        .from_local_datetime(&local)
+                        .latest()
+                        .ok_or_else(sql_error::invalid_row)?;
+                    encoder.encode_field(&instant.fixed_offset())
+                } else {
+                    encoder.encode_field(&Timestamp(micros))
+                }
+            }
         ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
         ScalarValueView::Float32 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
@@ -158,11 +209,46 @@ fn encode_value(
             if text.contains('\0') {
                 return Err(sql_error::invalid_row());
             }
-            match oid {
-                Oid::OID_VECTOR | Oid::INT2_VECTOR => encoder.encode_field(&Vector(text)),
-                _ => encoder.encode_field(&text),
+                match Some(oid) {
+                    Some(ty @ (Oid::INET | Oid::CIDR)) => {
+                        let value = sql_types::postgres::Network::parse(text, ty == Oid::CIDR)
+                            .ok_or_else(sql_error::invalid_row)?;
+                        encoder.encode_field(&super::catalog_value::NetworkField(value))
+                    }
+                    Some(ty @ (Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON)) => {
+                        let geometry = sql_types::postgres::Geometry::parse(text, ty).map_err(|_| sql_error::invalid_row())?;
+                        encoder.encode_field(&super::catalog_value::GeometryField(geometry))
+                    }
+                    Some(Oid::INTERVAL) => {
+                        let interval = pg_interval::Interval::from_postgres(text).map_err(|_| sql_error::invalid_row())?;
+                        encoder.encode_field(&interval)
+                    }
+                    Some(Oid::POINT) => {
+                        let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
+                        encoder.encode_field(&super::catalog_value::PointField(point))
+                    }
+                    // The array is already formatted. Passing it as a
+                    // string to an array encoder would quote the entire
+                    // value as one element. Keep the real OID on the field.
+                    _ if ty.record_element().is_some() => {
+                        if format != FieldFormat::Text {
+                            return Err(sql_error::unsupported());
+                        }
+                        encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
+                    }
+                    Some(ty) if ty.array_element().is_some() => {
+                        let mut array = sql_types::postgres::Array::parse(text, ty).ok_or_else(sql_error::invalid_row)?;
+                        if ty == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                            for item in array.elements.iter_mut().flatten() {
+                                let id = item.parse().map_err(|_| sql_error::invalid_row())?;
+                                *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
+                            }
+                        }
+                        encoder.encode_field(&ArrayField { ty, array })
+                    }
+                    _ => encoder.encode_field(&text),
+                }
             }
-        }
         ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
         ScalarValueView::NamedEnum { .. } => {
             encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
@@ -172,19 +258,13 @@ fn encode_value(
     result.map_err(|_| sql_error::invalid_row())
 }
 
-fn encode_integer(
-    encoder: &mut DataRowEncoder,
-    ty: Oid,
-    value: i64,
-) -> error::Result<PgWireResult<()>> {
+fn encode_integer(encoder: &mut DataRowEncoder, ty: Oid, value: i64) -> error::Result<PgWireResult<()>> {
     Ok(match ty {
         Oid::BOOL => encoder.encode_field(&(value != 0)),
         Oid::OID => {
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Oid::REGTYPE => encoder.encode_field(&Regtype(
-            value.try_into().map_err(|_| sql_error::invalid_row())?,
-        )),
+        Oid::TID|Oid::XID|Oid::XID8|Oid::PG_LSN|Oid::CID=>encoder.encode_field(&SystemId(value)),
         Oid::INT2 => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
@@ -220,6 +300,66 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                 return Ok(ScalarValue::NULL);
             };
             let value = match pg_type {
+                Type::POINT => {
+                    let point = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let ([x, y], []) = bytes.as_chunks::<8>() else {
+                            return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for point".to_owned()));
+                        };
+                        sql_types::postgres::Point(f64::from_be_bytes(*x), f64::from_be_bytes(*y))
+                    } else {
+                        std::str::from_utf8(bytes).ok().and_then(|s| sql_types::postgres::Point::parse(s).ok())
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input for point".to_owned()))?
+                    };
+                    Some(ScalarValue::binary(point.to_string().into_bytes().into()))
+                }
+                Type::MONEY => {
+                    let cents = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        i64::from_be_bytes(bytes.try_into().map_err(|_| error(
+                            SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for money".to_owned()))?)
+                    } else {
+                        std::str::from_utf8(bytes).ok()
+                            .and_then(sql_types::postgres::Money::parse)
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION,
+                                "invalid input for money".to_owned()))?.0
+                    };
+                    Some(ScalarValue::bigint(cents))
+                }
+                Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID => {
+                    let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
+                    let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {
+                        let state = if binary {
+                            SqlState::INVALID_BINARY_REPRESENTATION
+                        } else {
+                            SqlState::INVALID_TEXT_REPRESENTATION
+                        };
+                        error(state, format!("invalid input for {pg_type}"))
+                    })?;
+                    Some(ScalarValue::bigint(id))
+                }
+                Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
+                | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                    let kind = ty.oid();
+                    let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
+                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, format!("invalid input for {pg_type}")))?
+                    } else {
+                        // regclass names are resolved on the execution snapshot.
+                        let input = if kind == Oid::REGCLASS_ARRAY { Oid::TEXT_ARRAY } else { kind };
+                        std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0'))
+                            .and_then(|s| sql_types::postgres::Array::parse(s, input))
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?
+                    };
+                    Some(ScalarValue::binary(array.to_string().into_bytes().into()))
+                }
+                Type::REGCLASS => {
+                    if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let raw = bytes.try_into().map_err(|_| error(
+                            SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for regclass".to_owned()))?;
+                        Some(ScalarValue::bigint(u32::from_be_bytes(raw).into()))
+                    } else {
+                        Some(ScalarValue::binary(bytes.into()))
+                    }
+                }
                 Type::OID => portal
                     .parameter::<u32>(i, &pg_type)?
                     .map(|n| ScalarValue::bigint(n.into())),
@@ -287,6 +427,14 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                         })
                         .transpose()?
                 }
+                Type::DATE | Type::TIMESTAMP => {
+                    let raw = portal.parameters[i].as_deref().unwrap();
+                    let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
+                    Some(ScalarValue::bigint(match temporal_parameter(raw,&pg_type,binary)?{
+    values::Temporal::Date(Some(days))=>days.into(),values::Temporal::DateTime(Some(n))=>n,
+    _=>return Err(error(SqlState::INVALID_DATETIME_FORMAT,"invalid temporal parameter"))
+}))
+                }
                 Type::NUMERIC => {
                     let text;
                     let bytes = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
@@ -325,6 +473,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                 }
             };
             let value = value.unwrap_or(ScalarValue::NULL);
+            if ty.oid()==Oid::REGCLASS && value.as_bytes().is_ok(){return Ok(value);}
             value.validate_type(ty).map_err(|_| {
                 error(
                     SqlState::DATATYPE_MISMATCH,
@@ -347,13 +496,13 @@ mod tests {
         let declaration = Oid::CHAR.sql_type();
         let (wire, size) = output_type(&declaration).unwrap();
         assert_eq!((&wire, size), (&Type::CHAR, 1));
-        let prepared = Prepared {
+        let prepared = std::sync::Arc::new(sql::PreparedStatement {
             sql: "SELECT $1".into(),
             metadata: sql::PreparedMetadata {
                 parameters: vec![Some(declaration.clone())],
                 columns: Vec::new(),
             },
-        };
+        });
         let statement = std::sync::Arc::new(StoredStatement::new(
             String::new(),
             prepared,
@@ -383,7 +532,7 @@ mod tests {
                 assert_eq!(values[0].as_bytes().unwrap(), Some(binary.as_slice()));
                 let field = FieldInfo::new("c".into(), None, None, Type::CHAR, format);
                 let mut encoder = DataRowEncoder::new(vec![field].into());
-                encode_value(&mut encoder, &declaration, &values[0]).unwrap();
+                encode_value(&mut encoder, &declaration, &values[0], None, chrono_tz::UTC, format).unwrap();
                 let expected = [&(payload.len() as i32).to_be_bytes(), payload].concat();
                 assert_eq!(encoder.take_row().data.as_ref(), expected);
             }
@@ -412,7 +561,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &state, &member).unwrap();
+        encode_value(&mut encoder, &state, &member, None, chrono_tz::UTC, FieldFormat::Binary).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
@@ -422,17 +571,18 @@ mod tests {
     #[test]
     fn bind_decodes_data_and_nulls_using_prepared_declarations() {
         assert!(check_parameter_oids(&[0, Type::OID.oid()]).is_ok());
-        assert!(check_parameter_oids(&[Type::DATE.oid()]).is_err());
+        assert!(check_parameter_oids(&[Type::DATE.oid(), Type::TIMESTAMP.oid()]).is_ok());
+        assert!(check_parameter_oids(&[Type::TIME.oid()]).is_err());
         assert!(check_parameter_oids(&[Type::RECORD.oid()]).is_err());
         assert!(check_parameter_oids(&[u32::MAX]).is_err());
         let types = [Oid::OID, Oid::BOOL, Oid::NUMERIC, Oid::VARCHAR].map(Oid::sql_type);
-        let prepared = Prepared {
+        let prepared = std::sync::Arc::new(sql::PreparedStatement {
             sql: "SELECT $1, $2, $3, $4".into(),
             metadata: sql::PreparedMetadata {
                 parameters: types.iter().cloned().map(Some).collect(),
                 columns: Vec::new(),
             },
-        };
+        });
         let statement = StoredStatement::new(String::new(), prepared, vec![Some(Type::OID)]);
         let bind = Bind::new(
             None,
@@ -455,4 +605,109 @@ mod tests {
         assert_eq!(values[2].as_decimal().unwrap().unwrap().to_sql_text(), "1.235");
         assert!(values[3].is_null());
     }
+}
+
+#[derive(Debug)]
+struct Timestamp(i64);
+
+impl postgres_types::ToSql for Timestamp {
+    fn to_sql(
+        &self,
+        _: &Type,
+        output: &mut bytes::BytesMut,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        // PostgreSQL counts microseconds from 2000-01-01.
+        let relative = self
+            .0
+            .checked_sub(946_684_800_000_000)
+            .ok_or("timestamp out of range")?;
+        output.extend_from_slice(&relative.to_be_bytes());
+        Ok(postgres_types::IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::TIMESTAMP
+    }
+
+    postgres_types::to_sql_checked!();
+}
+
+impl pgwire::types::ToSqlText for Timestamp {
+    fn to_sql_text(
+        &self,
+        _: &Type,
+        output: &mut bytes::BytesMut,
+        options: &pgwire::types::format::FormatOptions,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        if !options.date_style.starts_with("ISO") {
+            let local = chrono::DateTime::from_timestamp_micros(self.0).ok_or("timestamp out of range")?.naive_utc();
+            if options.date_style.starts_with("Postgres") {
+                let pattern = if options.date_style.ends_with("DMY") {
+                    "%a %d %b %H:%M:%S"
+                } else {
+                    "%a %b %d %H:%M:%S"
+                };
+                let fraction = self.0.rem_euclid(1_000_000);
+                let mut text = local.format(pattern).to_string();
+                if fraction != 0 {
+                    text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
+                }
+                text.push_str(&local.format(" %Y").to_string());
+                output.extend_from_slice(text.as_bytes());
+                return Ok(postgres_types::IsNull::No);
+            }
+            return pgwire::types::ToSqlText::to_sql_text(&local, &Type::TIMESTAMP, output, options);
+        }
+        let text = values::Temporal::DateTime(Some(self.0))
+            .iso_text()
+            .ok_or("timestamp out of range")?;
+        output.extend_from_slice(text.as_bytes());
+        Ok(postgres_types::IsNull::No)
+    }
+}
+
+fn temporal_parameter(raw: &[u8], ty: &Type, binary: bool) -> PgWireResult<values::Temporal> {
+    use values::{DateRepresentation, FractionalSecondsMode, Temporal};
+    if binary {
+        let invalid = || {
+            error(
+                SqlState::INVALID_BINARY_REPRESENTATION,
+                "invalid binary date or timestamp",
+            )
+        };
+        return if *ty == Type::DATE {
+            let days = i32::from_be_bytes(raw.try_into().map_err(|_| invalid())?);
+            Ok(Temporal::Date(Some(
+                days.checked_add(10_957).ok_or_else(invalid)?,
+            )))
+        } else {
+            let micros = i64::from_be_bytes(raw.try_into().map_err(|_| invalid())?);
+            Ok(Temporal::DateTime(Some(
+                micros
+                    .checked_add(946_684_800_000_000)
+                    .ok_or_else(invalid)?,
+            )))
+        };
+    }
+    let target = if *ty == Type::DATE {
+        sql_types::TemporalType::Date
+    } else {
+        sql_types::TemporalType::DateTime(sql_types::FractionalSecondsPrecision::new(6).unwrap())
+    };
+    Temporal::parse_canonical_literal(
+        raw,
+        target,
+        DateRepresentation::Epoch,
+        FractionalSecondsMode::Round,
+    )
+    .ok_or_else(|| {
+        error(
+            if Temporal::field_overflow(raw) {
+                SqlState::DATETIME_FIELD_OVERFLOW
+            } else {
+                SqlState::INVALID_DATETIME_FORMAT
+            },
+            "invalid date or timestamp",
+        )
+    })
 }

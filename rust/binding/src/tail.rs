@@ -14,7 +14,7 @@
 
 use crate::namespace::LookupError;
 use parser::{
-    query::{Limit as ParsedLimit, NullPlacement, SortDirection, SortKey as ParsedSortKey},
+    query::{NullPlacement, Limit as ParsedLimit, SortDirection, SortKey as ParsedSortKey},
     LiteralKind, NodeKind,
 };
 
@@ -46,14 +46,37 @@ pub(crate) enum TailScope {
 }
 
 pub(crate) struct TailInput<'sql> {
-    order: Vec<SortInput<'sql>>,
-    limit: Option<(OperandInput<'sql>, Option<OperandInput<'sql>>)>,
+    order: Vec<SortInput<OrderInput<'sql>>>,
+    limit: Option<LimitInput<'sql>>,
 }
 
-struct SortInput<'sql> {
-    value: OrderInput<'sql>,
+struct LimitInput<'sql> {
+    count: Option<OperandInput<'sql>>,
+    offset: Option<OperandInput<'sql>>,
+}
+
+pub(crate) struct SortInput<T> {
+    pub(crate) value: T,
     descending: bool,
     nulls_first: bool,
+}
+
+impl<T> SortInput<T> {
+    /// PostgreSQL sorts NULL above non-NULL values. Explicit placement wins in both dialects.
+    pub(crate) fn new(value: T, key: &ParsedSortKey<'_>, context: BindingContext<'_>) -> Self {
+        let descending = key.direction == SortDirection::Descending;
+        let nulls_first = match key.nulls {
+            NullPlacement::First => true,
+            NullPlacement::Last => false,
+            NullPlacement::Default if context.catalog_types => descending,
+            NullPlacement::Default => !descending,
+        };
+        Self { value, descending, nulls_first }
+    }
+
+    pub(crate) fn bound(&self, expression: Expr) -> SortKey {
+        SortKey { expression, descending: self.descending, nulls_first: self.nulls_first }
+    }
 }
 
 enum OrderInput<'sql> {
@@ -80,9 +103,6 @@ impl<'sql> TailInput<'sql> {
         };
         let mut keys = Vec::with_capacity(order.len());
         for sort in order {
-            let descending = sort.direction == SortDirection::Descending;
-            let nulls_first = sort.nulls == NullPlacement::First
-                || (sort.nulls == NullPlacement::Default && !descending);
             let value = match sort.expression.literal() {
                 Some(literal) if literal.kind == LiteralKind::Integer => {
                     if scope == TailScope::Write {
@@ -106,11 +126,7 @@ impl<'sql> TailInput<'sql> {
                 }
                 _ => OrderInput::Expression(OperandInput::read(sort.expression, sort_context)?),
             };
-            keys.push(SortInput {
-                value,
-                descending,
-                nulls_first,
-            });
+            keys.push(SortInput::new(value, &sort, context));
         }
         let limit = if let Some(limit) = limit {
             if scope == TailScope::Write && limit.offset.is_some() {
@@ -129,7 +145,11 @@ impl<'sql> TailInput<'sql> {
                 Some(offset) => Some(operand(offset)?),
                 None => None,
             };
-            Some((operand(limit.count)?, offset))
+            let count = match limit.count {
+                Some(count) => Some(operand(count)?),
+                None => None,
+            };
+            Some(LimitInput { count, offset })
         } else {
             None
         };
@@ -150,7 +170,7 @@ impl<'sql> TailInput<'sql> {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
-                            ColumnScope::Order).into());
+                            ColumnScope::Order, None).into());
                     };
                     column.reference(crate::OutputOrdinal(index))
                 }
@@ -181,13 +201,9 @@ impl<'sql> TailInput<'sql> {
                     }
                 }
             };
-            order.push(SortKey {
-                expression,
-                descending: key.descending,
-                nulls_first: key.nulls_first,
-            });
+            order.push(key.bound(expression));
         }
-        let limit = if let Some((count, offset)) = &self.limit {
+        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
             let value = |input: &OperandInput<'sql>| {
                 input
                     .bind(scope, context, ColumnScope::Order, parameters)
@@ -203,8 +219,12 @@ impl<'sql> TailInput<'sql> {
                         })
                     })
             };
-            let Some(count) = value(count)? else {
-                return Ok(None);
+            let count = match count {
+                Some(count) => {
+                    let Some(count) = value(count)? else { return Ok(None) };
+                    Some(count)
+                }
+                None => None,
             };
             let offset = match offset {
                 Some(offset) => {

@@ -1,0 +1,19 @@
+relname	same_oid	same_file	description
+leaf_p	t	t	NULL
+leaf_p_k_v_key	f	f	NULL
+main_p	t	t	NULL
+main_p_k_v_key	f	t	parent index
+relname	same_oid	same_file	description
+leaf_p	t	t	NULL
+leaf_p_k_v_key	t	t	leaf index
+main_p	t	t	NULL
+main_p_k_v_key	t	t	parent index
+k	v
+1	expanded
+3	abc
+conname	description
+leaf_p_k_v_key	NULL
+main_p_k_v_key	parent key
+k	label
+1	old
+2	new

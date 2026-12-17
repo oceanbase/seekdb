@@ -1,0 +1,26 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TYPE coords AS (x int,y int);
+CREATE DOMAIN position_pair AS coords;
+CREATE VIEW point_view AS SELECT '(1,2)'::position_pair AS pt;
+SELECT * FROM point_view;
+ALTER DOMAIN position_pair ADD CONSTRAINT min_x CHECK ((value).x >= 2);
+--error 23514
+SELECT * FROM point_view;
+--kill
+--start
+--error 23514
+SELECT * FROM point_view;
+SELECT '(3,4)'::position_pair AS point;
+--error 2BP01
+DROP DOMAIN position_pair;
+ALTER DOMAIN position_pair DROP CONSTRAINT min_x;
+SELECT * FROM point_view;
+DROP VIEW point_view;
+DROP DOMAIN position_pair;
+DROP TYPE coords;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die DROP left domain view metadata
+}

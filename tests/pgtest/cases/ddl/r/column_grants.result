@@ -1,0 +1,22 @@
+attname	attacl
+id	{col_reader=r/root,col_writer=arwx/root}
+balance	{col_reader=w/root}
+note	{col_reader=a/root}
+objsubid	edges
+1	2
+2	1
+3	1
+n
+2
+id
+1
+2
+id
+1
+id
+2
+id	balance	note
+1	11	a
+2	200	b
+id
+2

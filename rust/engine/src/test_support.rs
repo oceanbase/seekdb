@@ -23,12 +23,20 @@ use transaction::{SnapshotId, SnapshotPoint};
 use crate::{kv, Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
 
 pub fn flush(db: &StorageEngine, id: TabletId, eviction: Option<NonZeroUsize>) -> usize {
+    let evict = flush_before_eviction(db, id);
+    eviction.map_or(0, |budget| evict(budget).0)
+}
+
+pub fn flush_before_eviction(
+    db: &StorageEngine,
+    id: TabletId,
+) -> impl FnOnce(NonZeroUsize) -> (usize, bool) + '_ {
     let installed = db
         .tablets
         .flush(&db.engine, id)
         .unwrap()
         .expect("writes ready to flush");
-    eviction.map_or(0, |budget| installed.evict(&db.engine, budget).unwrap().0)
+    move |budget| installed.evict(&db.engine, budget).unwrap()
 }
 
 pub fn flush_and_reclaim(db: &StorageEngine, id: TabletId, deadline: Instant) {
@@ -39,20 +47,24 @@ pub fn flush_and_reclaim(db: &StorageEngine, id: TabletId, deadline: Instant) {
 }
 
 pub fn compact_history(db: &StorageEngine, id: TabletId) -> usize {
-    db.tablets.compact_history(db.engine.reader(), id).unwrap()
+    db.tablets.compact_history(&db.engine, id).unwrap()
 }
 
 pub fn advance_history_floor(db: &StorageEngine, floor: u64) {
     db.engine.advance_history_floor(floor).unwrap();
 }
 
+pub fn try_merge(db: &StorageEngine, id: TabletId) -> Result<usize, crate::Error> {
+    db.tablets.try_compact_history(&db.engine, id).map_err(crate::Error::Tablet)
+}
+
 pub fn plan_merge(db: &StorageEngine, id: TabletId, sweep: bool) -> Option<impl FnOnce() + '_> {
     let plan = db
         .tablets
-        .plan_history(db.engine.reader(), id, sweep)
+        .plan_history(&db.engine, id, sweep)
         .unwrap()?;
     Some(move || {
-        db.tablets.execute_history(&db.engine, plan).unwrap();
+        db.tablets.execute_history(db.engine.reader(), plan).unwrap();
     })
 }
 
@@ -105,6 +117,19 @@ pub fn wal_position(db: &StorageEngine) -> (u64, u64) {
     (position.prev_scn, position.curr_lsn)
 }
 
+/// Call on an idle instance. Repeat a real, replayable freeze marker so the
+/// next commit can become visible while the contiguous applied prefix stalls.
+pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
+    let (scn, lsn) = wal_position(db);
+    db.engine.seal_freeze_boundary(scn + 1).unwrap();
+    let mut entries = db.stream.entries(lsn);
+    let wal::Read::Record(marker) = entries.read(u64::MAX).unwrap() else {
+        panic!("missing freeze marker");
+    };
+    let receipt = db.stream.submit_for_apply(marker.payload, 0).unwrap().wait().unwrap();
+    move || receipt.mark_applied().unwrap()
+}
+
 /// Rebuild a copy with a deliberately inconsistent tablet publication.
 pub fn copy_roots(
     db: &StorageEngine,
@@ -117,13 +142,26 @@ pub fn copy_roots(
         let (through, lsn) = position(root.id());
         let mut image = Vec::new();
         root.write_image(&mut image, through, lsn).unwrap();
-        store.read_image(root.id(), image.as_slice()).unwrap();
+        store.read_image(&root, through, image.as_slice()).unwrap();
     }
+}
+
+/// Read back an installed image using the same transaction snapshot as its source.
+pub fn image_read(
+    db: &StorageEngine, tablet: TabletId, destination: &Path, metadata: kv::Store, snapshot: &Snapshot,
+) -> crate::TabletRead {
+    let store = TabletStore::open_with_store(destination, metadata).unwrap();
+    let root = db.tablets.pin(tablet).unwrap();
+    let (scn, lsn) = wal_position(db);
+    let mut bytes = Vec::new();
+    root.write_image(&mut bytes, scn, lsn).unwrap();
+    store.read_image(&root, scn, bytes.as_slice()).unwrap();
+    store.pin_read(tablet, &snapshot.view).unwrap()
 }
 
 pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {
     db.tablets
-        .remove_retired_tablet(id, NonZeroUsize::MIN)
+        .remove_retired_tablets(&[id], NonZeroUsize::MIN)
         .unwrap();
 }
 
@@ -150,4 +188,39 @@ pub fn write_statement_batch(
     db.engine
         .write_statement_batch(&tx.0, &statement.0, target, rows)
         .map_err(crate::TransactionError::classify)
+}
+
+pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
+    db.tablets.memory.frozen_count(id)
+}
+
+pub fn resident_bytes(db: &StorageEngine) -> usize {
+    db.engine.reader().retained_row_bytes()
+}
+
+pub fn set_resident_pressure(db: &StorageEngine, bytes: NonZeroUsize) {
+    db.engine.set_resident_pressure(bytes);
+}
+
+/// Publish a checkpoint while leaving resident redo to the WAL, as a busy worker can do.
+pub fn checkpoint_without_flush(db: &StorageEngine) {
+    db.publish_checkpoint().unwrap();
+}
+
+pub fn retirement_pending(db: &StorageEngine) -> bool {
+    !db.engine.retirement_batch(None, 1).unwrap().is_empty()
+}
+
+pub fn reclaim_retired(db: &StorageEngine) {
+    db.maintenance.lock().unwrap().reclaim_retired(db, None).unwrap();
+}
+
+/// Pause between acquiring the physical root and registering its transaction lease.
+pub fn read_during_retirement(
+    db: &StorageEngine, id: TabletId, snapshot: &Snapshot,
+) -> Result<crate::TabletRead, crate::TabletError> {
+    db.tablets.pin_read_during(id, &snapshot.view, || {
+        reclaim_retired(db);
+        reclaim_retired(db);
+    })
 }

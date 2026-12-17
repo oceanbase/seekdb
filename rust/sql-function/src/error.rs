@@ -31,7 +31,7 @@ impl std::fmt::Display for ExecutionInterruption {
 
 impl std::error::Error for ExecutionInterruption {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionError {
     // The execution service retains the original diagnostic.
     Service,
@@ -40,6 +40,12 @@ pub enum FunctionError {
     MissingInput,
     InvalidRow,
     TypeMismatch,
+    InvalidAclItem(&'static str),
+    InvalidRegularExpression,
+    InvalidIntegerLiteral(IntegerWidth, String),
+    InvalidRandomBounds,
+    InvalidTemporal,
+    TemporalFieldOverflow,
     InvalidText,
     InvalidIntegerText,
     UnknownSetting,
@@ -66,13 +72,17 @@ pub enum FunctionError {
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
-        value: i64,
+        value: i128,
     },
 }
 
 impl From<values::Error> for FunctionError {
     fn from(error: values::Error) -> Self {
         match error {
+            values::Error::MissingStatementTimestamp => Self::MissingInput,
+            values::Error::InvalidTemporal | values::Error::UnexpectedTimeZoneTransition => {
+                Self::InvalidTemporal
+            }
             values::Error::InvalidRow => Self::InvalidRow,
             values::Error::MissingInput => Self::MissingInput,
             values::Error::TypeMismatch => Self::TypeMismatch,

@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE SCHEMA other;
+CREATE TABLE items(k int);
+CREATE TABLE other.items(k int);
+INSERT INTO items VALUES (1);
+INSERT INTO other.items VALUES (2);
+CREATE VIEW visible AS SELECT k,current_schema() AS ns FROM items;
+PREPARE read_view AS SELECT k,ns FROM visible;
+EXECUTE read_view;
+-- Stored table references stay bound. Session calls see the current path.
+SET search_path TO other,public;
+EXECUTE read_view;
+RESET search_path;
+DROP VIEW visible;
+CREATE VIEW visible AS SELECT k,current_schema() AS ns FROM other.items;
+EXECUTE read_view;
+DEALLOCATE read_view;
+DROP VIEW visible;
+DROP TABLE items,other.items;
+DROP SCHEMA other;
+
+PREPARE read_setting AS SELECT setting FROM pg_settings WHERE name='application_name';
+SET application_name='first';
+EXECUTE read_setting;
+SET application_name='second';
+EXECUTE read_setting;
+DEALLOCATE read_setting;
+RESET application_name;
+
+CREATE TABLE metrics(k int, v int DEFAULT 7);
+INSERT INTO metrics VALUES (1,8),(2,NULL);
+CREATE UNIQUE INDEX metrics_v ON metrics(v);
+--connect reader
+PREPARE typed AS SELECT v FROM metrics WHERE k=1;
+PREPARE stable AS SELECT k FROM metrics WHERE v=8;
+EXECUTE typed;
+EXECUTE stable;
+--switch default
+ALTER TABLE metrics ALTER COLUMN v TYPE bigint;
+--switch reader
+--error 0A000
+EXECUTE typed;
+EXECUTE stable;
+--switch default
+DROP INDEX metrics_v;
+--switch reader
+EXECUTE stable;
+--switch default
+CREATE UNIQUE INDEX metrics_v ON metrics(v);
+--switch reader
+EXECUTE stable;
+--disconnect reader
+--switch default
+DROP TABLE metrics;

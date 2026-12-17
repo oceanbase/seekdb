@@ -27,6 +27,12 @@ pub enum ObjectLockKind {
     Named = 6,
     Dbms = 7,
     Namespace = 8,
+    Type = 9,
+    Procedure = 10,
+    OperatorClass = 11,
+    OperatorFamily = 12,
+    Publication = 13,
+    SchemaMember = 14,
 }
 
 impl ObjectLockKind {
@@ -40,6 +46,12 @@ impl ObjectLockKind {
             6 => Some(Self::Named),
             7 => Some(Self::Dbms),
             8 => Some(Self::Namespace),
+            9 => Some(Self::Type),
+            10 => Some(Self::Procedure),
+            11 => Some(Self::OperatorClass),
+            12 => Some(Self::OperatorFamily),
+            13 => Some(Self::Publication),
+            14 => Some(Self::SchemaMember),
             _ => None,
         }
     }

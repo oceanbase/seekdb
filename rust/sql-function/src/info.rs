@@ -38,6 +38,8 @@ pub(crate) type ScalarFunction =
 pub struct FunctionInfo {
     pub(crate) description: CallDescription,
     pub(crate) entry: ScalarFunction,
+    pub(crate) implementation: sql_types::postgres::routines::Implementation,
+    pub(crate) pattern: std::sync::OnceLock<regex::Regex>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -64,5 +66,24 @@ impl Eq for FunctionInfo {}
 impl Hash for FunctionInfo {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.description.hash(state)
+    }
+}
+
+impl FunctionInfo {
+    /// Set-returning and OUT-parameter routines use the executor's row protocol.
+    pub fn row_function(&self) -> Option<sql_types::postgres::routines::SessionFunction> {
+        use sql_types::postgres::routines::{Implementation, SessionFunction};
+        let Implementation::Session(function) = self.implementation else {
+            return None;
+        };
+        if !function.returns_set() && function.output_fields().is_empty() {
+            return None;
+        }
+        Some(match function {
+            SessionFunction::Unnest(_) => {
+                SessionFunction::Unnest(self.description.argument_types.first()?.base_type().oid())
+            }
+            _ => function,
+        })
     }
 }

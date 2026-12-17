@@ -42,6 +42,10 @@ impl Isolation {
 pub struct Transaction(pub(super) transaction::Transaction);
 
 impl Transaction {
+    pub fn id(&self) -> u64 {
+        self.0.id().0
+    }
+
     pub fn is_read_only(&self) -> bool {
         self.0.is_read_only()
     }
@@ -149,6 +153,7 @@ pub enum WriteError {
 }
 
 /// Borrows a single statement without exposing the transaction or its lifecycle.
+#[derive(Clone, Copy)]
 pub struct StatementWrites<'a> {
     storage: &'a StorageEngine,
     tx: &'a Transaction,
@@ -227,14 +232,13 @@ impl StorageEngine {
         .map_err(TransactionError::classify)
     }
 
-    pub fn update_idle_isolation(
+    pub fn try_set_mode(
         &self,
         tx: &mut Transaction,
         isolation: Isolation,
-    ) -> Result<(), TransactionError> {
-        self.engine
-            .update_idle_isolation(&mut tx.0, isolation.policy())
-            .map_err(TransactionError::classify)
+        read_only: bool,
+    ) -> Result<bool, TransactionError> {
+        self.engine.try_set_mode(&mut tx.0, isolation.policy(), read_only).map_err(TransactionError::classify)
     }
 
     /// Undo the operation on failure without ending the caller's transaction.
@@ -321,6 +325,12 @@ impl StorageEngine {
         let kind = match object.kind {
             ObjectLockKind::Table => transaction::ObjectLockKind::Table,
             ObjectLockKind::Namespace => transaction::ObjectLockKind::Namespace,
+            ObjectLockKind::Type => transaction::ObjectLockKind::Type,
+            ObjectLockKind::Procedure => transaction::ObjectLockKind::Procedure,
+            ObjectLockKind::OperatorClass => transaction::ObjectLockKind::OperatorClass,
+            ObjectLockKind::OperatorFamily => transaction::ObjectLockKind::OperatorFamily,
+            ObjectLockKind::Publication => transaction::ObjectLockKind::Publication,
+            ObjectLockKind::SchemaMember => transaction::ObjectLockKind::SchemaMember,
         };
         let object = transaction::LockObject {
             kind,
@@ -500,6 +510,23 @@ impl StorageEngine {
             .reserve_bounded_sequence(&self.engine, tablet, count, exclusive_end, deadline)
     }
 
+    /// Return the number of allocated IDs. A caller copying this state to a
+    /// replacement root must exclude concurrent allocators until commit.
+    pub fn allocated_row_ids(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+    ) -> Result<u64, TabletError> {
+        let bound = match self.tablets.sequence_upper_bound(tablet) {
+            Err(error @ TabletError::UnregisteredTablet(_)) => self.engine
+                .pending_sequence_bound(&tx.0, tablet, crate::tablet::effects::RESERVE_SEQUENCE)
+                .map_err(TabletError::transaction)?
+                .ok_or(error)?,
+            result => result?,
+        };
+        Ok(bound - 1)
+    }
+
     pub fn reserve_row_ids(
         &self,
         tx: &Transaction,
@@ -542,6 +569,10 @@ impl Iterator for ScannedRows {
 
 impl storage_row::RowRead for TabletRead {
     type Rows = ScannedRows;
+
+    fn contains_key(&self, key: &[u8]) -> error::Result<bool> {
+        Ok(self.get_many(&[key])?[0].is_some())
+    }
 
     fn columns(&self) -> Option<&[u32]> {
         self.columns()

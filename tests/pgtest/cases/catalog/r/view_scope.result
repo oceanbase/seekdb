@@ -1,3 +1,23 @@
+k
+1
+2
+2
+3
+k
+1
+2
+3
+v
+2
+3
+v
+2
+3
+v
+2
+3
+k
+2
 relname	attname	atttypid
 aliasless	v	23
 call_names	count	20
@@ -14,6 +34,10 @@ subt	v	23
 rulename
 relname	attname	atttypid
 converted	id	23
+k
+1
+2
+2
 relname	attname	atttypid
 aliasless	v	23
 call_names	count	20

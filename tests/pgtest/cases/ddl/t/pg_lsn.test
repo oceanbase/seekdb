@@ -1,0 +1,11 @@
+--disable_query_log
+SELECT 'ffffffff/1'::pg_lsn AS normalized, '7fffffff/FFFFFFFF'::pg_lsn < '80000000/0'::pg_lsn AS unsigned_order;
+SELECT '0/0000000f'::pg_lsn = '0/F'::pg_lsn AS equivalent, pg_current_wal_lsn() > '0/0'::pg_lsn AS wal_written;
+--error 22P02
+SELECT '100000000/0'::pg_lsn;
+--error 22P02
+SELECT '1/'::pg_lsn;
+CREATE TABLE positions(location pg_lsn);
+INSERT INTO positions VALUES ('FFFFFFFF/FFFFFFFF'), ('0/1'), ('80000000/1');
+SELECT location FROM positions ORDER BY location;
+DROP TABLE positions;

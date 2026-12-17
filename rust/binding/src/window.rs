@@ -14,14 +14,15 @@
 
 use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
-use parser::{expression::WindowSpec as ParsedWindowSpec, query::SortDirection};
+use parser::expression::WindowSpec as ParsedWindowSpec;
+use crate::tail::SortInput;
 use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError, FrameInput,
 };
-use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace, SortKey};
+use crate::{BindingCatalog, BindingContext, ColumnRef, ColumnScope, Expr, Namespace};
 use query::{Window, WindowSpec};
 use catalog_types::ColumnWidth;
 
@@ -41,7 +42,7 @@ struct ResolvedWindowSpec {
 pub(super) struct WindowSpecInput<'sql> {
     reference: Option<&'sql [u8]>,
     partition: Vec<OperandInput<'sql>>,
-    order: Vec<(OperandInput<'sql>, bool)>,
+    order: Vec<SortInput<OperandInput<'sql>>>,
     first_sort: Option<&'sql Node>,
     frame: Option<FrameInput<'sql>>,
 }
@@ -104,12 +105,7 @@ impl<'sql> WindowSpecInput<'sql> {
                 .collect::<Option<_>>()?,
             order: spec
                 .order()
-                .map(|key| {
-                    Some((
-                        operand(key.expression)?,
-                        key.direction == SortDirection::Descending,
-                    ))
-                })
+                .map(|key| Some(SortInput::new(operand(key.expression)?, &key, context)))
                 .collect::<Option<_>>()?,
             first_sort: spec.order().next().map(|key| key.expression),
         })
@@ -118,7 +114,7 @@ impl<'sql> WindowSpecInput<'sql> {
     pub(super) fn references_column(&self) -> bool {
         self.partition
             .iter()
-            .chain(self.order.iter().map(|(key, _)| key))
+            .chain(self.order.iter().map(|key| &key.value))
             .any(OperandInput::references_column)
     }
 
@@ -159,9 +155,9 @@ impl<'sql> WindowSpecInput<'sql> {
             result = inherited.specification.clone();
             inherited_frame = inherited.frame.as_ref();
         }
-        if self.order.iter().any(|(key, _)| {
+        if self.order.iter().any(|key| {
             matches!(
-                key,
+                &key.value,
                 OperandInput::Constant(Expr::SignedInteger { .. })
             )
         }) {
@@ -215,15 +211,11 @@ impl<'sql> WindowSpecInput<'sql> {
             };
             result.partition.push(expression);
         }
-        for (key, descending) in &self.order {
-            let Some(expression) = bind(key)? else {
+        for key in &self.order {
+            let Some(expression) = bind(&key.value)? else {
                 return Ok(None);
             };
-            result.order.push(SortKey {
-                expression,
-                descending: *descending,
-                nulls_first: !descending,
-            });
+            result.order.push(key.bound(expression));
         }
         if let Some(node) = self.first_sort {
             let span = node.span();

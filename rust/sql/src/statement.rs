@@ -22,13 +22,14 @@ pub(crate) struct StackBounds {
 }
 
 pub(crate) struct SyntaxError {
+    pub token: Option<String>,
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum TransactionCommand {
-    Begin,
+    Begin { read_only: Option<bool> },
     Commit,
     Rollback,
 }
@@ -60,15 +61,8 @@ pub(crate) struct WriteSource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
-impl QuerySource<'_> {
-    pub fn single_table(&self) -> Option<TableReference<'_>> {
-        let query = self.node.as_query()?;
-        let [source] = query.sources() else { return None };
-        Some(TableReference::from(&source.as_named_table()?))
-    }
-}
-
 pub(crate) enum Statement<'sql> {
+    Copy(parser::CopySyntax<'sql>),
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
@@ -81,15 +75,20 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
 }
 
 pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
-    // With PostgreSQL standard strings, a backslash belongs to the type's
-    // input function (e.g. the octal escape for internal "char").
-    let mode = parser::SqlMode {
-        postgres: true,
-        ansi_quotes: true,
-        no_backslash_escapes: true,
-        ..settings.sql_mode.parser_mode()
-    };
-    parse_with_mode(sql, bounds, settings, mode)
+    parse_with_mode(sql, bounds, settings, postgres_mode(settings))
+}
+
+pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
+    parser::SqlMode { postgres: true, ansi_quotes: true, ..settings.sql_mode.parser_mode() }
+}
+
+pub(crate) fn parse_stored_expression(sql: &str, settings: CompileSettings) -> error::Result<Parsed> {
+    parser::parse(
+        sql.as_bytes(),
+        postgres_mode(settings),
+        ParseMode::Expression,
+        parser::StackBounds { low: 0, high: usize::MAX },
+    ).map_err(|_| sql_error::unsupported())
 }
 
 // Parser and binder spans are byte offsets in the trimmed statement.
@@ -116,7 +115,13 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 } else {
                     None
                 };
-                SyntaxError { kind: failure.kind, position }
+                let span = failure.diagnostic.span;
+                let token = if mode.postgres && position.is_some() {
+                    source.get(span.start..span.end).map(|s| String::from_utf8_lossy(s).into_owned())
+                } else {
+                    None
+                };
+                SyntaxError { kind: failure.kind, position, token }
             })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
@@ -134,7 +139,7 @@ fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
 
 fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
     match command {
-        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin),
+        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin { read_only: None }),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
         parser::TransactionCommand::None => None,
@@ -142,14 +147,47 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
-    pub(crate) fn position(&self, offset: usize) -> Option<usize> {
-        character_position(self.source, self.leading, offset)
+    pub(crate) fn locate(&self, error: error::Error) -> error::Error {
+        match error.downcast::<sql_error::LocatedDiagnostic>() {
+            Ok(located) => {
+                let mut diagnostic = located.diagnostic;
+                diagnostic.position = character_position(self.source, self.leading, located.offset);
+                diagnostic.into()
+            }
+            Err(error) => error,
+        }
+    }
+
+    /// A separately parsed PREPARE body has already converted its byte
+    /// offsets to characters. Add only the characters before the body.
+    pub(crate) fn locate_body(&self, offset: usize, error: error::Error) -> error::Error {
+        match error.downcast::<sql_error::Diagnostic>() {
+            Ok(mut diagnostic) => {
+                if let Some(position) = diagnostic.position {
+                    diagnostic.position = character_position(self.source, self.leading, offset)
+                        .map(|start| start - 1 + position);
+                }
+                diagnostic.into()
+            }
+            Err(other) => self.locate(other),
+        }
+    }
+
+    pub(crate) fn bind_locals(&mut self, names: &[String]) -> error::Result<Vec<usize>> {
+        let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
+        if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }
+        Ok(parsed.bind_locals(names))
     }
 
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {
         let ParsedSyntax::Sql(parsed) = &self.syntax else {
             return Ok(0);
         };
+        // Placeholders inside PREPARE belong to its body, not to the
+        // protocol message that registers the named statement.
+        if parsed.root().prepared_types().is_some() {
+            return Ok(0);
+        }
         if parsed.named_parameters() {
             return Err(PrepareError::Unsupported);
         }
@@ -161,6 +199,9 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
+        if let Some(read_only) = node.begin_read_only() {
+            return Ok(Statement::Transaction(TransactionCommand::Begin { read_only: Some(read_only) }));
+        }
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
         }
@@ -171,6 +212,9 @@ impl ParsedStatement<'_> {
                 query: QuerySource { node, source: self.source, settings: self.settings },
                 explain,
             });
+        }
+        if let Some(copy) = node.pg_copy() {
+            return Ok(Statement::Copy(copy));
         }
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
@@ -212,9 +256,14 @@ pub(crate) enum SavepointCommand<'sql> {
 
 pub(crate) enum SessionCommand<'sql> {
     LockRelation(parser::RelationLock<'sql>),
-    SetSearchPath { names: &'sql [Node], local: bool },
-    ShowSearchPath,
-    ResetSearchPath,
+    ShowParameter(&'sql [u8]),
+    DiscardSequences,
+    ResetParameter(&'sql [u8]),
+    SetParameter(&'sql Node),
+    AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
+    Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
+    Execute { name: &'sql [u8], args: &'sql [Node] },
+    Deallocate(&'sql [u8]),
     DeallocateAll,
     UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
@@ -223,6 +272,7 @@ pub(crate) enum SessionCommand<'sql> {
     AlterSystem(Vec<VariableAssignment<'sql>>),
     ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
+    Identity { local: bool, authorization: bool, name: Option<&'sql [u8]> },
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
@@ -257,18 +307,39 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
+        NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
+            local: root.local_identity(),
+            authorization: root.kind() == NodeKind::PgSetAuthorization,
+            name: (!root.as_text().is_empty()).then(|| root.as_text()),
+        }),
         NodeKind::LockRelation => return root.relation_lock().map(SessionCommand::LockRelation),
-        NodeKind::SetSearchPath | NodeKind::SetLocalSearchPath =>
-            return Some(SessionCommand::SetSearchPath {
-                names: parser::setting_assignments(root),
-                local: root.kind() == NodeKind::SetLocalSearchPath,
-            }),
-        NodeKind::ResetSearchPath => return Some(SessionCommand::ResetSearchPath),
-        NodeKind::ShowSearchPath => return Some(SessionCommand::ShowSearchPath),
+        NodeKind::SetParameter | NodeKind::SetLocalParameter => return Some(SessionCommand::SetParameter(root)),
+        NodeKind::DiscardSequences => return Some(SessionCommand::DiscardSequences),
+        NodeKind::ResetParameter => return Some(SessionCommand::ResetParameter(root.as_text())),
+        NodeKind::ShowParameter => return Some(SessionCommand::ShowParameter(root.as_text())),
+        NodeKind::AlterDefaults => {
+            let [db, role, action] = parser::setting_assignments(root) else { return None };
+            return Some(SessionCommand::AlterDefaults {
+                database: (db.kind() != NodeKind::Missing).then(|| db.as_text()),
+                role: (role.kind() != NodeKind::Missing).then(|| role.as_text()),
+                action,
+            });
+        }
         _ => {}
     }
-    if root.kind() == NodeKind::Deallocate && root.as_text().is_empty() {
-        return Some(SessionCommand::DeallocateAll);
+    if let Some(types) = root.prepared_types() {
+        let span = root.span();
+        return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, offset: span.start, types });
+    }
+    if let Some(args) = root.execution_arguments() {
+        return Some(SessionCommand::Execute { name: root.as_text(), args });
+    }
+    if root.kind() == NodeKind::Deallocate {
+        return Some(if root.as_text().is_empty() {
+            SessionCommand::DeallocateAll
+        } else {
+            SessionCommand::Deallocate(root.as_text())
+        });
     }
     if let Some(database) = root.use_database() {
         return Some(SessionCommand::UseDatabase(database));
@@ -364,7 +435,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let integer = |node: &Node| node.literal()
             .filter(|literal| matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned))
             .map(|literal| literal.integer);
-        integer(limit.count).zip(limit.offset.map_or(Some(0), integer))
+        limit.count.map_or(Some(1), integer).zip(limit.offset.map_or(Some(0), integer))
             .map(|(count, offset)| count != 0 && offset == 0)
     } else {
         Some(true)

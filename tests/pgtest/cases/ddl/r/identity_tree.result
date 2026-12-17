@@ -1,0 +1,21 @@
+month	ticket
+1	1
+2	3
+4	2
+5	4
+relname
+invoices_ticket_seq
+month	ticket
+1	1
+4	2
+2	3
+5	4
+3	300
+6	1000
+1	1002
+max
+1004
+max
+2000
+count
+0

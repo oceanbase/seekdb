@@ -16,7 +16,7 @@
 
 use crate::{FunctionCall, FunctionError};
 use sql_session::SettingScope;
-use sql_types::Oid;
+use sql_types::{postgres::routines::SessionFunction, Oid};
 use std::borrow::Cow;
 use values::ScalarValue;
 
@@ -50,6 +50,13 @@ pub(crate) fn collation(call: &FunctionCall<'_>) -> Result<ScalarValue, Function
 }
 
 pub(crate) fn current_schema(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    if let Some(result) = call
+        .context()
+        .services
+        .session_value(SessionFunction::CurrentSchema, call.arguments())
+    {
+        return result;
+    }
     match call.context().services.creation_namespace()? {
         Some(namespace) => call.text_result(namespace),
         None => Ok(ScalarValue::NULL),
@@ -105,6 +112,13 @@ pub(crate) fn current_setting_missing_ok(
 }
 
 fn setting(call: &FunctionCall<'_>, missing_ok: bool) -> Result<ScalarValue, FunctionError> {
+    if let Some(result) = call
+        .context()
+        .services
+        .session_value(SessionFunction::CurrentSetting, call.arguments())
+    {
+        return result;
+    }
     match call.context().session.setting(&call.text(0)?) {
         Some(value) => call.text_result(&value),
         None if missing_ok => Ok(ScalarValue::NULL),
@@ -113,6 +127,13 @@ fn setting(call: &FunctionCall<'_>, missing_ok: bool) -> Result<ScalarValue, Fun
 }
 
 pub(crate) fn set_config(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    if let Some(result) = call
+        .context()
+        .services
+        .session_value(SessionFunction::SetConfig, call.arguments())
+    {
+        return result;
+    }
     if call.is_null(0)? {
         return Err(FunctionError::UnknownSetting);
     }

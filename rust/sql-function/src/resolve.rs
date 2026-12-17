@@ -49,16 +49,42 @@ impl<E> From<E> for ResolutionError<E> {
     }
 }
 
+/// An overload may have a builtin implementation or a database-local
+/// declaration with default arguments. Ranking needs neither executable body.
+pub trait Signature: Clone {
+    fn builtin(&self) -> Option<Routine>;
+    fn accepts(&self, count: usize) -> bool;
+    fn input_type(&self, index: usize) -> Oid;
+
+    fn category_type(&self, index: usize) -> Oid {
+        self.input_type(index)
+    }
+}
+
+impl Signature for Routine {
+    fn builtin(&self) -> Option<Routine> {
+        Some(*self)
+    }
+
+    fn accepts(&self, count: usize) -> bool {
+        self.accepts_arity(count)
+    }
+
+    fn input_type(&self, index: usize) -> Oid {
+        self.argument_type(index)
+    }
+}
+
 /// A plain one-argument call can also designate a type conversion.
 #[derive(Debug, PartialEq, Eq)]
-pub enum FunctionMatch {
-    Routine(ResolvedFunction),
+pub enum FunctionMatch<S = Routine> {
+    Routine(ResolvedFunction<S>),
     TypeCast(Oid),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ResolvedFunction {
-    pub routine: Routine,
+pub struct ResolvedFunction<S = Routine> {
+    pub routine: S,
     /// One action per input, including each expanded variadic argument.
     pub conversions: Vec<ArgumentConversion>,
 }
@@ -82,11 +108,22 @@ pub fn function<C: FunctionCatalog + ?Sized>(
     allow_type_name: bool,
 ) -> Result<FunctionMatch, ResolutionError<C::Error>> {
     let candidates = catalog.candidates(CallName::Function(name), inputs)?;
+    function_candidates(catalog, name, inputs, allow_type_name, candidates)
+}
+
+/// Resolve all visible signatures together after applying the search path.
+pub fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
+    catalog: &C,
+    name: &str,
+    inputs: &[Option<Oid>],
+    allow_type_name: bool,
+    candidates: Vec<S>,
+) -> Result<FunctionMatch<S>, ResolutionError<C::Error>> {
     // An exact pg_proc signature precedes the type-name form of a cast.
     if let (true, [input]) = (allow_type_name, inputs) {
         let exact = candidates
             .iter()
-            .any(|candidate| candidate.args.first().copied() == *input);
+            .any(|candidate| candidate.accepts(1) && Some(candidate.input_type(0)) == *input);
         if !exact {
             if let Some(target) = catalog.lookup_type(name)?.filter(|target| !target.pseudo()) {
                 return Ok(FunctionMatch::TypeCast(target));
@@ -119,10 +156,10 @@ fn implicit_cast<C: FunctionCatalog + ?Sized>(
 
 /// PostgreSQL func_select_candidate evaluates all unknown positions against
 /// the same candidate set. A category conflict cancels the entire pass.
-fn prefer_unknown_arguments<C: FunctionCatalog + ?Sized>(
+fn prefer_unknown_arguments<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     inputs: &[Option<Oid>],
-    candidates: &mut Vec<ResolvedFunction>,
+    candidates: &mut Vec<ResolvedFunction<S>>,
 ) -> Result<(), C::Error> {
     let mut keep = vec![true; candidates.len()];
     for (index, input) in inputs.iter().enumerate() {
@@ -131,7 +168,7 @@ fn prefer_unknown_arguments<C: FunctionCatalog + ?Sized>(
         }
         let preferences = candidates
             .iter()
-            .map(|candidate| catalog.preference(candidate.routine.argument_type(index)))
+            .map(|candidate| catalog.preference(candidate.routine.category_type(index)))
             .collect::<Result<Vec<_>, _>>()?;
         let category = if preferences.iter().any(|&(category, _)| category == b'S') {
             b'S'
@@ -157,10 +194,10 @@ fn prefer_unknown_arguments<C: FunctionCatalog + ?Sized>(
 
 /// If all known arguments have the same type, try it at the unknown
 /// positions to break a tie. This does not change the actual conversions.
-fn prefer_known_type<C: FunctionCatalog + ?Sized>(
+fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     inputs: &[Option<Oid>],
-    candidates: &mut Vec<ResolvedFunction>,
+    candidates: &mut Vec<ResolvedFunction<S>>,
 ) -> Result<(), C::Error> {
     let mut known = inputs.iter().flatten().copied();
     let Some(first) = known.next() else {
@@ -187,40 +224,58 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized>(
     Ok(())
 }
 
-fn hidden_by_fixed_signature(routine: Routine, candidates: &[Routine], arity: usize) -> bool {
+fn hidden_by_fixed_signature<S: Signature>(routine: &S, candidates: &[S], arity: usize) -> bool {
     // A fixed signature hides an identical variadic expansion in the same namespace.
-    routine.expands_variadic()
+    routine.builtin().is_some_and(Routine::expands_variadic)
         && candidates.iter().any(|other| {
-            !other.expands_variadic()
-                && other.args.len() == arity
-                && other
-                    .args
-                    .iter()
-                    .enumerate()
-                    .all(|(index, &target)| target == routine.argument_type(index))
+            !other.builtin().is_some_and(Routine::expands_variadic)
+                && other.accepts(arity)
+                && (0..arity).all(|index| other.input_type(index) == routine.input_type(index))
         })
 }
 
-fn select<C: FunctionCatalog + ?Sized>(
+fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     inputs: &[Option<Oid>],
-    candidates: Vec<Routine>,
-) -> Result<ResolvedFunction, ResolutionError<C::Error>> {
+    candidates: Vec<S>,
+) -> Result<ResolvedFunction<S>, ResolutionError<C::Error>> {
     let mut best = (0, 0);
     let mut matches = Vec::new();
-    'candidate: for &routine in &candidates {
-        if !routine.accepts_arity(inputs.len()) {
+    'candidate: for routine in &candidates {
+        if !routine.accepts(inputs.len()) {
             return Err(ResolutionError::Unsupported);
         }
         if hidden_by_fixed_signature(routine, &candidates, inputs.len()) {
             continue;
         }
+        let mut array = None;
         let mut score = (0, 0);
         let mut conversions = Vec::with_capacity(inputs.len());
         for (index, &source) in inputs.iter().enumerate() {
-            let target = routine.argument_type(index);
+            let target = routine.input_type(index);
             conversions.push(match source {
-                _ if target == Oid::ANY => ArgumentConversion::Any,
+                _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
+                    ArgumentConversion::Any
+                }
+                _ if target == Oid::ANYNONARRAY => {
+                    if source.is_some_and(|ty| ty.category() == "A") {
+                        continue 'candidate;
+                    }
+                    ArgumentConversion::Any
+                }
+                _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
+                    if let Some(ty) = source {
+                        if ty.category() != "A"
+                            || array.replace(ty).is_some_and(|previous| previous != ty)
+                        {
+                            continue 'candidate;
+                        }
+                    }
+                    ArgumentConversion::Any
+                }
+                Some(ty) if matches!(target, Oid::RECORD | Oid::ANYENUM) && !ty.is_builtin() => {
+                    ArgumentConversion::Any
+                }
                 None => ArgumentConversion::Unknown(target),
                 Some(from) if from == target => {
                     score.0 += 1;
@@ -243,7 +298,7 @@ fn select<C: FunctionCatalog + ?Sized>(
         }
         if score == best {
             matches.push(ResolvedFunction {
-                routine,
+                routine: routine.clone(),
                 conversions,
             });
         }
@@ -259,9 +314,14 @@ fn select<C: FunctionCatalog + ?Sized>(
         return Err(ResolutionError::Ambiguous);
     }
     // Declarations participate in resolution. Only the winner needs a kernel.
-    let routine = selected.routine;
+    let Some(routine) = selected.routine.builtin() else {
+        return Ok(selected);
+    };
     if !routine.executable
-        || !routine.result.supports_value()
+        || (!routine.result.supports_value()
+            && !matches!(routine.implementation,
+                sql_types::postgres::routines::Implementation::Session(function)
+                    if routine.result == Oid::RECORD && !function.output_fields().is_empty()))
         || routine
             .args
             .iter()

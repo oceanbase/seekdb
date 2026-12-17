@@ -1,0 +1,10 @@
+--disable_query_log
+create table pairs(a integer, b integer);
+insert into pairs values (1,null),(2,10),(2,2),(3,null),(null,1);
+select a,b from pairs where (a,b)<(2,5) order by a,b;
+select a,b from pairs where (a,b)>(2,5) order by a,b;
+select a,b from pairs where (a,b)<>(1,1) order by a,b;
+select a,b from pairs where ((a,b)=(1,1)) is null order by a,b;
+--error 42601
+select * from pairs where (a,b) < (1,2,3);
+drop table pairs;

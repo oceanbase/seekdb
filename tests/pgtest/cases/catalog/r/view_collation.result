@@ -1,0 +1,16 @@
+attname	atttypmod	attcollation
+a	-1	950
+p	24	951
+a	p
+b	A
+a	z
+renamed	sorted
+t	t
+a	p
+b	A
+a	z
+attname	atttypmod	attcollation
+a	-1	950
+p	24	951
+definition
+CHECK ((title COLLATE "C") >= 'a'::text)

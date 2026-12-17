@@ -22,9 +22,10 @@ use sql_types::{ColumnDesc, RowLayout, SqlType};
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
 
 pub(crate) fn generate_set_values<T, I>(
-    query: ProjectionSpec<'_>, rows: Vec<Expr>, count: u64,
+    query: ProjectionSpec<'_>,
+    rows: Vec<Expr>,
+    limit: optimizer::RowLimit,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
-    let distinct = query.distinct;
     let output = query
         .projection
         .iter()
@@ -52,7 +53,17 @@ pub(crate) fn generate_set_values<T, I>(
             }
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;
-    let mut root = PhysicalNode::Values { rows };
+    finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
+}
+
+pub(crate) fn finish_set<T, I>(
+    query: ProjectionSpec<'_>,
+    mut root: PhysicalNode<T, I>,
+    output: Vec<ColumnDesc>,
+    limit: optimizer::RowLimit,
+    parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
+    let distinct = query.distinct;
     let mut keys = Vec::new();
     for order in &query.order {
         let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
@@ -74,10 +85,8 @@ pub(crate) fn generate_set_values<T, I>(
             root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
         }
     }
-    if count != u64::MAX {
-        root = PhysicalNode::Limit { input: Box::new(root), count };
-    }
+    root = super::apply_limit(root, limit);
     Ok(LoweredQuery {
-        plan: PhysicalPlan { root, output }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
+        plan: PhysicalPlan { root, output }, parameter_types, output_columns: query.projection,
     })
 }

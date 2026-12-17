@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TABLE src(a int,b int,c int);
+INSERT INTO src VALUES(1,2,3);
+CREATE ROLE small_reader;
+GRANT SELECT(a) ON src TO small_reader;
+SET ROLE small_reader;
+--error 42501
+SELECT a FROM src WHERE a IN (SELECT b FROM src);
+--error 42501
+SELECT a FROM src WHERE EXISTS (SELECT 1 FROM src s WHERE s.a=src.b);
+SELECT a FROM src WHERE EXISTS (SELECT 1 FROM src s WHERE s.a=src.a);
+--error 42501
+WITH base AS (SELECT b FROM src) SELECT * FROM base;
+--error 42501
+SELECT 1 FROM (SELECT b FROM src) s;
+--error 42501
+SELECT a FROM src UNION ALL SELECT b FROM src;
+--error 42501
+SELECT a FROM src GROUP BY a,b;
+--error 42501
+SELECT 1 FROM src s JOIN src t USING(b);
+SELECT s.a FROM src s JOIN src t USING(a);
+--error 42501
+SELECT a FROM src ORDER BY (CASE WHEN b=1 THEN a ELSE 2 END);
+RESET ROLE;
+GRANT SELECT(b) ON src TO small_reader;
+CREATE VIEW iv WITH(security_invoker=true) AS SELECT b FROM src;
+GRANT SELECT(b) ON iv TO small_reader;
+SET ROLE small_reader;
+SELECT b FROM iv;
+RESET ROLE;
+REVOKE SELECT(b) ON src FROM small_reader;
+SET ROLE small_reader;
+--error 42501
+SELECT b FROM iv;
+RESET ROLE;
+DROP VIEW iv;
+DROP TABLE src;
+DROP ROLE small_reader;

@@ -98,10 +98,11 @@ impl BindPredicate for Predicate {
             escape
         } else {
             // Binary patterns in this mode require a replacement function.
-            if context.no_backslash_escapes && binary_pattern {
+            let no_backslash_escapes = context.no_backslash_escapes && !context.catalog_types;
+            if no_backslash_escapes && binary_pattern {
                 return None;
             }
-            literal(if context.no_backslash_escapes { b"" } else { b"\\" })?
+            literal(if no_backslash_escapes { b"" } else { b"\\" })?
         };
         if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
             return None;
@@ -139,6 +140,7 @@ impl BindPredicate for Predicate {
 
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
+    BooleanTest(OperandInput<'sql>, bool, bool),
     Compare(Comparison, [OperandInput<'sql>; 2]),
     Like {
         operands: [OperandInput<'sql>; 2],
@@ -185,6 +187,14 @@ impl<'sql> PredicateInput<'sql> {
         if let Some((subject, negated)) = node.null_test() {
             return Some(Self::NullTest(read(subject)?, negated));
         }
+        if context.catalog_types {
+            if let Some((subject, expected, negated)) = node.boolean_test() {
+                return Some(Self::BooleanTest(read(subject)?, expected, negated));
+            }
+            if node.kind() == parser::NodeKind::Is && parser::expression::is_test(node).kind() == parser::NodeKind::DefaultNull {
+                return Some(Self::NullTest(read(parser::expression::predicate_subject(node))?, parser::expression::predicate_negated(node)));
+            }
+        }
         if let Some(operand) = node.logical_negation() {
             return Some(Self::Not(read(operand)?));
         }
@@ -221,7 +231,7 @@ impl<'sql> PredicateInput<'sql> {
 
     pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
-            Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
+            Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
             Self::Compare(_, operands) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(test),
@@ -262,6 +272,24 @@ impl<'sql> PredicateInput<'sql> {
         let predicate = match self {
             Self::NullTest(value, negated) => {
                 Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
+            }
+            Self::BooleanTest(value, expected, negated) => {
+                let left = bind!(value);
+                if let Some(actual) = left.sql_type().and_then(|ty| ty.builtin()) {
+                    if actual != sql_types::postgres::Oid::BOOL {
+                        let test = if *expected { "TRUE" } else { "FALSE" };
+                        let not = if *negated { " NOT" } else { "" };
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                            format!("argument of IS{not} {test} must be type boolean, not type {}", actual.display_name())).into());
+                    }
+                }
+                let test = Predicate::Compare {
+                    operator: query::ComparisonOperator::Native(Comparison::NullSafeEq),
+                    comparison_type: query::ComparisonType::Value,
+                    left,
+                    right: Expr::Boolean(*expected),
+                };
+                if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
             Self::Truth(value) => Predicate::Truth(bind!(value)),
             Self::Not(value) => {
@@ -410,8 +438,8 @@ impl<'sql> PredicateInput<'sql> {
                         crate::overload::subject_comparison(catalog, second, &subject, &mut upper)?,
                     ];
                     let types = [
-                        crate::type_rules::comparison_type(&subject, &lower),
-                        crate::type_rules::comparison_type(&subject, &upper),
+                        crate::type_rules::postgres_comparison_type(&subject, &lower),
+                        crate::type_rules::postgres_comparison_type(&subject, &upper),
                     ];
                     (upper, operators, types)
                 } else {
@@ -445,7 +473,7 @@ fn catalog_comparison(
     let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
     Ok(Predicate::Compare {
         operator,
-        comparison_type: crate::type_rules::comparison_type(&left, &right),
+        comparison_type: crate::type_rules::postgres_comparison_type(&left, &right),
         left,
         right,
     })

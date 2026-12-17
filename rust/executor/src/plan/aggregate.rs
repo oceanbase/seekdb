@@ -74,7 +74,7 @@ impl AggregateCall {
                     Oid::INVALID
                 },
                 result_type: if internal { Oid::NUMERIC } else { Oid::INT8 },
-                initial_value,
+                initial_value: initial_value.map(|seed| seed.to_string()),
             },
             input,
         )

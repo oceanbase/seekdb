@@ -32,7 +32,7 @@ impl TabletStore {
             return Err(Error::InvalidExport);
         }
         match self.pin(target) {
-            Ok(root) if root.published_through() >= version && root.history_floor >= version => {
+            Ok(root) if root.flushed_through() >= version && root.history_floor >= version => {
                 // Replay can encounter the durable copy before its catalog entry.
                 return Ok(());
             }
@@ -46,7 +46,7 @@ impl TabletStore {
             let pinned = self.pin(source)?;
             Ok((pinned.view, pinned.snapshot))
         })?;
-        let sequence = sequence::next_sequence(&metadata, source)?;
+        let sequence = sequence::Counter::read(&metadata, source)?;
         let rows = read.scan(ScanRange {
             lower: Bound::Unbounded,
             upper: Bound::Unbounded,

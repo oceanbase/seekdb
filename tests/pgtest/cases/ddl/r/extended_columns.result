@@ -1,0 +1,7 @@
+id	g	l	p	b	d	span	x	y
+1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+2	((1,2),(3,4))	[(1,2),(3,4)]	[(1,2),(3,4)]	(3,1),(2,-1)	1970-01-01 00:00:00	01:00:10	{1.5,2}	{1,NULL,2.5}
+d	span	f4	f8
+Thu 01 Jan 00:00:00 1970	@ 1 hour 10 secs	1.5	2.5
+t
+Fri Jan 02 03:04:05.12 2004

@@ -20,10 +20,22 @@ use charset::TextCollation;
 
 use super::{ComparisonOperator, Literal, Var, ColumnRef};
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SubqueryKind {
+    Scalar,
+    Set,
+    Array,
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Null,
     Literal(Box<Literal>),
+    StatementTimestamp {
+        utc: bool,
+        with_zone: bool,
+        precision: sql_types::FractionalSecondsPrecision,
+    },
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -32,6 +44,8 @@ pub enum Expr {
     Column(ColumnRef),
     #[serde(skip)]
     InsertedValue(Var),
+    #[serde(skip)]
+    DefaultColumn(Box<Expr>),
     #[serde(skip)]
     InsertSelectColumn {
         index: usize,
@@ -57,7 +71,7 @@ pub enum Expr {
         return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
-        set: bool,
+        kind: SubqueryKind,
     },
     Quantified {
         query: Box<Expr>,
@@ -98,6 +112,8 @@ pub enum Expr {
     MatchScore,
     Call {
         function: crate::Function,
+        #[serde(skip)]
+        sql: Option<std::sync::Arc<crate::SqlFunction>>,
         operands: Box<[Expr]>,
         return_type: SqlType,
         nullable: bool,
@@ -278,7 +294,7 @@ pub struct SortKey {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Limit {
-    pub count: LimitValue,
+    pub count: Option<LimitValue>,
     pub offset: Option<LimitValue>,
 }
 
@@ -408,6 +424,30 @@ impl Expr {
             || self.any_child(Self::uses_parameter)
     }
 
+    /// Classify the whole tree, including calls beneath casts, predicates
+    /// and CASE arms. The catalog has already selected each procedure.
+    pub fn exceeds_volatility(&self, limit: sql_types::postgres::routines::Volatility) -> bool {
+        use sql_types::postgres::routines::Volatility;
+
+        let local = match self {
+            Self::Call { function: crate::Function::Cast | crate::Function::AssignmentCast | crate::Function::CatalogCast { .. }, operands, return_type, .. }
+                if matches!((operands.first().and_then(Self::try_return_type).and_then(|ty| ty.builtin()), return_type.builtin()),
+                    (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |
+                    (Some(Oid::REGCLASS), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) | (Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR), Some(Oid::REGCLASS))) =>
+                Volatility::Stable,
+            Self::Call { sql: Some(f), operands, .. } => {
+                if let Some(inlined) = f.inline(operands) {
+                    return inlined.exceeds_volatility(limit);
+                }
+                f.volatility
+            }
+            Self::Call { function, .. } => function.volatility(),
+            Self::StatementTimestamp { .. } => Volatility::Stable,
+            _ => Volatility::Immutable,
+        };
+        local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
+    }
+
     /// Return the declaration of an already resolved scalar. Use
     /// try_return_type during binding, including for row-valued expressions.
     pub fn return_type(&self) -> &SqlType {
@@ -424,12 +464,15 @@ impl Expr {
     /// SQL NULL has a declaration. Only an unresolved result, an unbound
     /// parameter or a non-scalar expression lacks one.
     pub fn try_return_type(&self) -> Option<&SqlType> {
+        static TS: SqlType = Oid::TIMESTAMP.sql_type();
+        static TSTZ: SqlType = Oid::TIMESTAMPTZ.sql_type();
         static NULL: SqlType = SqlType::NULL;
         static BOOL: SqlType = Oid::BOOL.sql_type();
         static NUMERIC: SqlType = Oid::NUMERIC.sql_type();
         static F64: SqlType = Oid::FLOAT8.sql_type();
         Some(match self {
             Self::Null => &NULL,
+            Self::StatementTimestamp { with_zone, .. } => if *with_zone { &TSTZ } else { &TS },
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
             Self::Parameter(BoundParameter::Prepare { sql_type, .. }) => sql_type.as_ref()?,
             Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
@@ -437,6 +480,7 @@ impl Expr {
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 &value.descriptor().sql_type
             }
+            Self::DefaultColumn(column) => column.try_return_type()?,
             Self::InsertedValue(column) => &column.column_type.sql_type,
             Self::SignedInteger { value, .. } => Self::signed_integer_type(*value),
             // Integer tokens outside BIGINT use PostgreSQL NUMERIC.
@@ -471,6 +515,7 @@ impl Expr {
         match self {
             Self::Call { nullable, .. } => *nullable,
             Self::Column(value) | Self::OuterColumn { value, .. } => value.descriptor().nullable,
+            Self::DefaultColumn(value) => value.nullable(),
             Self::InsertedValue(value) => value.column_type.nullable,
             // An invalid input sequence produces NULL even for a non-null argument.
             Self::ConvertCharset { .. } => true,
@@ -498,6 +543,7 @@ impl Expr {
         use catalog_types::ColumnWidth;
         match self {
             Self::Column(column) | Self::OuterColumn { value: column, .. } => column.width(),
+            Self::DefaultColumn(column) => column.width(),
             Self::InsertedValue(column) => column.width,
             Self::Literal(literal) => ColumnWidth::Length(literal.bytes.len() as i32),
             Self::SignedInteger {
@@ -559,5 +605,62 @@ impl Predicate {
                     ..
                 }
         ) && self.any_child(Expr::nullable)
+    }
+}
+
+impl Expr {
+    pub fn contains_window(&self) -> bool {
+        matches!(self, Self::Window(_)) || self.any_child(Self::contains_window)
+    }
+
+    pub fn contains_aggregate(&self) -> bool {
+        matches!(self, Self::Aggregate(_)) || self.any_child(Self::contains_aggregate)
+    }
+
+    /// SQL inlining can remove unused parameters. This differs from
+    /// catalog dependencies, which must include every original argument.
+    pub fn depends_on_row(&self) -> bool {
+        match self {
+            Self::Column(_) => true,
+            Self::Call { sql: Some(f), operands, .. } => {
+                if let Some(inlined) = f.inline(operands) {
+                    return inlined.depends_on_row();
+                }
+                operands.iter().any(Self::depends_on_row)
+            }
+            _ => self.any_child(Self::depends_on_row),
+        }
+    }
+
+    pub fn references_outer(&self) -> bool {
+        matches!(self, Self::OuterColumn { .. }) || self.any_child(Self::references_outer)
+    }
+
+    pub fn references_column(&self, id: super::CatalogColumnId) -> bool {
+        match self {
+            Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),
+            _ => self.any_child(|operand| operand.references_column(id)),
+        }
+    }
+
+    /// Visit the original variables once. Do not recurse into replacements.
+    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+        let replacement = match self {
+            Self::Column(ColumnRef::Column(var)) => f(var.clone(), 0),
+            Self::OuterColumn { value: ColumnRef::Column(var), levels } => f(var.clone(), *levels),
+            _ => {
+                self.for_each_child_mut(|operand| operand.substitute_columns(f));
+                None
+            }
+        };
+        if let Some(replacement) = replacement {
+            *self = replacement;
+        }
+    }
+}
+
+impl Predicate {
+    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+        self.for_each_child_mut(|operand| operand.substitute_columns(f));
     }
 }

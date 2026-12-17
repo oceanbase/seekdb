@@ -1,0 +1,4 @@
+definition
+(n || label)
+relation	keys
+target	{label,n}

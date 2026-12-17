@@ -1,0 +1,16 @@
+mode
+AccessExclusiveLock
+relname	attstorage
+idx_payload	m
+wide	m
+wide_child	e
+relname	attstorage
+idx_payload	e
+wide	e
+wide_child	e
+relname	attstorage
+idx_payload	x
+wide	x
+wide_child	x
+attstorage
+m

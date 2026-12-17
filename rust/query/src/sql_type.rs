@@ -24,7 +24,7 @@ impl Expr {
     pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid, stored_pair: bool) -> bool {
         match (source, target) {
             (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
-            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC), Oid::OID) => true,
+            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS), Oid::OID) => true,
             // Empty input for "char" becomes a zero byte. NAME reserves
             // its last byte for a terminating zero.
             (None, Oid::CHAR) => matches!(self, Expr::Literal(literal)
@@ -44,8 +44,9 @@ impl Expr {
         if let Expr::Quantified { query, .. } = self {
             return query.accepts_comparison_type(target);
         }
-        let source = self.sql_type().map(|ty| ty.oid());
+        let source = self.sql_type().map(|ty| ty.base_type().oid());
         source == Some(target)
+            || (target == Oid::ANYARRAY && source.is_some_and(|ty| ty.category() == "A"))
             || matches!(self, Expr::Null)
             || self.comparison_relabel(source, target, matches!(self, Expr::Column(_)))
             || (matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text)
@@ -64,9 +65,11 @@ impl Expr {
 
     pub fn sql_type(&self) -> Option<SqlType> {
         match self {
-            Self::Call { .. }
+            Self::StatementTimestamp { .. }
+            | Self::Call { .. }
             | Self::Column(_)
             | Self::OuterColumn { .. }
+            | Self::DefaultColumn(_)
             | Self::InsertedValue(_)
             | Self::Subquery { .. }
             | Self::OutputRef { .. }
@@ -83,6 +86,7 @@ impl Expr {
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::Literal(literal) => Some(match literal.form {
+                LiteralForm::Temporal=>literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),

@@ -1,0 +1,242 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Transaction needs and procedure calls in an expanded query tree.
+use crate::{ColumnRef, Expr, Function, Query, RangeTableEntry, SetInput, Source};
+use sql_types::postgres::routines::Implementation;
+use sql_types::Oid;
+use std::collections::BTreeSet;
+
+impl Expr {
+    /// A procedure mentioned as a regproc constant is a dependency, not a
+    /// call. Only invoked procedures need EXECUTE from the statement's role.
+    pub fn called_function(&self) -> Option<Oid> {
+        let (function, operands, return_type) = match self {
+            Self::Aggregate(aggregate) => return Some(aggregate.function.oid),
+            Self::Window(window) => return Some(window.function.oid),
+            Self::Call { function, operands, return_type, .. } => (function, operands, return_type),
+            _ => return None,
+        };
+        match *function {
+            Function::Procedure(p) | Function::ArrayComparison { procedure: p, .. } => Some(p.oid),
+            Function::Sql { oid, .. } => Some(oid),
+            Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),
+            Function::NullIf(crate::ComparisonOperator::Catalog(p)) => Some(p.oid),
+            Function::Cast | Function::AssignmentCast => {
+                let from = operands.first()?.try_return_type()?.base_type().builtin()?;
+                let to = return_type.base_type().builtin()?;
+                sql_types::postgres::routines::builtin_cast_function(from, to)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn called_functions(&self) -> BTreeSet<Oid> {
+        let mut calls = BTreeSet::new();
+        self.collect_functions(&mut calls);
+        calls
+    }
+
+    fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
+        if let Some(oid) = self.called_function() {
+            calls.insert(oid);
+        }
+        if let Self::Call { sql: Some(def), .. } = self {
+            if let crate::FunctionBody::Expression(body) = &def.body {
+                body.collect_functions(calls);
+            }
+        }
+        self.any_child(|expr| {
+            expr.collect_functions(calls);
+            false
+        });
+    }
+
+    fn any_column(&self, visit: &mut impl FnMut(&ColumnRef, usize) -> bool) -> bool {
+        let used = match self {
+            Self::Column(col) => visit(col, 0),
+            Self::OuterColumn { value, levels } => visit(value, *levels),
+            Self::MatchAgainst { columns, .. } => columns.iter().any(|col| visit(col, 0)),
+            Self::ElasticMatch { columns, .. } => columns.iter().any(|(col, _)| visit(col, 0)),
+            _ => false,
+        };
+        used || self.any_child(|expr| expr.any_column(visit))
+    }
+
+    /// Write expressions read the old values in a single target relation.
+    pub fn read_columns(&self, ids: &mut BTreeSet<u64>) {
+        self.any_column(&mut |col, _| {
+            if let ColumnRef::Column(var) = col {
+                if let Some(id) = var.catalog_id() {
+                    ids.insert(id.0);
+                }
+            }
+            false
+        });
+    }
+
+    fn requires_transaction(&self) -> bool {
+        matches!(self, Self::Call { sql: Some(def), .. } if matches!(def.body, crate::FunctionBody::Block { .. }))
+            || matches!(self, Self::Call { function, .. }
+            if matches!(function.implementation(), Some(Implementation::NextValue |
+                Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |
+                    sql_types::postgres::routines::SessionFunction::CurrentValue |
+                    sql_types::postgres::routines::SessionFunction::SetValue |
+                    sql_types::postgres::routines::SessionFunction::SequenceData |
+                    sql_types::postgres::routines::SessionFunction::SequenceLastValue |
+                    sql_types::postgres::routines::SessionFunction::LastValue))))
+            || self.any_child(Self::requires_transaction)
+    }
+}
+
+impl<'sql> Query<'sql> {
+    pub fn requires_transaction(&self) -> bool {
+        self.any_root(&mut Expr::requires_transaction)
+    }
+
+    pub fn called_functions(&self) -> BTreeSet<Oid> {
+        let mut calls = BTreeSet::new();
+        self.any_root(&mut |expr| {
+            expr.collect_functions(&mut calls);
+            false
+        });
+        calls
+    }
+
+    /// Collect named sources in this rule. Nested views have their own
+    /// authorization context, so their rules are visited separately.
+    pub fn relation_sources(&self, out: &mut Vec<(Oid, bool)>) {
+        out.extend(self.relations.iter().filter_map(RangeTableEntry::named_table)
+            .map(|table| (table.id, table.only)));
+        self.any_child(&mut |query, view| {
+            if view.is_none() {
+                query.relation_sources(out);
+            }
+            false
+        });
+    }
+
+    /// Visit bound column references before the optimizer can fold or
+    /// eliminate them. Each stored view starts its own authorization scope.
+    pub fn visit_selected_columns(
+        &self,
+        mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
+    ) -> bool {
+        self.visit_scope(None, &mut Vec::new(), &mut visit)
+    }
+
+    fn visit_scope<'q>(
+        &'q self,
+        via: Option<Oid>,
+        levels: &mut Vec<(&'q Self, Vec<bool>)>,
+        visit: &mut impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
+    ) -> bool {
+        // References in correlated subqueries can mark an outer alias.
+        // An OID alone cannot distinguish the two inputs of a self join.
+        levels.push((self, vec![false; self.relations.len()]));
+        let mut column = |col: &ColumnRef, depth: usize| {
+            let ColumnRef::Column(var) = col else {
+                return false;
+            };
+            let Some((scope, used)) = levels.iter_mut().rev().nth(depth) else {
+                return true;
+            };
+            let Some(entry) = scope.relations.get(var.relation.0) else {
+                return true;
+            };
+            match entry {
+                RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
+                    used[var.relation.0] = true;
+                    var.catalog_id().is_none_or(|id| visit(via, table.id, Some(id.0)))
+                }
+                _ => false,
+            }
+        };
+        let stop = self.named_window_columns.iter().any(|c| column(c, 0))
+            || self.sources.nodes.iter().any(|(_, node)| {
+                matches!(node, Source::Join { keys, .. } if keys.iter()
+                    .filter_map(|k| k.coalesced.as_ref())
+                    .any(|k| column(&k.left, 0) || column(&k.right, 0)))
+            })
+            || self.any_local(&mut |e| e.any_column(&mut column))
+            || self.any_child(&mut |child, view| match view {
+                Some(id) => child.visit_scope(Some(id), &mut Vec::new(), visit),
+                None => child.visit_scope(via, levels, visit),
+            });
+        let (_, used) = levels.pop().expect("current query scope");
+        stop || self.relations.iter().zip(used).any(|(entry, referenced)| {
+            !referenced && match entry {
+                RangeTableEntry::Table(t) | RangeTableEntry::View { table: t, .. } =>
+                    visit(via, t.id, None),
+                _ => false,
+            }
+        })
+    }
+
+    fn any_root(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
+        self.any_local(test) || self.any_child(&mut |q, _| q.any_root(test))
+    }
+
+    fn any_local(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
+        self.projection
+            .iter()
+            .any(|col| test(&col.expression))
+            || self.filter.iter().chain(&self.having).any(|p| p.any_child(&mut *test))
+            || self.sources.nodes.iter().any(|(_, source)| {
+                matches!(source,
+                Source::Join { conditions, .. } if conditions.iter().any(|p| p.any_child(&mut *test)))
+            })
+            || self
+                .order
+                .iter()
+                .chain(self.grouping.iter().flat_map(|g| &g.keys))
+                .any(|key| test(&key.expression))
+            || self.limit.as_ref().is_some_and(|limit| {
+                limit.count.as_ref().is_some_and(|v| test(&v.expression))
+                    || limit
+                        .offset
+                        .as_ref()
+                        .is_some_and(|v| test(&v.expression))
+            })
+            || self.relations.iter().any(|entry| match entry {
+                RangeTableEntry::Table(t) | RangeTableEntry::View { table: t, .. } =>
+                    t.snapshot.as_deref().is_some_and(&mut *test),
+                RangeTableEntry::Derived { snapshot, .. } => snapshot.as_deref().is_some_and(&mut *test),
+                RangeTableEntry::Values { cells, .. } => cells.iter().any(&mut *test),
+                RangeTableEntry::JsonTable(table) => test(&table.document),
+                RangeTableEntry::Generator { argument, .. } => test(argument),
+                _ => false,
+            })
+            || self.set.as_ref().is_some_and(|set| {
+                matches!(&set.input, SetInput::Values { rows, .. } if rows.iter().any(&mut *test))
+            })
+    }
+
+    fn any_child<'q>(&'q self, test: &mut impl FnMut(&'q Self, Option<Oid>) -> bool) -> bool {
+        self.subqueries.iter().any(|q| test(q, None))
+            || self.common_tables.iter().any(|cte| test(&cte.query, None))
+            || self.relations.iter().any(|entry| match entry {
+                RangeTableEntry::Derived { query, .. } => test(query, None),
+                RangeTableEntry::View { query, table } => test(query, Some(table.id)),
+                _ => false,
+            })
+            || self.set.as_ref().is_some_and(|set| match &set.input {
+                SetInput::Compound(branches) => {
+                    branches.iter().any(|branch| test(&branch.query, None))
+                }
+                SetInput::Recursive(branches) => branches.iter().any(|q| test(q, None)),
+                SetInput::Values { .. } => false,
+            })
+    }
+}

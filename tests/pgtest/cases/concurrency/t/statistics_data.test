@@ -1,0 +1,26 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE metrics(a int,b int);
+INSERT INTO metrics VALUES(1,2),(2,3);
+CREATE STATISTICS pair_stats ON a,b FROM metrics;
+BEGIN;
+ANALYZE metrics;
+SELECT count(*) AS pending FROM pg_statistic_ext_data;
+--switch observer
+SELECT count(*) AS before_commit FROM pg_statistic_ext_data;
+--switch waiter
+--send
+DROP STATISTICS pair_stats;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch observer
+SELECT count(*) AS remaining FROM pg_statistic_ext_data;
+--switch default
+DROP TABLE metrics;
+--disconnect observer
+--disconnect waiter
+--kill
+--start
+SELECT count(*) AS definitions FROM pg_statistic_ext;

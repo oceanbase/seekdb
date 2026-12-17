@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE tags (a text COLLATE "C", b text COLLATE pg_catalog."C") PARTITION BY RANGE (a);
+CREATE TABLE first_tag PARTITION OF tags (a COLLATE "POSIX") FOR VALUES FROM ('a') TO ('m');
+CREATE TABLE last_tag PARTITION OF tags (b COLLATE "POSIX") FOR VALUES FROM ('m') TO ('z');
+--error 42601
+CREATE TABLE duplicate_tag PARTITION OF tags (b COLLATE "C" COLLATE "C") DEFAULT;
+--error 42804
+CREATE TABLE bad_tag (id int COLLATE "C");
+--error 42704
+CREATE TABLE bad_tag (v text COLLATE "missing");
+--error 42601
+CREATE TABLE bad_tag (v text COLLATE "C" COLLATE "POSIX");
+ALTER TABLE tags ADD COLUMN c varchar(12) COLLATE "POSIX";
+INSERT INTO tags VALUES ('apple','x','one'),('melon','y','two');
+SELECT r.relname, a.attname, a.attcollation, c.collname FROM pg_attribute a JOIN pg_class r ON r.oid=a.attrelid JOIN pg_collation c ON c.oid=a.attcollation WHERE r.relname IN ('tags','first_tag','last_tag','codes') AND a.attnum > 0 ORDER BY r.relname,a.attnum;
+SELECT * FROM first_tag;
+SELECT * FROM last_tag;
+ALTER TABLE tags DROP COLUMN c;
+SELECT * FROM tags ORDER BY a;
+DROP TABLE tags;

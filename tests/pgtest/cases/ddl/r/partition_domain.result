@@ -1,0 +1,26 @@
+typname	typtype	typbasetype	typtypmod	typnotnull	typrelid
+label_no	d	23	-1	f	0
+relname	attname	typname
+labels	k	label_no
+other_labels	k	label_no
+small_labels	k	label_no
+declared	computed
+label_no	integer
+label_no	integer
+named
+label_no
+k	successor	note
+2	3	two
+10	11	ten
+Warnings:
+NOTICE	00000	drop cascades to table labels
+remaining
+0
+k	note
+2	two
+Warnings:
+NOTICE	00000	drop cascades to table labels
+remaining
+0
+remaining
+0

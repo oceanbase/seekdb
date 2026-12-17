@@ -1,0 +1,11 @@
+--disable_query_log
+select * from generate_series(4,6) with ordinality;
+select i,k from generate_series(5,8) with ordinality as t(i,k) where i>6 order by i;
+create table limits(n int);
+insert into limits values (2),(3);
+select n,i,k from limits,generate_series(2,n) with ordinality as t(i,k) order by n,k;
+CREATE TABLE seed(s int);
+INSERT INTO seed VALUES (1),(2);
+SELECT n, (SELECT i FROM seed, generate_series(s,n) WITH ORDINALITY AS g(i,ordinal) ORDER BY ordinal DESC LIMIT 1) AS last_i FROM limits ORDER BY n;
+SELECT n, (SELECT s FROM seed LIMIT 0) AS none FROM limits ORDER BY n;
+DROP TABLE limits,seed;

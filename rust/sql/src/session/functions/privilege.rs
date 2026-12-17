@@ -1,0 +1,123 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{oid_arg, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, SqlState};
+use sql_types::postgres::{acl::Privileges, Oid};
+
+impl Calls<'_> {
+    pub(super) fn privilege_function(
+        &self,
+        function: SessionFunction,
+        arguments: &[ScalarValue],
+    ) -> error::Result<ScalarValue> {
+        use SessionFunction::*;
+        let resolver = self.access.resolver()?;
+        let (roles, relation, modes, column) = match (function, arguments) {
+            (ObjectAcl, [class, object, sub]) => {
+                let number = sub
+                    .as_i64()
+                    .map_err(scalar::Error::from)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                return Ok(resolver
+                    .object_acl(oid_arg(class)?, oid_arg(object)?, number as i32)?
+                    .map_or(ScalarValue::NULL, |s| {
+                        ScalarValue::binary(s.into_bytes().into())
+                    }));
+            }
+            (ColumnPrivilege, [roles @ .., object, column, modes]) => {
+                let column = if let Ok(Some(n)) = column.as_i64() {
+                    catalog::AttributeColumn::Number(n as i16)
+                } else {
+                    catalog::AttributeColumn::Name(text_arg(column)?)
+                };
+                (roles, object, modes, Some(column))
+            }
+            (_, [roles @ .., object, modes]) => (roles, object, modes, None),
+            _ => return Err(sql_error::invalid_row()),
+        };
+        let kind = match function {
+            FunctionPrivilege => catalog::AclKind::Function,
+            TypePrivilege => catalog::AclKind::Type,
+            DatabasePrivilege => catalog::AclKind::Database,
+            SchemaPrivilege => catalog::AclKind::Schema,
+            SequencePrivilege => catalog::AclKind::Sequence,
+            _ => catalog::AclKind::Table,
+        };
+        let privileges = text_arg(modes)?;
+        let by_column = matches!(function, ColumnPrivilege | AnyColumnPrivilege);
+        let role = match roles {
+            [] => Oid(self.session.settings.current_role()),
+            [arg] if arg.as_i64().is_ok() => oid_arg(arg)?,
+            [arg] if text_arg(arg)? == "public" => Oid::INVALID,
+            [arg] => resolver.role_id(text_arg(arg)?)?,
+            _ => return Err(sql_error::invalid_row()),
+        };
+        let id = if relation.as_i64().is_ok() {
+            oid_arg(relation)?
+        } else if matches!(kind, catalog::AclKind::Function | catalog::AclKind::Type) {
+            let snapshot = crate::catalog::Snapshot::new(
+                (),
+                crate::catalog::Parameters::Simple,
+                resolver,
+            );
+            let raw = text_arg(relation)?;
+            if kind == catalog::AclKind::Function {
+                binding::procedure_input(&snapshot, raw)?
+            } else {
+                binding::type_input(&snapshot, raw)?
+            }
+        } else if matches!(kind, catalog::AclKind::Database | catalog::AclKind::Schema) {
+            resolver.acl_object(kind, text_arg(relation)?)?
+        } else {
+            let raw = text_arg(relation)?;
+            let (schema, name) = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
+            resolver
+                .relation(catalog::TableName {
+                    schema: schema.as_deref().unwrap_or_default(),
+                    table: &name,
+                })?
+                .ok_or_else(|| crate::diagnostic::missing_relation(raw))?
+                .oid()
+        };
+        let mut rights = Privileges::default();
+        let mut options = Privileges::default();
+        for mode in privileges.split(',') {
+            let name = mode.trim().to_ascii_uppercase();
+            let (name, target) = match name.strip_suffix(" WITH GRANT OPTION") {
+                Some(name) => (name, &mut options),
+                None => (name.as_str(), &mut rights),
+            };
+            let allowed = if by_column {
+                Privileges::COLUMN
+            } else {
+                kind.modes()
+            };
+            let mode = Privileges::from_name(name)
+                .filter(|right| allowed.contains(*right))
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        format!(r#"unrecognized privilege type: "{}""#, mode.trim()),
+                    )
+                })?;
+            *target = target.union(mode);
+        }
+        let answer = if by_column {
+            resolver.has_column_privilege(id, column, role, rights, options)?
+        } else {
+            resolver.has_object_privilege(id, role, rights, options, kind)?
+        };
+        Ok(answer.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
+    }
+}

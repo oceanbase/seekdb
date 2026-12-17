@@ -1,0 +1,53 @@
+--disable_query_log
+--error 2BP01
+DROP CAST (int AS bigint);
+CREATE TYPE boxval AS (n int, origin text);
+--let $before = query_digest("SELECT * FROM pg_default_acl")
+CREATE ROLE maker;
+GRANT CREATE ON SCHEMA public TO maker;
+SET ROLE maker;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+CREATE FUNCTION mk(int,int,bool) RETURNS boxval IMMUTABLE LANGUAGE SQL AS $$ SELECT row($1+$2,CASE WHEN $3 THEN 'explicit' ELSE 'implicit' END)::boxval $$;
+RESET ROLE;
+CREATE FUNCTION use_box(boxval) RETURNS int IMMUTABLE LANGUAGE SQL AS $$ SELECT 23 $$;
+CREATE FUNCTION mk0() RETURNS boxval IMMUTABLE LANGUAGE SQL AS $$ SELECT row(0,'zero')::boxval $$;
+CREATE ROLE outsider;
+SET ROLE outsider;
+--error 42501
+CREATE CAST (int AS boxval) WITH FUNCTION mk;
+RESET ROLE;
+--error 42P17
+CREATE CAST (int AS boxval) WITH FUNCTION mk0();
+--error 42P17
+CREATE CAST (text AS boxval) WITH FUNCTION mk;
+--error 42P17
+CREATE CAST (int AS text) WITH FUNCTION mk;
+--error 42883
+CREATE CAST (int AS boxval) WITH FUNCTION missing(int);
+CREATE CAST (int AS boxval) WITH FUNCTION mk;
+CREATE TABLE items(v boxval);
+--error 42804
+INSERT INTO items VALUES(1);
+SELECT 4::boxval AS explicit_value;
+--error 42883
+SELECT use_box(1);
+SET ROLE outsider;
+--error 42501
+SELECT 5::boxval;
+--error 42501
+DROP CAST (int AS boxval);
+RESET ROLE;
+DROP CAST (int AS boxval);
+CREATE CAST (int AS boxval) WITH FUNCTION mk(int,int,bool) AS IMPLICIT;
+SELECT use_box(1) AS implicit_value;
+INSERT INTO items VALUES(2);
+SELECT v FROM items;
+DROP TABLE items;
+DROP TYPE boxval CASCADE;
+DROP ROLE outsider;
+DROP OWNED BY maker;
+DROP ROLE maker;
+--let $after = query_digest("SELECT * FROM pg_default_acl")
+if ($before != $after) {
+  --die leaked default privileges
+}

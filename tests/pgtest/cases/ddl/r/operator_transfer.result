@@ -1,0 +1,6 @@
+eq
+t
+eq
+f
+opcname	opcdefault	opfname	oprname	oprcode
+ctype_hash_ops	t	ctype_hash_ops	=	alter2.same

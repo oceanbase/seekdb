@@ -18,7 +18,7 @@ use super::*;
 
 impl Resolver<'_, '_> {
     pub fn collation_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
-        self.lookup_oid(schema, |ns| {
+        self.find_in_path(schema, |ns| {
             // Prefer a UTF-8 specific definition over an encoding-independent one.
             for encoding in [6, -1] {
                 if let Some(row) = self.reader.collation_by_name(name, encoding, ns)? {
@@ -42,12 +42,12 @@ impl Resolver<'_, '_> {
 }
 
 impl Collation {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         // No fallback for a changed provider, encoding or determinism flag.
         if self.collnamespace != PG_CATALOG
             || self.collencoding != -1
             || self.collisdeterministic != 1
-            || !bootstrap::COLLATIONS.iter().any(|&(oid, name, provider)| {
+            || !sql_types::postgres::COLLATIONS.iter().any(|&(oid, name, provider)| {
                 self.oid == oid && self.collname == name && self.collprovider == provider
             })
         {

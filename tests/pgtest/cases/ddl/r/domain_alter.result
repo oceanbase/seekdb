@@ -1,0 +1,5 @@
+conname	convalidated	def
+ceiling	t	CHECK ((VALUE < 100))
+positive	f	CHECK ((VALUE > 0)) NOT VALID
+a	b
+2	NULL

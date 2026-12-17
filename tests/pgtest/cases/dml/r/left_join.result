@@ -1,0 +1,31 @@
+id	id
+1	1
+1	2
+2	3
+3	NULL
+4	NULL
+id	id
+1	NULL
+2	2
+3	NULL
+4	NULL
+id
+3
+4
+id	id
+1	1
+1	2
+2	3
+3	NULL
+4	NULL
+id	id	id
+1	1	1
+1	2	2
+2	3	3
+3	NULL	NULL
+4	NULL	NULL
+id	id
+1	2
+2	3
+3	NULL
+4	NULL

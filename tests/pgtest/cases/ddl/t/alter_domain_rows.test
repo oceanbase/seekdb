@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE DOMAIN positive AS int CHECK (VALUE>0);
+CREATE DOMAIN present_num AS int CHECK (VALUE IS NOT NULL);
+CREATE TABLE income (id int PRIMARY KEY, amt int);
+INSERT INTO income VALUES (1,-1);
+--error 23514
+ALTER TABLE income ALTER COLUMN amt TYPE positive;
+SELECT amt,pg_typeof(amt) FROM income;
+--error 23514
+ALTER TABLE income ADD COLUMN other positive DEFAULT -2;
+--error 23514
+ALTER TABLE income ADD COLUMN missing present_num;
+SELECT * FROM income;
+ALTER TABLE income ALTER amt TYPE positive USING 0-amt, ADD other positive DEFAULT 7;
+--error 23514
+UPDATE income SET amt=0;
+--error 23514
+INSERT INTO income VALUES (2,1,-3);
+--kill
+--start
+SELECT id,amt,other FROM income;
+DROP TABLE income;
+DROP DOMAIN positive;
+DROP DOMAIN present_num;

@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE TABLE totals (unused text, units int, price int, total int GENERATED ALWAYS AS (units*price) STORED UNIQUE, doubled int GENERATED ALWAYS AS (units*2) VIRTUAL, CHECK (total > 0), CHECK (doubled < 20));
+ALTER TABLE totals DROP COLUMN unused;
+INSERT INTO totals(units,price) VALUES(2,3),(4,6);
+--error 42611
+ALTER TABLE totals ALTER total TYPE bigint USING units;
+--error 42611
+ALTER TABLE totals ALTER doubled TYPE bigint USING price;
+--error 42804
+ALTER TABLE totals ALTER total TYPE boolean;
+--error 42804
+ALTER TABLE totals ALTER doubled TYPE boolean;
+ALTER TABLE totals ALTER total TYPE bigint, ALTER doubled TYPE bigint;
+SELECT attname,attgenerated,atttypid FROM pg_attribute WHERE attrelid='totals'::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum;
+SELECT * FROM totals ORDER BY units;
+--error 23505
+INSERT INTO totals(units,price) VALUES(1,6);
+--error 23514
+INSERT INTO totals(units,price) VALUES(11,3);
+--error 0A000
+ALTER TABLE totals ALTER units TYPE bigint;
+UPDATE totals SET price=7 WHERE units=2;
+--kill
+--start
+SELECT * FROM totals ORDER BY units;
+BEGIN;
+ALTER TABLE totals ALTER total TYPE smallint, ALTER doubled TYPE smallint;
+INSERT INTO totals(units,price) VALUES(5,100);
+ROLLBACK;
+INSERT INTO totals(units,price) VALUES(5,10000);
+--error 22003
+ALTER TABLE totals ALTER total TYPE smallint;
+SELECT * FROM totals ORDER BY total;
+DROP TABLE totals;
+CREATE TABLE conversions(x int, a int GENERATED ALWAYS AS (x+1) STORED, b int GENERATED ALWAYS AS (x+2) VIRTUAL);
+INSERT INTO conversions(x) VALUES(3);
+ALTER TABLE conversions ALTER a TYPE text, ALTER b TYPE text;
+INSERT INTO conversions(x) VALUES(8);
+SELECT a || b AS combined FROM conversions ORDER BY x;
+DROP TABLE conversions;
+CREATE TABLE pending(x int, v int GENERATED ALWAYS AS (x+1) VIRTUAL);
+INSERT INTO pending(x) VALUES (40000);
+ALTER TABLE pending ALTER v TYPE smallint;
+SELECT x FROM pending;
+--error 22003
+SELECT v FROM pending;
+ALTER TABLE pending RENAME COLUMN x TO source;
+UPDATE pending SET source=2;
+SELECT v FROM pending;
+DROP TABLE pending;

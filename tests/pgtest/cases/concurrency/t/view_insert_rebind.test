@@ -1,0 +1,35 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE items(id int PRIMARY KEY, amount int DEFAULT 40);
+CREATE VIEW entry AS SELECT id,amount FROM items;
+BEGIN;
+INSERT INTO entry VALUES(1,10);
+--switch waiter
+--send
+CREATE OR REPLACE VIEW entry AS SELECT id,amount+1 AS amount FROM items;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--error 0A000
+INSERT INTO entry VALUES(2,20);
+INSERT INTO entry(id) VALUES(3);
+BEGIN;
+CREATE OR REPLACE VIEW entry AS SELECT id,amount FROM items;
+INSERT INTO entry VALUES(4,30);
+ROLLBACK;
+--switch waiter
+--error 0A000
+INSERT INTO entry VALUES(5,50);
+INSERT INTO entry(id) VALUES(6);
+--disconnect waiter
+--disconnect observer
+--switch default
+--kill
+--start
+INSERT INTO entry(id) VALUES(7);
+SELECT * FROM items ORDER BY id;
+SELECT * FROM entry ORDER BY id;
+DROP VIEW entry;
+DROP TABLE items;

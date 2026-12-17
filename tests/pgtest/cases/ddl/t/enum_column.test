@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TYPE priority AS ENUM ('urgent','later','defer');
+CREATE TABLE task (id int PRIMARY KEY, p priority);
+INSERT INTO task VALUES (1,'later'),(2,'urgent'::priority),(3,NULL),(4,'defer');
+SELECT id,p FROM task ORDER BY p;
+UPDATE task SET p='urgent' WHERE id=1;
+SELECT id,p FROM task ORDER BY id;
+SELECT attlen, attstorage FROM pg_attribute WHERE attrelid='task'::regclass AND attname='p';
+--error 22P02
+INSERT INTO task VALUES(5,'wrong');
+--error 2BP01
+DROP TYPE priority;
+ALTER TABLE task DROP COLUMN p;
+DROP TYPE priority;
+SELECT id FROM task ORDER BY id;
+--error 42P16
+CREATE TABLE invalid_void(v void);
+DROP TABLE task;

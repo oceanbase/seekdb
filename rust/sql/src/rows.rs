@@ -12,41 +12,102 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::select::ReadSource;
 use crate::RowStore;
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use catalog::{Oid, Relation};
 use catalog_types::FulltextIndex;
 use engine::{Snapshot, Transaction};
 use std::cell::RefCell;
+use sql_types::postgres::acl::Privileges;
 
+mod exclusion;
 mod scan;
+mod tuple;
 mod write;
-pub(crate) use scan::NoIndex;
-pub(crate) use write::Writer;
+mod views;
+mod references;
+mod deferred;
+pub(crate) use deferred::DeferredChecks;
+pub(crate) use write::{Writer, RowInsert, InsertInput};
 
-pub(crate) use catalog::RelationVersion;
+/// A relation version identifies a catalog object. Its separate scan
+/// bindings may have different ONLY clauses and partition restrictions.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) struct BindingId {
+    pub version: catalog::RelationVersion,
+    source: ScanSource,
+}
+
+impl BindingId {
+    pub(crate) fn is_virtual(&self) -> bool {
+        matches!(self.source, ScanSource::Virtual(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanSource {
+    Stored(usize),
+    Virtual(VirtualSource),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VirtualSource {
+    System(catalog::SystemView),
+    Sequence,
+}
+
+impl VirtualSource {
+    fn resolve(relation: &catalog::ResolvedRelation<'_, '_>) -> Option<Self> {
+        if relation.is_sequence() {
+            Some(Self::Sequence)
+        } else {
+            catalog::SystemView::from_oid(relation.oid()).map(Self::System)
+        }
+    }
+
+    fn fields(self) -> &'static [(&'static str, Oid, bool)] {
+        match self {
+            Self::Sequence => catalog::SEQUENCE_FIELDS,
+            Self::System(view) => view.fields(),
+        }
+    }
+}
+
+pub(crate) struct Binding {
+    pub(crate) update_actions: Vec<views::UpdateAction>,
+    pub(crate) table: Relation,
+    selected: Option<Vec<usize>>,
+}
+
+impl Binding {
+    pub(crate) fn leaves(&self) -> impl Iterator<Item = (usize, &Relation)> {
+        self.table.leaves().iter().enumerate().filter(|(i, _)| {
+            self.selected.as_ref().is_none_or(|slots| slots.binary_search(i).is_ok())
+        })
+    }
+}
 
 pub(crate) struct Access<'a> {
-    pub bindings: RefCell<Vec<Relation>>,
+    pub settings: Option<(
+        &'a dyn variables::instance::Configuration,
+        &'a variables::SessionSettings,
+    )>,
+    pub path: catalog::SearchPath<'a>,
+    pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
-    pub state: &'a sql_session::SessionState,
     pub snapshot: Snapshot,
 }
 
-pub(crate) fn table_name<'a>(
-    source: TableReference<'a>,
-) -> error::Result<catalog::TableName<'a>> {
+pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
     let table = std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?;
     let schema = match source.schema {
         Some(name) => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
         None => "",
     };
-    Ok(catalog::TableName {
-        schema,
-        table,
-    })
+    Ok(catalog::TableName { schema, table })
 }
 
 impl Access<'_> {
@@ -64,160 +125,568 @@ impl Access<'_> {
         Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
     }
 
+    fn actor(&self) -> error::Result<Oid> {
+        match self.settings {
+            Some((_, settings)) => Ok(Oid(settings.current_role())),
+            None => Ok(self.resolver()?.current_role()?),
+        }
+    }
+
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
-        Ok(self.instance.catalog()?.resolver(&self.snapshot).with_search_path(crate::session::environment::search_path(self.state)))
+        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
+        if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
+            resolver = resolver.with_date_style(style);
+        }
+        Ok(resolver)
     }
 
-    pub fn bind(&self, table: Relation) -> RelationVersion {
-        let version = table.version();
-        self.bindings.borrow_mut().push(table);
-        version
+    pub fn bind(&self, table: Relation) -> BindingId {
+        self.bind_actions(table, Vec::new())
     }
 
-    pub fn resolve(&self, version: &RelationVersion) -> error::Result<Relation> {
-        self.bindings
-            .borrow()
-            .iter()
-            .find(|table| table.version() == *version)
-            .cloned()
-            .ok_or_else(sql_error::invalid_row)
+    fn bind_actions(&self, table: Relation, update_actions: Vec<views::UpdateAction>) -> BindingId {
+        let mut bindings = self.bindings.borrow_mut();
+        let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };
+        bindings.push(Binding { table, selected: None, update_actions });
+        id
     }
 
+    pub fn resolve(&self, version: &BindingId) -> error::Result<Relation> {
+        Ok(self.binding(version)?.table.clone())
+    }
+
+    pub(crate) fn binding(&self, version: &BindingId) -> error::Result<std::cell::Ref<'_, Binding>> {
+        let ScanSource::Stored(slot) = version.source else { return Err(sql_error::invalid_row()) };
+        std::cell::Ref::filter_map(self.bindings.borrow(), |bindings|
+            bindings.get(slot).filter(|b| b.table.version() == version.version))
+            .map_err(|_| sql_error::invalid_row())
+    }
+
+    #[cfg(test)]
     pub(crate) fn lookup(
         &self,
         name: catalog::TableName<'_>,
         mode: engine::ObjectLockMode,
     ) -> error::Result<Option<Relation>> {
-        self.lookup_with_wait(name, mode, false)
+        self.locked_relation(name, mode, false, |r| Ok(r.open()?))
     }
 
-    pub(crate) fn lookup_with_wait(
+    pub(crate) fn lock_table(
+        &self,
+        name: catalog::TableName<'_>,
+        mode: engine::ObjectLockMode,
+        only: bool,
+        nowait: bool,
+    ) -> error::Result<()> {
+        let tx = self.owner.ok_or_else(crate::diagnostic::no_transaction)?;
+        let engine = self.instance.engine();
+        let catalog = self.instance.catalog()?;
+        let actor = self.actor()?;
+        let resolve = || -> error::Result<_> {
+            let snapshot = engine.catalog_snapshot(tx)?;
+            let table = catalog.resolver(&snapshot).with_search_path(self.path)
+                .relation(name)?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+            Ok((snapshot.version(), table.lock_targets(actor, mode, only)?))
+        };
+        let (mut version, mut targets) = resolve()?;
+        loop {
+            for &id in &targets {
+                catalog.lock_relation(&engine.catalog_transaction(tx), id, mode, nowait)?;
+            }
+            // An ACL, name or inheritance link may have changed while waiting.
+            if engine.catalog_snapshot(tx)?.version() == version {
+                return Ok(());
+            }
+            let (latest, current) = resolve()?;
+            if current == targets {
+                return Ok(());
+            }
+            version = latest;
+            targets = current;
+        }
+    }
+
+    fn read_relation<T>(
+        &self,
+        name: catalog::TableName<'_>,
+        read: impl FnOnce(catalog::ResolvedRelation<'_, '_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, read)?
+            .ok_or_else(|| crate::diagnostic::missing_relation(name.table))
+    }
+
+    fn locked_relation<T>(
         &self,
         name: catalog::TableName<'_>,
         mode: engine::ObjectLockMode,
         nowait: bool,
-    ) -> error::Result<Option<Relation>> {
+        read: impl FnOnce(catalog::ResolvedRelation<'_, '_>) -> error::Result<T>,
+    ) -> error::Result<Option<T>> {
         let engine = self.instance.engine();
         let catalog = self.instance.catalog()?;
-        let path = crate::session::environment::search_path(self.state);
-        let find = |view: &Snapshot| {
-            catalog.resolver(view).with_search_path(path).relation(name)?.map(|r| r.open()).transpose()
-        };
+        let path = self.path;
         let Some(tx) = self.owner else {
-            let table = find(&self.snapshot)?;
+            let table = catalog
+                .resolver(&self.snapshot)
+                .with_search_path(path)
+                .relation(name)?;
             if let (Some(reads), Some(table)) = (self.reads, &table) {
-                reads.borrow_mut().record(catalog, table.oid())?;
+                let mut reads = reads.borrow_mut();
+                for oid in table.parent_oids()? {
+                    reads.record(catalog, oid)?;
+                }
+                reads.record(catalog, table.oid())?;
             }
-            return Ok(table);
+            return table.map(read).transpose();
         };
         let mut snapshot = engine.catalog_snapshot(tx)?;
         loop {
-            let Some(table) = find(&snapshot)? else {
+            let Some(table) = catalog
+                .resolver(&snapshot)
+                .with_search_path(path)
+                .relation(name)?
+            else {
                 return Ok(None);
             };
+            let ancestors = table.parent_oids()?;
+            for &parent in &ancestors {
+                catalog.lock_relation(&engine.catalog_transaction(tx), parent, mode, nowait)?;
+            }
             catalog.lock_relation(&engine.catalog_transaction(tx), table.oid(), mode, nowait)?;
             let current = engine.catalog_snapshot(tx)?;
             if current.version() == snapshot.version() {
-                return Ok(Some(table));
+                return read(table).map(Some);
             }
-            let latest = find(&current)?;
-            if latest
-                .as_ref()
-                .is_none_or(|t| t.oid() == table.oid())
-            {
-                return Ok(latest);
+            let latest = catalog
+                .resolver(&current)
+                .with_search_path(path)
+                .relation(name)?;
+            let Some(latest) = latest else { return Ok(None) };
+            if latest.oid() == table.oid() && latest.parent_oids()? == ancestors {
+                return read(latest).map(Some);
             }
             snapshot = current;
         }
     }
 
+    pub(crate) fn cached_table(
+        &self,
+        name: catalog::TableName<'_>,
+    ) -> error::Result<Option<Relation>> {
+        Ok(self
+            .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
+                // Point plans only store a relation version. Rebind the
+                // projection and predicate when grants are column-specific.
+                if r.is_view() || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some() {
+                    Ok(None)
+                } else {
+                    Ok(Some(r.open_for_scan()?))
+                }
+            })?
+            .flatten())
+    }
+
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
-        self.open(source, engine::ObjectLockMode::AccessShare)
+        self.read_relation(table_name(source)?, |r| {
+            r.authorize(self.actor()?, None, Privileges::SELECT)?;
+            Ok(r.open()?)
+        })
     }
 
-    fn open(
+    pub(crate) fn copy_source(
+        &self, source: TableReference<'_>,
+    ) -> error::Result<(Relation, Option<catalog::ColumnAccess>)> {
+        self.read_relation(table_name(source)?, |r| {
+            let access = r.column_access(self.actor()?, None, Privileges::SELECT, false)?;
+            Ok((r.open()?, access))
+        })
+    }
+
+    /// Inherited DML checks the named parent. Its physical children are
+    /// rebound only to account for different slot orders and column IDs.
+    pub(crate) fn inherited_write(
+        &self, source: TableReference<'_>,
+    ) -> error::Result<WriteTable<BindingId>> {
+        self.open_write(source, None, None)
+    }
+
+    pub(crate) fn write_target(
         &self,
         source: TableReference<'_>,
-        mode: engine::ObjectLockMode,
-    ) -> error::Result<Relation> {
+        kind: &crate::WriteKind,
+        descendants: Option<&mut Vec<Relation>>,
+    ) -> error::Result<WriteTable<BindingId>> {
+        self.open_write(source, Some(kind), descendants)
+    }
+
+    fn open_write(
+        &self,
+        source: TableReference<'_>,
+        kind: Option<&crate::WriteKind>,
+        descendants: Option<&mut Vec<Relation>>,
+    ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
-        self.lookup(name, mode)?
-            .ok_or_else(|| crate::diagnostic::missing_relation(name.table))
-    }
-
-    pub(crate) fn write_table(
-        &self,
-        source: TableReference<'_>,
-    ) -> error::Result<WriteTable<RelationVersion>> {
-        let table = self.open(source, engine::ObjectLockMode::RowExclusive)?;
+        let mode = engine::ObjectLockMode::RowExclusive;
+        let insert = matches!(kind, Some(crate::WriteKind::Insert));
+        let mut access = None;
+        let mut base_reads = None;
+        let mut actions = Vec::new();
+        let mut views = Vec::new();
+        let (table, projection) = self.locked_relation(name, mode, false, |relation| {
+            if let Some(kind) = kind {
+                access = relation.column_access(self.actor()?, None, views::privilege(kind), true)?;
+            }
+            if let Some(kind) = kind.filter(|_| relation.is_view()) {
+                let schema = relation.name().schema.as_bytes().to_vec();
+                if insert {
+                    if let Some(rule) = relation.insert_projection()? {
+                        let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
+                        let dest = self.locked_relation(target, mode, false, |r| {
+                            r.authorize(self.actor()?, Some(relation.oid()), Privileges::INSERT)?;
+                            Ok(r.open_for_write(self.path)?)
+                        })?
+                            .filter(|r| r.oid() == rule.target).ok_or(
+                                engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
+                            )?;
+                        return Ok((dest, Some((schema, rule.columns))));
+                    }
+                }
+                let route = self.writable_view(relation, kind, 0)?;
+                base_reads = route.base_reads;
+                views = route.views;
+                actions = route.actions;
+                return Ok((route.base, None));
+            }
+            if !insert && relation.has_ordinary_children() {
+                if let Some(children) = descendants {
+                    let family = relation.open_for_scan()?;
+                    children.extend(family.leaves().iter().skip(1).cloned());
+                }
+            }
+            Ok((relation.open_for_write(self.path)?, None))
+        })?
+            .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         if table.is_system() {
             return Err(sql_error::unsupported());
         }
-        let columns = table
+        let mut columns: Vec<_> = table
             .codec()
             .columns()
             .iter()
             .enumerate()
             .map(|(slot, column)| WriteColumn {
                 primary: slot == table.codec().primary_slot(),
+
                 id: column.id,
-                sql_type: column.column_type.sql_type.clone(),
-                default: table
-                    .codec()
-                    .default_value(slot)
-                    .cloned()
-                    .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
+                sql_type:column.column_type.sql_type.clone(),
+                default: match table.default_expression(slot) {
+                    None if let Some((always, _)) = table.identity_sequence(slot) => {
+                        ColumnDefault::Identity { always }
+                    }
+                    Some(value) => ColumnDefault::Expression {
+                        value,
+                        program: Default::default(),
+                    },
+                    None => table
+                        .codec()
+                        .default_value(slot)
+                        .cloned()
+                        .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
+                },
             })
             .collect();
+        let mut catalog = table.metadata();
+        let via_view = projection.is_some() || !views.is_empty();
+        if let Some((schema, fields)) = projection {
+            catalog.schema = schema;
+            let mut visible = Vec::with_capacity(fields.len());
+            for field in fields {
+                let mut attr = catalog.columns.iter().find(|c| c.id == field.target_id)
+                    .ok_or(catalog::Error::InvalidCatalog)?.clone();
+                attr.name = field.name.into_bytes();
+                visible.push(attr);
+                let dest = columns.iter_mut().find(|c| c.id == field.target_id)
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                // NEW in an explicit rule starts at NULL.
+                dest.default = match field.default {
+                    Some(value) => ColumnDefault::Expression {
+                        value: value.into(), program: Default::default(),
+                    },
+                    None => ColumnDefault::Constant(values::ScalarValue::NULL),
+                };
+            }
+            if let Some(access) = &mut access {
+                access.project(visible.iter().map(|c| c.id));
+            }
+            catalog.columns = visible;
+        }
         Ok(WriteTable {
-            catalog: table.metadata(),
-            handle: self.bind(table),
+            via_view,
+            base_reads,
+            views,
+            access,
+            virtuals: table.virtual_columns().clone(),
+            catalog,
+            handle: self.bind_actions(table, actions),
             name: source.name.to_vec(),
             columns,
         })
     }
 }
 
+pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+    let mut columns = Vec::new();
+    for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
+        columns.push(catalog_types::Column {
+            width: catalog_types::ColumnWidth::Default,
+            id: slot as u64 + 1,
+            name: name.into_bytes(),
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            column_type: binding::column_type(logical, true)?,
+        });
+    }
+    Ok(catalog_types::Table {
+        id: r.oid(),
+        schema: r.name().schema.as_bytes().to_vec(),
+        version: r.revision()?,
+        has_triggers: false,
+        columns,
+    })
+}
+
+pub(crate) enum Source {
+    Stored(Relation),
+    Virtual(catalog::RelationVersion, VirtualSource),
+}
+
 impl ReadCatalog for &Access<'_> {
-    type Metadata = Relation;
-    type Table = RelationVersion;
+    type Metadata = Source;
+    type Table = BindingId;
     type Index = Oid;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Relation>> {
-        let table = self.table(source)?;
-        Ok(ReadTable {
-            name: source.name.to_vec(),
-            columns: table.metadata(),
-            slots: table.codec().columns().iter().map(|c| c.id).collect(),
-            primary_key: Some(table.codec().columns()[table.codec().primary_slot()].id),
-            ordinary_columns: true,
-            fulltext_columns: false,
-            handle: table,
+    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Source>> {
+        base_table(self.table(source)?)
+    }
+
+    fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
+        let name = table_name(source)?;
+        self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
+            checks.add(&r, self.actor()?, None)?;
+            if let Some(view) = VirtualSource::resolve(&r) {
+                return Ok(ReadSource::Base(virtual_table(&r, view)?));
+            }
+            if !r.is_view() {
+                return Ok(ReadSource::Base(base_table(r.open_for_scan()?)?));
+            }
+            Ok(ReadSource::View(view_metadata(&r)?))
         })
     }
 
-    fn authorize_select(&mut self, table: Relation) -> error::Result<RelationVersion> {
-        Ok(self.bind(table))
+    fn stored_source(
+        &mut self,
+        reference: &query::RelationRef<'_>,
+        via: Option<Oid>,
+        checks: &mut crate::select::ColumnChecks,
+    ) -> error::Result<ReadSource<Source, Box<query::Query<'static>>>> {
+        let name = table_name(TableReference {
+            schema: Some(&reference.schema),
+            name: &reference.name,
+        })?;
+        self.read_relation(name, |r| {
+            checks.add(&r, self.actor()?, via)?;
+            if r.oid() != reference.id || r.revision()? != reference.version {
+                return Err(
+                    catalog::Error::Transaction(error::transaction::Failure::StaleSchema)
+                    .into(),
+                );
+            }
+            if let Some(view) = VirtualSource::resolve(&r) {
+                Ok(ReadSource::Base(virtual_table(&r, view)?))
+            } else if r.is_view() {
+                let query = r.view_query()?;
+                let resolver = self.resolver()?;
+                for oid in query.called_functions() {
+                    resolver.require_execute(oid)?;
+                }
+                Ok(ReadSource::View(Box::new(query)))
+            } else {
+                Ok(ReadSource::Base(base_table(r.open_for_scan()?)?))
+            }
+        })
     }
 
-    fn require_base_storage(&mut self, _: &RelationVersion) -> error::Result<()> {
+    fn authorize_select(&mut self, source: Source) -> error::Result<BindingId> {
+        Ok(match source {
+            Source::Stored(table) => self.bind(table),
+            Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
+        })
+    }
+
+    fn scan_scope(&mut self, id: &BindingId, only: bool) -> error::Result<()> {
+        let ScanSource::Stored(slot) = id.source else { return Ok(()) };
+        let mut bindings = self.bindings.borrow_mut();
+        let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
+        let table = &binding.table;
+        if only {
+            binding.selected = Some(if table.is_partitioned() { Vec::new() } else { vec![0] });
+        } else if table.has_descendants() {
+            // An ordinary child can be altered independently of the parent.
+            // Lock only descendants actually included in the scan.
+            let catalog = self.instance.catalog()?;
+            let children = &table.leaves()[1..];
+            if let Some(tx) = self.owner {
+                for child in children {
+                    catalog.lock_relation(&self.instance.engine().catalog_transaction(tx), child.oid(), engine::ObjectLockMode::AccessShare, false)?;
+                }
+                let current = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = catalog.resolver(&current);
+                for child in children {
+                    let name = catalog::TableName { schema: &child.schema_name, table: &child.name };
+                    if let Some(latest) = resolver.relation(name)? {
+                        if latest.oid() == child.oid() && latest.revision()? == child.version().revision {
+                            continue;
+                        }
+                    }
+                    return Err(catalog::Error::Transaction(error::transaction::Failure::StaleSchema).into());
+                }
+            } else if let Some(reads) = self.reads {
+                let mut reads = reads.borrow_mut();
+                for child in children {
+                    reads.record(catalog, child.oid())?;
+                }
+            }
+        }
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &RelationVersion) -> error::Result<Vec<FulltextIndex>> {
+
+    fn restrict_scan(&mut self, version: &BindingId, filters: &[query::Predicate]) -> error::Result<()> {
+        let mut bindings = self.bindings.borrow_mut();
+        let ScanSource::Stored(slot) = version.source else { return Ok(()) };
+        let Some(binding) = bindings.get_mut(slot) else {
+            return Ok(());
+        };
+        if !binding.table.is_partitioned() {
+            return exclusion::restrict(self, binding, filters);
+        }
+        let mut equal = Vec::new();
+        for predicate in filters {
+            let query::Predicate::Compare {
+                operator, left, right, ..
+            } = predicate else { continue; };
+            if codegen::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) {
+                continue;
+            }
+            let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
+            if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
+                continue;
+            }
+            if let Some(value) = crate::select::constant_value(constant) {
+                if let Ok(datum) = catalog::partition::Datum::from_value(&value) {
+                    equal.push((key, datum));
+                }
+            }
+        }
+        if !equal.is_empty() {
+            binding.selected = binding.table.scan_partitions(&equal)?;
+        }
+        Ok(())
+    }
+
+    fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
+        Ok(())
+    }
+    fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn tuple_index(
+        &mut self, table: &BindingId, filters: &[query::Predicate],
+    ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
+        tuple::choose(self, table, filters)
+    }
+
     fn find_index<V>(
         &mut self,
-        table: &RelationVersion,
+        table: &BindingId,
         _: u64,
         allowed: impl Fn(&[u8]) -> bool,
-        mut match_column: impl FnMut(u64) -> Option<V>,
+        mut match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Oid, V)>> {
-        Ok(self
-            .resolve(table)?
-            .indexes()
-            .iter()
-            .filter(|index| allowed(&index.name))
-            .find_map(|index| match_column(index.column).map(|value| (index.oid, value))))
+        if table.is_virtual() {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() {
+            return Ok(None);
+        }
+        let prefer_index = self.settings.is_some_and(|(_, settings)| {
+            matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
+        });
+        for index in relation.indexes().iter().filter(|i| !i.partial && allowed(&i.name)) {
+            let use_range = prefer_index && relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::Signed;
+            if let Some(value) = match_column(index.column, use_range) {
+                return Ok(Some((index.oid, value)));
+            }
+        }
+        Ok(None)
     }
+}
+
+fn base_table(table: Relation) -> error::Result<ReadTable<Source>> {
+    let mut columns = table.metadata();
+    let logical = sql_types::postgres::Oid::OID.sql_type();
+    // Explicit names can resolve system attributes. Star expansion and
+    // NATURAL joins only use user attributes.
+    columns.columns.push(catalog_types::Column {
+        id: catalog::TABLE_OID_COLUMN,
+        name: catalog::TABLE_OID_NAME.as_bytes().to_vec(),
+        visibility: catalog_types::ColumnVisibility::Hidden,
+        width:catalog_types::ColumnWidth::Default,
+        not_null_for_read: true,
+        auto_increment: false,
+        generated: false,
+        column_type: binding::column_type(logical, false)?,
+    });
+    let slots = table.codec().columns().iter().map(|c| c.id)
+        .chain([catalog::TABLE_OID_COLUMN]).collect();
+    Ok(ReadTable {
+        virtuals: table.virtual_columns().clone(),
+        name: table.name.as_bytes().to_vec(),
+        columns,
+        slots,
+        primary_key: (!table.has_descendants()).then(||table.codec().columns()[table.codec().primary_slot()].id),
+
+        ordinary_columns: true,
+        fulltext_columns: false,
+        handle: Source::Stored(table),
+    })
+}
+
+fn virtual_table(
+    relation: &catalog::ResolvedRelation<'_, '_>,
+    view: VirtualSource,
+) -> error::Result<ReadTable<Source>> {
+    let oid = relation.oid();
+    let version = relation.revision()?;
+    let columns = crate::system_view::columns(view.fields());
+    let name = relation.name().table.as_bytes().to_vec();
+    Ok(ReadTable {
+        handle: Source::Virtual(catalog::RelationVersion { oid, revision: version }, view),
+        name,
+        slots: columns.iter().map(|c| c.id).collect(),
+        columns: catalog_types::Table {
+            schema: relation.name().schema.as_bytes().to_vec(),
+            id: oid,
+            version,
+            has_triggers: false,
+            columns,
+        },
+        primary_key: None,
+
+        ordinary_columns: true,
+        fulltext_columns: false,
+        virtuals: Default::default(),
+    })
 }

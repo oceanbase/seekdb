@@ -16,20 +16,18 @@
 
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
-use optimizer::Unsupported;
+
 use catalog_types::FulltextIndex;
-use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
-use values::ScalarValue;
-use query::{
-    BoundParameter, Var, Comparison, ComparisonOperator, Expr, Predicate, RelationIndex,
-    ColumnRef,
-};
 #[cfg(test)]
 use charset::TextCollation;
+use executor::plan::IndexSearch;
+use executor::plan::{PrimaryKeyOperand, PrimaryKeySelection};
+use query::{BoundParameter, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, RelationIndex, Var};
+use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
-    Index { storage: I, value: ScalarValue },
+    Index { storage: I, value: IndexSearch },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
@@ -48,7 +46,7 @@ pub(super) fn read_access<I, E>(
     filter: &[SearchKey<'_>],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, ScalarValue)>, E>,
+    find_index: impl FnOnce(u64) -> Result<Option<(I, IndexSearch)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
@@ -74,7 +72,7 @@ pub(super) struct SearchKey<'a> {
 
 /// Native key probes rely on the comparison's original ordering. A remapped
 /// operator must still execute as a filter, even if its SQL spelling is unchanged.
-fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
+pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
     match operator {
         ComparisonOperator::Native(comparison) => Some(comparison),
         ComparisonOperator::Catalog(procedure) => {
@@ -96,10 +94,15 @@ pub(super) fn search_keys(filter: &[Predicate]) -> Vec<SearchKey<'_>> {
                 if let Expr::Column(ColumnRef::Column(column)) = left {
                     keys.push(SearchKey { column, strategy, value: right });
                 }
-                if strategy == Comparison::Eq {
-                    if let Expr::Column(ColumnRef::Column(column)) = right {
-                        keys.push(SearchKey { column, strategy, value: left });
-                    }
+                if let Expr::Column(ColumnRef::Column(column)) = right {
+                    let strategy = match strategy {
+                        Comparison::Ge => Comparison::Le,
+                        Comparison::Gt => Comparison::Lt,
+                        Comparison::Le => Comparison::Ge,
+                        Comparison::Lt => Comparison::Gt,
+                        other => other,
+                    };
+                    keys.push(SearchKey { column, strategy, value: left });
                 }
             }
             Predicate::Between {
@@ -152,7 +155,38 @@ pub(super) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> Pri
     }
 }
 
-pub(super) fn index_search_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+pub(super) fn index_search_key(
+    filter: &[SearchKey<'_>],
+    column_id: u64,
+    use_range: bool,
+) -> Option<IndexSearch> {
+    if let Some(value) = equality_key(filter, column_id) {
+        return Some(IndexSearch::Point(value));
+    }
+    if !use_range {
+        return None;
+    }
+    let mut lower = i64::MIN;
+    let mut upper = i64::MAX;
+    let mut found = false;
+    for key in filter {
+        if key.column.catalog_id() != Some(query::CatalogColumnId(column_id)) { continue; }
+        let Some(PrimaryKeyOperand::Signed(value)) = key_operand(key.value) else { continue };
+        match key.strategy {
+            Comparison::Gt => lower = lower.max(value.saturating_add(1)),
+            Comparison::Ge => lower = lower.max(value),
+            Comparison::Lt => upper = upper.min(value.saturating_sub(1)),
+            Comparison::Le => upper = upper.min(value),
+            _ => continue,
+        }
+        found = true;
+    }
+    // The executor rechecks the predicates, including strict bounds at
+    // either end of the signed key space.
+    found.then_some(IndexSearch::SignedRange { lower, upper })
+}
+
+fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
     matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
             if column.column_type.sql_type.is_signed_integer() => {
@@ -170,36 +204,80 @@ pub(super) fn index_search_key(filter: &[SearchKey<'_>], column_id: u64) -> Opti
     })
 }
 
-pub(super) fn join_keys(
-    conditions: &[Predicate],
-    inner: RelationIndex,
-) -> Result<Option<(Var, u64)>, Unsupported> {
-    let [Predicate::Compare {
+pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
+    fn available(expr: &Expr, width: usize) -> bool {
+        match expr {
+            Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
+            Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
+            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. } =>
+                operands.iter().all(|v| available(v, width)),
+            _ => false,
+        }
+    }
+    matches!(predicate, Predicate::Compare { left, right, .. }
+        if available(left, width) && available(right, width))
+}
+
+pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(Vec<Var>, u64)> {
+    // Every branch must probe the same attribute. Bound the number of ranges
+    // merged per outer row; wider disjunctions keep their normal scan.
+    fn collect(condition: &Predicate, inner: RelationIndex, keys: &mut Vec<Var>) -> Option<u64> {
+        if let Predicate::Logical { operator: query::LogicalOperator::Or, operands } = condition {
+            let mut column = None;
+            for operand in operands {
+                let Expr::Predicate(branch) = operand else { return None };
+                let id = collect(branch, inner, keys)?;
+                if column.replace(id).is_some_and(|prior| prior != id) {
+                    return None;
+                }
+            }
+            return column;
+        }
+        if keys.len() >= 16 {
+            return None;
+        }
+        let (outer, id) = join_equality(condition, inner)?;
+        keys.push(outer);
+        Some(id)
+    }
+    let mut keys = Vec::new();
+    let id = collect(condition, inner, &mut keys)?;
+    Some((keys, id))
+}
+
+fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(left)),
         right: Expr::Column(ColumnRef::Column(right)),
         ..
-    }] = conditions
+    } = condition
     else {
-        return Err(Unsupported);
+        return None;
     };
     let (outer_key, inner_key) = if left.relation != inner {
         (left, right)
     } else {
         (right, left)
     };
-    if outer_key.relation.0 >= inner.0 || inner_key.relation != inner {
-        return Err(Unsupported);
+    // PostgreSQL resolves regproc and related identifiers through OID
+    // equality. Their physical key is the same integer. Keep the bound
+    // predicate as a residual check, as for same-type lookups.
+    let oid_key = |var: &Var| {
+        use sql_types::Oid;
+        matches!(var.column_type.sql_type.builtin(),
+            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR))
+    };
+    if outer_key.relation.0 >= inner.0
+        || inner_key.relation != inner
+        || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
+            && !(oid_key(outer_key) && oid_key(inner_key)))
+    {
+        return None;
     }
-    let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
-    // The same payload layout can serve different SQL equality rules. Leave
-    // the comparison as a filter unless an exact key probe is safe.
-    if *operator == ComparisonOperator::Native(Comparison::NullSafeEq) {
-        return Err(Unsupported);
-    }
-    Ok((outer_key.column_type.sql_type == inner_key.column_type.sql_type
-        && key_comparison(*operator) == Some(Comparison::Eq))
-        .then(|| (outer_key.clone(), inner_column.0)))
+    let inner_column = inner_key.catalog_id()?;
+    // Only the resolved equality operation permits an exact key probe.
+    (key_comparison(*operator) == Some(Comparison::Eq)).then_some((outer_key.clone(), inner_column.0))
 }
 
 #[cfg(test)]
@@ -230,7 +308,7 @@ mod tests {
             };
             let predicates = [predicate];
             let keys = search_keys(&predicates);
-            index_search_key(&keys, 17)
+            index_search_key(&keys, 17, false)
         };
         assert!(lookup(TextCollation::C).is_none());
     }

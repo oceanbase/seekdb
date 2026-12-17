@@ -1,0 +1,29 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE DOMAIN step_number AS int;
+BEGIN;
+CREATE TYPE steps AS RANGE (subtype=step_number);
+--switch waiter
+--error 2BP01
+--send
+DROP DOMAIN step_number;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS ranges FROM pg_range r JOIN pg_type t ON r.rngsubtype=t.oid WHERE t.typname='step_number';
+--switch default
+BEGIN;
+DROP DOMAIN step_number CASCADE;
+--switch waiter
+--error 42704
+--send
+CREATE TYPE late_steps AS RANGE (subtype=step_number);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS leftovers FROM pg_type WHERE typname IN ('step_number','steps','steps_multirange','late_steps');
+--switch default
+--disconnect waiter
+--disconnect observer

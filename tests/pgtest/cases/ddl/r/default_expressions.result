@@ -1,0 +1,22 @@
+i	note
+7	FOO
+18	42
+i	note	x
+18	42	5
+18	42	9
+18	FOO	5
+adnum	pg_typeof
+1	pg_node_tree
+2	pg_node_tree
+3	pg_node_tree
+i	note	x
+18	42	5
+18	42	9
+18	FOO	5
+NULL	42	9
+k
+3
+id	v	payload
+1	33	OLD
+2	44	OLD
+3	12	new

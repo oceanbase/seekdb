@@ -1,0 +1,11 @@
+v	key_value
+1.1	1.1
+1.2	1.2
+key_type
+numeric
+key_type
+bigint
+v	key_value
+1.1	1
+kept
+1

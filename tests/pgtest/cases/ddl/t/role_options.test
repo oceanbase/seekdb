@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE ROLE data_reader;
+CREATE ROLE data_writer;
+CREATE USER clerk NOLOGIN NOINHERIT IN ROLE data_reader;
+CREATE ROLE supervisor WITH LOGIN INHERIT;
+GRANT data_reader TO supervisor;
+SELECT rolname,rolinherit,rolcanlogin FROM pg_roles WHERE rolname IN ('clerk','supervisor') ORDER BY rolname;
+ALTER ROLE clerk LOGIN INHERIT;
+ALTER ROLE supervisor NOINHERIT;
+GRANT data_writer TO supervisor, clerk;
+--kill
+--start
+SELECT rolname,rolinherit,rolcanlogin FROM pg_authid WHERE rolname IN ('clerk','supervisor') ORDER BY rolname;
+SELECT pg_has_role('clerk','data_reader','USAGE') AS old_reader, pg_has_role('clerk','data_writer','USAGE') AS new_writer;
+SELECT pg_has_role('supervisor','data_reader','USAGE') AS old_reader, pg_has_role('supervisor','data_writer','USAGE') AS new_writer;
+BEGIN;
+ALTER ROLE supervisor INHERIT;
+REVOKE data_writer FROM supervisor;
+GRANT data_writer TO supervisor;
+SELECT pg_has_role('supervisor','data_writer','USAGE') AS txn_writer;
+ROLLBACK;
+SELECT pg_has_role('supervisor','data_writer','USAGE') AS txn_writer;
+--error 0LP01
+CREATE ROLE cyclic IN ROLE supervisor ROLE data_reader;
+SELECT to_regrole('cyclic') IS NULL AS atomic;
+DROP ROLE data_reader, data_writer, clerk, supervisor;

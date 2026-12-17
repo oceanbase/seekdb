@@ -25,7 +25,7 @@ pub(crate) use records::Records;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DatabaseId(pub u32);
 pub(crate) const GLOBAL: DatabaseId = DatabaseId(0);
-pub(crate) const FIRST: u32 = 16384;
+pub(crate) const FIRST: u32 = Oid::FIRST_USER.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocalTabletId(pub u32);
@@ -45,6 +45,9 @@ impl DatabaseId {
             return Err(Error::InvalidCatalog);
         }
         NonZeroU64::new((u64::from(self.0) << 32) | u64::from(oid.0)).ok_or(Error::InvalidCatalog)
+    }
+    pub(crate) fn decode_relation_lock(key: NonZeroU64) -> (Self, Oid) {
+        (Self((key.get() >> 32) as u32), Oid(key.get() as u32))
     }
     pub fn relation_lock(self, oid: Oid) -> Result<NonZeroU64> {
         let shared = oid.0 < FIRST && TABLES.iter().any(|d| d.shared && d.includes(oid));
@@ -93,6 +96,7 @@ impl Definition {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reader<'a> {
+    pub compiler: Option<crate::RowExpressionCompiler>,
     pub snapshot: &'a dyn View,
     pub db: DatabaseId,
     pub cache: Option<&'a crate::Cache>,
@@ -135,7 +139,7 @@ impl<'a> Reader<'a> {
         self.get(id)?.ok_or(Error::InvalidCatalog)
     }
 
-    fn lookup<T: Record>(self, index: Oid, search: &[u8]) -> Result<Option<T>> {
+    pub fn lookup<T: Record>(self, index: Oid, search: &[u8]) -> Result<Option<T>> {
         let tablet = T::DEF.secondary(self.db, index)?;
         let read = || {
             self.records(tablet)
@@ -154,21 +158,36 @@ impl<'a> Reader<'a> {
             .range(&[], None, |k, v| T::decode(primary(k)?, v))
     }
 
+    pub(crate) fn inheritance_links(self, rel: Oid) -> Result<Vec<Inheritance>> {
+        let base = Inheritance::key(rel, 0);
+        self.records(Inheritance::DEF.tablet(self.db)).range(
+            &key(base),
+            Some(&key(base + (1 << 16))),
+            |k,v| Inheritance::decode(primary(k)?,v),
+        )
+    }
+
+    pub(crate) fn partition_link(self, rel: Oid) -> Result<Inheritance> {
+        self.require::<Inheritance>(Inheritance::key(rel, 1))
+    }
+
     /// The first component of both signature indexes is NUL terminated.
-    fn named<T: Record>(self, index: Oid, name: &str) -> Result<Vec<T>> {
+    pub fn named<T: Record>(self, index: Oid, name: &str) -> Result<Vec<T>> {
         let mut lower = name.as_bytes().to_vec();
         lower.push(0);
         let mut upper = lower.clone();
         upper[name.len()] = 1;
-        self.records(T::DEF.secondary(self.db, index)?).range(
-            &lower, Some(&upper),
-            |_, v| self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?),
-        )
+        self.records(T::DEF.secondary(self.db, index)?)
+            .range(&lower, Some(&upper), |_, v| {
+                self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?)
+            })
     }
 
     /// Fixed-width numeric prefixes use an exclusive successor boundary.
     fn dependency_rows(
-        self, index: Oid, address: crate::ObjectAddress,
+        self,
+        index: Oid,
+        address: crate::ObjectAddress,
     ) -> Result<Vec<Dependency>> {
         let mut lower = pair(address.class_id, i64::from(address.object_id));
         let upper = if address.sub_id == 0 {
@@ -179,18 +198,34 @@ impl<'a> Reader<'a> {
             end.extend_from_slice(&(i64::from(address.sub_id) + 1).to_be_bytes());
             end
         };
-        self.records(Dependency::DEF.secondary(self.db, index)?).range(
-            &lower, Some(&upper), |_, v| self.require(primary(v)?),
-        )
+        self.records(Dependency::DEF.secondary(self.db, index)?)
+            .range(&lower, Some(&upper), |_, v| self.require(primary(v)?))
     }
 
-    fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
+    pub fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
         let rel = i64::from(rel);
         self.records(T::DEF.secondary(self.db, index)?).range(
             &rel.to_be_bytes(),
             Some(&(rel + 1).to_be_bytes()),
             |_, v| self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?),
         )
+    }
+
+    pub(crate) fn filenode_relation(self, space: Oid, node: Oid) -> Result<Option<Oid>> {
+        if node == Oid::INVALID {
+            return Ok(None);
+        }
+        // The non-unique pg_class index has the relation OID as a suffix.
+        let lower = pair(space, i64::from(node));
+        let upper = pair(space, i64::from(node) + 1);
+        let mut found = None;
+        for class in self.records(Class::DEF.secondary(self.db, Oid(3455))?)
+            .range(&lower, Some(&upper), |_, v| self.require::<Class>(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?))? {
+            if class.relpersistence != "t" && found.replace(class.oid).is_some() {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -201,6 +236,14 @@ pub(crate) struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    /// A descriptor embeds index and constraint names even when its
+    /// owning table layout and pg_class tuple are unchanged.
+    pub fn invalidate_relation(self, id: Oid) -> Result<()> {
+        let slot = crate::cache::slot(Class::DEF.tablet(self.read.db), &row_store::key(i64::from(id)));
+        self.tx.invalidate(&[slot])?;
+        Ok(())
+    }
+
     pub fn ids(self, count: usize) -> Result<std::ops::Range<u64>> {
         let root = if self.read.db == GLOBAL {
             Database::DEF.oid

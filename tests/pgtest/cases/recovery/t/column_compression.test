@@ -1,0 +1,22 @@
+--disable_query_log
+--error 0A000
+CREATE TABLE invalid (i int COMPRESSION pglz);
+--error 22023
+CREATE TABLE invalid (s text COMPRESSION bogus);
+CREATE TABLE t (x text COMPRESSION pglz);
+CREATE TABLE child () INHERITS (t);
+ALTER TABLE ONLY t ALTER COLUMN x SET COMPRESSION DEFAULT;
+CREATE TABLE clone (LIKE child INCLUDING COMPRESSION);
+BEGIN;
+ALTER TABLE child ALTER COLUMN x SET COMPRESSION DEFAULT;
+ROLLBACK;
+--kill
+--start
+SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
+WHERE attname='x' AND attrelid IN ('t'::regclass,'child'::regclass,'clone'::regclass) ORDER BY attrelid::regclass::text;
+ALTER TABLE t ALTER COLUMN x SET COMPRESSION DEFAULT;
+ALTER TABLE clone ALTER COLUMN x SET COMPRESSION DEFAULT;
+ALTER TABLE t ALTER COLUMN x SET COMPRESSION pglz;
+SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
+WHERE attname='x' AND attrelid IN ('t'::regclass,'child'::regclass,'clone'::regclass) ORDER BY attrelid::regclass::text;
+DROP TABLE child,t,clone;

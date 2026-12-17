@@ -97,6 +97,7 @@ impl<'sql> GroupingInput<'sql> {
                         return Err(LookupError::UnknownColumn(
                             position.to_string().into_bytes(),
                             ColumnScope::Group,
+                            None,
                         ).into());
                     };
                     if column.expression.has_aggregate(scope) || column.expression.has_window(scope) {
@@ -150,7 +151,7 @@ pub(crate) fn bind_column_reference(
         unreachable!("nonempty column path")
     };
     let name = name.as_text();
-    let unknown = || LookupError::UnknownColumn(qualified_name(path, 0, context), location);
+    let unknown = || LookupError::UnknownColumn(qualified_name(path, 0, context), location, Some(path[0].span().start));
     let table_value = if location == ColumnScope::Having {
         let mut values = scope
             .grouping

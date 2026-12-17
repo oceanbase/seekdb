@@ -14,7 +14,7 @@ permissions:
 
 env:
   CARGO_TARGET_DIR: target
-  SEEKDB_BINARY_PATH: target/ci/seekdb
+  SEEKDB_BINARY_PATH: target/release/seekdb
   SEEKDB_CACHE_NFS_ROOT: /data/storage/jenkins_on_k8s/results/seekdb/_cache
 
 jobs:

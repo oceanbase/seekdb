@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE ledger (id int PRIMARY KEY, a int, b int GENERATED ALWAYS AS (a*2) STORED);
+CREATE TABLE history (r ledger);
+--delimiter //
+CREATE FUNCTION remember() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history VALUES (NEW);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER remember AFTER UPDATE ON ledger FOR EACH ROW EXECUTE FUNCTION remember();
+INSERT INTO ledger(id,a) VALUES (1,5);
+UPDATE ledger SET a=7;
+SELECT * FROM ledger;
+SELECT r FROM history;
+UPDATE ledger SET id=2,a=8;
+--kill
+--start
+SELECT * FROM ledger;
+SELECT r FROM history ORDER BY (r).id;
+DROP TABLE history;
+DROP TABLE ledger;
+DROP FUNCTION remember();

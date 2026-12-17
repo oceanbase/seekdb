@@ -1,0 +1,16 @@
+--disable_query_log
+create table ae(a int[], k int);
+insert into ae values ('{}',1),(null,2),('{1}',3);
+update ae set a[-2]=1 where k<3;
+--error 54000
+update ae set a[2147483647]=1 where k=3;
+--error 54000
+update ae set a[-2147483647]=1 where k=3;
+update ae set a[1]=1 where k=1;
+--error 42804
+update ae set a[false]=2;
+--error 42804
+update ae set a[1]=true;
+update ae set a[1.5]=7 where k=1;
+select * from ae order by k;
+drop table ae;

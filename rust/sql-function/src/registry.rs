@@ -26,6 +26,7 @@ use sql_types::{
 };
 
 pub(crate) struct ScalarEntry {
+    pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) signature: &'static ProcedureSignature,
     pub(crate) function: ScalarFunction,
 }
@@ -42,6 +43,7 @@ macro_rules! emit_registry {
     (@entry $id:ident scalar($handler:ident)) => {
         Some(Entry::Scalar(ScalarEntry {
             signature: const { procedure::signature(procedure::$id).unwrap() },
+            implementation: const { procedure::implementation(procedure::$id) },
             function: builtins::$handler,
         }))
     };
@@ -55,12 +57,13 @@ macro_rules! emit_registry {
         Some(Entry::Window(aggregate::$handler))
     };
     (@entry $id:ident aggregate) => { None };
+    (@entry $id:ident window) => { None };
     (@entry $id:ident support) => { None };
     (@entry $id:ident declaration_only) => { None };
     ($($id:ident = $oid:literal: $name:ident($($arg:ident),*) -> $result:ident
         $(, kind $kind:ident)? $(, variadic $variadic:ident)?
         , null $null:ident, $volatility:ident, $nullable:ident, $entry:ident $(($handler:ident))?
-        $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
+        $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
         #[deny(unreachable_patterns)]
         fn lookup(oid: Oid) -> Option<Entry> {
             #[cfg(any(test, feature = "test-support"))]

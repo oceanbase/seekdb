@@ -18,8 +18,8 @@ use super::*;
 use crate::sstable::macro_block;
 
 impl Sstable {
-    pub fn single_version_at(&self, through: u64) -> bool {
-        self.single_through != u64::MAX && self.single_through <= through && !self.has_pending()
+    pub fn is_single_version(&self) -> bool {
+        self.single_through != u64::MAX && !self.has_pending()
     }
     fn key_span(&self) -> Result<(Vec<u8>, Vec<u8>)> {
         let first = self.read_macroblock(0)?;

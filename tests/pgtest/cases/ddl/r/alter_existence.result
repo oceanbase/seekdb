@@ -1,0 +1,22 @@
+Warnings:
+NOTICE	00000	relation "missing" does not exist, skipping
+Warnings:
+NOTICE	00000	relation "missing" does not exist, skipping
+Warnings:
+NOTICE	00000	relation "missing" does not exist, skipping
+Warnings:
+NOTICE	42701	column "val" of relation "opt" already exists, skipping
+Warnings:
+NOTICE	00000	column "absent" of relation "opt" does not exist, skipping
+NOTICE	00000	constraint "missing" of relation "opt" does not exist, skipping
+Warnings:
+NOTICE	00000	column "missing" of relation "opt" does not exist, skipping
+NOTICE	42701	column "val" of relation "opt" already exists, skipping
+Warnings:
+NOTICE	00000	constraint "absent" of relation "opt" does not exist, skipping
+Warnings:
+NOTICE	00000	constraint "pos" of relation "opt" does not exist, skipping
+Warnings:
+NOTICE	42701	column "v" of relation "opt" already exists, skipping
+id	more	val	v
+1	2	text	3

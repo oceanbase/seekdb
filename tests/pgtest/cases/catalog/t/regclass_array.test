@@ -1,0 +1,30 @@
+--disable_query_log
+select oid,typname,typelem,typarray,typcategory from pg_type where oid in (2205,2210) order by oid;
+create table refs_a(a int not null);
+create table refs_b(x int);
+prepare show_refs(regclass[]) as select $1 as refs;
+execute show_refs('{-,"pg_class",refs_a,NULL,0}');
+execute show_refs('[-1:0]={refs_a,refs_b}');
+execute show_refs(array['refs_a'::regclass,'refs_b'::regclass]);
+execute show_refs('{}');
+--error 42P01
+execute show_refs('{absent_object}');
+prepare show_nn(regclass[]) as select conrelid::regclass as tabname, conname, convalidated, conislocal, coninhcount from pg_constraint where conrelid=any($1) order by conrelid::regclass::text collate "C",conname;
+execute show_nn('{refs_a,refs_b}');
+alter table refs_b alter x set not null;
+execute show_nn('{refs_b,refs_a}');
+select '{pg_class,0}'::regclass[] as refs;
+create table ref_store(id int primary key, items regclass[]);
+insert into ref_store values(1,'{refs_a,refs_b}'),(2,null);
+insert into ref_store(id,items[1],items[2]) values(3,'refs_b','pg_class');
+alter table refs_a rename to refs_c;
+execute show_refs('{refs_c,refs_b}');
+execute show_nn('{refs_c,refs_b}');
+select id,items,items[1] as first_item,items::text as label from ref_store order by id;
+update ref_store set items[2]='refs_c' where id=3;
+deallocate show_refs;
+deallocate show_nn;
+--kill
+--start
+select id,items from ref_store order by id;
+drop table ref_store,refs_b,refs_c;

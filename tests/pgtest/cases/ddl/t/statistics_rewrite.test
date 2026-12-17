@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TYPE datum AS (n int);
+CREATE TABLE measurements (k int, v int);
+CREATE STATISTICS by_value (mcv) ON (ROW(v)::datum), k FROM measurements;
+CREATE STATISTICS by_key (ndistinct) ON k,v FROM measurements;
+INSERT INTO measurements VALUES (1,3),(2,4),(2,4);
+ANALYZE measurements;
+SELECT s.stxname, d.stxdexpr IS NOT NULL AS expr, d.stxdmcv IS NOT NULL AS mcv
+FROM pg_statistic_ext s JOIN pg_statistic_ext_data d ON s.oid=d.stxoid ORDER BY s.stxname;
+--error 0A000
+ALTER TYPE datum ALTER ATTRIBUTE n TYPE text CASCADE;
+--kill
+--start
+SELECT count(*) AS preserved FROM pg_statistic_ext_data;
+BEGIN;
+ALTER TABLE measurements ALTER COLUMN k TYPE bigint;
+SELECT count(*) AS obsolete FROM pg_statistic_ext_data;
+ROLLBACK;
+SELECT count(*) AS restored FROM pg_statistic_ext_data;
+ALTER TABLE measurements ALTER COLUMN k TYPE bigint;
+SELECT count(*) AS stale FROM pg_statistic_ext_data;
+VACUUM measurements;
+SELECT count(*) AS after_vacuum FROM pg_statistic_ext_data;
+VACUUM ANALYZE measurements;
+SELECT count(*) AS collected FROM pg_statistic_ext_data;
+DROP TABLE measurements;
+DROP TYPE datum;
+SELECT count(*) AS remaining FROM pg_statistic_ext_data;

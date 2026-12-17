@@ -1,0 +1,14 @@
+tgname	tgtype	tgenabled
+del	10	O
+upd	16	O
+relname
+called
+id
+1
+2
+count
+0
+Warnings:
+NOTICE	00000	drop cascades to trigger upd on table tasks
+count
+0

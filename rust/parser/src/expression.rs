@@ -108,6 +108,11 @@ impl Node {
         (node.kind == Kind::SetCollation).then(|| (collation_argument(node), collation_name(node)))
     }
 
+    pub fn collation_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::SetCollation).then(|| collation_specification(node).start)
+    }
+
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
         is_literal(self).then(|| expression_literal(self))
     }
@@ -341,7 +346,7 @@ pub fn call_name(call: &Node) -> &str {
     }
     match call.kind {
         Kind::GroupConcat => "group_concat",
-        Kind::ArrayLiteral => "array",
+        Kind::ArrayLiteral | Kind::ArrayConstructor => "array",
         Kind::ArrayMembership => "array_contains",
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
@@ -394,6 +399,14 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
 
 impl Node {
     pub fn statement_timestamp(&self) -> Option<(bool, u64)> {
+        self.timestamp_with_default_precision(0)
+    }
+
+    pub fn is_local_timestamp(&self) -> bool {
+        call_name(self.unparenthesized()) == "localtimestamp"
+    }
+
+    pub fn timestamp_with_default_precision(&self, digits: u64) -> Option<(bool, u64)> {
         let call = self.unparenthesized();
         let utc = match call.kind {
             Kind::CurrentTimestamp => false,
@@ -401,7 +414,7 @@ impl Node {
             _ => return None,
         };
         let precision = match call_arguments(call) {
-            [] => 0,
+            [] => digits,
             [argument] if argument.kind() == Kind::Int =>
                 integer_literal_value(argument),
             _ => return None,
@@ -465,6 +478,17 @@ impl Node {
         parameters.iter().enumerate().any(|(index, parameter)| {
             parameters[..index].iter().any(|previous| previous.as_text() == parameter.as_text())
         })
+    }
+
+    pub fn array_constructor_elements(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayConstructor).then(|| call_arguments(call))
+    }
+
+    pub fn array_comparison(&self) -> Option<(&str, bool, &[Node])> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayComparison)
+            .then(|| (call.text.as_str(), call.value != 0, call_arguments(call)))
     }
 
     pub fn array_membership_operands(&self) -> Option<&[Node]> {
@@ -623,6 +647,13 @@ pub struct FunctionSyntax<'a> {
     pub arguments: &'a [Node],
     pub quantifier: AggregateQuantifier,
     pub window: Option<WindowSpec<'a>>,
+    order: &'a [Node],
+}
+
+impl<'a> FunctionSyntax<'a> {
+    pub fn order(&self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'a>> {
+        self.order.iter().map(crate::query::sort_key)
+    }
 }
 
 impl Node {
@@ -642,6 +673,7 @@ impl Node {
             arguments: call_arguments(call),
             quantifier: aggregate_quantifier(call),
             window,
+            order: aggregate_order(call),
         })
     }
 
@@ -677,6 +709,19 @@ impl Node {
         Some((schema.text.as_str(), node.text.as_str(), args))
     }
 
+    pub fn record_star(&self) -> Option<&Node> {
+        (self.kind == Kind::FieldSelect && self.children[1].kind == Kind::Star)
+            .then(|| &self.children[0])
+    }
+
+    pub fn record_field(&self) -> Option<(&Node, &str)> {
+        (self.kind == Kind::FieldSelect && self.children[1].kind != Kind::Star)
+            .then(|| (&self.children[0], self.children[1].text.as_str()))
+    }
+    pub fn record_values(&self) -> Option<&[Node]> {
+        (self.kind == Kind::ExprList).then_some(self.children.as_slice())
+    }
+
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
@@ -684,7 +729,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "timestamp" | "date" | "time" | "year" | "json")
+            "signed" | "unsigned" | "binary" | "datetime" | "time" | "year" | "json")
         {
             return None;
         }
@@ -763,6 +808,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
     // SQL type aliases denote system types even if a namesake row type
     // exists in a schema ahead of pg_catalog.
     let canonical = match target.text.as_str() {
+        "date" => "date", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
         "smallint" => "int2", "int" => "int4", "bigint" => "int8",
         "bool" | "boolean" => "bool", "char" => "bpchar",
         "varchar" => "varchar", "text" => "text",
@@ -816,7 +862,8 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "geometry" => TypeName::Geometry,
             "signed" => TypeName::Signed,
             "unsigned" => TypeName::Unsigned,
-            // A PostgreSQL cast may refer to an arbitrary catalog name.
+            // PostgreSQL cast targets include catalog type names. Syntax
+            // inspection must leave their resolution to the binder.
             _ if target.kind == Kind::CastType => TypeName::Named,
             _ => unreachable!(),
         },

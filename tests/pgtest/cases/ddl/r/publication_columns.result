@@ -1,0 +1,15 @@
+pubname	pubinsert	pubupdate	pubdelete	pubtruncate	pubviaroot
+ns	t	t	t	t	f
+stream	t	f	f	t	t
+prattrs
+1 3
+refclassid	refobjsubid	deptype
+pg_class	0	a
+pg_class	1	n
+pg_class	3	n
+pg_publication	0	a
+pubname
+ns
+stream
+count
+0

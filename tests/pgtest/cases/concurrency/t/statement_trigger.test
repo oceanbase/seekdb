@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE events(id int);
+CREATE FUNCTION log_events() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE TABLE seen(id int)''; RETURN NULL; END';
+BEGIN;
+CREATE TRIGGER log_insert BEFORE INSERT ON events EXECUTE FUNCTION log_events();
+--switch waiter
+--send
+INSERT INTO events VALUES (1),(2);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT relname FROM pg_class WHERE relname='seen';
+--switch default
+BEGIN;
+DROP TRIGGER log_insert ON events;
+--switch waiter
+--send
+INSERT INTO events VALUES (3);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT * FROM events ORDER BY id;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP FUNCTION log_events();
+DROP TABLE seen;
+DROP TABLE events;

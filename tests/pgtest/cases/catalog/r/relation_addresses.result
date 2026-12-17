@@ -1,0 +1,22 @@
+both_null	one_null	same	different
+f	t	t	t
+v
+NULL
+no_storage
+t
+retired
+t
+relname	mapped_oid
+pg_class_oid_index	pg_class_oid_index
+samples	samples
+samples_pkey	samples_pkey
+mismatches
+0
+allow_system_table_mods
+off
+id	note
+a	ok
+relname
+readings
+readings_note
+samples_pkey

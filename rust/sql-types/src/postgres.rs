@@ -18,6 +18,50 @@ use crate::SqlType;
 use std::cmp::Ordering;
 
 pub mod builtins;
+pub mod acl;
+
+/// PostgreSQL date output style shared by stored definitions and diagnostics.
+#[derive(Clone, Copy)]
+pub enum DateStyle {
+    Iso,
+    German,
+    Numeric { separator: char, day_first: bool },
+}
+
+impl DateStyle {
+    pub fn parse(style: &str) -> Self {
+        match style.split_once(", ") {
+            Some(("German", _)) => Self::German,
+            Some((format @ ("Postgres" | "SQL"), order)) => Self::Numeric {
+                separator: if format == "SQL" { '/' } else { '-' },
+                day_first: order == "DMY",
+            },
+            _ => Self::Iso,
+        }
+    }
+
+    pub fn format(self, iso: String) -> String {
+        let Some((year, rest)) = iso.split_once('-') else { return iso };
+        let Some((month, day)) = rest.split_once('-') else { return iso };
+        match self {
+            Self::Iso => iso,
+            Self::German => format!("{day}.{month}.{year}"),
+            Self::Numeric { separator: sep, day_first: true } => format!("{day}{sep}{month}{sep}{year}"),
+            Self::Numeric { separator: sep, day_first: false } => format!("{month}{sep}{day}{sep}{year}"),
+        }
+    }
+}
+
+pub mod identifier;
+pub mod record;
+mod money;
+mod point;
+mod float;
+pub use float::FloatText;
+pub use point::{Geometry, Point, PointError};
+mod network;
+pub use network::Network;
+pub use money::Money;
 pub mod routines;
 
 /// A catalog object number, interpreted within a catalog and database.
@@ -27,9 +71,9 @@ pub struct Oid(pub u32);
 
 impl Oid {
     pub const INVALID: Self = Self(0);
+    pub const FIRST_USER: Self = Self(16384);
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
-    pub(crate) const RECORD: Self = Self(2249);
 }
 
 impl From<Oid> for i64 {
@@ -91,40 +135,145 @@ types! {
     REGPROC = 24, "regproc", 4;
     TEXT = 25, "text", -1;
     OID = 26, "oid", 4;
+    TID = 27, "tid", 6;
+    XID = 28, "xid", 4;
+    CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
+    JSON = 114, "json", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
-    POINT = 600, "point", 16, catalog_only;
-    PATH = 602, "path", -1, catalog_only;
-    BOX = 603, "box", 32, catalog_only;
+    TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;
+    INDEX_AM_HANDLER = 325, "index_am_handler", 4, catalog_only;
+    POINT = 600, "point", 16;
+    LSEG = 601, "lseg", 32;
+    PATH = 602, "path", -1;
+    BOX = 603, "box", 32;
+    POLYGON = 604, "polygon", -1;
+    CIDR = 650, "cidr", -1;
+    CIDR_ARRAY = 651, "_cidr", -1;
     FLOAT4 = 700, "float4", 4;
     FLOAT8 = 701, "float8", 8;
     UNKNOWN = 705, "unknown", -2;
     CIRCLE = 718, "circle", 24, catalog_only;
-    MONEY = 790, "money", 8, catalog_only;
-    INET = 869, "inet", -1, catalog_only;
+    MONEY = 790, "money", 8;
+    INET = 869, "inet", -1;
+    CHAR_ARRAY = 1002, "_char", -1;
+    NAME_ARRAY = 1003, "_name", -1;
+    INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
-    TEXT_ARRAY = 1009, "_text", -1, catalog_only;
+    TEXT_ARRAY = 1009, "_text", -1;
     INT8_ARRAY = 1016, "_int8", -1, catalog_only;
-    ACLITEM = 1033, "aclitem", 16, catalog_only;
-    ACLITEM_ARRAY = 1034, "_aclitem", -1, catalog_only;
+    FLOAT4_ARRAY = 1021, "_float4", -1;
+    FLOAT8_ARRAY = 1022, "_float8", -1;
+    OID_ARRAY = 1028, "_oid", -1;
+    ACLITEM = 1033, "aclitem", 16;
+    ACLITEM_ARRAY = 1034, "_aclitem", -1;
+    INET_ARRAY = 1041, "_inet", -1;
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
-    DATE = 1082, "date", 4, catalog_only;
+    DATE = 1082, "date", 4;
     TIME = 1083, "time", 8, catalog_only;
-    TIMESTAMP = 1114, "timestamp", 8, catalog_only;
-    TIMESTAMP_WITH_TIME_ZONE = 1184, "timestamptz", 8, catalog_only;
-    INTERVAL = 1186, "interval", 16, catalog_only;
+    TIMESTAMP = 1114, "timestamp", 8;
+    TIMESTAMPTZ = 1184, "timestamptz", 8;
+    INTERVAL = 1186, "interval", 16;
     TIME_WITH_TIME_ZONE = 1266, "timetz", 12, catalog_only;
     NUMERIC = 1700, "numeric", -1;
+    REGPROCEDURE = 2202, "regprocedure", 4;
+    REGOPERATOR = 2204, "regoperator", 4;
+    REGCLASS = 2205, "regclass", 4;
     REGTYPE = 2206, "regtype", 4;
+    REGCLASS_ARRAY = 2210, "_regclass", -1;
+    RECORD = 2249, "record", -1, catalog_only;
+    CSTRING = 2275, "cstring", -2;
     ANY = 2276, "any", 4;
+    ANYARRAY = 2277, "anyarray", -1;
+    VOID = 2278, "void", 4;
+    TRIGGER = 2279, "trigger", 4;
+    LANGUAGE_HANDLER = 2280, "language_handler", 4, catalog_only;
     INTERNAL = 2281, "internal", size_of::<usize>() as i16, catalog_only;
-    ANY_ELEMENT = 2283, "anyelement", 4, catalog_only;
-    PG_LSN = 3220, "pg_lsn", 8, catalog_only;
+    ANYELEMENT = 2283, "anyelement", 4;
+    ANYNONARRAY = 2776, "anynonarray", 4;
+    PG_LSN = 3220, "pg_lsn", 8;
+    ANYENUM = 3500, "anyenum", 4;
     JSONB = 3802, "jsonb", -1, catalog_only;
     ANY_RANGE = 3831, "anyrange", -1, catalog_only;
+    REGNAMESPACE = 4089, "regnamespace", 4;
+    REGROLE = 4096, "regrole", 4;
     ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
+    XID8 = 5069, "xid8", 8;
+    ANYCOMPATIBLE = 5077, "anycompatible", 4;
+    ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
 }
+
+/// The signed scalar carrier preserves unsigned WAL order by flipping the high bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lsn(pub u64);
+
+impl Lsn {
+    pub fn parse(text: &str) -> Option<Self> {
+        fn half(raw: &str) -> Option<u64> {
+            if !(1..=8).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u64::from_str_radix(raw, 16).ok()
+        }
+        let (high, low) = text.split_once('/')?;
+        Some(Self(half(high)? << 32 | half(low)?))
+    }
+
+    pub fn packed(self) -> i64 {
+        self.0 as i64 ^ i64::MIN
+    }
+
+    pub fn unpack(value: i64) -> Self {
+        Self((value ^ i64::MIN) as u64)
+    }
+}
+
+impl std::fmt::Display for Lsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:X}/{:08X}", self.0 >> 32, self.0 as u32)
+    }
+}
+
+/// PostgreSQL's tid has a 32-bit block number and a 16-bit offset.
+/// Its scalar slot keeps the two fields in block-major order.
+#[derive(Clone, Copy, Debug)]
+pub struct TupleId {
+    block: u32,
+    offset: u16,
+}
+
+impl TupleId {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (block, offset) = text.trim().strip_prefix('(')?.strip_suffix(')')?.split_once(',')?;
+        let block = block.trim_start().parse::<i64>().ok()?;
+        let offset = offset.trim_start().parse::<u16>().ok()?;
+        if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&block) {
+            return None;
+        }
+        Some(Self { block: block as u32, offset })
+    }
+
+    pub fn packed(self) -> i64 {
+        (i64::from(self.block) << 16) | i64::from(self.offset)
+    }
+
+    pub fn unpack(value: i64) -> Option<Self> {
+        Some(Self { block: (value >> 16).try_into().ok()?, offset: value as u16 })
+    }
+}
+
+impl std::fmt::Display for TupleId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({},{})", self.block, self.offset)
+    }
+}
+/// Seed and bind the same bytewise collations (OID, name and provider).
+pub const COLLATIONS: &[(Oid, &str, &str)] = &[
+    (Oid(100), "default", "d"),
+    (Oid(950), "C", "c"),
+    (Oid(951), "POSIX", "c"),
+];
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
 pub fn parse_boolean(input: &str) -> Option<bool> {
@@ -140,8 +289,43 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 }
 
 impl Oid {
+    pub fn array_type(self) -> Option<Self> {
+        Self::BUILTINS.iter().copied().find(|ty| {
+            !matches!(*ty, Self::INT2_VECTOR | Self::OID_VECTOR) && ty.array_element() == Some(self)
+        })
+    }
+
+    pub fn storage(self) -> &'static str {
+        match self {
+            Self::NUMERIC | Self::INET | Self::CIDR => "m",
+            Self::INT2_VECTOR | Self::OID_VECTOR => "p",
+            _ if self.len_bytes() == -1 => "x",
+            _ => "p",
+        }
+    }
+
     pub const fn pseudo(self) -> bool {
-        matches!(self, Self::UNKNOWN | Self::ANY | Self::ANY_ELEMENT | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE)
+        matches!(
+            self,
+            Self::UNKNOWN
+                | Self::CSTRING
+                | Self::ANY
+                | Self::ANYARRAY
+                | Self::RECORD
+                | Self::VOID
+                | Self::TRIGGER
+                | Self::ANYELEMENT
+                | Self::ANYNONARRAY
+                | Self::ANYENUM
+                | Self::ANYCOMPATIBLE
+                | Self::ANYCOMPATIBLEARRAY
+                | Self::TABLE_AM_HANDLER
+                | Self::INDEX_AM_HANDLER
+                | Self::LANGUAGE_HANDLER
+                | Self::INTERNAL
+                | Self::ANY_RANGE
+                | Self::ANY_MULTIRANGE
+        )
     }
 
     pub const fn display_name(self) -> &'static str {
@@ -152,14 +336,23 @@ impl Oid {
             Self::INT2 => "smallint",
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
+            Self::INT2_ARRAY => "smallint[]",
+            Self::OID_ARRAY => "oid[]",
+            Self::REGCLASS_ARRAY => "regclass[]",
+            Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INT8_ARRAY => "bigint[]",
-            Self::TEXT_ARRAY => "text[]",
-            Self::ACLITEM_ARRAY => "aclitem[]",
             Self::TIME => "time without time zone",
             Self::TIME_WITH_TIME_ZONE => "time with time zone",
+            Self::INET_ARRAY => "inet[]",
+            Self::CIDR_ARRAY => "cidr[]",
+            Self::FLOAT4_ARRAY => "real[]",
+            Self::FLOAT8_ARRAY => "double precision[]",
+            Self::TEXT_ARRAY => "text[]",
+            Self::NAME_ARRAY => "name[]",
+            Self::ACLITEM_ARRAY => "aclitem[]",
             Self::TIMESTAMP => "timestamp without time zone",
-            Self::TIMESTAMP_WITH_TIME_ZONE => "timestamp with time zone",
+            Self::TIMESTAMPTZ => "timestamp with time zone",
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
@@ -170,34 +363,46 @@ impl Oid {
 
     pub const fn category(self) -> &'static str {
         match self {
-            Self::ANY | Self::ANY_ELEMENT | Self::INTERNAL | Self::ANY_RANGE | Self::ANY_MULTIRANGE => "P",
             Self::UNKNOWN => "X",
-            Self::BOOL => "B",
-            Self::BYTEA | Self::PG_LSN | Self::JSONB | Self::ACLITEM => "U",
-            Self::POINT | Self::PATH | Self::BOX | Self::CIRCLE => "G",
-            Self::INET => "I",
-            Self::DATE | Self::TIME | Self::TIMESTAMP
-            | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP_WITH_TIME_ZONE => "D",
+            _ if self.pseudo() => "P",
+            Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INTERVAL => "T",
+            Self::INET | Self::CIDR => "I",
+            Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
+            Self::BOOL => "B",
+            Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
-            Self::INT2_VECTOR | Self::OID_VECTOR | Self::INT4_ARRAY | Self::INT8_ARRAY
-            | Self::TEXT_ARRAY | Self::ACLITEM_ARRAY => "A",
+            Self::INT2_VECTOR
+            | Self::OID_VECTOR
+            | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
+            | Self::INT2_ARRAY | Self::INT8_ARRAY
+            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
+            | Self::CHAR_ARRAY
+            | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
     }
 
     pub const fn preferred(self) -> bool {
-        matches!(self, Self::BOOL | Self::TEXT | Self::OID | Self::FLOAT8
-            | Self::INET | Self::TIMESTAMP_WITH_TIME_ZONE | Self::INTERVAL)
+        matches!(
+            self,
+            Self::BOOL
+                | Self::TEXT
+                | Self::OID
+                | Self::INET
+                | Self::FLOAT8
+                | Self::TIMESTAMPTZ
+                | Self::INTERVAL
+        )
     }
 
     /// Catalog defaults are applied only when binding an unmodified name.
     pub const fn default_collation(self) -> Oid {
         match self {
-            Self::NAME => Oid::C_COLLATION,
-            Self::TEXT | Self::TEXT_ARRAY | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE => Oid::DEFAULT_COLLATION,
+            Self::NAME | Self::NAME_ARRAY => Oid::C_COLLATION,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
             _ => Oid::INVALID,
         }
     }
@@ -233,3 +438,6 @@ comparisons! {
     Gt, ">", is_gt;
     Ge, ">=", is_ge;
 }
+
+mod array;
+pub use array::{Array, decode_text_array, encode_text_array};

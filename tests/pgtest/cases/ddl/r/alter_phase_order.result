@@ -1,0 +1,8 @@
+relname	conname	conislocal	coninhcount
+late	positive	t	0
+count
+0
+relname	conname	conislocal	coninhcount
+early	positive	f	1
+late	positive	f	1
+measures	positive	t	0

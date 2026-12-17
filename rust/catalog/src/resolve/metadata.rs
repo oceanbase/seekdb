@@ -1,0 +1,471 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Generate metadata from the same catalog snapshot used for binding.
+use super::*;
+use values::ScalarValue;
+
+fn text(input: impl AsRef<[u8]>) -> ScalarValue {
+    ScalarValue::binary(input.as_ref().into())
+}
+
+impl Resolver<'_, '_> {
+    pub fn relation_is_updatable(self, oid: Oid, triggers: bool) -> Result<i32> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(0) };
+        let mut writes = crate::view::WriteCapabilities::new(triggers);
+        Ok(writes.get(self.reader, &class)?.events.mask())
+    }
+
+    pub fn column_is_updatable(self, oid: Oid, number: i16, triggers: bool) -> Result<bool> {
+        if number <= 0 {
+            return Ok(false);
+        }
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(false) };
+        let mut writes = crate::view::WriteCapabilities::new(triggers);
+        Ok(writes.get(self.reader, &class)?.column(number as u64).updatable())
+    }
+
+    pub fn object_acl(self, class: Oid, id: Oid, sub: i32) -> Result<Option<String>> {
+        let read = self.reader;
+        Ok(match class {
+            c if c == Class::DEF.oid && sub != 0 => {
+                let Ok(number) = i16::try_from(sub) else { return Ok(None) };
+                let key = Attribute::key_for(id, number);
+                read.get::<Attribute>(key)?.and_then(|a| a.attacl)
+            }
+            c if c == Class::DEF.oid => read.get::<Class>(id)?.and_then(|r| r.relacl),
+            c if c == Proc::DEF.oid => read.get::<Proc>(id)?.and_then(|r| r.proacl),
+            c if c == TypeDefinition::DEF.oid => read.get::<TypeDefinition>(id)?.and_then(|r| r.typacl),
+            c if c == Database::DEF.oid => read.get::<Database>(id)?.and_then(|r| r.datacl),
+            c if c == Namespace::DEF.oid => read.get::<Namespace>(id)?.and_then(|r| r.nspacl),
+            _ => None,
+        })
+    }
+
+    /// A constraint error can expose a whole key only when every part
+    /// of the key is readable, including at deferred validation time.
+    pub fn can_read_columns(self, oid: Oid, columns: &[u64]) -> Result<bool> {
+        use sql_types::postgres::acl::Privileges;
+        let class = self.reader.require::<Class>(oid)?;
+        let access = self.reader.column_access(&class, self.current_role()?, Privileges::default(), true)?;
+        Ok(access.is_none_or(|a| columns.iter().all(|&id| a.allows(id, Privileges::SELECT))))
+    }
+
+    pub fn has_column_privilege(
+        self, oid: Oid, column: Option<crate::AttributeColumn<'_>>, role: Oid,
+        modes: sql_types::postgres::acl::Privileges, options: sql_types::postgres::acl::Privileges,
+    ) -> Result<Option<bool>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        let role = if self.reader.get::<Role>(role)?.is_some() { role } else { Oid::INVALID };
+        self.reader.has_column_grant(&class, column, role, modes, options)
+    }
+
+    pub fn has_object_privilege(
+        self, oid: Oid, role: Oid, modes: sql_types::postgres::acl::Privileges,
+        options: sql_types::postgres::acl::Privileges, kind: AclKind,
+    ) -> Result<Option<bool>> {
+        if kind == AclKind::Function {
+            return self.reader.get::<Proc>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::Type {
+            let Some(mut row) = self.reader.get::<TypeDefinition>(oid)? else { return Ok(None) };
+            // An array of multiranges goes through both ownership links.
+            if row.typelem != Oid::INVALID && row.typcategory == "A" {
+                row = self.reader.require::<TypeDefinition>(row.typelem)?;
+            }
+            if row.typtype == "m" {
+                let owner = self.multirange_owner(row.oid)?.ok_or(Error::InvalidCatalog)?;
+                row = self.reader.require::<TypeDefinition>(owner)?;
+            }
+            return self.reader.has_acl(&row, role, modes, options).map(Some);
+        }
+        if kind == AclKind::Database {
+            return self.reader.get::<Database>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::Schema {
+            return self.reader.get::<Namespace>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if kind == AclKind::Sequence && class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        let role = if role != Oid::INVALID && self.reader.get::<Role>(role)?.is_none() {
+            Oid::INVALID
+        } else {
+            role
+        };
+        let granted = !self.reader.relation_rights(&class, role)?.intersection(modes).is_empty()
+            || (!options.is_empty() && !self.reader.relation_options(&class, role)?.intersection(options).is_empty());
+        Ok(Some(granted))
+    }
+
+    pub fn sequence_parameters(self, oid: Oid, role: Oid) -> Result<Vec<ScalarValue>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        self.reader.check_sequence(&class, role, crate::SequenceAccess::Parameters)?;
+        let s = self.reader.require::<Sequence>(oid)?;
+        Ok([s.seqstart, s.seqmin, s.seqmax, s.seqincrement, s.seqcycle, s.seqcache, i64::from(s.seqtypid)]
+            .into_iter().map(ScalarValue::bigint).collect())
+    }
+
+    pub fn sequence_row(
+        self, oid: Oid, role: Oid, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Vec<ScalarValue>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        self.reader.check_sequence(&class, role, crate::SequenceAccess::Select)?;
+        let p = self.sequence_position(&class, tx)?.ok_or(Error::InvalidCatalog)?;
+        Ok(vec![ScalarValue::bigint(p.value), ScalarValue::bigint(p.log_cnt.into()), ScalarValue::bigint(p.called.into())])
+    }
+
+    pub(crate) fn sequence_data(
+        self, oid: Oid, role: Oid, tx: &dyn catalog_storage::Edit,
+    ) -> Result<Vec<ScalarValue>> {
+        use sql_types::postgres::acl::Privileges;
+        let hidden = || vec![ScalarValue::NULL; 3];
+        let Some(class) = self.reader.get::<Class>(oid)? else {
+            return Ok(hidden());
+        };
+        if class.relkind != "S"
+            || !self.path.can_access(&self.reader.require::<Namespace>(class.relnamespace)?.nspname)
+            || !self.reader.relation_rights(&class, role)?.contains(Privileges::SELECT)
+        {
+            return Ok(hidden());
+        }
+        let p = self.sequence_position(&class, Some(tx))?.ok_or(Error::InvalidCatalog)?;
+        Ok(vec![
+            ScalarValue::bigint(p.value),
+            ScalarValue::bigint(p.called.into()),
+            ScalarValue::bigint(sql_types::postgres::Lsn(p.page_lsn).packed()),
+        ])
+    }
+
+    pub fn sequence_last_value(
+        self, oid: Oid, role: Oid, tx: &dyn catalog_storage::Edit,
+    ) -> Result<Option<i64>> {
+        let class = self.reader.get::<Class>(oid)?.ok_or(Error::TableNotFound)?;
+        if class.relkind != "S" {
+            return Err(Error::NotSequence(class.relname));
+        }
+        let ns = self.reader.require::<Namespace>(class.relnamespace)?;
+        if !self.path.can_access(&ns.nspname) {
+            return Ok(None);
+        }
+        self.visible_sequence_value(&class, self.reader.relation_rights(&class, role)?, Some(tx))
+    }
+
+    fn visible_sequence_value(
+        self, class: &Class, rights: sql_types::postgres::acl::Privileges, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Option<i64>> {
+        use sql_types::postgres::acl::Privileges;
+        if rights.intersection(Privileges::SELECT.union(Privileges::USAGE)).is_empty() {
+            return Ok(None);
+        }
+        let position = self.sequence_position(class, tx)?;
+        Ok(position.filter(|p| p.called).map(|p| p.value))
+    }
+
+    fn sequence_position(
+        self, class: &Class, tx: Option<&dyn catalog_storage::Edit>,
+    ) -> Result<Option<catalog_storage::SequencePosition>> {
+        let root = class.root(self.reader.db)?;
+        Ok(match tx {
+            Some(tx) => tx.sequence_position(root)?,
+            None => self.reader.snapshot.sequence_position(root)?,
+        })
+    }
+
+    fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
+        use catalog_storage::ObjectLockMode::*;
+        let mut rows = Vec::new();
+        let snapshot = self.reader.snapshot.lock_activity()?;
+        for (id, pid) in snapshot.owners {
+            // SeekDB reserves a full transaction ID when it registers a
+            // transaction. PG's xid is the low 32 bits of that identifier.
+            let virtual_id = text(format!("{pid}/{}", id));
+            for (kind, vxid, xid, fast) in [
+                ("virtualxid", virtual_id.clone(), ScalarValue::NULL, 1),
+                ("transactionid", ScalarValue::NULL, ScalarValue::bigint(i64::from(id as u32)), 0),
+            ] {
+                rows.push(vec![
+                    text(kind), ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, vxid, xid, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                    virtual_id.clone(), ScalarValue::bigint(i64::from(pid as i32)), text("ExclusiveLock"),
+                    ScalarValue::bigint(1), ScalarValue::bigint(fast), ScalarValue::NULL,
+                ]);
+            }
+        }
+        for lock in snapshot.objects {
+            let (database, relation) = DatabaseId::decode_relation_lock(lock.relation);
+            let mode = match lock.mode {
+                AccessShare => "AccessShareLock",
+                RowShare => "RowShareLock",
+                RowExclusive => "RowExclusiveLock",
+                ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+                Share => "ShareLock",
+                ShareRowExclusive => "ShareRowExclusiveLock",
+                Exclusive => "ExclusiveLock",
+                AccessExclusive => "AccessExclusiveLock",
+            };
+            let start = lock.waiting_since
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_micros()).ok())
+                .map(|us| ScalarValue::bigint(us))
+                .unwrap_or(ScalarValue::NULL);
+            rows.push(vec![
+                text("relation"), ScalarValue::bigint(database.0.into()), ScalarValue::bigint(relation.into()),
+                ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                text(format!("{}/{}", lock.client_id, lock.id)),
+                ScalarValue::bigint(i64::from(lock.client_id as i32)), text(mode),
+                ScalarValue::bigint(lock.waiting_since.is_none().into()), ScalarValue::bigint(lock.fast_path.into()), start,
+            ]);
+        }
+        Ok(rows)
+    }
+
+    pub fn metadata(self, view: SystemView, role: Oid, tx: Option<&dyn catalog_storage::Edit>) -> Result<Vec<Vec<ScalarValue>>> {
+        use SystemView::*;
+        let reader = self.reader;
+        let mut rows = Vec::new();
+        if view == Locks {
+            return self.lock_rows();
+        }
+        // No column histograms are published to the catalog yet.
+        if view == Stats { return Ok(rows); }
+        if view == UserMappings {
+            for mapping in reader.all::<UserMapping>()? {
+                let server = reader.require::<ForeignServer>(mapping.umserver)?;
+                let user = if mapping.umuser == Oid::INVALID {
+                    "public".to_owned()
+                } else {
+                    self.user_name(mapping.umuser)?
+                };
+                rows.push(vec![
+                    ScalarValue::bigint(mapping.oid.into()), ScalarValue::bigint(server.oid.into()), text(server.srvname),
+                    ScalarValue::bigint(mapping.umuser.into()), text(user), ScalarValue::NULL,
+                ]);
+            }
+            return Ok(rows);
+        }
+        if view == Roles {
+            for r in reader.all::<Role>()? {
+                rows.push(vec![
+                    text(r.rolname),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolinherit),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolcanlogin),
+                    ScalarValue::bigint(0),
+                    ScalarValue::bigint(-1),
+                    ScalarValue::NULL,
+                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.oid.into()),
+                ]);
+            }
+            return Ok(rows);
+        }
+        let database = text(reader.require::<Database>(Oid(reader.db.0))?.datname);
+        let schemas = reader.all::<Namespace>()?;
+        if view == InfoSchemata {
+            for schema in schemas {
+                rows.push(vec![
+                    database.clone(),
+                    text(schema.nspname),
+                    text(self.user_name(schema.nspowner)?),
+                ]);
+            }
+            return Ok(rows);
+        }
+        let mut writes = crate::view::WriteCapabilities::default();
+        let yes_no = |yes| text(if yes { "YES" } else { "NO" });
+        for c in reader.all::<Class>()? {
+            let kind = c.relkind.as_str();
+            let schema = schemas
+                .iter()
+                .find(|n| n.oid == c.relnamespace)
+                .ok_or(Error::InvalidCatalog)?;
+            let ns = text(&schema.nspname);
+            let name = text(&c.relname);
+            match (view, kind) {
+                (Sequences | InfoSequences, "S") => {
+                    let owner = self.user_name(c.relowner)?;
+                    let rights = reader.relation_rights(&c, role)?;
+                    let seq = reader.require::<Sequence>(c.oid)?;
+                    let int = ScalarValue::bigint;
+                    if view == InfoSequences {
+                        let visible = !rights.is_empty() || role == c.relowner
+                            || self.has_role(&self.user_name(role)?, &owner, "USAGE")?;
+                        if !visible || reader.outgoing(ObjectAddress::relation(c.oid))?.iter().any(|d| d.deptype == "i") {
+                            continue;
+                        }
+                        let ty = Oid::as_builtin(seq.seqtypid).ok_or(Error::InvalidCatalog)?;
+                        rows.push(vec![
+                            database.clone(), ns, name, text(ty.display_name()), int(i64::from(ty.len_bytes()) * 8),
+                            int(2), int(0), text(seq.seqstart.to_string()), text(seq.seqmin.to_string()),
+                            text(seq.seqmax.to_string()), text(seq.seqincrement.to_string()),
+                            text(if seq.seqcycle != 0 { "YES" } else { "NO" }),
+                        ]);
+                    } else {
+                        let last = self.visible_sequence_value(&c, rights, tx)?;
+                        rows.push(vec![
+                            ns, name, text(owner), int(seq.seqtypid.into()), int(seq.seqstart),
+                            int(seq.seqmin), int(seq.seqmax), int(seq.seqincrement), int(seq.seqcycle),
+                            int(seq.seqcache), last.map_or(ScalarValue::NULL, int),
+                        ]);
+                    }
+                }
+                (Tables, "r" | "p") => rows.push(vec![
+                    ns,
+                    name,
+                    text(self.user_name(c.relowner)?),
+                    ScalarValue::NULL,
+                    ScalarValue::bigint(c.relhasindex),
+                    ScalarValue::bigint(c.relhasrules),
+                    ScalarValue::bigint(c.relhastriggers),
+                    ScalarValue::bigint(c.relrowsecurity),
+                ]),
+                (Views, "v") => rows.push(vec![
+                    ns,
+                    name,
+                    text(self.user_name(c.relowner)?),
+                    self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                ]),
+                (Indexes, "i" | "I") => {
+                    let index = reader.require::<IndexEntry>(c.oid)?;
+                    let base = reader.require::<Class>(index.indrelid)?;
+                    let sql = self
+                        .index_definition(c.oid, 0, false)?
+                        .ok_or(Error::InvalidCatalog)?;
+                    rows.push(vec![ns, text(base.relname), name, ScalarValue::NULL, text(sql)]);
+                }
+                (InfoTables, "r" | "p" | "v") => {
+                    let capabilities = writes.get(reader, &c)?;
+                    rows.push(vec![
+                        database.clone(), ns, name,
+                        text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
+                        yes_no(capabilities.events.inserts()),
+                    ]);
+                }
+                (InfoViews, "v") => {
+                    let capabilities = writes.get(reader, &c)?;
+                    rows.push(vec![
+                        database.clone(), ns, name,
+                        self.view_sql(c.oid, false)?.map_or(ScalarValue::NULL, text),
+                        // information_schema matches the literal entries in pg_class.reloptions.
+                        text(match c.view_check_value() {
+                            Some("local") => "LOCAL",
+                            Some("cascaded") => "CASCADED",
+                            _ => "NONE",
+                        }),
+                        yes_no(capabilities.events.updatable()),
+                        yes_no(capabilities.events.inserts()),
+                        yes_no(capabilities.triggers.updates()),
+                        yes_no(capabilities.triggers.deletes()),
+                        yes_no(capabilities.triggers.inserts()),
+                    ]);
+                }
+                (InfoColumns, "r" | "p" | "v") => {
+                    let capabilities = writes.get(reader, &c)?;
+                    for a in reader.attributes(c.oid)? {
+                        if a.attisdropped != 0 {
+                            continue;
+                        }
+                        let (ty, data_type, udt_schema, udt_name) = match Oid::as_builtin(a.atttypid) {
+                            Some(ty) => (ty, text(ty.display_name()), text("pg_catalog"), text(ty.name())),
+                            None => {
+                                let ty = reader.require::<TypeDefinition>(a.atttypid)?;
+                                let ns = reader.require::<Namespace>(ty.typnamespace)?;
+                                (Oid::RECORD, text("USER-DEFINED"), text(ns.nspname), text(ty.typname))
+                            }
+                        };
+                        let expression = if a.atthasdef != 0 {
+                            let d = reader
+                                .lookup::<DefaultExpr>(Oid(2656), &pair(c.oid, a.attnum))?
+                                .ok_or(Error::InvalidCatalog)?;
+                            self.expression_definition(&d.adbin, c.oid, false)?
+                                .map_or(ScalarValue::NULL, text)
+                        } else {
+                            ScalarValue::NULL
+                        };
+                        let (default, generation) = if a.attgenerated.is_empty() {
+                            (expression, ScalarValue::NULL)
+                        } else {
+                            (ScalarValue::NULL, expression)
+                        };
+                        let identity = if a.attidentity.is_empty() {
+                            None
+                        } else {
+                            let kind = catalog_types::column_history::ColumnKind::Signed(
+                                ty.sql_type().integer_width().ok_or(Error::InvalidCatalog)?);
+                            Some(reader.identity(&a, kind)?)
+                        };
+                        let option = |get: fn(catalog_types::column_history::SequenceOptions) -> i64| {
+                            identity.map_or(ScalarValue::NULL, |id| text(get(id.options).to_string()))
+                        };
+                        let m = a.atttypmod;
+                        let length = match ty {
+                            Oid::VARCHAR | Oid::BPCHAR if m >= 4 => ScalarValue::bigint(m - 4),
+                            _ => ScalarValue::NULL,
+                        };
+                        let (precision, scale) = match ty {
+                            Oid::INT2 | Oid::INT4 | Oid::INT8 => {
+                                (ScalarValue::bigint(i64::from(ty.len_bytes()) * 8), ScalarValue::bigint(0))
+                            }
+                            Oid::FLOAT4 => (ScalarValue::bigint(24), ScalarValue::NULL),
+                            Oid::FLOAT8 => (ScalarValue::bigint(53), ScalarValue::NULL),
+                            Oid::NUMERIC if m >= 4 => (
+                                ScalarValue::bigint((m - 4) >> 16),
+                                ScalarValue::bigint((((m - 4) & 2047) ^ 1024) - 1024),
+                            ),
+                            _ => (ScalarValue::NULL, ScalarValue::NULL),
+                        };
+                        rows.push(vec![
+                            database.clone(),
+                            ns.clone(),
+                            name.clone(),
+                            text(a.attname),
+                            ScalarValue::bigint(a.attnum),
+                            default,
+                            text(if a.attnotnull != 0 { "NO" } else { "YES" }),
+                            data_type,
+                            length,
+                            precision,
+                            scale,
+                            database.clone(),
+                            udt_schema,
+                            udt_name,
+                            text(if a.attidentity.is_empty() { "NO" } else { "YES" }),
+                            identity.map_or(ScalarValue::NULL, |id| text(if id.always { "ALWAYS" } else { "BY DEFAULT" })),
+                            option(|s| s.start), option(|s| s.increment), option(|s| s.max), option(|s| s.min),
+                            text(if identity.is_some_and(|id| id.options.cycle) { "YES" } else { "NO" }),
+                            text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),
+                            generation,
+                            yes_no(capabilities.column(a.attnum as u64).updatable()),
+                        ]);
+                    }
+                }
+                (Settings | FileSettings, _) => return Err(Error::WrongObjectType),
+                _ => {}
+            }
+        }
+        Ok(rows)
+    }
+}

@@ -1,0 +1,29 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE FUNCTION step_key(a int) RETURNS int LANGUAGE SQL AS 'SELECT a+1';
+BEGIN;
+CREATE TABLE sample_data (a int) PARTITION BY LIST(step_key(a));
+--switch waiter
+--error 2BP01
+--send
+DROP FUNCTION step_key(int);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT step_key(1) AS value;
+--switch default
+BEGIN;
+DROP FUNCTION step_key(int) CASCADE;
+--switch waiter
+--error 42883
+--send
+CREATE TABLE late_table (a int) PARTITION BY LIST(step_key(a));
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT count(*) AS relations FROM pg_class WHERE relname IN ('sample_data','late_table');
+--switch default
+--disconnect waiter
+--disconnect observer

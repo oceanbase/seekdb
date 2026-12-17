@@ -1,0 +1,27 @@
+--disable_query_log
+SET application_name='Alpha';
+SELECT lower(current_setting('application_name')) AS app, length(current_setting('application_name')) AS len;
+SELECT current_setting(NULL) IS NULL AS strict, current_setting('no_such_guc',true) IS NULL AS missing;
+CREATE TABLE config_keys (id int PRIMARY KEY, k text);
+INSERT INTO config_keys VALUES(1,'TimeZone'),(2,'application_name');
+SELECT id, current_setting(k) AS val FROM config_keys ORDER BY id;
+SELECT id FROM config_keys WHERE current_setting(k)='Alpha';
+SELECT name,current_setting(name) AS val FROM pg_settings WHERE name='TimeZone';
+INSERT INTO config_keys VALUES(3,current_setting('application_name'));
+UPDATE config_keys SET k=upper(current_setting('application_name')) WHERE id=3;
+SELECT k FROM config_keys WHERE id=3;
+--error 23505
+INSERT INTO config_keys VALUES(1,set_config('application_name','discard',false));
+SHOW application_name;
+SELECT CASE WHEN false THEN set_config('application_name','skip',false) ELSE 'ok' END AS branch;
+SELECT set_config('application_name',current_setting('application_name')||'a',false) AS a,
+       set_config('application_name',current_setting('application_name')||'a',false) AS b;
+SHOW application_name;
+SELECT current_schema() AS first_schema, set_config('search_path','pg_catalog,public',false) AS path, current_schema() AS last_schema;
+RESET search_path;
+DROP TABLE config_keys;
+-- A computed BETWEEN subject is evaluated once, as in catalog.comparison_dispatch.
+SELECT set_config('application_name',current_setting('application_name')||'x',false) BETWEEN 'A' AND 'z' AS in_range;
+SHOW application_name;
+SELECT set_config('transaction_read_only','on',false) AS mode, current_setting('transaction_read_only') AS effective;
+SHOW transaction_read_only;

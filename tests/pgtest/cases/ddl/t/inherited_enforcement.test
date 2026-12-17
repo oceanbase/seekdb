@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE TABLE p1(a int CONSTRAINT allowed CHECK(a>0));
+CREATE TABLE p2(a int CONSTRAINT allowed CHECK(a>0));
+CREATE TABLE shared() INHERITS(p1,p2);
+ALTER TABLE p1 ALTER CONSTRAINT allowed NOT ENFORCED;
+--error 23514
+INSERT INTO shared VALUES(-1);
+ALTER TABLE p2 ALTER CONSTRAINT allowed NOT ENFORCED;
+INSERT INTO shared VALUES(-1);
+--error 23514
+ALTER TABLE p1 ALTER CONSTRAINT allowed ENFORCED;
+SELECT conrelid::regclass AS rel,conenforced,convalidated FROM pg_constraint WHERE conname='allowed' ORDER BY conrelid;
+DELETE FROM shared;
+ALTER TABLE p2 ALTER CONSTRAINT allowed ENFORCED;
+--error 42P17
+ALTER TABLE shared ALTER CONSTRAINT allowed NOT ENFORCED;
+--echo parent [$pg_error_detail]
+--error 42P16
+ALTER TABLE ONLY p2 ALTER CONSTRAINT allowed NOT ENFORCED;
+--error 42809
+ALTER TABLE p2 ALTER CONSTRAINT allowed DEFERRABLE;
+DROP TABLE shared,p1,p2;
+CREATE TABLE items(a int,b int,CONSTRAINT positive CHECK(b>0) NOT ENFORCED) PARTITION BY LIST(a);
+CREATE TABLE east PARTITION OF items FOR VALUES IN (1) PARTITION BY LIST(b);
+CREATE TABLE east_item PARTITION OF east FOR VALUES IN (2,-2);
+CREATE TABLE west PARTITION OF items FOR VALUES IN (2);
+INSERT INTO items VALUES (1,-2),(2,5);
+--error 23514
+ALTER TABLE items ALTER CONSTRAINT positive ENFORCED;
+SELECT count(*) AS enabled FROM pg_constraint WHERE conname='positive' AND conenforced;
+DELETE FROM items WHERE b<0;
+ALTER TABLE items ALTER CONSTRAINT positive ENFORCED;
+SELECT count(*) AS enabled FROM pg_constraint WHERE conname='positive' AND conenforced AND convalidated;
+--error 23514
+INSERT INTO items VALUES(1,-2);
+--error 42P17
+ALTER TABLE west ALTER CONSTRAINT positive NOT ENFORCED;
+--error 42P16
+ALTER TABLE ONLY items ALTER CONSTRAINT positive NOT ENFORCED;
+ALTER TABLE items ALTER CONSTRAINT positive NOT ENFORCED;
+INSERT INTO items VALUES(1,-2);
+DROP TABLE items;
+CREATE TABLE parent_check(a int,CONSTRAINT cc CHECK(a>0) NOT ENFORCED) PARTITION BY LIST(a);
+CREATE TABLE sub_check(a int);
+ALTER TABLE sub_check ADD CONSTRAINT cc CHECK(a>0) NOT VALID;
+ALTER TABLE parent_check ATTACH PARTITION sub_check FOR VALUES IN (1);
+--error 42P17
+ALTER TABLE parent_check ALTER CONSTRAINT cc ENFORCED;
+ALTER TABLE sub_check VALIDATE CONSTRAINT cc;
+ALTER TABLE parent_check ALTER CONSTRAINT cc ENFORCED;
+DROP TABLE parent_check;

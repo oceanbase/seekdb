@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE entries(id int PRIMARY KEY, code int, flag int);
+INSERT INTO entries VALUES (1,7,0),(2,7,1),(3,7,NULL);
+CREATE UNIQUE INDEX active_code ON entries(code) WHERE flag=1;
+CREATE INDEX by_sign ON entries((code=7)) WHERE flag<>1;
+SELECT pg_get_indexdef(indexrelid,0,true) AS definition, pg_get_expr(indpred,indrelid) AS predicate FROM pg_index WHERE indrelid='entries'::regclass AND indpred IS NOT NULL ORDER BY definition;
+SELECT id FROM entries WHERE code=7 ORDER BY id;
+--error 23505
+INSERT INTO entries VALUES(4,7,1);
+INSERT INTO entries VALUES(4,7,0);
+--error 23505
+UPDATE entries SET flag=1 WHERE id=3;
+BEGIN;
+UPDATE entries SET flag=0 WHERE id=2;
+UPDATE entries SET flag=1 WHERE id=1;
+ROLLBACK;
+--error 23505
+UPDATE entries SET flag=1 WHERE id=1;
+UPDATE entries SET flag=NULL WHERE id=2;
+UPDATE entries SET flag=1 WHERE id=4;
+REINDEX INDEX active_code;
+--error 23505
+INSERT INTO entries VALUES(5,7,1);
+SELECT id,code,flag FROM entries ORDER BY id;
+ALTER TABLE entries DROP COLUMN flag;
+SELECT relname FROM pg_class WHERE relname IN ('entries','active_code','by_sign') ORDER BY relname;
+DROP TABLE entries;

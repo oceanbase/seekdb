@@ -1,0 +1,27 @@
+--disable_query_log
+create table ai(id int primary key, numbers int[] default '{1,2}', a text[]);
+insert into ai(id,numbers[3],numbers[1],numbers[1],a[-1]) values(1,1,4,6,'null'),(2,null,2,null,null);
+insert into ai(id,numbers[2]) values(3,8);
+--error 0A000
+insert into ai(id,numbers[1]) values(4,default);
+--error 42701
+insert into ai(id,numbers,numbers[1]) values(5,null,3);
+--error 42701
+insert into ai(id,numbers[2],numbers) values(6,4,null);
+--error 42701
+insert into ai(id,id[1]) values(7,3);
+--error 42804
+insert into ai(id,numbers[1]) values(8,true);
+--error 22004
+insert into ai(id,numbers[null]) values(9,4);
+--error 22P02
+insert into ai(id,numbers[1]) values(10,'bad');
+--error 42804
+insert into ai(id,numbers[false]) values(11,3);
+--error 22P02
+insert into ai(id,numbers['bad']) values(12,4);
+prepare put(int,int,int) as insert into ai(id,numbers[$2],numbers[$2+1]) values($1,$3,$1);
+execute put(13,2,9);
+select * from ai order by id;
+deallocate put;
+drop table ai;

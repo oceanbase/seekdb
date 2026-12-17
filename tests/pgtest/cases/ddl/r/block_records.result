@@ -1,0 +1,8 @@
+Warnings:
+NOTICE	00000	old (abc,"(1,discard,2)"), (abc,"(1,discard,2)"), (1,discard,2)
+NOTICE	00000	new (abc,"(1,2,)"), (abc,"(1,2,)"), (1,2,)
+NOTICE	00000	read again % (1,2,)
+key	p	x	y	z
+abc	(1,2,)	1	2	NULL
+key	p	x	y	z
+abc	(1,2,)	1	2	NULL

@@ -1,0 +1,53 @@
+--disable_query_log
+CREATE FUNCTION shift_by(x int, inc int DEFAULT 2, bias int = 1) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+SELECT shift_by(10) AS short_call, shift_by(10,4) AS partial_call, shift_by(10,4,5) AS full_call;
+SELECT pronargs, pronargdefaults, proargdefaults IS NOT NULL AS defaults, prosqlbody IS NOT NULL AS parsed, pg_get_function_arguments(oid) AS args FROM pg_proc WHERE proname='shift_by';
+CREATE VIEW shifted AS SELECT shift_by(3) AS v, shift_by(3,1,1) AS fixed;
+--connect observer
+SELECT * FROM shifted;
+--switch default
+BEGIN;
+CREATE OR REPLACE FUNCTION shift_by(x int, inc int DEFAULT 4, bias int = 3) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+SELECT * FROM shifted;
+ROLLBACK;
+SELECT * FROM shifted;
+CREATE OR REPLACE FUNCTION shift_by(x int, inc int DEFAULT 4, bias int = 3) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+--switch observer
+SELECT * FROM shifted;
+--disconnect observer
+--switch default
+--error 42P13
+CREATE OR REPLACE FUNCTION shift_by(x int, inc int, bias int = 3) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+CREATE FUNCTION shift_by(x int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+--error 42725
+SELECT shift_by(1);
+--kill
+--start
+SELECT * FROM shifted;
+DROP VIEW shifted;
+DROP FUNCTION shift_by(int);
+DROP FUNCTION shift_by(int,int,int);
+--error 42P13
+CREATE FUNCTION bad(a int DEFAULT 1,b int) RETURNS int LANGUAGE SQL AS 'select b';
+--error 42703
+CREATE FUNCTION bad(a int,b int DEFAULT a) RETURNS int LANGUAGE SQL AS 'select b';
+CREATE SCHEMA closer;
+CREATE FUNCTION public.offset_n(x int) RETURNS int RETURN x+1;
+CREATE FUNCTION closer.offset_n(x int,y int DEFAULT 3+2) RETURNS int RETURN x+y;
+SET search_path=closer,public;
+SELECT offset_n(2) AS first_schema,public.offset_n(2) AS qualified;
+SELECT pg_get_expr(proargdefaults,0) AS expr, pg_get_function_arguments(oid) AS args FROM pg_proc WHERE proname='offset_n' AND pronargdefaults=1;
+SET search_path=public,closer;
+SELECT offset_n(2) AS first_schema,closer.offset_n(2) AS qualified;
+RESET search_path;
+DROP FUNCTION closer.offset_n(int,int);
+DROP FUNCTION public.offset_n(int);
+DROP SCHEMA closer;
+CREATE FUNCTION use_null(int DEFAULT NULL) RETURNS int STRICT RETURN $1;
+SELECT use_null() IS NULL AS omitted, use_null(12) AS supplied;
+DROP FUNCTION use_null(int);
+CREATE FUNCTION echo_text(p text DEFAULT 'hello') RETURNS text RETURN p;
+--kill
+--start
+SELECT echo_text() AS omitted, echo_text('ok') AS supplied;
+DROP FUNCTION echo_text(text);

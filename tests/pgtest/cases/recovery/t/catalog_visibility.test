@@ -8,14 +8,14 @@ SELECT * FROM users;
 --let $oid = `SELECT oid FROM pg_class WHERE relname='users'`
 --let $root = `SELECT relfilenode FROM pg_class WHERE relname='users'`
 --let $attrs = SELECT c.oid,c.relfilenode,a.attnum,a.attname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid WHERE n.nspname='public' AND c.relname='users' AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum
---replace_result $oid OID $root ROOT
+--replace_result $oid OID
 --eval $attrs
 --switch observer
 --eval $attrs
 --switch default
 COMMIT;
 --switch observer
---replace_result $oid OID $root ROOT
+--replace_result $oid OID
 --eval $attrs
 --switch default
 BEGIN;
@@ -23,7 +23,7 @@ CREATE TABLE unfinished(id BIGINT PRIMARY KEY);
 INSERT INTO unfinished VALUES(10);
 --kill
 --start
---replace_result $oid OID $root ROOT
+--replace_result $oid OID
 --eval $attrs
 SELECT v FROM users WHERE id=1;
 SELECT relname FROM pg_class WHERE relname IN ('unfinished','unfinished_pkey');

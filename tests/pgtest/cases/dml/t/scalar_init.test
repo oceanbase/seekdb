@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE sample(n int);
+INSERT INTO sample VALUES(5),(6),(7);
+CREATE SEQUENCE tick;
+SELECT n, (SELECT nextval('tick') FROM sample s WHERE s.n=5) AS v FROM sample ORDER BY n;
+SELECT n, (SELECT s.n FROM sample s WHERE s.n=sample.n) AS v FROM sample ORDER BY n;
+SELECT n, (SELECT nextval('tick') FROM sample s WHERE s.n=5) AS v FROM sample ORDER BY n;
+SELECT n, CASE WHEN n<9 THEN n ELSE (SELECT s.n FROM sample s) END AS v FROM sample ORDER BY n;
+--error 21000
+SELECT n, (SELECT s.n FROM sample s) FROM sample;
+SELECT n,(SELECT n+s.n FROM sample AS s WHERE s.n=5) AS local_sum FROM sample ORDER BY n;
+SELECT n,(SELECT sample.n+s.n FROM sample AS s WHERE s.n=5) AS correlated_sum FROM sample ORDER BY n;
+SELECT n,(SELECT s.n FROM sample AS s ORDER BY s.n=sample.n DESC LIMIT 1) AS nearest FROM sample ORDER BY n;
+DROP SEQUENCE tick;
+DROP TABLE sample;

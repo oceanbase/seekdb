@@ -1,0 +1,44 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE checks(id int primary key, n int);
+INSERT INTO checks VALUES(1,2),(2,-1);
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 23514
+ALTER TABLE checks ADD a int DEFAULT 1, ADD CONSTRAINT ca CHECK(a > 0), ADD CONSTRAINT cn CHECK(n >= 0);
+--error 42710
+ALTER TABLE checks ADD CONSTRAINT cs CHECK(id>0), ADD CONSTRAINT cs CHECK(n<10);
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die failed check batch changed metadata
+}
+ALTER TABLE checks ADD a int DEFAULT 1, ADD CONSTRAINT ca CHECK(a > 0), ADD CONSTRAINT cn CHECK(n >= 0) NOT VALID;
+--source include/all_catalog_state.inc
+--let $before = $all_catalog_state
+--error 23514
+ALTER TABLE checks ALTER n SET NOT NULL, VALIDATE CONSTRAINT cn;
+--error 23514
+ALTER TABLE checks ALTER a TYPE bigint, DROP CONSTRAINT ca, ADD CONSTRAINT ca CHECK(a>1);
+--error 23514
+ALTER TABLE checks ALTER id TYPE bigint, DROP CONSTRAINT ca, ADD CONSTRAINT ca CHECK(a>1);
+--source include/all_catalog_state.inc
+if ($before != $all_catalog_state) {
+  --die failed check replacement changed metadata
+}
+UPDATE checks SET n=2 WHERE id=2;
+ALTER TABLE checks ALTER id TYPE bigint, ADD b int DEFAULT 3, ALTER n SET NOT NULL, ADD CONSTRAINT cb CHECK(b>a), VALIDATE CONSTRAINT cn;
+ALTER TABLE checks ADD CONSTRAINT c1 CHECK(b>=a) NOT VALID, VALIDATE CONSTRAINT c1;
+--kill
+--start
+SELECT * FROM checks ORDER BY id;
+SELECT conname,convalidated FROM pg_constraint WHERE contype='c' ORDER BY conname;
+--error 23514
+INSERT INTO checks VALUES (3,3,9,3);
+--error 23514
+UPDATE checks SET n=-1 WHERE id=1;
+DROP TABLE checks;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die batch left check dependencies
+}

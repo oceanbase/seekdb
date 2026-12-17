@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TYPE fields AS (a int,b int);
+--delimiter //
+CREATE FUNCTION make_fields() RETURNS fields LANGUAGE plpgsql AS $$
+DECLARE v fields;
+BEGIN
+  v.a := 12;
+  RETURN v;
+END $$//
+--delimiter ;
+SELECT prolang,prorettype::regtype FROM pg_proc WHERE proname='make_fields';
+--error 2BP01
+DROP TYPE fields;
+CREATE TABLE saved_fields(r fields);
+INSERT INTO saved_fields SELECT make_fields();
+SELECT r FROM saved_fields;
+ALTER TYPE fields ADD ATTRIBUTE c int;
+--kill
+--start
+SELECT r FROM saved_fields;
+SELECT make_fields() AS r;
+DROP TABLE saved_fields;
+DROP FUNCTION make_fields();
+DROP TYPE fields;

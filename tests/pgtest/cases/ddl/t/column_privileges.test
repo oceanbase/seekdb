@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE p_reader;
+CREATE ROLE p_group;
+GRANT p_group TO p_reader;
+CREATE TABLE privs(a int,b int,c int);
+GRANT SELECT(a),INSERT(c) ON privs TO p_group WITH GRANT OPTION;
+GRANT UPDATE(b) ON privs TO PUBLIC;
+SELECT has_column_privilege('p_reader','privs','a','select with grant option') AS delegated,
+has_column_privilege('p_reader','privs','b','select') AS other,
+has_any_column_privilege('p_reader','privs','insert') AS any_col,
+has_table_privilege('p_reader','privs','insert') AS whole;
+SET ROLE p_reader;
+INSERT INTO privs(c) VALUES (42);
+INSERT INTO privs DEFAULT VALUES;
+UPDATE privs SET b=10;
+--error 42501
+INSERT INTO privs(a) VALUES (1);
+SELECT has_column_privilege('privs'::regclass,1::int2,'select') AS first_col,
+has_column_privilege('privs',2::int2,'update') AS public_col,
+has_column_privilege('privs',99::int2,'select') AS missing;
+--error 22023
+SELECT has_column_privilege('privs','b','delete');
+--error 42703
+SELECT has_column_privilege('privs','missing','select');
+RESET ROLE;
+SELECT b,c FROM privs ORDER BY c NULLS LAST;
+SELECT pg_get_acl('pg_class'::regclass,'privs'::regclass,1) AS acl;
+ALTER TABLE privs DROP COLUMN c;
+SELECT has_column_privilege('privs',3::int2,'select') AS dropped,has_column_privilege(9999,1::int2,'select') AS absent;
+SELECT has_any_column_privilege('p_reader','privs','insert') AS after_drop;
+REVOKE ALL ON privs FROM p_group;
+SELECT count(*) AS remaining FROM pg_shdepend WHERE objid='privs'::regclass AND deptype='a';
+DROP TABLE privs;
+DROP ROLE p_group,p_reader;

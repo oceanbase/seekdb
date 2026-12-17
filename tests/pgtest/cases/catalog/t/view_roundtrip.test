@@ -1,0 +1,47 @@
+--disable_query_log
+CREATE TABLE source_data(id int PRIMARY KEY, n int);
+INSERT INTO source_data VALUES (1,10);
+CREATE VIEW bound_view(k,amount) AS SELECT id,n+1 FROM source_data WHERE id>0;
+CREATE VIEW union_view AS SELECT id FROM source_data UNION ALL SELECT n FROM source_data;
+CREATE VIEW exists_view AS SELECT id FROM source_data a WHERE EXISTS (SELECT 1 FROM source_data b WHERE a.id=b.id);
+CREATE VIEW ordered_view AS SELECT n FROM source_data ORDER BY n DESC NULLS LAST LIMIT 1;
+CREATE VIEW joined_view AS SELECT id FROM source_data a FULL JOIN source_data b USING (id);
+CREATE VIEW expression_view AS SELECT concat('a','b') AS label, DATE '2021-01-01' AS d,
+    row_number() OVER (ORDER BY n DESC NULLS LAST) AS pos FROM source_data;
+ALTER TABLE source_data RENAME TO moved;
+CREATE TABLE source_data(id int PRIMARY KEY, n int);
+INSERT INTO source_data VALUES (2,20);
+
+-- Export the stored queries again after crash recovery, with the old table name reused.
+--let $pass = 1
+while ($pass <= 2) {
+  if ($pass == 2) {
+    --kill
+    --start
+  }
+  SELECT v.viewname, v.definition = pg_get_viewdef(to_regclass(v.viewname)) AS catalog_ok,
+         i.view_definition = v.definition AS schema_ok
+  FROM pg_views v JOIN information_schema.views i
+    ON i.table_schema=v.schemaname AND i.table_name=v.viewname
+  WHERE v.schemaname='public' ORDER BY v.viewname;
+  --let $i = 1
+  while ($i <= 6) {
+    --let $view = query_get_value("SELECT viewname FROM pg_views WHERE schemaname='public' ORDER BY viewname",viewname,$i)
+    --let $definition = `SELECT pg_get_viewdef(to_regclass('$view'))`
+    --eval CREATE VIEW restored AS $definition
+    if ($view == joined_view) {
+      -- FULL JOIN USING supports binding and export only.
+      SELECT pg_get_viewdef('joined_view'::regclass) AS joined;
+      SELECT pg_get_viewdef('restored'::regclass) = pg_get_viewdef('joined_view'::regclass) AS same_definition;
+    }
+    if ($view != joined_view) {
+      --eval SELECT * FROM $view ORDER BY 1
+      SELECT * FROM restored ORDER BY 1;
+    }
+    DROP VIEW restored;
+    --inc $i
+  }
+  --inc $pass
+}
+DROP VIEW bound_view,union_view,exists_view,ordered_view,joined_view,expression_view;
+DROP TABLE source_data,moved;

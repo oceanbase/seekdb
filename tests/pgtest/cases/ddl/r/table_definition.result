@@ -1,0 +1,31 @@
+id	v
+1	5
+id	v
+1	5
+relname	conname	contype
+changed	changed_id_not_null	n
+changed	changed_pkey	p
+changed	changed_range	c
+changed	changed_v_key	u
+changed	changed_v_not_null	n
+direct	direct_id_not_null	n
+direct	direct_pkey	p
+direct	direct_range	c
+direct	direct_v_key	u
+direct	direct_v_not_null	n
+relname	conname	contype
+changed	changed_id_not_null	n
+changed	changed_pkey	p
+direct	direct_id_not_null	n
+direct	direct_pkey	p
+tableoid	v
+leaf	5
+relname	conname	conislocal	coninhcount
+branch	positive	f	1
+branch	small	f	1
+leaf	positive	f	1
+leaf	small	f	1
+root	positive	t	0
+root	small	t	0
+indkey
+3

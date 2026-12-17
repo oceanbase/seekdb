@@ -60,16 +60,81 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         Ok(self.resolver.builtin_namespace(schema)?)
     }
 
+    fn current_schema(&self) -> error::Result<Option<&str>> {
+        Ok(self.resolver.current_schema()?)
+    }
+    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.collation_oid(None, name)?)
+    }
+    fn composite_fields(
+        &self,
+        oid: Oid,
+    ) -> error::Result<Vec<(String, sql_types::SqlType)>> {
+        Ok(self.resolver
+            .composite_fields(oid)?)
+    }
+    fn regclass_input(&self, text: &str) -> error::Result<Oid> {
+        crate::relation_names::input(self.resolver, text)
+    }
+
+    fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
+        let resolver = self.resolver;
+        Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))
+    }
+
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.array_type_oid(element)?)
+    }
+
+    fn domain_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(self.resolver.domain_type(oid)?)
+    }
+
+    fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
+        Ok(self.resolver.resolve_type(oid, -1, Oid::INVALID)?)
+    }
+    fn is_enum(&self, oid: Oid) -> error::Result<bool> {
+        Ok(self.resolver.is_enum(oid)?)
+    }
+
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.type_oid(schema, name)?)
     }
 
-    fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.collation_oid(None, name)?)
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
+        -> error::Result<Option<Oid>> {
+        Ok(self.resolver.function_oid(schema, name, args)?)
     }
 
-    fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
-        Ok(self.resolver.procedure_oids(name)?)
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>> {
+        Ok(self.resolver
+            .procedure_oids(schema, name)?)
+    }
+
+    fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Ok(self.resolver.cast_function(oid)?)
+    }
+
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(self.resolver.format_type(oid, None)?)
+    }
+
+    fn operator_function(&self, schema: Option<&str>, symbol: &str,
+        left: Oid, right: Oid,
+    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(self.resolver.operator_function(schema, symbol, left, right)?)
+    }
+
+    fn require_execute(&self, oid: Oid) -> error::Result<()> {
+        Ok(self.resolver.require_execute(oid)?)
+    }
+    fn function_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        args: &[Option<Oid>],
+    ) -> error::Result<Vec<query::Candidate>> {
+        Ok(self.resolver.function_candidates(schema, name, args)?)
     }
 }
 
@@ -135,27 +200,7 @@ pub(crate) struct ProcedureLabels(std::collections::BTreeMap<Oid, String>);
 
 impl ProcedureLabels {
     pub(crate) fn load(resolver: ::catalog::Resolver<'_, '_>) -> error::Result<Self> {
-        let names = resolver.procedure_names()?;
-        let mut counts = std::collections::HashMap::new();
-        for (_, name) in &names {
-            *counts.entry(name.as_str()).or_insert(0usize) += 1;
-        }
-        let mut labels = std::collections::BTreeMap::new();
-        for (oid, name) in &names {
-            let mut label = String::new();
-            if counts[name.as_str()] > 1 {
-                label.push_str("pg_catalog.");
-            }
-            if parser::postgres_identifier_requires_quotes(name.as_bytes()) {
-                label.push('"');
-                label.push_str(&name.replace('"', "\"\""));
-                label.push('"');
-            } else {
-                label.push_str(name);
-            }
-            labels.insert(*oid, label);
-        }
-        Ok(Self(labels))
+        Ok(Self(resolver.procedure_labels()?))
     }
 
     pub(crate) fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {

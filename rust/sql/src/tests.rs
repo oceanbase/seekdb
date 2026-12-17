@@ -117,6 +117,7 @@ impl ReadCatalog for LocalCatalog {
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<bool>> {
         assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
+            virtuals: Default::default(),
             handle: source.name == b"sample",
             name: source.name.to_vec(),
             columns: Table {
@@ -153,7 +154,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
+        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
@@ -222,7 +223,7 @@ impl IndexReader for PointReader {
         panic!("unexpected index lookup")
     }
 
-    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &ScalarValue)
+    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
         -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
@@ -499,14 +500,13 @@ fn extended_explain_describes_the_physical_operators() {
 }
 
 #[test]
-fn temporal_functions_are_rejected_during_planning() {
-    use sql_error::SqlState;
-    for (sql, expected) in [
-        ("SELECT NOW(6)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT CURRENT_TIMESTAMP(6)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT UTC_TIMESTAMP(6)", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT from_unixtime(3600.125)", SqlState::UNDEFINED_FUNCTION),
-        ("SELECT from_unixtime(NULL)", SqlState::UNDEFINED_FUNCTION),
+fn temporal_functions_require_a_registered_implementation() {
+    for sql in [
+        "SELECT NOW(6)",
+        "SELECT CURRENT_TIMESTAMP(6)",
+        "SELECT UTC_TIMESTAMP(6)",
+        "SELECT FROM_UNIXTIME(3600.125)",
+        "SELECT FROM_UNIXTIME(NULL)",
     ] {
         let parsed = parse_statement(
             sql.as_bytes(),
@@ -521,12 +521,13 @@ fn temporal_functions_are_rejected_during_planning() {
             panic!("expected SELECT: {sql}");
         };
         let result = prepare_select(query, false);
-        assert!(
-            matches!(result,
-                Err(error) if has_state(&error, expected)
-            ),
-            "{sql}"
-        );
+        if sql.contains("FROM_UNIXTIME") {
+            assert!(matches!(result,
+                Err(error) if has_state(&error, sql_error::SqlState::UNDEFINED_FUNCTION)
+            ), "{sql}");
+        } else {
+            assert!(result.is_ok(), "{sql}");
+        }
     }
 }
 
@@ -544,7 +545,7 @@ fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
     let sql = b"SELECT 'a' COLLATE utf8mb4_general_ci IN ('A' COLLATE utf8mb4_unicode_ci, 'b')";
     assert!(matches!(
         plan_postgres_select(sql, 0),
-        Err(error) if has_state(&error, sql_error::SqlState::FEATURE_NOT_SUPPORTED),
+        Err(error) if has_state(&error, sql_error::SqlState::UNDEFINED_OBJECT),
     ));
 }
 
@@ -778,9 +779,9 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
     assert_eq!(
         run(b"SELECT 7 AS n UNION ALL SELECT NULL UNION ALL SELECT 7 ORDER BY n DESC"),
         [
-            vec![ScalarValue::integer(7)],
-            vec![ScalarValue::integer(7)],
             vec![ScalarValue::NULL],
+            vec![ScalarValue::integer(7)],
+            vec![ScalarValue::integer(7)],
         ]
     );
     assert_eq!(

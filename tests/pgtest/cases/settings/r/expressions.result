@@ -1,0 +1,31 @@
+app	len
+alpha	5
+strict	missing
+t	t
+id	val
+1	UTC
+2	Alpha
+id
+2
+name	val
+TimeZone	UTC
+k
+ALPHA
+application_name
+Alpha
+branch
+ok
+a	b
+Alphaa	Alphaaa
+application_name
+Alphaaa
+first_schema	path	last_schema
+public	pg_catalog,public	pg_catalog
+in_range
+t
+application_name
+Alphaaax
+mode	effective
+on	on
+transaction_read_only
+off

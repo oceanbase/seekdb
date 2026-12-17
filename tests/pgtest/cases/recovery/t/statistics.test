@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE base(a int, b text);
+CREATE STATISTICS ab ON (a+1),b FROM base;
+COMMENT ON STATISTICS ab IS 'keep';
+ALTER TABLE base ALTER COLUMN a TYPE bigint;
+BEGIN;
+ALTER TABLE base DROP COLUMN a;
+SELECT count(*) AS changed FROM pg_statistic_ext;
+ROLLBACK;
+--kill
+--start
+SELECT pg_get_statisticsobjdef_columns(oid) AS items,obj_description(oid,'pg_statistic_ext') AS description
+FROM pg_statistic_ext WHERE stxname='ab';
+BEGIN;
+DROP STATISTICS ab;
+--kill
+--start
+SELECT stxname FROM pg_statistic_ext;
+DROP TABLE base;
+--kill
+--start
+SELECT count(*) AS remaining FROM pg_statistic_ext;

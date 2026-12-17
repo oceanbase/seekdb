@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE DOMAIN label_no AS int;
+--error 42710
+CREATE DOMAIN label_no AS int;
+CREATE TABLE labels (k label_no, note text) PARTITION BY RANGE(k);
+CREATE TABLE small_labels PARTITION OF labels FOR VALUES FROM (0) TO (10);
+CREATE TABLE other_labels PARTITION OF labels DEFAULT;
+INSERT INTO labels VALUES (2,'two'),(10,'ten');
+SELECT typname, typtype, typbasetype, typtypmod, typnotnull, typrelid FROM pg_type WHERE typname='label_no';
+SELECT r.relname, a.attname, t.typname FROM pg_attribute a JOIN pg_class r ON a.attrelid=r.oid JOIN pg_type t ON t.oid=a.atttypid WHERE t.typname='label_no' ORDER BY r.relname;
+SELECT pg_typeof(k) AS declared, pg_typeof(k+1) AS computed FROM labels ORDER BY k;
+SELECT 'label_no'::regtype AS named;
+SELECT k, k+1 AS successor, note FROM labels ORDER BY k;
+--error 42P16
+ALTER TABLE labels DROP COLUMN k;
+--error 2BP01
+DROP DOMAIN label_no;
+BEGIN;
+DROP DOMAIN label_no CASCADE;
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('labels','small_labels','other_labels');
+ROLLBACK;
+--kill
+--start
+TABLE small_labels;
+DROP DOMAIN label_no CASCADE;
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('labels','small_labels','other_labels');
+SELECT count(*) AS remaining FROM pg_type WHERE typname='label_no';
+--error 42704
+DROP DOMAIN label_no;

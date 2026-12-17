@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE reader;
+CREATE SEQUENCE s AS smallint INCREMENT -2 MINVALUE -10 MAXVALUE 20 START 5 CACHE 3 CYCLE;
+SELECT proretset FROM pg_proc WHERE oid=3078;
+SELECT * FROM pg_sequence_parameters('s'::regclass);
+SELECT count(*) AS null_rows FROM pg_sequence_parameters(NULL::oid);
+SELECT pg_sequence_last_value('s') IS NULL AS uncalled;
+SELECT nextval('s');
+SELECT pg_sequence_last_value('s') AS reserved;
+SELECT has_sequence_privilege('reader','s','SELECT, USAGE') AS can_read;
+GRANT UPDATE ON SEQUENCE s TO reader;
+SELECT has_sequence_privilege('reader','s'::regclass,'UPDATE') AS can_update;
+SELECT has_sequence_privilege(oid,'s','UPDATE') AS can_update FROM pg_roles WHERE rolname='reader';
+SELECT has_sequence_privilege(oid,'s'::regclass,'USAGE') AS can_use FROM pg_roles WHERE rolname='reader';
+SET ROLE reader;
+SELECT pg_sequence_last_value('s') IS NULL AS hidden;
+SELECT start_value FROM pg_sequence_parameters('s'::regclass);
+SELECT has_sequence_privilege('s','UPDATE WITH GRANT OPTION') AS can_grant;
+RESET ROLE;
+GRANT SELECT ON s TO reader WITH GRANT OPTION;
+SET ROLE reader;
+SELECT has_sequence_privilege('s'::regclass,'SELECT WITH GRANT OPTION') AS can_grant;
+SELECT pg_sequence_last_value('s') AS reserved;
+RESET ROLE;
+REVOKE ALL ON SEQUENCE s FROM reader;
+SET ROLE reader;
+--error 42501
+SELECT * FROM pg_sequence_parameters('s'::regclass);
+RESET ROLE;
+DROP SEQUENCE s;
+DROP ROLE reader;

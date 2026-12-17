@@ -1,0 +1,15 @@
+id	overlap	contains	contained	all_empty
+1	t	t	t	t
+2	f	f	f	t
+3	f	f	t	t
+4	NULL	NULL	NULL	NULL
+5	t	t	f	t
+reversed
+t
+quoted
+t
+id
+1
+5
+arraycontains	arraycontained	arrayoverlap
+t	t	f

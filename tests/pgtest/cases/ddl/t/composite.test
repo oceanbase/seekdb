@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TYPE contact AS (id int, label varchar(24));
+CREATE TABLE addresses(id int, line varchar(20));
+CREATE TABLE owners(id int primary key, c contact, addr addresses);
+INSERT INTO owners VALUES(1,'(12,"test,one")','(31,here)');
+INSERT INTO owners VALUES(2,ROW(20,'hi'),NULL);
+--error 22P02
+INSERT INTO owners VALUES(3,'(12)',NULL);
+--error 22P02
+INSERT INTO owners VALUES(3,'(bad,name)',NULL);
+SELECT * FROM owners ORDER BY id;
+SELECT (c).id AS cid, (c).label AS label FROM owners ORDER BY id;
+--error 2BP01
+DROP TYPE contact;
+--error 2BP01
+DROP TABLE addresses;
+BEGIN;
+UPDATE owners SET c='(22,)' WHERE id=1;
+SELECT c FROM owners WHERE id=1;
+ROLLBACK;
+--kill
+--start
+SELECT (c).id AS cid FROM owners ORDER BY id;
+UPDATE owners SET c.id=99, c.label='two words' WHERE id=1;
+SELECT c FROM owners WHERE id=1;
+ALTER TABLE owners ADD COLUMN more contact;
+DROP TYPE contact CASCADE;
+--kill
+--start
+SELECT * FROM owners ORDER BY id;
+DROP TABLE owners;
+DROP TABLE addresses;

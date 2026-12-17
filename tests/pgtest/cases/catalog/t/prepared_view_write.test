@@ -1,0 +1,73 @@
+--disable_query_log
+create table atm(k int primary key, a int[]);
+create view avp as select * from atm where k=any(a);
+prepare ins(int,int[]) as insert into avp values($1,$2);
+execute ins(3,array[1,2]);
+alter view avp set (check_option=local);
+execute ins(4,array[4,5]);
+--error 44000
+execute ins(5,array[6,7]);
+--echo [$pg_error_detail]
+prepare change_row(int,int,int) as update avp set a[$1]=$2 where k=$3;
+--error 44000
+execute change_row(1,0,4);
+--echo [$pg_error_detail]
+execute change_row(2,8,4);
+select * from atm order by 1;
+prepare see(int) as select a from atm where k=$1;
+execute see(2+2);
+--error 42601
+execute see;
+--echo [$pg_error_detail]
+--error 42601
+execute see(1,2);
+--echo [$pg_error_detail]
+--error 42804
+execute see(true);
+prepare gone as delete from avp where k=$1;
+execute gone(4);
+select * from atm order by 1;
+deallocate prepare ins;
+deallocate prepare see;
+deallocate gone;
+deallocate change_row;
+drop view avp;
+drop table atm;
+create table ar_more(id int primary key,a int[]);
+insert into ar_more values(1,'{1,2}'), (2,null);
+prepare u as update ar_more set a[$2]=$3 where id=$1;
+execute u(1,2,4);
+execute u(2,-2,44);
+prepare unused(int,int) as select $1+1 as value;
+execute unused(4,5);
+--error 42601
+execute unused(4);
+--echo [$pg_error_detail]
+--error 42P18
+prepare bad as select $2::int;
+prepare arg(int) as select $1 as value;
+execute arg('13');
+--error 0A000
+execute arg((select 1));
+begin;
+execute u(1,4,5);
+--error 22004
+execute u(1,null,7);
+rollback;
+select * from ar_more order by id;
+create role ar_more_user;
+grant update(a),select(id) on ar_more to ar_more_user;
+set role ar_more_user;
+execute u(2,-2,3);
+reset role;
+revoke update(a) on ar_more from ar_more_user;
+set role ar_more_user;
+--error 42501
+execute u(2,-2,8);
+reset role;
+select * from ar_more order by id;
+deallocate u;
+deallocate unused;
+deallocate arg;
+drop table ar_more;
+drop role ar_more_user;

@@ -34,6 +34,7 @@ pub struct Literal {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LiteralForm {
+    Temporal,
     Double,
     Text,
     Hex,
@@ -113,6 +114,7 @@ pub enum JoinKind {
     Left,
     Right,
     Full,
+    Anti,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -179,6 +181,7 @@ impl CoalescedColumn {
 }
 
 pub mod codec;
+mod access;
 mod select;
 pub use select::*;
 
@@ -186,7 +189,10 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison};
+pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, FunctionBody, FunctionNotice, SqlFunction};
+
+mod generated;
+pub use generated::{VirtualColumns, VirtualDependency};
 
 mod expression;
 mod traversal;

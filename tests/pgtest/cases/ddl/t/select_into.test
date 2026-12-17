@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TABLE src_a (gone int,x int,y int);
+INSERT INTO src_a VALUES (1,10,20),(2,30,40);
+ALTER TABLE src_a DROP COLUMN gone;
+SELECT * INTO dest_a FROM src_a;
+SELECT * FROM dest_a ORDER BY x;
+BEGIN;
+SELECT y AS z INTO TEMP TABLE t2 FROM dest_a WHERE x=10;
+SELECT z FROM t2;
+ROLLBACK;
+--error 42P01
+SELECT z FROM t2;
+DROP TABLE dest_a, src_a;

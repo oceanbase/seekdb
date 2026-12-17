@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE family(a int, note text);
+CREATE TABLE family_more(b int, note text);
+CREATE TABLE sub(c int) INHERITS(family, family_more);
+CREATE TABLE subsub() INHERITS(sub);
+ALTER TABLE ONLY family DROP COLUMN note;
+SELECT attislocal,attinhcount FROM pg_attribute WHERE attrelid='sub'::regclass AND attname='note';
+ALTER TABLE family_more DROP COLUMN note;
+SELECT attislocal,attinhcount FROM pg_attribute WHERE attrelid='sub'::regclass AND attname='note';
+ALTER TABLE sub DROP COLUMN note;
+SELECT count(*) AS remaining FROM pg_attribute WHERE attrelid='subsub'::regclass AND attname='note';
+DROP TABLE subsub, sub, family_more, family;
+CREATE TABLE head(k int);
+CREATE TABLE member(v text, extra int CHECK (extra > 0)) INHERITS(head);
+ALTER TABLE head ADD COLUMN extra int;
+INSERT INTO head VALUES(1,2);
+INSERT INTO member VALUES(2,'kept',3);
+--error 23514
+UPDATE head SET extra=extra-3;
+SELECT k,extra FROM head ORDER BY k;
+UPDATE ONLY head SET extra=extra+1;
+UPDATE head SET extra=extra+10;
+SELECT k,extra FROM head ORDER BY k;
+SELECT * FROM member;
+--kill
+--start
+DELETE FROM ONLY head;
+SELECT k,extra FROM head;
+DELETE FROM head;
+SELECT count(*) AS remaining FROM member;
+DROP TABLE member, head;
+CREATE TABLE mixed(a numeric(9,3), b text COLLATE "C");
+--error 42804
+CREATE TABLE child(a numeric(9,2)) INHERITS(mixed);
+--error 42P21
+CREATE TABLE child(b text COLLATE "POSIX") INHERITS(mixed);
+--error 42601
+ALTER TABLE mixed ADD COLUMN c int CHECK(c>0) NOT ENFORCED ENFORCED;
+CREATE TABLE child() INHERITS(mixed);
+BEGIN;
+ALTER TABLE ONLY mixed DROP COLUMN a;
+SELECT attislocal,attinhcount FROM pg_attribute WHERE attrelid='child'::regclass AND attname='a';
+ROLLBACK;
+SELECT attislocal,attinhcount FROM pg_attribute WHERE attrelid='child'::regclass AND attname='a';
+DROP TABLE child, mixed;

@@ -18,11 +18,29 @@ mod access;
 mod lower;
 mod query;
 
+pub use access::key_comparison;
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 
 use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;
+
+/// Compile a bound schema expression against the actual physical column order.
+pub fn row_expression(
+    expr: &::query::Expr,
+    columns: &[u64],
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(columns).expression(expr)
+}
+
+/// Use the same destination assignment as INSERT and UPDATE during a rewrite.
+pub fn row_assignment(
+    expr: &::query::Expr,
+    columns: &[u64],
+    target: sql_types::SqlType,
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(columns).assignment(expr, target)
+}
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {

@@ -1,0 +1,18 @@
+--disable_query_log
+create table ar(k int, a int[]);
+insert into ar values (1,'{1,2}');
+create view arv as select a from ar;
+create role ar_user;
+grant update(a) on ar,arv to ar_user;
+set role ar_user;
+update ar set a[1]=3;
+--error 42501
+update ar set a[2]=a[1];
+update arv set a[1]=4;
+--error 42501
+update arv set a[2]=a[1];
+reset role;
+select * from ar;
+drop view arv;
+drop table ar;
+drop role ar_user;

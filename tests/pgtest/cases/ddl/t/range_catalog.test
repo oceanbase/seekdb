@@ -1,0 +1,34 @@
+--disable_query_log
+--source include/catalog_state.inc
+--let $before = $catalog_state
+CREATE SCHEMA aux;
+CREATE TYPE score_range AS RANGE (SUBTYPE = int4);
+CREATE TYPE bands AS RANGE (MULTIRANGE_TYPE_NAME = aux.regions, SUBTYPE = text,
+    COLLATION = "C", SUBTYPE_OPCLASS = pg_catalog.text_pattern_ops);
+SELECT t.typname, b.typname AS base_type, m.typname AS companion, r.rngcollation, o.opcname
+FROM pg_range r JOIN pg_type t ON r.rngtypid=t.oid JOIN pg_type m ON m.oid=r.rngmultitypid
+JOIN pg_type b ON b.oid=r.rngsubtype JOIN pg_opclass o ON o.oid=r.rngsubopc
+WHERE t.typname IN ('score_range','bands') ORDER BY t.typname;
+BEGIN;
+DROP TYPE score_range;
+DROP SCHEMA aux CASCADE;
+SELECT count(*) AS remaining FROM pg_type WHERE typname IN ('score_range','score_multirange','bands','regions');
+ROLLBACK;
+ALTER TYPE score_range SET SCHEMA aux;
+ALTER TYPE aux.regions SET SCHEMA public;
+--kill
+--start
+SELECT t.typname,t.typtype,t.typcategory,t.typlen,n.nspname FROM pg_type t
+JOIN pg_namespace n ON t.typnamespace=n.oid WHERE t.typname IN
+('score_range','score_multirange','bands','regions','_score_range','_score_multirange','_bands','_regions')
+ORDER BY t.typname;
+--error 2BP01
+DROP TYPE regions CASCADE;
+DROP TYPE bands;
+DROP SCHEMA aux CASCADE;
+--kill
+--start
+--source include/catalog_state.inc
+if ($before != $catalog_state) {
+  --die range teardown leaked catalog rows
+}

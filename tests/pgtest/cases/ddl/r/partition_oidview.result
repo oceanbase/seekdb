@@ -1,0 +1,4 @@
+definition
+SELECT "tableoid" AS "origin" FROM "public"."measurements";
+source_table
+measurements

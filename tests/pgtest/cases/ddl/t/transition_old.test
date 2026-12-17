@@ -1,0 +1,33 @@
+--disable_query_log
+create table events (a int, b int not null default 1) partition by range(a);
+create table ev_first (a int);
+insert into ev_first values (1);
+alter table ev_first add column b int not null default 1;
+alter table events attach partition ev_first default;
+--delimiter //
+create function show_previous() returns trigger language plpgsql as $$
+declare
+  prior record;
+begin
+  for prior in select * from previous_rows loop
+    raise info 'prior %, value % (100%%)', prior.a, prior.b;
+  end loop;
+  return null;
+end;
+$$//
+--delimiter ;
+create trigger report_updates after update on events referencing old table as previous_rows for each statement execute function show_previous();
+select tgoldtable,pg_get_triggerdef(oid) as definition from pg_trigger where tgname='report_updates';
+--kill
+--start
+set client_min_messages=error;
+update events set a=a+1;
+update events set b=b+2 where a<0;
+insert into events values (8,3);
+update events set b=b+2;
+select * from events order by a;
+create trigger report_deletes after delete on events referencing old table as previous_rows for each statement execute function show_previous();
+delete from events where a=2;
+select * from events;
+drop table events;
+drop function show_previous();

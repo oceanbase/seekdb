@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE group_parent(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE TABLE group_child(id int REFERENCES group_parent);
+INSERT INTO group_parent DEFAULT VALUES;
+INSERT INTO group_child VALUES(1);
+--connect observer
+SET ob_trx_lock_timeout=150000;
+--switch default
+BEGIN;
+SELECT * FROM group_child;
+--switch observer
+--error 55P03
+TRUNCATE group_parent RESTART IDENTITY CASCADE;
+INSERT INTO group_parent DEFAULT VALUES;
+SELECT * FROM group_parent ORDER BY id;
+SELECT * FROM group_child;
+--switch default
+COMMIT;
+BEGIN;
+SAVEPOINT before_group;
+TRUNCATE group_child, group_parent RESTART IDENTITY;
+--switch observer
+--error 55P03
+SELECT * FROM group_child;
+--error 55P03
+SELECT * FROM group_parent;
+--switch default
+ROLLBACK TO before_group;
+--switch observer
+SELECT * FROM group_child;
+SELECT * FROM group_parent ORDER BY id;
+--switch default
+COMMIT;
+TRUNCATE group_child, group_parent RESTART IDENTITY;
+--switch observer
+INSERT INTO group_parent DEFAULT VALUES;
+SELECT * FROM group_parent;
+SELECT * FROM group_child;
+--switch default
+DROP TABLE group_child,group_parent;

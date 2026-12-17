@@ -1,0 +1,16 @@
+--disable_query_log
+create table bounds(id int, shape box, label text);
+insert into bounds values (1,box('4,4,3,3'),'first');
+create index shapes on bounds using gist(shape) include(id,label);
+create index slices on bounds using spgist(shape) include(label);
+insert into bounds values (2,box('2,2,1,1'),'next');
+update bounds set label='updated' where id=1;
+--error 0A000
+create index on bounds using hash(id) include(label);
+--kill
+--start
+select c.relname,am.amname,i.indclass,i.indnkeyatts,i.indnatts from pg_index i join pg_class c on c.oid=i.indexrelid join pg_am am on am.oid=c.relam where i.indrelid='bounds'::regclass order by c.relname;
+reindex index shapes;
+select pg_get_indexdef('shapes'::regclass) as def;
+select id,label from bounds order by id;
+drop table bounds;

@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE tasks(id int);
+CREATE FUNCTION mark_changes() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN EXECUTE ''CREATE TABLE called(n int)''; RETURN NULL; END';
+CREATE TRIGGER upd AFTER UPDATE ON tasks EXECUTE FUNCTION mark_changes();
+CREATE TRIGGER del BEFORE DELETE ON tasks EXECUTE PROCEDURE mark_changes();
+SELECT tgname,tgtype,tgenabled FROM pg_trigger WHERE tgrelid='tasks'::regclass ORDER BY tgname;
+INSERT INTO tasks VALUES (1),(2);
+UPDATE tasks SET id=3 WHERE id=0;
+SELECT relname FROM pg_class WHERE relname='called';
+--error 42P07
+DELETE FROM tasks;
+SELECT * FROM tasks ORDER BY id;
+DROP TRIGGER del ON tasks;
+--error 42704
+DROP TRIGGER del ON tasks;
+DELETE FROM tasks;
+SELECT count(*) FROM tasks;
+DROP FUNCTION mark_changes() CASCADE;
+SELECT count(*) FROM pg_trigger WHERE tgrelid='tasks'::regclass;
+DROP TABLE called;
+DROP TABLE tasks;

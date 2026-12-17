@@ -1,0 +1,45 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TYPE unit AS (a int);
+CREATE TYPE packet AS (one unit, many unit[]);
+CREATE TABLE keeper(v unit[]);
+--error 2BP01
+DROP TYPE unit, packet;
+SELECT typname FROM pg_type WHERE typname IN ('unit','packet') ORDER BY typname;
+DROP TABLE keeper;
+BEGIN;
+DROP TYPE unit, packet;
+SELECT count(*) AS remaining FROM pg_type WHERE typname IN ('unit','packet','_unit','_packet');
+ROLLBACK;
+--kill
+--start
+ALTER TYPE unit ALTER ATTRIBUTE a TYPE int;
+DROP TYPE packet, unit;
+CREATE DOMAIN d1 AS int CHECK (VALUE>0);
+CREATE DOMAIN d2 AS d1;
+ALTER DOMAIN d1 RENAME TO score;
+CREATE TYPE shade AS ENUM ('cyan','magenta');
+ALTER TYPE shade RENAME TO ink;
+CREATE TABLE tab(v score, c ink);
+INSERT INTO tab VALUES(1,'cyan');
+--kill
+--start
+--error 42809
+ALTER TYPE tab RENAME TO hacked;
+--error 42809
+ALTER TYPE _score RENAME TO hacked;
+--error 42809
+ALTER DOMAIN ink RENAME TO hacked;
+--error 42710
+ALTER TYPE ink RENAME TO score;
+--error 42704
+DROP TYPE ink, score, missing;
+SELECT * FROM tab;
+DROP TABLE tab;
+DROP DOMAIN score, d2;
+DROP TYPE IF EXISTS gone, ink;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die type lifecycle leaked catalog rows
+}

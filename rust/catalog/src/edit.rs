@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{DependencyKind, ObjectAddress};
+use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
 mod dependencies;
 mod namespace;
 use super::records::*;
@@ -26,20 +26,100 @@ use catalog_types::change::NotNullName;
 use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 
+mod alteration;
+mod typed;
+pub use alteration::{ColumnTarget, LockedTree};
+mod attribute_edit;
 mod attributes;
+pub use attributes::RevisionDependencies;
+pub use attribute_edit::{AttributeEdit, AttributeOperation};
+mod checks;
+mod generation;
+mod foreign_key;
+mod acl;
+pub use acl::{PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
+pub(crate) use acl::AclRecord;
+mod sequence;
+mod truncate;
+pub use truncate::TruncateTargets;
+pub use sequence::SequenceReplacement;
+mod inherited_checks;
+pub use inherited_checks::{CheckInheritance, InheritedCheck};
+mod expressions;
+pub use expressions::{AffectedExpressions, StoredCheck, StoredIndex, StoredStatistics};
+mod composite;
+mod comment;
+pub use comment::CommentTarget;
+mod domain;
+mod domain_check;
+pub use domain_check::{DomainCheck, DomainValidation};
+mod range;
+pub use range::RangeSpec;
+mod attribute_settings;
+pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
+mod type_name;
+mod routine;
+mod trigger;
+mod cast;
+mod opclass;
+mod operator;
+pub use opclass::OperatorClassDefinition;
+pub use routine::FunctionDefinition;
+pub use composite::{RecordChange, RecordIndexes};
 mod create;
+mod options;
+pub use catalog_types::change::{InlineIndex, RelationOption, TableDefinition};
 mod database;
 mod indexes;
+mod rename;
+mod role;
+mod ownership;
+pub(crate) use ownership::OwnedRecord;
+pub use role::{RoleDefinition, RoleOptions};
+mod membership;
+pub use membership::{MemberOptions, MembershipChange, MembershipNotice};
+mod index_tree;
+mod statistics;
+pub use statistics::{StatisticsDefinition, StatisticsSample};
+mod like;
+mod ordinary;
+mod ordinary_membership;
+pub use ordinary::Parents;
+pub use like::{CopiedCheck, LikeOptions, TableCopy};
+pub use index_tree::{IndexBuild, PartitionKeyRebuild};
+mod inheritance;
 mod publication;
+mod partition;
+mod detach;
+mod partition_record;
+pub use partition::PartitionEdit;
+mod settings;
 mod table;
 mod types;
+mod rule;
 mod view;
+pub use view::ViewChange;
 
-pub use create::{InlineIndex, TableDefinition};
+mod transfer;
+mod support;
+pub use support::{SupportKind, SupportDefinition};
+mod publication_members;
+pub use publication_members::{PublicationOptions, PublicationTable};
+mod adopt_index;
+mod index_selection;
+pub use index_selection::ReplicaIdentity;
+pub(crate) mod toast;
+pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;
 pub use dependencies::{DependencyClosure, DropBehavior};
 pub use indexes::ConstraintTarget;
-pub use publication::TableChange;
+
+pub enum ValidationTarget {
+    NotNull(Oid),
+    Check { inherit: bool, enforced: bool },
+    ForeignKey { id: Oid, parent: Oid },
+}
+pub use publication::{PersistenceChange, TableChange};
 pub use table::TableEdit;
 
 impl<'storage> DatabaseCatalog<'storage> {
@@ -49,6 +129,9 @@ impl<'storage> DatabaseCatalog<'storage> {
         'storage: 'ddl,
     {
         CatalogEdit {
+            actor: Oid(10),
+            path: crate::SearchPath::empty(),
+            reserved_constraints: Default::default(),
             catalog: *self,
             tx,
             snapshot,
@@ -57,6 +140,9 @@ impl<'storage> DatabaseCatalog<'storage> {
 }
 
 pub struct CatalogEdit<'a> {
+    actor: Oid,
+    path: crate::SearchPath<'a>,
+    reserved_constraints: std::collections::BTreeSet<String>,
     catalog: DatabaseCatalog<'a>,
     tx: &'a dyn Edit,
     snapshot: &'a dyn View,
@@ -82,6 +168,7 @@ pub struct ClusterEdit<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NameScope {
+    Domain,
     Relation,
     Constraint,
     Both,
@@ -95,6 +182,20 @@ enum IndexRole {
     Ordinary,
 }
 
+/// A freshly allocated relation may use its OID as its initial local file
+/// number. Existing relations must always read relfilenode from pg_class.
+#[derive(Clone, Copy)]
+pub struct NewRelation {
+    oid: Oid,
+    tablet: TabletId,
+}
+
+impl NewRelation {
+    pub fn tablet(&self) -> TabletId {
+        self.tablet
+    }
+}
+
 impl ClusterEdit<'_> {
     fn shared(&self) -> Writer<'_> {
         Writer {
@@ -104,13 +205,38 @@ impl ClusterEdit<'_> {
     }
 }
 
+impl<'a> CatalogEdit<'a> {
+    pub fn with_search_path(mut self, path: crate::SearchPath<'a>) -> Self {
+        self.path = path;
+        self
+    }
+}
+
 impl CatalogEdit<'_> {
+    /// Explicit constraint names can appear after an unnamed NOT NULL.
+    /// Reserve them for this declaration, before writing pg_attribute.
+    pub fn reserve_constraints<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        self.reserved_constraints.extend(names.map(str::to_owned));
+    }
+
+    /// Resolve names against the same post-lock snapshot as the staged edit.
+    pub fn resolver(&self) -> crate::Resolver<'_, '_> {
+        self.writer().read.resolver().with_search_path(self.path)
+    }
+
     fn writer(&self) -> Writer<'_> {
         Writer {
             read: self.catalog.local(self.snapshot),
             tx: self.tx,
         }
     }
+    pub fn new_relations(&self, count: usize) -> Result<Vec<NewRelation>, Error> {
+        self.writer().ids(count)?.map(|id| {
+            let oid = Oid(id.try_into()?);
+            Ok(NewRelation { oid, tablet: self.catalog.db.root(oid) })
+        }).collect()
+    }
+
     pub fn new_tablets(&self, count: usize) -> Result<Vec<TabletId>, Error> {
         self.writer()
             .ids(count)?
@@ -127,31 +253,54 @@ impl Writer<'_> {
         generated: bool,
         scope: NameScope,
     ) -> Result<String, Error> {
+        self.available_name(class.relnamespace, class.oid, base, generated, scope, None)
+    }
+
+    fn available_name(self, namespace: Oid, owner: Oid, base: &str, generated: bool,
+        scope: NameScope, reserved: Option<&std::collections::BTreeSet<String>>) -> Result<String, Error> {
         // Include names already assigned within the current CREATE TABLE.
         let snapshot = self.tx.view()?;
         let read = Reader {
             snapshot: snapshot.as_ref(),
             ..self.read
         };
-        let constraints = if scope != NameScope::Relation {
-            read.constraints(class.oid)?
+        let constraints = if scope != NameScope::Relation && !generated {
+            if scope == NameScope::Domain {
+                read.children::<Constraint>(Oid(2666), owner)?
+            } else {
+                read.constraints(owner)?
+            }
         } else {
             Vec::new()
         };
         let mut name = base.to_owned();
         let mut suffix = 0u64;
         loop {
-            let collision = if scope != NameScope::Constraint
-                && read.class(&name, class.relnamespace)?.is_some()
+            let collision = if matches!(scope, NameScope::Relation | NameScope::Both)
+                && read.class(&name, namespace)?.is_some()
             {
                 Error::IndexExists
-            } else if constraints.iter().any(|c| c.conname == name) {
+            } else if reserved.is_some_and(|names| names.contains(&name))
+                || constraints.iter().any(|c| c.conname == name)
+                || (generated && scope != NameScope::Relation && read.named::<Constraint>(Oid(2664), &name)?
+                    .iter().any(|c| c.connamespace == namespace))
+            {
                 Error::ConstraintExists
             } else {
                 return Ok(name);
             };
             if !generated {
-                return Err(collision);
+                return Err(match collision {
+                    Error::IndexExists if scope == NameScope::Both => Error::DuplicateRelation(name),
+                    Error::ConstraintExists if scope == NameScope::Domain => {
+                        Error::DuplicateDomainConstraint(name, read.require::<TypeDefinition>(owner)?.typname)
+                    }
+                    Error::ConstraintExists => match read.get::<Class>(owner)? {
+                        Some(class) => Error::DuplicateConstraint(name, class.relname),
+                        None => Error::ConstraintExists,
+                    },
+                    other => other,
+                });
             }
             suffix = suffix.checked_add(1).ok_or(Error::IdExhausted)?;
             name = format!("{base}{suffix}");
@@ -221,4 +370,15 @@ impl CatalogEdit<'_> {
             castmethod: CastMethod::Function,
         })
     }
+}
+
+fn generated_name(table: &str, fields: &str, suffix: &str) -> String {
+    // Keep the suffix intact and shorten the longer component first.
+    let (mut left, mut right) = (table.len(), fields.len());
+    while left + right + suffix.len() + 2 > 63 {
+        if left > right { left -= 1; } else { right -= 1; }
+    }
+    let table = &table[..table.floor_char_boundary(left)];
+    let fields = &fields[..fields.floor_char_boundary(right)];
+    format!("{table}_{fields}_{suffix}")
 }

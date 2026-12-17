@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE FUNCTION plusone(a int) RETURNS INT AS $$ SELECT a+1 $$ LANGUAGE SQL;
+CREATE DOMAIN intdom1 AS int;
+CREATE TABLE partitioned(a intdom1,b text) PARTITION BY RANGE (plusone(a));
+CREATE TABLE leaf PARTITION OF partitioned FOR VALUES FROM (1) TO (5);
+INSERT INTO partitioned VALUES(0,'ok');
+SELECT b FROM leaf;
+--error 2BP01
+DROP FUNCTION plusone(int);
+--error 42P16
+ALTER TABLE partitioned DROP COLUMN a;
+--error 2BP01
+DROP DOMAIN intdom1;
+DROP DOMAIN intdom1 CASCADE;
+DROP FUNCTION plusone(int);

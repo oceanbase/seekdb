@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE top_level (a int,b int,c int,d int) PARTITION BY LIST(a);
+CREATE TABLE p (b int,c int,d int,a int) PARTITION BY RANGE(b);
+CREATE TABLE q (c int,d int,a int,b int) PARTITION BY LIST((c+1));
+CREATE TABLE r (d int,a int,b int,c int) PARTITION BY LIST(d);
+CREATE TABLE sink PARTITION OF r DEFAULT;
+ALTER TABLE q ATTACH PARTITION r FOR VALUES IN (4);
+ALTER TABLE p ATTACH PARTITION q FOR VALUES FROM (2) TO (6);
+INSERT INTO q VALUES (3,4,1,2);
+SELECT * FROM r;
+ALTER TABLE top_level ATTACH PARTITION p FOR VALUES IN (1);
+INSERT INTO top_level VALUES (1,2,3,5);
+--error 23514
+INSERT INTO r VALUES (6,2,2,3);
+--error 23514
+INSERT INTO sink VALUES (7,2,2,3);
+SELECT * FROM top_level ORDER BY d;
+ALTER TABLE top_level ADD COLUMN note text COLLATE "C";
+UPDATE q SET note='x' WHERE d=4;
+SELECT * FROM sink ORDER BY d;
+ALTER TABLE top_level DETACH PARTITION p;
+INSERT INTO r VALUES (6,2,2,3,'y');
+SELECT * FROM p ORDER BY d;
+DROP TABLE top_level,p;

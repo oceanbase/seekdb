@@ -1,0 +1,9 @@
+leaked
+0
+Warnings:
+NOTICE	00000	type "public.broken" does not exist, skipping
+Warnings:
+NOTICE	00000	schema "absent_ns" does not exist, skipping
+Warnings:
+NOTICE	00000	schema "gone" does not exist, skipping
+NOTICE	00000	schema "also_gone" does not exist, skipping

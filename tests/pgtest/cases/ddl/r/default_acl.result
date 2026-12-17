@@ -1,0 +1,20 @@
+in_tx
+t
+relname	can_read	can_add
+early	f	f
+late	t	t
+middle	f	t
+outside_work	f	t
+relacl
+{maker=arwdDxtm/maker,reader=ar/maker}
+auto_deps
+1
+deptype	n
+a	2
+o	2
+id
+42
+remaining
+0
+existing_grant
+t

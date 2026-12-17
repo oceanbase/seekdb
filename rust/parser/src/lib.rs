@@ -39,61 +39,98 @@ pub mod query;
 pub mod routine;
 mod scan;
 
-pub use ast::{
-    SqlMode, ScanOptions, LiteralKind, Literal, ValuesPosition,
-    ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, ColumnReference, ExpressionInfo, ExpressionRootFunction, StatementSplits, StackBounds, ParseMode, ParseErrorKind,
-    AccountKind, AccountNameForm, AccountIdentity,
-    AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsOption, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
-    PrivilegeTarget, SetOperator, AliasForm,
-    SortDirection, InsertSource,
-    JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
-    BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
-    AggregateQuantifier, VariableScope, TypeName, GeometryType,
-    TypeSyntax, FrameUnit, FrameBound, FrameIntervalUnit,
-    WeightStringDefinition, WeightStringLevel,
-    VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
-    JsonColumnKind, JsonOptions, JsonStorageDefinition, ParallelPolicy, ReadConsistency, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,
-    TransactionSetting, CacheKind, SqlReferenceKind, SqlReference,
-    SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterError, NumericSignMode, NumericSignResult,
-    StatementClass, TransactionCommand,
-    PlPrefix, StatementInfo, RestoreParameter, RestoredParameter, RestoredSql,
-    BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition,
-    PartitionKind,
-    TableOrganization, TableRowFormat, TableDefinition, ColumnDefinition,
-    IndexParserProperty, IndexParserPropertyKind, VectorIndexParameter,
-    LoadDuplicate, LoadLocation, LoadFormatKind,
-    IntoKind,
-    LiteralReference, };
-pub use access::{PrivilegeChangeSyntax, PrivilegeEntry, PrivilegeTargetSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
-pub use command::{RelationLock, RelationLockMode, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, GlobalAssignmentScope, GlobalVariableSyntax, CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
-pub use ddl::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, PartitionValueSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
-pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
-pub use ddl::AlterTableOptionSyntax;
-pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableRenameSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
-pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
-pub use node::Node;
-pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
-pub use select_into::{
-    ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
-    external_format_option, file_option,
+pub use access::{
+    AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal,
+    CredentialSyntax, PasswordChangeSyntax, PrivilegeChangeSyntax, PrivilegeEntry, PrivilegeMutation,
+    PrivilegeTargetSyntax, RoleActivationSyntax, RoleMembershipSyntax, UserCreationInput, UserCreationSyntax,
 };
-pub use grammar::postgres_object_name;
-pub use parser::{parse, Parsed};
+pub use ast::{
+    AccessOptions, AccountIdentity, AccountKind, AccountLimits, AccountNameForm, AggregateQuantifier,
+    AliasForm, AnalyzeAction, AnalyzeDefinition, AuthenticationKind, BatchCompression, BinaryNotation,
+    BinaryOperator, CacheKind, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnReference,
+    EmbeddedSql, ExpressionInfo, ExpressionLiteral, ExpressionRootFunction, FrameBound, FrameIntervalUnit,
+    FrameUnit, FulltextMode, GeometryType, IndexHintKind, IndexParserProperty, IndexParserPropertyKind,
+    InsertSource, IntoKind, JoinCondition, JoinKind, JsonColumnKind, JsonOptions, JsonResponse, JsonScalars,
+    JsonStorageDefinition, JsonWrapper, Literal, LiteralKind, LiteralReference, LoadDuplicate,
+    LoadFormatKind, LoadLocation, MembershipSource, NodeKind, NumericSignMode,
+    NumericSignResult, ParallelPolicy, ParameterError, ParseDiagnostic, ParseErrorKind, ParseMode,
+    PartitionKind, PlPrefix, Privilege, PrivilegeObject, PrivilegeScope, PrivilegeTarget, ReadConsistency,
+    RestoreParameter, RestoredParameter, RestoredSql, RoleSelection, RoutineDataAccess, SampleMethod,
+    SampleScope, ScanOptions, ScanResult, SetOperator, SortDirection, Span, SqlMode, SqlReference,
+    SqlReferenceKind, SqlSymbol, SqlSymbolBinding, StackBounds, StatementClass, StatementInfo,
+    StatementSplits, TableDefinition, TableOrganization, TableRowFormat, TableSelectMode, TlsField, TlsMode,
+    TlsOption, TlsRequirement, TransactionAccess, TransactionCommand, TransactionIsolation,
+    TransactionSetting, TypeName, TypeSyntax, UnaryOperator, ValuesPosition, VariableScope,
+    VectorIndexParameter, VectorMetric, ViewCheck, ViewDefinition, WeightStringDefinition, WeightStringLevel,
+};
+pub use batch::{compress_insert, compress_values, restore_parameter_sql};
+pub use command::{
+    CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget,
+    GlobalAssignmentScope, GlobalVariableSyntax, RelationLock, RelationLockMode, RoleTransition,
+    RoleTransitionSyntax, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, TracepointOption,
+};
+pub use ddl::{AlterTableOptionSyntax, RangeOption};
+pub use ddl::{
+    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
+    AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,
+    CreateTableSyntax, ForeignKeySyntax, IdentityChange, PartitionElementSyntax, PartitionSyntax,
+    PartitionValueSyntax, ReferenceAction, ReferenceEvent,
+};
+pub use ddl::{
+    CommentTarget, RoleSpec, RoleDefinition, RoleMembership, FunctionTargets, FunctionReference, GrantTarget, RelationPrivileges, CopyDirection, CopySyntax, CreateIndexSyntax, DatabaseDefinitionSyntax, DatabaseOption,
+    DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, IndexColumnSyntax,
+    IndexKind, IndexMethod, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableCopyKind,
+    TableCopySyntax, TableIndexSource, TableIndexSyntax, TableMergeStrategy, TableMutationSyntax,
+    TableNameSyntax,
+};
+pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
+pub use ddl::{
+    PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, StatementTrigger, SupportCommand,
+    SupportSyntax,
+};
 pub use diagnostic::ParseFailure;
+pub use embedded_sql::{
+    embedded_sql_symbols, is_supported_cursor_query, rewrite_cursor_query, rewrite_embedded_sql,
+    rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands,
+    ParameterDefaultExpression, PlSqlExpression,
+};
+pub use grammar::{
+    anonymous_block, postgres_object_name, record_body, row_trigger_inserts, scalar_body, transition_loop,
+    trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
+};
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,
     GeneratedColumnMetadata, GeneratedColumnReferences, GeneratedColumnRole,
 };
-pub use batch::{compress_insert, compress_values, restore_parameter_sql};
-pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint, kill_query_target};
-pub use literal_context::{LiteralContext, LiteralContextError, literal_contexts};
+pub use lex::{
+    decode_binary_literal, identifier_requires_quotes, postgres_identifier_requires_quotes, integer_literal_is_nonnegative, normalize_numeric_sign,
+};
+pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError};
+pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
+pub use node::Node;
 pub use numeric::{UnaryOperand, UnaryResolution};
+pub use parser::{parse, Parsed};
+pub use prefix::{
+    classify_statement, explain_body_offset, fast_parameterization_allowed, insert_outline_hint,
+    is_single_statement, kill_query_target, normalized_sql_length, split_sql, transaction_command,
+};
+pub use query::IdentityOverride;
+pub use routine::{
+    CreateTriggerSyntax, PackageAction, PackageCommandSyntax, PackagePart, RoutineCharacteristic,
+    RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind,
+    TriggerEvent, TriggerOrderSyntax, TriggerSyntax,
+};
 pub use scan::scan_sql;
-pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands, ParameterDefaultExpression, PlSqlExpression};
-pub use lex::{decode_binary_literal, identifier_requires_quotes, postgres_identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
+pub use select_into::{
+    external_format_option, file_option, ExternalFormatKind, ExternalFormatOption, FileOption,
+    FileOptionKind, FileOutputDefinition,
+};
 
 pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, setting_target_value};
-pub use ddl::TablePrimaryKey;
+pub use ddl::{StatisticsCommand, LikeClause, TablePrimaryKey, TableRenameSyntax};
+pub use ddl::{CastAction, CastSyntax};
+pub use ddl::{OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
+pub use ddl::{FunctionSyntax, SqlBodySyntax, FunctionVolatility};
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 pub use expression::{AstExpr, CollectionChildren};

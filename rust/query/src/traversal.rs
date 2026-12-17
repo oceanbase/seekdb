@@ -26,7 +26,8 @@ macro_rules! child_visitors {
                 mut visit: impl FnMut(& $($mutable)? Expr) -> Result<(), E>,
             ) -> Result<(), E> {
                 match self {
-                    Self::ConvertCharset { value, .. }
+                    Self::DefaultColumn(value)
+                    | Self::ConvertCharset { value, .. }
                     | Self::Collate { value, .. }
                     | Self::Quantified { query: value, .. }
                     | Self::MatchAgainst { search: value, .. } => visit(value),
@@ -66,6 +67,7 @@ macro_rules! child_visitors {
                         visit(options)
                     }
                     Self::Null
+                    | Self::StatementTimestamp { .. }
                     | Self::Literal(_)
                     | Self::UserVariable(_)
                     | Self::Boolean(_)
@@ -163,7 +165,7 @@ impl Expr {
             Self::Aggregate(aggregate) => aggregate.function.volatility == Volatility::Immutable,
             Self::Window(window) => window.function.volatility == Volatility::Immutable,
             Self::Predicate(predicate) => return predicate.is_immutable(),
-            Self::UserVariable(_) | Self::Subquery { .. } => false,
+            Self::UserVariable(_) | Self::Subquery { .. } | Self::StatementTimestamp { .. } => false,
             _ => true,
         };
         immutable && !self.any_child(|child| !child.is_immutable())

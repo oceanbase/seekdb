@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{
-    write::{WriteOperation, WriteRows},
+    write::{Assignment, WriteOperation, WriteRows, WriteValue},
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
@@ -23,12 +23,15 @@ use scalar::{AssignmentSite, Error, EvalContext};
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
     type Storage;
+    /// Bound sparse updates before expanding an array to fill missing slots.
+    const MAX_ROW_BYTES: usize;
     type Row<'row>: RowAccess;
     type Error: From<Error> + From<ReadInterruption>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
-    fn primary_slot(storage: &Self::Storage) -> usize;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
+
+    fn next_value(&self, storage: &Self::Storage, slot: usize) -> Result<ScalarValue, Self::Error>;
 
     fn visit(
         &mut self,
@@ -38,7 +41,7 @@ pub trait StatementWriter {
     ) -> Result<(), Self::Error>;
 
     fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
-    fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<(), Self::Error>;
+    fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
     fn update(
         &mut self,
         storage: &Self::Storage,
@@ -46,6 +49,34 @@ pub trait StatementWriter {
         after: &[ScalarValue],
         columns: &[u64],
     ) -> Result<(), Self::Error>;
+}
+
+// INSERT has no input tuple, so a subscripted target starts at NULL even
+// if the column has a default. UPDATE evaluates every expression on the old row.
+fn evaluate_assignment<W: StatementWriter>(
+    writer: &W,
+    storage: &W::Storage,
+    assignment: &Assignment,
+    before: Option<&Row>,
+    parameters: &[ScalarValue],
+    context: EvalContext<'_>,
+) -> Result<ScalarValue, W::Error> {
+    let evaluate = |expr: &scalar::PhysicalExpr| match before {
+        Some(row) => expr.evaluate_row_with_parameters(row, parameters, context),
+        None => expr.evaluate_without_row(parameters, context),
+    };
+    match &assignment.value {
+        WriteValue::NextValue => writer.next_value(storage, assignment.slot.0),
+        WriteValue::Expression(value) => Ok(evaluate(value)?),
+        WriteValue::ArrayElements { ty, changes } => {
+            let base = match before {
+                Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
+                None => &ScalarValue::NULL,
+            };
+            let edits = changes.iter().map(|[key, value]| Ok((evaluate(key)?, evaluate(value)?)));
+            Ok(scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, edits)?)
+        }
+    }
 }
 
 pub fn execute_write<W: StatementWriter>(
@@ -68,7 +99,9 @@ pub fn execute_write<W: StatementWriter>(
                 let mut row = Row::nulls(layout);
                 for assignment in assignments {
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
+                    let value = evaluate_assignment(
+                        writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval },
+                    )?;
                     row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -77,12 +110,13 @@ pub fn execute_write<W: StatementWriter>(
         }
         WriteOperation::Delete(input) => {
             let rows = read_images(input, writer, storage, parameters, eval, control)?;
-            let count = rows.len() as u64;
+            let matched = rows.len() as u64;
+            let mut deleted = 0;
             for row in rows {
                 control.check()?;
-                writer.delete(storage, row.values())?;
+                deleted += u64::from(writer.delete(storage, row.values())?);
             }
-            Ok((count, count))
+            Ok((matched, deleted))
         }
         WriteOperation::Update { rows, assignments } => {
             let rows = read_images(rows, writer, storage, parameters, eval, control)?;
@@ -98,18 +132,14 @@ pub fn execute_write<W: StatementWriter>(
                 let mut after = before.clone();
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?;
+                    let value = evaluate_assignment(
+                        writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval },
+                    )?;
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);
-                let key = W::primary_slot(storage);
-                if before[key] == after[key] {
-                    writer.update(storage, before, after, &columns)?;
-                } else {
-                    writer.delete(storage, before)?;
-                    writer.insert(storage, after)?;
-                }
+                writer.update(storage, before, after, &columns)?;
             }
             Ok((matched, changed))
         }

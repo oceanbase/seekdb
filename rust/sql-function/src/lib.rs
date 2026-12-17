@@ -29,14 +29,14 @@ use info::ScalarFunction;
 use registry::FunctionRegistry;
 
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
-pub use context::{ExecutionControl, ExecutionServices, FunctionContext};
+pub use context::{with_standalone_context, ExecutionControl, ExecutionServices, FunctionContext};
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
 
 /// Value conversions shared with the scalar evaluator.
 pub mod conversion {
-    pub use crate::builtins::cast::{cast_integer, convert_value};
+    pub use crate::builtins::cast::{cast_integer, convert_value, postgres_input, postgres_text};
 }
 
 #[cfg(any(test, feature = "test-support"))]

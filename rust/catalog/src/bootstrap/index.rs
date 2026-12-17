@@ -12,77 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL 19 seed rows for pg_am, pg_opfamily, pg_opclass and pg_amop.
+//! PostgreSQL 19 seed rows for pg_amop.
 //! Strategy numbers are specific to each access method.
 
 use super::*;
 use ::sql_types::postgres::{builtins::{OperatorName, OPERATORS}, Comparison};
 
-const BTREE: Oid = Oid(403);
 const BTREE_STRATEGIES: [Comparison; 5] = [
     Comparison::Lt, Comparison::Le, Comparison::Eq, Comparison::Ge, Comparison::Gt,
 ];
-
-const CLASSES: &[(Oid, &str, Oid, Oid)] = &[
-    (Oid(10003), "bool_ops", Oid::BOOL, Oid(424)),
-    (Oid(10004), "bpchar_ops", Oid::BPCHAR, Oid(426)),
-    (Oid(10006), "bytea_ops", Oid::BYTEA, Oid(428)),
-    (Oid(10007), "char_ops", Oid::CHAR, Oid(429)),
-    (Oid(10012), "float4_ops", Oid::FLOAT4, Oid(1970)),
-    (Oid(3123), "float8_ops", Oid::FLOAT8, Oid(1970)),
-    (Oid(1979), "int2_ops", Oid::INT2, Oid(1976)),
-    (Oid(1978), "int4_ops", Oid::INT4, Oid(1976)),
-    (Oid(3124), "int8_ops", Oid::INT8, Oid(1976)),
-    (Oid(10028), "name_ops", Oid::NAME, Oid(1994)),
-    (Oid(3125), "numeric_ops", Oid::NUMERIC, Oid(1988)),
-    (Oid(1981), "oid_ops", Oid::OID, Oid(1989)),
-    (Oid(3126), "text_ops", Oid::TEXT, Oid(1994)),
-];
-
-pub(super) fn method() -> AccessMethod {
-    AccessMethod {
-        oid: BTREE,
-        amname: "btree".into(),
-        amtype: AccessMethodKind::Index,
-    }
-}
-
-pub(super) fn families() -> impl Iterator<Item = OperatorFamily> {
-    [
-        (Oid(424), "bool_ops"),
-        (Oid(426), "bpchar_ops"),
-        (Oid(428), "bytea_ops"),
-        (Oid(429), "char_ops"),
-        (Oid(1970), "float_ops"),
-        (Oid(1976), "integer_ops"),
-        (Oid(1988), "numeric_ops"),
-        (Oid(1989), "oid_ops"),
-        (Oid(1994), "text_ops"),
-    ]
-        .into_iter()
-        .map(|(oid, name)| OperatorFamily {
-            oid,
-            opfmethod: BTREE,
-            opfname: name.into(),
-            opfnamespace: PG_CATALOG,
-            opfowner: Oid(10),
-        })
-}
-
-pub(super) fn classes() -> impl Iterator<Item = OperatorClass> {
-    CLASSES
-        .iter()
-        .map(|&(oid, name, input, family)| OperatorClass {
-            oid,
-            opcmethod: BTREE,
-            opcname: name.into(),
-            opcnamespace: PG_CATALOG,
-            opcowner: Oid(10),
-            opcfamily: family,
-            opcintype: input,
-            opcdefault: 1,
-        })
-}
 
 // Pinned PostgreSQL 19 postgres.bki. Each group lists the pg_amop row OIDs
 // in strategy order. No execution decision depends on their numeric order.
@@ -110,14 +48,14 @@ const MEMBERS: &[([Oid; 2], [u32; 5])] = &[
     ([Oid::INT4, Oid::INT2], [10020, 10021, 10022, 10023, 10024]),
 ];
 
-pub(super) fn members() -> impl Iterator<Item = AccessMethodOperator> {
+pub(super) fn members() -> impl Iterator<Item = AccessOperator> {
     OPERATORS.iter().filter_map(|operator| {
         let OperatorName::Comparison(operation) = operator.name else { return None };
         let index = BTREE_STRATEGIES.iter().position(|&strategy| strategy == operation)?;
         let &[left, right] = operator.procedure.args else { return None };
         let (_, rows) = MEMBERS.iter().find(|entry| entry.0 == [left, right])?;
-        let family = CLASSES.iter().find(|entry| entry.2 == left)?.3;
-        Some(AccessMethodOperator {
+        let family = opclass::btree_family(left)?;
+        Some(AccessOperator {
             oid: Oid(rows[index]),
             amopfamily: family,
             amoplefttype: left,
@@ -125,7 +63,7 @@ pub(super) fn members() -> impl Iterator<Item = AccessMethodOperator> {
             amopstrategy: index as i64 + 1,
             amoppurpose: OperatorPurpose::Search,
             amopopr: operator.oid,
-            amopmethod: BTREE,
+            amopmethod: opclass::BTREE,
             amopsortfamily: Oid::INVALID,
         })
     })

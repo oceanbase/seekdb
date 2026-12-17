@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE ord(x1 int,x2 int,x3 int);
+INSERT INTO ord VALUES(1,20,8),(2,10,6);
+CREATE VIEW shuffled AS SELECT x1 AS x2,x2 AS x1,x3 FROM ord ORDER BY x2;
+SELECT pg_get_viewdef('shuffled'::regclass,true) LIKE '%ORDER BY ord.x1;' AS qualified;
+ALTER VIEW shuffled RENAME COLUMN x1 TO x0;
+SELECT pg_get_viewdef('shuffled'::regclass,true) LIKE '%ORDER BY x1;' AS unqualified;
+ALTER VIEW shuffled RENAME COLUMN x3 TO x1;
+SELECT pg_get_viewdef('shuffled'::regclass,true) LIKE '%ORDER BY ord.x1;' AS qualified;
+SELECT * FROM shuffled;
+--let $definition = `SELECT pg_get_viewdef('shuffled'::regclass,true)`
+--eval CREATE VIEW rebound AS $definition
+SELECT * FROM rebound;
+DROP VIEW rebound,shuffled;
+DROP TABLE ord;

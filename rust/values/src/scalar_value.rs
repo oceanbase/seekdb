@@ -221,6 +221,15 @@ impl ScalarValue {
         }
     }
 
+    pub fn as_float(&self) -> Result<Option<f64>, Error> {
+        match &self.0 {
+            Repr::Null => Ok(None),
+            Repr::Float32(n) => Ok(Some((*n).into())),
+            Repr::Float64(n) => Ok(Some(*n)),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
     pub fn as_decimal(&self) -> Result<Option<&Decimal>, Error> {
         match &self.0 {
             Repr::Null => Ok(None),
@@ -233,6 +242,7 @@ impl ScalarValue {
     /// assignment validate text, decimal bounds and enum members before storing it.
     pub fn view<'a>(&'a self, declaration: &'a SqlType) -> Result<ScalarValueView<'a>, Error> {
         use ScalarValueView as V;
+        let declaration = declaration.base_type();
 
         match &self.0 {
             Repr::Null => Ok(V::Null(declaration)),
@@ -257,6 +267,7 @@ impl ScalarValue {
 
     /// Check an evaluated payload against the destination declaration.
     pub fn validate_type(&self, declaration: &SqlType) -> Result<(), Error> {
+        let declaration = declaration.base_type();
         match &self.0 {
             Repr::Signed(value) => {
                 ScalarValueView::signed_with_type(declaration, *value).map(|_| ())

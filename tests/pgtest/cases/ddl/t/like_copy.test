@@ -1,0 +1,33 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE src(a int GENERATED ALWAYS AS IDENTITY, b int CONSTRAINT req NOT NULL DEFAULT 3, c int GENERATED ALWAYS AS (b+1) STORED, CONSTRAINT pos CHECK(b>0), PRIMARY KEY(a,b), UNIQUE(b));
+CREATE UNIQUE INDEX other ON src((b+1)) WHERE b>0;
+COMMENT ON COLUMN src.b IS 'bb';
+INSERT INTO src(b) VALUES(8);
+CREATE TABLE dest(x int, LIKE src INCLUDING ALL, z int);
+CREATE TABLE plain(LIKE src);
+CREATE TABLE subset(LIKE src INCLUDING ALL EXCLUDING INDEXES EXCLUDING GENERATED EXCLUDING IDENTITY);
+--error 42701
+CREATE TABLE dupe(a int, LIKE src);
+DROP TABLE src;
+--kill
+--start
+SELECT conname,contype,conkey FROM pg_constraint WHERE conrelid='dest'::regclass ORDER BY conname;
+SELECT attname,attidentity,attgenerated,attnotnull FROM pg_attribute WHERE attrelid='plain'::regclass AND attnum>0 ORDER BY attnum;
+SELECT col_description('dest'::regclass,3) AS description;
+INSERT INTO dest(x,z) VALUES(5,7);
+INSERT INTO dest(x,b,z) VALUES(6,9,11);
+--error 23505
+INSERT INTO dest(b) VALUES(9);
+--error 23514
+INSERT INTO dest(b) VALUES(-1);
+SELECT * FROM dest ORDER BY a;
+INSERT INTO subset(a,c) VALUES(1,55),(2,56);
+SELECT * FROM subset ORDER BY a;
+INSERT INTO plain VALUES(1,-1,9),(1,-1,8);
+DROP TABLE dest,plain,subset;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die LIKE left independent objects behind
+}

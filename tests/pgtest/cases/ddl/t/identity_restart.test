@@ -1,0 +1,36 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE numbered(k smallint GENERATED ALWAYS AS IDENTITY(START 5 INCREMENT 2), note int);
+INSERT INTO numbered(note) VALUES(1);
+ALTER TABLE numbered ALTER k TYPE bigint;
+INSERT INTO numbered(note) VALUES(2);
+SELECT k,note FROM numbered ORDER BY note;
+SELECT seqtypid,seqmin,seqmax,seqstart,seqincrement FROM pg_sequence;
+--error 22023
+ALTER TABLE numbered ALTER k TYPE text;
+--error 55000
+ALTER TABLE numbered ALTER note RESTART;
+--error 22023
+ALTER TABLE numbered ALTER k RESTART WITH 0;
+BEGIN;
+ALTER TABLE numbered ALTER k RESTART WITH 20;
+INSERT INTO numbered(note) VALUES(3);
+SELECT k,note FROM numbered ORDER BY note;
+ROLLBACK;
+INSERT INTO numbered(note) VALUES(3);
+ALTER TABLE numbered ALTER k RESTART WITH 100;
+--kill
+--start
+INSERT INTO numbered(note) VALUES(4),(5);
+SELECT k,note FROM numbered ORDER BY note;
+ALTER TABLE numbered ALTER k RESTART;
+INSERT INTO numbered(note) VALUES(6);
+ALTER TABLE numbered ALTER k TYPE int;
+SELECT seqtypid,seqmin,seqmax,seqstart,seqincrement FROM pg_sequence;
+SELECT k,note FROM numbered ORDER BY note;
+DROP TABLE numbered;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die RESTART left metadata
+}

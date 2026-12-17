@@ -21,6 +21,9 @@ pub(crate) fn identifier(byte: u8) -> bool {
 }
 
 pub(crate) fn reserved(word: &str, postgres: bool) -> bool {
+    if postgres && word.eq_ignore_ascii_case("key") {
+        return false;
+    }
     // These type names are ordinary identifiers in PostgreSQL.
     if !postgres && ["int2", "int4", "int8", "float4", "float8"]
         .iter().any(|keyword| word.eq_ignore_ascii_case(keyword))

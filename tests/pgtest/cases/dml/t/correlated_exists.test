@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE outer_rows(i int,b int);
+CREATE TABLE inner_rows(i int,b int);
+INSERT INTO outer_rows VALUES (1,1),(2,2),(3,2),(NULL,0);
+INSERT INTO inner_rows VALUES (1,2),(1,1),(2,1),(NULL,0);
+SELECT i FROM outer_rows x WHERE EXISTS (SELECT 1 FROM inner_rows y WHERE x.i=y.i) OR b=0 ORDER BY i;
+SELECT i FROM outer_rows x WHERE EXISTS (SELECT 1 FROM inner_rows y WHERE y.i=x.i AND y.b=x.b) OR b=0 ORDER BY i;
+DELETE FROM inner_rows WHERE i=1;
+SELECT i FROM outer_rows x WHERE EXISTS (SELECT 1 FROM inner_rows y WHERE y.i=x.i) OR b=0 ORDER BY i;
+SELECT * FROM (SELECT max(b) AS largest FROM outer_rows x WHERE EXISTS(SELECT 1 FROM inner_rows y WHERE y.i=x.i)) matched;
+SELECT i FROM outer_rows x WHERE NOT EXISTS(SELECT 1 FROM inner_rows y WHERE x.i=y.i) ORDER BY i;
+SELECT min(i) AS smallest FROM outer_rows x WHERE NOT EXISTS(SELECT 1 FROM inner_rows y WHERE y.i=10000);
+SELECT min(i) AS smallest FROM outer_rows x WHERE EXISTS(SELECT 1 FROM inner_rows y WHERE y.i=2);
+SELECT i FROM outer_rows x WHERE EXISTS(SELECT 1 FROM inner_rows y WHERE y.i=x.i+1) ORDER BY i;
+DROP TABLE inner_rows,outer_rows;

@@ -64,10 +64,15 @@ impl FunctionManager {
             || signature.result != state
             || signature.null_behavior.is_strict() != definition.transition_strict
             || (definition.transition_strict && definition.initial_value.is_none())
-            || (state != Oid::INT8 && definition.initial_value.is_some())
         {
             return None;
         }
+        // pg_aggregate stores the seed in the transition type's text format.
+        let initial = match definition.initial_value {
+            None => None,
+            Some(text) if state == Oid::INT8 => Some(i128::from(text.parse::<i64>().ok()?)),
+            Some(_) => return None,
+        };
         let finalize = if definition.final_function == Oid::INVALID {
             if state != Oid::INT8 || state != definition.result_type {
                 return None;
@@ -81,7 +86,7 @@ impl FunctionManager {
             FunctionRegistry::final_function(definition.final_function)?
         };
         Some(AggregateInfo {
-            initial: AggregateState(definition.initial_value.map(i128::from)),
+            initial: AggregateState(initial),
             strict: definition.transition_strict,
             transition: FunctionRegistry::transition(definition.transition)?,
             finalize,

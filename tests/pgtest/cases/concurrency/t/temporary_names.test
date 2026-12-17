@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE cache_key(k int PRIMARY KEY, v int);
+INSERT INTO cache_key VALUES (1,10);
+SELECT v FROM cache_key WHERE k=1;
+--connect other
+CREATE TEMP TABLE cache_key(k int PRIMARY KEY, v int);
+INSERT INTO cache_key VALUES (1,20);
+SELECT v FROM cache_key WHERE k=1;
+--switch default
+SELECT v FROM cache_key WHERE k=1;
+BEGIN;
+CREATE TEMP TABLE cache_key(k int PRIMARY KEY, v int);
+INSERT INTO cache_key VALUES (1,30);
+SELECT v FROM cache_key WHERE k=1;
+--switch other
+SELECT v FROM cache_key WHERE k=1;
+--switch default
+ROLLBACK;
+SELECT v FROM cache_key WHERE k=1;
+CREATE TABLE pg_temp.cache_key(k int PRIMARY KEY, v int);
+INSERT INTO cache_key VALUES (1,40);
+SELECT v FROM cache_key WHERE k=1;
+SELECT v FROM public.cache_key WHERE k=1;
+--disconnect other
+--let $polls = 1000
+--let $tables = 2
+while ($tables != 1) {
+  --let $tables = `SELECT count(*) FROM pg_class WHERE relname='cache_key' AND relpersistence='t'`
+  if ($tables != 1) {
+    --dec $polls
+    if ($polls == 0) {
+      --die temporary table survived session close
+    }
+    --sleep 0.005
+  }
+}
+SELECT v FROM cache_key WHERE k=1;
+DROP TABLE cache_key;
+SELECT v FROM cache_key WHERE k=1;
+DROP TABLE public.cache_key;

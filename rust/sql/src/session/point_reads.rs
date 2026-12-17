@@ -89,12 +89,11 @@ impl PointReads {
             .position(|entry| entry.matches(point, settings))
         {
             let entry = &self.entries[index];
-            let current = access.lookup(
-                catalog::TableName { schema: "", table: &entry.table_name },
-                engine::ObjectLockMode::AccessShare,
-            )?;
+            let current = access.cached_table(catalog::TableName {
+                schema: "", table: &entry.table_name,
+            })?;
             if let Some(table) = current.filter(|table| {
-                entry.plan.primary_point_table() == Some(&table.version())
+                !table.has_descendants() && entry.plan.primary_point_table().map(|id| id.version) == Some(table.version())
             }) {
                 if point.value() as u64 <= entry.max_key {
                     access.bind(table);
@@ -166,21 +165,20 @@ fn compile_literal(
     query: Option<QuerySource<'_>>,
     settings: CompileSettings,
 ) -> error::Result<ReadExecution> {
-    let parsed;
-    let query = if let Some(query) = query {
-        query
+    let bind = |query| compile_read(access, query, crate::catalog::Parameters::Simple);
+    let plan = if let Some(query) = query {
+        bind(query)?
     } else {
-        parsed = parse(point.sql(), settings)?;
-        let Statement::Select {
-            query,
-            explain: None,
-        } = parsed.classify()?
+        // A cached fast path has no outer ParsedStatement to locate errors
+        // when a schema change invalidates the point plan.
+        let parsed = parse(point.sql(), settings)?;
+        let Statement::Select { query, explain: None } =
+            parsed.classify().map_err(|err| parsed.locate(err))?
         else {
             return Err(sql_error::unsupported());
         };
-        query
+        bind(query).map_err(|err| parsed.locate(err))?
     };
-    let plan = compile_read(access, query, crate::catalog::Parameters::Simple)?;
     Ok(ReadExecution::Ordinary(plan, Vec::new()))
 }
 
@@ -237,9 +235,10 @@ mod tests {
                 &columns(b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))"),
             ))
             .unwrap();
-        let state = sql_session::SessionState::new(1);
+        let names = vec!["public".to_string()];
         let access = || Access {
-            state: &state,
+            settings: None,
+            path: catalog::SearchPath::new(&names, "root"),
             bindings: Default::default(),
             reads: None,
             owner: None,
@@ -275,10 +274,10 @@ mod tests {
             let view = access();
             let table = view.lookup("items".into(), engine::ObjectLockMode::AccessShare)
                 .unwrap().unwrap();
-            (table.version(), table.leaf().base.tablet)
+            (table.version(), table.leaf().unwrap().base.tablet)
         };
         let (original, tablet) = current();
-        assert_eq!(*first.primary_point_table().unwrap(), original);
+        assert_eq!(first.primary_point_table().unwrap().version, original);
 
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
@@ -298,7 +297,7 @@ mod tests {
         assert_eq!(third.parameter_type(0), Some(&sql_types::Oid::INT4.sql_type()));
         assert!(!Arc::ptr_eq(&first, &third));
         let (replacement, new_tablet) = current();
-        assert_eq!(*third.primary_point_table().unwrap(), replacement);
+        assert_eq!(third.primary_point_table().unwrap().version, replacement);
         assert_ne!(original, replacement);
         assert_ne!(tablet, new_tablet);
     }

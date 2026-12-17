@@ -181,6 +181,11 @@ impl StorageEngine {
         &self.engine
     }
 
+    /// The durable end of the WAL stream, independent of apply progress.
+    pub fn current_wal_lsn(&self) -> Result<u64, Error> {
+        Ok(self.stream.recovery_bounds().map_err(Error::wal)?.durable_end_lsn)
+    }
+
     pub fn close_admission(&self) -> Result<(), TransactionError> {
         self.engine.close_admission().map_err(TransactionError::classify)
     }

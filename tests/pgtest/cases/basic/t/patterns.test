@@ -1,0 +1,8 @@
+--disable_query_log
+SELECT 'Database' ~ '^Data' AS anchored, 'Database' !~ 'data' AS neg, 'Database' ~* 'data' AS folded, 'Database' !~* 'DATA' AS inverse;
+SELECT relname,CASE relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' END AS kind FROM pg_catalog.pg_class WHERE relname OPERATOR(pg_catalog.~) '^(pg_class|pg_settings)$' COLLATE pg_catalog.default ORDER BY 1;
+SELECT NULL::text ~ 'x' AS missing, 'abc' ~ NULL AS no_pattern;
+--error 2201B
+SELECT 'abc' ~ '[';
+--error 42704
+SELECT 'abc' COLLATE missing_collation;

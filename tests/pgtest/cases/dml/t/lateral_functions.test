@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TABLE input_rows(k int,v text[]);
+INSERT INTO input_rows VALUES (1,'{hi,hello,hello}'),(2,NULL),(3,'{}'),(4,'{bye,NULL}');
+SELECT k,s FROM input_rows, unnest(v) s WHERE starts_with(s,'h') ORDER BY k,s;
+SELECT k,s FROM input_rows LEFT JOIN unnest(v) s ON true ORDER BY k,s;
+SELECT k,s FROM input_rows, generate_series(1,k) s ORDER BY k,s;
+DROP TABLE input_rows;

@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE DOMAIN transient AS text;
+CREATE TABLE extrema(g int,n bigint,discard transient,tag text);
+DROP DOMAIN transient CASCADE;
+INSERT INTO extrema VALUES(1,5,'alpha'),(1,-6,'zz'),(1,9,null),(2,null,null),(1,0,'m'),(3,42,'test');
+SELECT g,min(n) AS lo,max(n) AS hi,min(tag) AS first_tag,max(tag) AS last_tag FROM extrema GROUP BY g ORDER BY g;
+SELECT min(n) AS lo,max(tag) AS hi FROM extrema WHERE g>5;
+DROP TABLE extrema;

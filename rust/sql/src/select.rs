@@ -26,6 +26,50 @@ use std::fmt::Write;
 
 use crate::{catalog::Snapshot, QuerySource, TableReference};
 
+pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
+    if expr.depends_on_row() || expr.uses_parameter()
+        || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
+        return None;
+    }
+    codegen::row_expression(expr, &[]).ok()?.evaluate(&[]).ok()
+}
+
+pub(crate) enum ReadSource<T, V = Table> {
+    Base(ReadTable<T>),
+    View(V),
+}
+
+/// A relation can occur both directly and through a view in one statement.
+/// Its effective role, and therefore its allowed columns, can differ.
+#[derive(Default)]
+pub(crate) struct ColumnChecks(
+    BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
+);
+
+impl ColumnChecks {
+    pub fn add(&mut self, relation: &::catalog::ResolvedRelation<'_, '_>, actor: catalog_types::Oid,
+        via: Option<catalog_types::Oid>) -> error::Result<()> {
+        if let Some(access) = relation.column_access(actor, via, sql_types::postgres::acl::Privileges::SELECT, false)? {
+            self.0.insert((via, relation.oid()), access);
+        }
+        Ok(())
+    }
+
+    fn enforce(self, query: &query::Query<'_>) -> error::Result<()> {
+        if self.0.is_empty() { return Ok(()); }
+        let mut denied = None;
+        let stopped = query.visit_selected_columns(|via, oid, id| {
+            if let Some(access) = self.0.get(&(via, oid)) {
+                denied = access.require_select(id).err();
+            }
+            denied.is_some()
+        });
+        if let Some(error) = denied { return Err(error.into()); }
+        if stopped { return Err(sql_error::invalid_row()); }
+        Ok(())
+    }
+}
+
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
     type Metadata;
@@ -33,18 +77,37 @@ pub(crate) trait ReadCatalog {
     type Index;
 
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
+    fn lookup_source(&mut self, source: TableReference<'_>, _checks: &mut ColumnChecks) -> error::Result<Option<ReadSource<Self::Metadata>>> {
+        self.lookup_table(source).map(ReadSource::Base).map(Some)
+    }
+    fn stored_source(
+        &mut self,
+        _: &RelationRef<'_>,
+        _via: Option<catalog_types::Oid>,
+        _checks: &mut ColumnChecks,
+    ) -> error::Result<ReadSource<Self::Metadata, Box<query::Query<'static>>>> {
+        Err(sql_error::unsupported())
+    }
     fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
+    fn scan_scope(&mut self, _table: &Self::Table, _only: bool) -> error::Result<()> { Ok(()) }
+    fn restrict_scan(&mut self, _table: &Self::Table, _filters: &[query::Predicate]) -> error::Result<()> {
+        Ok(())
+    }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn tuple_index(
+        &mut self, _table: &Self::Table, _filter: &[query::Predicate],
+    ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
         &mut self, table: &Self::Table, primary: u64,
         allowed: impl Fn(&[u8]) -> bool,
-        match_column: impl FnMut(u64) -> Option<V>,
+        match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
 }
 
 /// Resolved table and the snapshot offered to the binder.
 pub(crate) struct ReadTable<T> {
+    pub virtuals: query::VirtualColumns,
     pub handle: T,
     pub name: Vec<u8>,
     pub columns: Table,
@@ -56,9 +119,10 @@ pub(crate) struct ReadTable<T> {
 
 impl<M> ReadTable<M> {
     fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> error::Result<ReadTable<C::Table>> {
-        let Self { handle, name, columns, slots, primary_key, ordinary_columns, fulltext_columns } = self;
+        let Self { handle, name, columns, virtuals, slots, primary_key, ordinary_columns, fulltext_columns } =
+            self;
         Ok(ReadTable {
-            handle: catalog.authorize_select(handle)?, name, columns, slots, primary_key,
+            handle: catalog.authorize_select(handle)?, name, columns, virtuals, slots, primary_key,
             ordinary_columns, fulltext_columns,
         })
     }
@@ -85,6 +149,8 @@ impl SelectColumn {
 }
 
 pub(crate) struct CompiledQuery<T, I> {
+    pub(crate) requires_transaction: bool,
+    expanded: bool,
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
@@ -127,9 +193,39 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn primary_point_table(&self) -> Option<&T> {
+        if self.expanded {
+            return None;
+        }
         let (table, access) = self.scan()?;
         matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))))
             .then_some(table)
+    }
+
+    pub(crate) fn sequential_scan(&self) -> Option<&T> {
+        let mut node = &self.plan.root;
+        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+            node = node.unary_input()?;
+        }
+        match node {
+            PhysicalNode::Scan { table, access: ScanAccess::Table(
+                PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, bool)> {
+        let mut node = &self.plan.root;
+        let limit = matches!(node, PhysicalNode::Limit { .. });
+        if limit { node = node.unary_input()?; }
+        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+            node = node.unary_input()?;
+        }
+        match node {
+            PhysicalNode::Scan { table, access: ScanAccess::Secondary {
+                index, key: executor::plan::IndexSearch::Tuple(key),
+            }} => Some((table, index, key, limit)),
+            _ => None,
+        }
     }
 
     fn scan(&self) -> Option<(&T, &ScanAccess<I>)> {
@@ -171,6 +267,8 @@ fn scan_explanation<'a, I>(
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
+        ScanAccess::Secondary { index, key: executor::plan::IndexSearch::SignedRange { .. } } =>
+            (b"SECONDARY INDEX RANGE SCAN", Some(index_name(index))),
         ScanAccess::Secondary { index, .. } => (b"SECONDARY INDEX LOOKUP", Some(index_name(index))),
     }
 }
@@ -179,11 +277,38 @@ fn describe_node<'a, T, I>(
     description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
 ) -> std::fmt::Result {
+    let inner_plan = |description: &mut String, inner: &'a executor::plan::Inner<T, I>, probe: bool| {
+        writeln!(description)?;
+        match inner {
+            executor::plan::Inner::Table(table) => write!(description, "{:width$}{} on {}", "",
+                if probe { "PRIMARY KEY PROBE" } else { "TABLE SCAN" },
+                String::from_utf8_lossy(table_name(table)), width = indent + 2),
+            executor::plan::Inner::Query(plan) =>
+                describe_node(description, &plan.root, indent + 2, table_name, index_name),
+        }
+    };
     let name = |bytes| String::from_utf8_lossy(bytes);
     write!(description, "{:indent$}", "")?;
     match node {
         PhysicalNode::OneRow => write!(description, "One row"),
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
+        PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
+        PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
+        PhysicalNode::Append { children } => {
+            writeln!(description, "Append")?;
+            for child in children {
+                describe_node(description, child, indent + 2, table_name, index_name)?;
+            }
+            Ok(())
+        }
+        PhysicalNode::ScalarApply { outer, probes } => {
+            writeln!(description, "Scalar subqueries")?;
+            describe_node(description, outer, indent + 2, table_name, index_name)?;
+            for probe in probes {
+                describe_node(description, &probe.input, indent + 2, table_name, index_name)?;
+            }
+            Ok(())
+        }
         PhysicalNode::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
         PhysicalNode::Scan { table, access } => {
             let (access, key) = scan_explanation(access, index_name);
@@ -202,17 +327,20 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
-        PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
+        PhysicalNode::Limit { count, offset, .. } => match (*count, *offset) {
+            (_, 0) => write!(description, "Limit {count}"),
+            (u64::MAX, _) => write!(description, "Offset {offset}"),
+            _ => write!(description, "Limit {count} Offset {offset}"),
+        },
         PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
-            write!(description, "\n{:width$}TABLE SCAN on {}", "", name(table_name(inner)), width = indent+2)
+            inner_plan(description, inner, false)
         }
-        PhysicalNode::NestedLoop { outer, inner, probe } => {
+        PhysicalNode::NestedLoop { outer, inner, probe, .. } => {
             writeln!(description, "Nested loop join")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
-            write!(description, "\n{:width$}{} on {}", "", if probe.is_some() {"PRIMARY KEY PROBE"} else {"TABLE SCAN"},
-                name(table_name(inner)), width = indent+2)
+            inner_plan(description, inner, probe.is_some())
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
@@ -235,6 +363,7 @@ pub(crate) enum SelectPurpose<'a> {
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
+    views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
     tables: Vec<ReadTable<C::Table>>,
     parallel: bool,
@@ -267,15 +396,29 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     };
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
+    let mut views = std::collections::BTreeSet::new();
+    let mut checks = ColumnChecks::default();
     let bound = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
-                let table = catalog.lookup_table(TableReference {
+                let Some(source) = catalog.lookup_source(TableReference {
                     schema: name.schema_explicit.then_some(name.schema),
                     name: name.name,
-                })?;
-                let schema = table.columns.clone();
-                tables.push(table);
+                }, &mut checks)?
+                else {
+                    return Ok(catalog_types::RelationLookup::Missing);
+                };
+                let schema = match source {
+                    ReadSource::Base(table) => {
+                        let schema = table.columns.clone();
+                        tables.push(table);
+                        schema
+                    }
+                    ReadSource::View(schema) => {
+                        views.insert(schema.id);
+                        schema
+                    }
+                };
                 Ok(catalog_types::RelationLookup::Table(schema))
             },
             parameters,
@@ -289,8 +432,10 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         .map(|table| table.authorize(&mut catalog))
         .collect::<Result<Vec<_>, _>>()?;
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
+    checks.enforce(&bound)?;
     Ok(AnalyzedSelect {
         query: bound,
+        views,
         catalog,
         tables,
         parallel,
@@ -312,22 +457,76 @@ pub fn prepare_select<C: ReadCatalog>(
 
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-        let AnalyzedSelect {
-            query: mut bound,
-            mut catalog,
-            tables,
-            parallel,
-            timeout_hint_us,
-        } = self;
-        rewrite::query(&mut bound);
-        let logical = optimizer::optimize(bound)?;
-        let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
-        let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
-        if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-        let mut plan = make_plan(physical, origins)?;
-        plan.timeout_hint_us = timeout_hint_us;
-        Ok(plan)
+        plan_observing_rewrite(resolver, self, |_| Ok(()))
     }
+}
+
+/// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
+pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'_, C>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    let AnalyzedSelect {
+        query: mut bound,
+        views,
+        mut catalog,
+        mut tables,
+        parallel,
+        timeout_hint_us,
+    } = analyzed;
+    if let [table] = tables.as_slice() {
+        if views.is_empty() && bound.relations.len() == 1 && bound.subqueries.is_empty()
+            && bound.common_tables.is_empty() && bound.set.is_none() && !bound.filter.is_empty() {
+            catalog.restrict_scan(&table.handle, &bound.filter)?;
+        }
+    }
+    let expanded = !views.is_empty();
+    if expanded {
+        let mut references = 0usize;
+        let mut checks = ColumnChecks::default();
+        rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
+            if stack.is_empty() && !views.contains(&reference.id) {
+                return Ok(None);
+            }
+            if stack.contains(&reference.id) {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_RECURSION,
+                    "infinite recursion detected in rules for relation",
+                )
+                .into());
+            }
+            references += 1;
+            if stack.len() >= 32 || references > 4096 {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                    "view nesting limit exceeded",
+                )
+                .into());
+            }
+            match catalog.stored_source(reference, stack.last().copied(), &mut checks)? {
+                ReadSource::Base(table) => {
+                    tables.push(table.authorize(&mut catalog)?);
+                    Ok(None)
+                }
+                ReadSource::View(query) => Ok(Some(query)),
+            }
+        })?;
+        checks.enforce(&bound)?;
+    }
+    rewrite::expand_virtuals(&mut bound, tables.iter().map(|table| (table.columns.id, &table.virtuals)));
+    rewrite::query(&mut bound);
+    observe(&bound)?;
+    let requires_transaction = bound.requires_transaction();
+    let logical = optimizer::optimize(bound)?;
+    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
+    let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
+    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
+    let mut plan = make_plan(physical, origins)?;
+    plan.requires_transaction = requires_transaction;
+    plan.expanded = expanded;
+    plan.timeout_hint_us = timeout_hint_us;
+    Ok(plan)
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
@@ -355,6 +554,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or_else(sql_error::unsupported)?;
         let table = self.tables.remove(index);
+        self.catalog.scan_scope(&table.handle, source.only)?;
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns,
@@ -373,8 +573,14 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.fulltext_indexes(table)
     }
 
+    fn tuple_index(
+        &mut self, table: &C::Table, filter: &[query::Predicate],
+    ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
+        self.catalog.tuple_index(table, filter)
+    }
+
     fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
+        key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
         self.catalog.find_index(table, primary, allowed, key)
     }
 }
@@ -410,5 +616,5 @@ fn make_plan<T, I>(
             original_name,
         })
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { requires_transaction: false, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
 }

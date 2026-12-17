@@ -18,7 +18,10 @@
 
 use super::{Comparison, Oid, OperatorName, OperatorSignature, ProcedureKind, ProcedureSignature};
 
-use crate::postgres::routines::{NullBehavior, ResultCollation, ResultNullability, Volatility};
+use crate::postgres::routines::{
+    ArrayPredicate, Implementation, NullBehavior, ResultCollation,
+    ResultNullability, SessionFunction, Volatility,
+};
 
 macro_rules! procedures {
     (@comparison) => { None };
@@ -42,7 +45,7 @@ macro_rules! procedures {
     ($($id:ident = $oid:literal: $name:ident($($arg:ident),*) -> $result:ident
         $(, kind $kind:ident)? $(, variadic $variadic:ident)?
         , null $null:ident, $volatility:ident, $nullable:ident, $entry:ident $(($handler:ident))?
-        $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
+        $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
         $(pub const $id: Oid = Oid($oid);)+
 
         #[deny(unreachable_patterns)]
@@ -64,6 +67,14 @@ macro_rules! procedures {
                     support_only: procedures!(@support $entry),
                 }),)+
                 _ => None,
+            }
+        }
+
+        /// Semantics needed by binding or by kernels shared between procedures.
+        pub const fn implementation(oid: Oid) -> Implementation {
+            match oid {
+                $($($id => $implementation,)?)*
+                _ => Implementation::Builtin,
             }
         }
 
@@ -92,11 +103,359 @@ macro_rules! builtin_procedures {
     ($callback:ident) => {
         $callback! {
             // Session functions
-            PG_BACKEND_PID = 2026: pg_backend_pid() -> INT4, null Strict, Stable, Never, scalar(pg_backend_pid);
-            CURRENT_SETTING = 2077: current_setting(TEXT) -> TEXT, null Strict, Stable, Always, scalar(current_setting);
-            CURRENT_SETTING_MISSING_OK = 3294: current_setting(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(current_setting_missing_ok);
-            SET_CONFIG = 2078: set_config(TEXT, TEXT, BOOL) -> TEXT, null CalledOnNullInput, Volatile, Always, scalar(set_config);
-            PG_ISOLATION_TEST_SESSION_IS_BLOCKED = 3378: pg_isolation_test_session_is_blocked(INT4, INT4_ARRAY) -> BOOL, null Strict, Volatile, Propagate, scalar(pg_isolation_test_session_is_blocked);
+            PG_BACKEND_PID = 2026: pg_backend_pid() -> INT4, null Strict, Stable, Never, scalar(pg_backend_pid), implementation Implementation::Session(SessionFunction::BackendPid);
+            CURRENT_SETTING = 2077: current_setting(TEXT) -> TEXT, null Strict, Stable, Always, scalar(current_setting), implementation Implementation::Session(SessionFunction::CurrentSetting);
+            CURRENT_SETTING_MISSING_OK = 3294: current_setting(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(current_setting_missing_ok), implementation Implementation::Session(SessionFunction::CurrentSetting);
+            SET_CONFIG = 2078: set_config(TEXT, TEXT, BOOL) -> TEXT, null CalledOnNullInput, Volatile, Always, scalar(set_config), implementation Implementation::Session(SessionFunction::SetConfig);
+            PG_ISOLATION_TEST_SESSION_IS_BLOCKED = 3378: pg_isolation_test_session_is_blocked(INT4, INT4_ARRAY) -> BOOL, null Strict, Volatile, Propagate, scalar(pg_isolation_test_session_is_blocked), implementation Implementation::Session(SessionFunction::IsBlocked);
+
+            // Catalog, sequence, and session routines
+            RI_FKEY_CHECK_INS = 1644: RI_FKey_check_ins() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_CHECK_UPD = 1645: RI_FKey_check_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_CASCADE_DEL = 1646: RI_FKey_cascade_del() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_CASCADE_UPD = 1647: RI_FKey_cascade_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_RESTRICT_DEL = 1648: RI_FKey_restrict_del() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_RESTRICT_UPD = 1649: RI_FKey_restrict_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_SETNULL_DEL = 1650: RI_FKey_setnull_del() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_SETNULL_UPD = 1651: RI_FKey_setnull_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_SETDEFAULT_DEL = 1652: RI_FKey_setdefault_del() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_SETDEFAULT_UPD = 1653: RI_FKey_setdefault_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_NOACTION_DEL = 1654: RI_FKey_noaction_del() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            RI_FKEY_NOACTION_UPD = 1655: RI_FKey_noaction_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
+            MONEY_INT4 = 3811: money(INT4) -> MONEY, null Strict, Stable, Propagate, scalar(convert);
+            MONEY_INT8 = 3812: money(INT8) -> MONEY, null Strict, Stable, Propagate, scalar(convert);
+            TO_CHAR_INT4_TEXT = 1773: to_char(INT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
+            TO_CHAR_INT8_TEXT = 1774: to_char(INT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
+            PG_GET_VIEWDEF_TEXT = 1640: pg_get_viewdef(TEXT) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            PG_GET_VIEWDEF_OID = 1641: pg_get_viewdef(OID) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            PG_GET_VIEWDEF_TEXT_BOOL = 2505: pg_get_viewdef(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            PG_GET_VIEWDEF_OID_BOOL = 2506: pg_get_viewdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            PG_GET_VIEWDEF_OID_INT4 = 3159: pg_get_viewdef(OID, INT4) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            RANDOM = 1598: random() -> FLOAT8, null Strict, Volatile, Propagate, scalar(random);
+            RANDOM_INT4_INT4 = 6339: random(INT4, INT4) -> INT4, null Strict, Volatile, Propagate, scalar(random);
+            RANDOM_INT8_INT8 = 6340: random(INT8, INT8) -> INT8, null Strict, Volatile, Propagate, scalar(random);
+            TO_REGCLASS = 3495: to_regclass(TEXT) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegclass);
+            TO_REGROLE = 4093: to_regrole(TEXT) -> REGROLE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegrole);
+            TO_REGNAMESPACE = 4086: to_regnamespace(TEXT) -> REGNAMESPACE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegnamespace);
+            AVG_INT8 = 2100: avg(INT8) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_INT4 = 2101: avg(INT4) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_INT2 = 2102: avg(INT2) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_NUMERIC = 2103: avg(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_FLOAT4 = 2104: avg(FLOAT4) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_FLOAT8 = 2105: avg(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            AVG_INTERVAL = 2106: avg(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
+            UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
+            CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
+            TO_JSON = 3176: to_json(ANYELEMENT) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
+            LTRIM_TEXT_TEXT = 875: ltrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimLeft);
+            RTRIM_TEXT_TEXT = 876: rtrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimRight);
+            LTRIM_TEXT = 881: ltrim(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimLeft);
+            RTRIM_TEXT = 882: rtrim(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimRight);
+            BTRIM_TEXT_TEXT = 884: btrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimBoth);
+            BTRIM_TEXT = 885: btrim(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimBoth);
+            STARTS_WITH = 3696: starts_with(TEXT, TEXT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StartsWith);
+            REPLACE = 2087: replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Replace);
+            GENERATE_SERIES = 1067: generate_series(INT4, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
+            PG_PARTITION_TREE = 3423: pg_partition_tree(REGCLASS) -> RECORD, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionTree);
+            PG_SIZE_PRETTY_NUMERIC = 3166: pg_size_pretty(NUMERIC) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SizePretty);
+            PG_OPERATOR_IS_VISIBLE = 2082: pg_operator_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(2617)));
+            PG_OPCLASS_IS_VISIBLE = 2083: pg_opclass_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(2616)));
+            PG_OPFAMILY_IS_VISIBLE = 3829: pg_opfamily_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(2753)));
+            PG_CONVERSION_IS_VISIBLE = 2093: pg_conversion_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(2607)));
+            PG_STATISTICS_OBJ_IS_VISIBLE = 3403: pg_statistics_obj_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3381)));
+            PG_TS_PARSER_IS_VISIBLE = 3756: pg_ts_parser_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3601)));
+            PG_TS_DICT_IS_VISIBLE = 3757: pg_ts_dict_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3600)));
+            PG_TS_TEMPLATE_IS_VISIBLE = 3768: pg_ts_template_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3764)));
+            PG_TS_CONFIG_IS_VISIBLE = 3758: pg_ts_config_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3602)));
+            PG_COLLATION_IS_VISIBLE = 3815: pg_collation_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(3456)));
+            SHOBJ_DESCRIPTION = 1993: shobj_description(OID, NAME) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SharedDescription);
+            GETDATABASEENCODING = 1039: getdatabaseencoding() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabaseEncoding);
+            PG_CHAR_TO_ENCODING = 1264: pg_char_to_encoding(NAME) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EncodingId);
+            PG_TABLESPACE_LOCATION = 3778: pg_tablespace_location(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablespaceLocation);
+            PG_TABLESPACE_SIZE_OID = 2322: pg_tablespace_size(OID) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablespaceSize);
+            PG_TABLESPACE_SIZE_NAME = 2323: pg_tablespace_size(NAME) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablespaceSizeByName);
+            PG_DATABASE_SIZE_NAME = 2168: pg_database_size(NAME) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabaseSize);
+            PG_DATABASE_SIZE_OID = 2324: pg_database_size(OID) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabaseSizeByOid);
+            HAS_COLUMN_PRIVILEGE_NAME_TEXT_TEXT_TEXT = 3012: has_column_privilege(NAME, TEXT, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_NAME_TEXT_INT2_TEXT = 3013: has_column_privilege(NAME, TEXT, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_NAME_OID_TEXT_TEXT = 3014: has_column_privilege(NAME, OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_NAME_OID_INT2_TEXT = 3015: has_column_privilege(NAME, OID, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_TEXT_TEXT_TEXT = 3016: has_column_privilege(OID, TEXT, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_TEXT_INT2_TEXT = 3017: has_column_privilege(OID, TEXT, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_OID_TEXT_TEXT = 3018: has_column_privilege(OID, OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_OID_INT2_TEXT = 3019: has_column_privilege(OID, OID, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_TEXT_TEXT_TEXT = 3020: has_column_privilege(TEXT, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_TEXT_INT2_TEXT = 3021: has_column_privilege(TEXT, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_TEXT_TEXT = 3022: has_column_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_COLUMN_PRIVILEGE_OID_INT2_TEXT = 3023: has_column_privilege(OID, INT2, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_NAME_TEXT_TEXT = 3024: has_any_column_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_NAME_OID_TEXT = 3025: has_any_column_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_OID_TEXT_TEXT = 3026: has_any_column_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_OID_OID_TEXT = 3027: has_any_column_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_TEXT_TEXT = 3028: has_any_column_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            HAS_ANY_COLUMN_PRIVILEGE_OID_TEXT = 3029: has_any_column_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AnyColumnPrivilege);
+            PG_GET_ACL = 6385: pg_get_acl(OID, OID, INT4) -> ACLITEM_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ObjectAcl);
+            HAS_TABLE_PRIVILEGE_NAME_TEXT_TEXT = 1922: has_table_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_TABLE_PRIVILEGE_NAME_OID_TEXT = 1923: has_table_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_TABLE_PRIVILEGE_OID_TEXT_TEXT = 1924: has_table_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_TABLE_PRIVILEGE_OID_OID_TEXT = 1925: has_table_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_TABLE_PRIVILEGE_TEXT_TEXT = 1926: has_table_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_TABLE_PRIVILEGE_OID_TEXT = 1927: has_table_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_NAME_TEXT_TEXT = 2181: has_sequence_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_NAME_OID_TEXT = 2182: has_sequence_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_OID_TEXT_TEXT = 2183: has_sequence_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_OID_OID_TEXT = 2184: has_sequence_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_TEXT_TEXT = 2185: has_sequence_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            HAS_SEQUENCE_PRIVILEGE_OID_TEXT = 2186: has_sequence_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
+            PG_GET_SEQUENCE_DATA = 6427: pg_get_sequence_data(REGCLASS) -> RECORD, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceData);
+            PG_CURRENT_WAL_LSN = 2849: pg_current_wal_lsn() -> PG_LSN, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentWalLsn);
+            PG_SEQUENCE_PARAMETERS = 3078: pg_sequence_parameters(OID) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceParameters);
+            PG_SEQUENCE_LAST_VALUE = 4032: pg_sequence_last_value(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceLastValue);
+            HAS_DATABASE_PRIVILEGE_NAME_TEXT_TEXT = 2250: has_database_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_DATABASE_PRIVILEGE_NAME_OID_TEXT = 2251: has_database_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_DATABASE_PRIVILEGE_OID_TEXT_TEXT = 2252: has_database_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_DATABASE_PRIVILEGE_OID_OID_TEXT = 2253: has_database_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_DATABASE_PRIVILEGE_TEXT_TEXT = 2254: has_database_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_DATABASE_PRIVILEGE_OID_TEXT = 2255: has_database_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::DatabasePrivilege);
+            HAS_SCHEMA_PRIVILEGE_NAME_TEXT_TEXT = 2268: has_schema_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_SCHEMA_PRIVILEGE_NAME_OID_TEXT = 2269: has_schema_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_SCHEMA_PRIVILEGE_OID_TEXT_TEXT = 2270: has_schema_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_SCHEMA_PRIVILEGE_OID_OID_TEXT = 2271: has_schema_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_SCHEMA_PRIVILEGE_TEXT_TEXT = 2272: has_schema_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_SCHEMA_PRIVILEGE_OID_TEXT = 2273: has_schema_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SchemaPrivilege);
+            HAS_FUNCTION_PRIVILEGE_NAME_TEXT_TEXT = 2256: has_function_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_FUNCTION_PRIVILEGE_NAME_OID_TEXT = 2257: has_function_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_FUNCTION_PRIVILEGE_OID_TEXT_TEXT = 2258: has_function_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_FUNCTION_PRIVILEGE_OID_OID_TEXT = 2259: has_function_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_FUNCTION_PRIVILEGE_TEXT_TEXT = 2260: has_function_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_FUNCTION_PRIVILEGE_OID_TEXT = 2261: has_function_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionPrivilege);
+            HAS_TYPE_PRIVILEGE_NAME_TEXT_TEXT = 3138: has_type_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            HAS_TYPE_PRIVILEGE_NAME_OID_TEXT = 3139: has_type_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            HAS_TYPE_PRIVILEGE_OID_TEXT_TEXT = 3140: has_type_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            HAS_TYPE_PRIVILEGE_OID_OID_TEXT = 3141: has_type_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            HAS_TYPE_PRIVILEGE_TEXT_TEXT = 3142: has_type_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            HAS_TYPE_PRIVILEGE_OID_TEXT = 3143: has_type_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypePrivilege);
+            PG_HAS_ROLE_NAME_NAME_TEXT = 2705: pg_has_role(NAME, NAME, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            PG_HAS_ROLE_NAME_OID_TEXT = 2706: pg_has_role(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            PG_HAS_ROLE_OID_NAME_TEXT = 2707: pg_has_role(OID, NAME, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            PG_HAS_ROLE_OID_OID_TEXT = 2708: pg_has_role(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            PG_HAS_ROLE_NAME_TEXT = 2709: pg_has_role(NAME, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            PG_HAS_ROLE_OID_TEXT = 2710: pg_has_role(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::HasRole);
+            ARRAY_REMOVE = 3167: array_remove(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE) -> ANYCOMPATIBLEARRAY, null CalledOnNullInput, Immutable, Always, scalar(array), implementation Implementation::ArrayRemove;
+            CONCAT_WS = 3059: concat_ws(TEXT, ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConcatWs);
+            FORMAT_TEXT_ANY = 3539: format(TEXT, ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Format);
+            FORMAT_TEXT = 3540: format(TEXT) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Format);
+            QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
+            QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
+            PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);
+            PG_GET_FUNCTIONDEF = 2098: pg_get_functiondef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionDefinition);
+            PG_PARTITION_ANCESTORS = 3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionAncestors);
+            PG_GET_PARTKEYDEF = 3352: pg_get_partkeydef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionKey);
+            PG_GET_PARTITION_CONSTRAINTDEF = 3408: pg_get_partition_constraintdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionConstraint);
+            PG_RELATION_IS_UPDATABLE = 3842: pg_relation_is_updatable(REGCLASS, BOOL) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RelationIsUpdatable);
+            PG_COLUMN_IS_UPDATABLE = 3843: pg_column_is_updatable(REGCLASS, INT2, BOOL) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnIsUpdatable);
+            PG_PARTITION_ROOT = 3424: pg_partition_root(REGCLASS) -> REGCLASS, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionRoot);
+            PG_RELATION_IS_PUBLISHABLE = 6121: pg_relation_is_publishable(REGCLASS) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Publishable);
+            ARRAY_TO_STRING = 395: array_to_string(ANYARRAY, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(array), implementation Implementation::ArrayToString;
+            ARRAY_LENGTH = 2176: array_length(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayLength;
+            PG_FUNCTION_IS_VISIBLE = 2081: pg_function_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionVisible);
+            PG_GET_FUNCTION_ARGUMENTS = 2162: pg_get_function_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionArguments);
+            PG_GET_FUNCTION_RESULT = 2165: pg_get_function_result(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionResult);
+            PG_GET_RULEDEF_OID = 1573: pg_get_ruledef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
+            PG_GET_RULEDEF_OID_BOOL = 2504: pg_get_ruledef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
+            OBJ_DESCRIPTION_OID_NAME = 1215: obj_description(OID, NAME) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ObjectDescription);
+            OBJ_DESCRIPTION_OID = 1348: obj_description(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ObjectDescription);
+            COL_DESCRIPTION = 1216: col_description(OID, INT4) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnDescription);
+            PG_TABLE_SIZE = 2997: pg_table_size(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TableSize);
+            PG_RELATION_FILENODE = 2999: pg_relation_filenode(REGCLASS) -> OID, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RelationFilenode);
+            PG_FILENODE_RELATION = 3454: pg_filenode_relation(OID, OID) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FilenodeRelation);
+            PG_SIZE_PRETTY_INT8 = 2288: pg_size_pretty(INT8) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SizePretty);
+            PG_ENCODING_TO_CHAR = 1597: pg_encoding_to_char(INT4) -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EncodingName);
+            ARRAY_UPPER = 2092: array_upper(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayUpper;
+            PG_GET_STATISTICSOBJDEF = 3415: pg_get_statisticsobjdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsDefinition);
+            PG_GET_STATISTICSOBJDEF_EXPRESSIONS = 6173: pg_get_statisticsobjdef_expressions(OID) -> TEXT_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsExpressions);
+            PG_GET_STATISTICSOBJDEF_COLUMNS = 6174: pg_get_statisticsobjdef_columns(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsColumns);
+            VERSION = 89: version() -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Version);
+            CURRENT_USER = 745: current_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
+            SESSION_USER = 746: session_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SessionUser);
+            CURRENT_DATABASE = 861: current_database() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Database);
+            FORMAT_TYPE = 1081: format_type(OID, INT4) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FormatType);
+            PG_GET_USERBYID = 1642: pg_get_userbyid(OID) -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::UserById);
+            PG_TABLE_IS_VISIBLE = 2079: pg_table_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TableVisible);
+            PG_TYPE_IS_VISIBLE = 2080: pg_type_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TypeVisible);
+            PG_GET_INDEXDEF_OID = 1643: pg_get_indexdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::IndexDef);
+            PG_GET_INDEXDEF_OID_INT4_BOOL = 2507: pg_get_indexdef(OID, INT4, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::IndexDef);
+            PG_GET_TRIGGERDEF_OID = 1662: pg_get_triggerdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TriggerDef);
+            PG_GET_TRIGGERDEF_OID_BOOL = 2730: pg_get_triggerdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TriggerDef);
+            PG_GET_CONSTRAINTDEF_OID = 1387: pg_get_constraintdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
+            PG_GET_CONSTRAINTDEF_OID_BOOL = 2508: pg_get_constraintdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
+            PG_GET_EXPR_PG_NODE_TREE_OID = 1716: pg_get_expr(PG_NODE_TREE, OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
+            PG_GET_EXPR_PG_NODE_TREE_OID_BOOL = 2509: pg_get_expr(PG_NODE_TREE, OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
+            PG_CURRENT_XACT_ID = 5059: pg_current_xact_id() -> XID8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId);
+            XID = 5071: xid(XID8) -> XID, null Strict, Immutable, Propagate, scalar(convert);
+            TIMESTAMP_DATE = 2024: timestamp(DATE) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(convert);
+            TIMESTAMP_TIMESTAMPTZ = 2027: timestamp(TIMESTAMPTZ) -> TIMESTAMP, null Strict, Stable, Propagate, scalar(convert);
+            REGCLASS = 1079: regclass(TEXT) -> REGCLASS, null Strict, Stable, Propagate, scalar(convert);
+            NEXTVAL = 1574: nextval(REGCLASS) -> INT8, null Strict, Volatile, Propagate, scalar(next_value), implementation Implementation::NextValue;
+            CURRVAL = 1575: currval(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentValue);
+            SETVAL_REGCLASS_INT8 = 1576: setval(REGCLASS, INT8) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SetValue);
+            SETVAL_REGCLASS_INT8_BOOL = 1765: setval(REGCLASS, INT8, BOOL) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SetValue);
+            LASTVAL = 2559: lastval() -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LastValue);
+            PG_GET_SERIAL_SEQUENCE = 1665: pg_get_serial_sequence(TEXT, TEXT) -> TEXT, null Strict, Stable, Always, scalar(serial_sequence), implementation Implementation::SerialSequence;
+            QUOTE_IDENT = 1282: quote_ident(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(quote_ident);
+
+            // Minimum and maximum aggregates and state functions
+            MIN_ANYENUM = 3527: min(ANYENUM) -> ANYENUM, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ENUM_SMALLER = 3524: enum_smaller(ANYENUM, ANYENUM) -> ANYENUM, null Strict, Immutable, Propagate, support;
+            MIN_INT2 = 2133: min(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT2SMALLER = 771: int2smaller(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, support;
+            MIN_INT4 = 2132: min(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT4SMALLER = 769: int4smaller(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, support;
+            MIN_INT8 = 2131: min(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT8SMALLER = 1237: int8smaller(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, support;
+            MIN_FLOAT4 = 2135: min(FLOAT4) -> FLOAT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            FLOAT4SMALLER = 211: float4smaller(FLOAT4, FLOAT4) -> FLOAT4, null Strict, Immutable, Propagate, support;
+            MIN_FLOAT8 = 2136: min(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            FLOAT8SMALLER = 224: float8smaller(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, support;
+            MIN_NUMERIC = 2146: min(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            NUMERIC_SMALLER = 1766: numeric_smaller(NUMERIC, NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, support;
+            MIN_TEXT = 2145: min(TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TEXT_SMALLER = 459: text_smaller(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, support;
+            MIN_BPCHAR = 2245: min(BPCHAR) -> BPCHAR, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BPCHAR_SMALLER = 1064: bpchar_smaller(BPCHAR, BPCHAR) -> BPCHAR, null Strict, Immutable, Propagate, support;
+            MIN_OID = 2134: min(OID) -> OID, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            OIDSMALLER = 1966: oidsmaller(OID, OID) -> OID, null Strict, Immutable, Propagate, support;
+            MIN_DATE = 2138: min(DATE) -> DATE, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            DATE_SMALLER = 1139: date_smaller(DATE, DATE) -> DATE, null Strict, Immutable, Propagate, support;
+            MIN_TIMESTAMP = 2142: min(TIMESTAMP) -> TIMESTAMP, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TIMESTAMP_SMALLER = 2035: timestamp_smaller(TIMESTAMP, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Propagate, support;
+            MIN_TIMESTAMPTZ = 2143: min(TIMESTAMPTZ) -> TIMESTAMPTZ, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TIMESTAMPTZ_SMALLER = 1195: timestamptz_smaller(TIMESTAMPTZ, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, support;
+            MIN_MONEY = 2141: min(MONEY) -> MONEY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            CASHSMALLER = 899: cashsmaller(MONEY, MONEY) -> MONEY, null Strict, Immutable, Propagate, support;
+            MIN_PG_LSN = 4190: min(PG_LSN) -> PG_LSN, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PG_LSN_SMALLER = 4188: pg_lsn_smaller(PG_LSN, PG_LSN) -> PG_LSN, null Strict, Immutable, Propagate, support;
+            MIN_XID8 = 5100: min(XID8) -> XID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            XID8_SMALLER = 5098: xid8_smaller(XID8, XID8) -> XID8, null Strict, Immutable, Propagate, support;
+            MIN_BYTEA = 6396: min(BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BYTEA_SMALLER = 6394: bytea_smaller(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, support;
+            MAX_ANYENUM = 3526: max(ANYENUM) -> ANYENUM, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ENUM_LARGER = 3525: enum_larger(ANYENUM, ANYENUM) -> ANYENUM, null Strict, Immutable, Propagate, support;
+            MAX_INT2 = 2117: max(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT2LARGER = 770: int2larger(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, support;
+            MAX_INT4 = 2116: max(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT4LARGER = 768: int4larger(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, support;
+            MAX_INT8 = 2115: max(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            INT8LARGER = 1236: int8larger(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, support;
+            MAX_FLOAT4 = 2119: max(FLOAT4) -> FLOAT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            FLOAT4LARGER = 209: float4larger(FLOAT4, FLOAT4) -> FLOAT4, null Strict, Immutable, Propagate, support;
+            MAX_FLOAT8 = 2120: max(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            FLOAT8LARGER = 223: float8larger(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, support;
+            MAX_NUMERIC = 2130: max(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            NUMERIC_LARGER = 1767: numeric_larger(NUMERIC, NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, support;
+            MAX_TEXT = 2129: max(TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TEXT_LARGER = 458: text_larger(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, support;
+            MAX_BPCHAR = 2244: max(BPCHAR) -> BPCHAR, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BPCHAR_LARGER = 1063: bpchar_larger(BPCHAR, BPCHAR) -> BPCHAR, null Strict, Immutable, Propagate, support;
+            MAX_OID = 2118: max(OID) -> OID, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            OIDLARGER = 1965: oidlarger(OID, OID) -> OID, null Strict, Immutable, Propagate, support;
+            MAX_DATE = 2122: max(DATE) -> DATE, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            DATE_LARGER = 1138: date_larger(DATE, DATE) -> DATE, null Strict, Immutable, Propagate, support;
+            MAX_TIMESTAMP = 2126: max(TIMESTAMP) -> TIMESTAMP, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TIMESTAMP_LARGER = 2036: timestamp_larger(TIMESTAMP, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Propagate, support;
+            MAX_TIMESTAMPTZ = 2127: max(TIMESTAMPTZ) -> TIMESTAMPTZ, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            TIMESTAMPTZ_LARGER = 1196: timestamptz_larger(TIMESTAMPTZ, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, support;
+            MAX_MONEY = 2125: max(MONEY) -> MONEY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            CASHLARGER = 898: cashlarger(MONEY, MONEY) -> MONEY, null Strict, Immutable, Propagate, support;
+            MAX_PG_LSN = 4189: max(PG_LSN) -> PG_LSN, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PG_LSN_LARGER = 4187: pg_lsn_larger(PG_LSN, PG_LSN) -> PG_LSN, null Strict, Immutable, Propagate, support;
+            MAX_XID8 = 5099: max(XID8) -> XID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            XID8_LARGER = 5097: xid8_larger(XID8, XID8) -> XID8, null Strict, Immutable, Propagate, support;
+            MAX_BYTEA = 6395: max(BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BYTEA_LARGER = 6393: bytea_larger(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, support;
+
+            // Aggregate support procedures
+            ARRAY_AGG_TRANSFN = 2333: array_agg_transfn(INTERNAL, ANYNONARRAY) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_FINALFN = 2334: array_agg_finalfn(INTERNAL, ANYNONARRAY) -> ANYARRAY, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_COMBINE = 6293: array_agg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_SERIALIZE = 6294: array_agg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
+            ARRAY_AGG_DESERIALIZE = 6295: array_agg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
+            STRING_AGG_TRANSFN = 3535: string_agg_transfn(INTERNAL, TEXT, TEXT) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            STRING_AGG_FINALFN = 3536: string_agg_finalfn(INTERNAL) -> TEXT, null CalledOnNullInput, Immutable, Always, support;
+            STRING_AGG_COMBINE = 6299: string_agg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            STRING_AGG_SERIALIZE = 6300: string_agg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
+            STRING_AGG_DESERIALIZE = 6301: string_agg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
+
+            // Operators on arrays, bit strings, and regular expressions
+            NAMEREGEXEQ = 79: nameregexeq(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 639 "~";
+            NAMEREGEXNE = 1252: nameregexne(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 640 "!~";
+            TEXTREGEXEQ = 1254: textregexeq(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 641 "~";
+            TEXTREGEXNE = 1256: textregexne(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 642 "!~";
+            BPCHARREGEXEQ = 1658: bpcharregexeq(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 1055 "~";
+            BPCHARREGEXNE = 1659: bpcharregexne(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 1056 "!~";
+            NAMEICREGEXEQ = 1240: nameicregexeq(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: false }, operator 1226 "~*";
+            NAMEICREGEXNE = 1241: nameicregexne(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: true }, operator 1227 "!~*";
+            TEXTICREGEXEQ = 1238: texticregexeq(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: false }, operator 1228 "~*";
+            TEXTICREGEXNE = 1239: texticregexne(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: true }, operator 1229 "!~*";
+            BPCHARICREGEXEQ = 1656: bpcharicregexeq(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: false }, operator 1234 "~*";
+            BPCHARICREGEXNE = 1657: bpcharicregexne(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: true }, operator 1235 "!~*";
+            INT2AND = 1892: int2and(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_and), operator 1874 "&";
+            INT2OR = 1893: int2or(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_or), operator 1875 "|";
+            INT4AND = 1898: int4and(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_and), operator 1880 "&";
+            INT4OR = 1899: int4or(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_or), operator 1881 "|";
+            INT8AND = 1904: int8and(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_and), operator 1886 "&";
+            INT8OR = 1905: int8or(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_or), operator 1887 "|";
+            ARRAYOVERLAP = 2747: arrayoverlap(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Overlap), operator 2750 "&&";
+            ARRAYCONTAINS = 2748: arraycontains(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Contains), operator 2751 "@>";
+            ARRAYCONTAINED = 2749: arraycontained(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::ContainedBy), operator 2752 "<@";
+            ARRAY_CAT = 383: array_cat(ANYCOMPATIBLEARRAY, ANYCOMPATIBLEARRAY) -> ANYCOMPATIBLEARRAY, null CalledOnNullInput, Immutable, Always, scalar(array), implementation Implementation::ArrayConcat, operator 375 "||";
+            TEXTANYCAT = 2003: textanycat(TEXT, ANYNONARRAY) -> TEXT, null Strict, Stable, Propagate, scalar(concat_values), implementation Implementation::ConcatWithCast, operator 2779 "||";
+            ANYTEXTCAT = 2004: anytextcat(ANYNONARRAY, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(concat_values), implementation Implementation::ConcatWithCast, operator 2780 "||";
+
+            // Comparison operators
+            DATE_EQ = 1086: date_eq(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1093 Eq;
+            DATE_NE = 1091: date_ne(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1094 Ne;
+            DATE_LT = 1087: date_lt(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 1095 Lt;
+            DATE_LE = 1088: date_le(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 1096 Le;
+            DATE_GT = 1089: date_gt(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 1097 Gt;
+            DATE_GE = 1090: date_ge(DATE, DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1098 Ge;
+            TIMESTAMPTZ_EQ = 1152: timestamptz_eq(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1320 Eq;
+            TIMESTAMPTZ_NE = 1153: timestamptz_ne(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1321 Ne;
+            TIMESTAMPTZ_LT = 1154: timestamptz_lt(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 1322 Lt;
+            TIMESTAMPTZ_LE = 1155: timestamptz_le(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 1323 Le;
+            TIMESTAMPTZ_GT = 1157: timestamptz_gt(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 1324 Gt;
+            TIMESTAMPTZ_GE = 1156: timestamptz_ge(TIMESTAMPTZ, TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1325 Ge;
+            TIMESTAMP_EQ = 2052: timestamp_eq(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 2060 Eq;
+            TIMESTAMP_NE = 2053: timestamp_ne(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 2061 Ne;
+            TIMESTAMP_LT = 2054: timestamp_lt(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 2062 Lt;
+            TIMESTAMP_LE = 2055: timestamp_le(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 2063 Le;
+            TIMESTAMP_GT = 2057: timestamp_gt(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 2064 Gt;
+            TIMESTAMP_GE = 2056: timestamp_ge(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 2065 Ge;
+            ARRAY_EQ = 744: array_eq(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1070 Eq;
+            ARRAY_NE = 390: array_ne(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1071 Ne;
+            CASH_EQ = 888: cash_eq(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 900 Eq;
+            CASH_NE = 889: cash_ne(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 901 Ne;
+            CASH_LT = 890: cash_lt(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 902 Lt;
+            CASH_LE = 891: cash_le(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 904 Le;
+            CASH_GT = 892: cash_gt(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 903 Gt;
+            CASH_GE = 893: cash_ge(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 905 Ge;
+            XIDEQ = 68: xideq(XID, XID) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 352 Eq;
+            XIDNEQ = 3308: xidneq(XID, XID) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3315 Ne;
+            PG_LSN_EQ = 3233: pg_lsn_eq(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3222 Eq;
+            PG_LSN_NE = 3236: pg_lsn_ne(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3223 Ne;
+            PG_LSN_LT = 3231: pg_lsn_lt(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 3224 Lt;
+            PG_LSN_LE = 3232: pg_lsn_le(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 3226 Le;
+            PG_LSN_GT = 3235: pg_lsn_gt(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3225 Gt;
+            PG_LSN_GE = 3234: pg_lsn_ge(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3227 Ge;
+            XID8EQ = 5084: xid8eq(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 5068 Eq;
+            XID8NE = 5085: xid8ne(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 5072 Ne;
+            XID8LT = 5034: xid8lt(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 5073 Lt;
+            XID8LE = 5036: xid8le(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 5075 Le;
+            XID8GT = 5035: xid8gt(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 5074 Gt;
+            XID8GE = 5037: xid8ge(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 5076 Ge;
 
             // Aggregates and window functions
             COUNT_STAR = 2803: count() -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Never, aggregate;
@@ -107,11 +466,12 @@ macro_rules! builtin_procedures {
             SUM_FLOAT4 = 2110: sum(FLOAT4) -> FLOAT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_FLOAT8 = 2111: sum(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_NUMERIC = 2114: sum(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            RANK = 3101: rank() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             ROW_NUMBER = 3100: row_number() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window(row_number);
 
             // Scalar functions
             CONCAT = 3058: concat(ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Never, scalar(concat_values);
-            CURRENT_SCHEMA = 1402: current_schema() -> NAME, null Strict, Stable, Always, scalar(current_schema);
+            CURRENT_SCHEMA = 1402: current_schema() -> NAME, null Strict, Stable, Always, scalar(current_schema), implementation Implementation::Session(SessionFunction::CurrentSchema);
             PG_TYPEOF = 1619: pg_typeof(ANY) -> REGTYPE, null CalledOnNullInput, Stable, Never, scalar(pg_typeof);
             OCTET_LENGTH_BYTEA = 720: octet_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
             LOWER = 870: lower(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(lower);
@@ -213,6 +573,20 @@ macro_rules! builtin_procedures {
             NUMERIC_TYPMOD = 1703: numeric(NUMERIC, INT4) -> NUMERIC, null Strict, Immutable, Propagate, scalar(convert);
 
             // Aggregate support functions
+            FLOAT4_ACCUM = 208: float4_accum(FLOAT8_ARRAY, FLOAT4) -> FLOAT8_ARRAY, null Strict, Immutable, Always, support;
+            FLOAT8_ACCUM = 222: float8_accum(FLOAT8_ARRAY, FLOAT8) -> FLOAT8_ARRAY, null Strict, Immutable, Always, support;
+            FLOAT8_COMBINE = 276: float8_combine(FLOAT8_ARRAY, FLOAT8_ARRAY) -> FLOAT8_ARRAY, null Strict, Immutable, Always, support;
+            FLOAT8_AVG = 1830: float8_avg(FLOAT8_ARRAY) -> FLOAT8, null Strict, Immutable, Always, support;
+            INT4_AVG_COMBINE = 3324: int4_avg_combine(INT8_ARRAY, INT8_ARRAY) -> INT8_ARRAY, null Strict, Immutable, Always, support;
+            INT8_AVG = 1964: int8_avg(INT8_ARRAY) -> NUMERIC, null Strict, Immutable, Always, support;
+            NUMERIC_POLY_AVG = 3389: numeric_poly_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
+            NUMERIC_AVG = 1837: numeric_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG_ACCUM = 1843: interval_avg_accum(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG_COMBINE = 3325: interval_avg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG_ACCUM_INV = 3549: interval_avg_accum_inv(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG_SERIALIZE = 6324: interval_avg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
+            INTERVAL_AVG_DESERIALIZE = 6325: interval_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
+            INTERVAL_AVG = 1844: interval_avg(INTERNAL) -> INTERVAL, null CalledOnNullInput, Immutable, Always, support;
             INT8INC = 1219: int8inc(INT8) -> INT8, null Strict, Immutable, Always, transition(increment_rows);
             INT8INC_ANY = 2804: int8inc_any(INT8, ANY) -> INT8, null Strict, Immutable, Always, transition(increment_non_null);
             INT8DEC = 3546: int8dec(INT8) -> INT8, null Strict, Immutable, Always, transition(decrement_rows);
@@ -447,10 +821,10 @@ macro_rules! builtin_procedures {
             // Overloads that participate in SQL resolution and regproc name
             // qualification, even without local value representations.
             BOOL_FROM_JSONB = 3556: bool(JSONB) -> BOOL, null Strict, Immutable, Always, declaration_only;
-            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANY_ELEMENT, null Strict, Immutable, Always, declaration_only;
-            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANY_ELEMENT, null Strict, Immutable, Always, declaration_only;
-            LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANY_ELEMENT, null Strict, Immutable, Always, declaration_only;
-            UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANY_ELEMENT, null Strict, Immutable, Always, declaration_only;
+            LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
+            UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
+            LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
+            UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 
             // Additional overloads used during operator resolution
             POINT_ADD = 1441: point_add(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 731 "+";
@@ -487,16 +861,16 @@ macro_rules! builtin_procedures {
             DATE_MI = 1140: date_mi(DATE, DATE) -> INT4, null Strict, Immutable, Always, declaration_only, operator 1099 "-";
             DATE_PLI = 1141: date_pli(DATE, INT4) -> DATE, null Strict, Immutable, Always, declaration_only, operator 1100 "+";
             DATE_MII = 1142: date_mii(DATE, INT4) -> DATE, null Strict, Immutable, Always, declaration_only, operator 1101 "-";
-            TIMESTAMPTZ_PL_INTERVAL = 1189: timestamptz_pl_interval(TIMESTAMP_WITH_TIME_ZONE, INTERVAL) -> TIMESTAMP_WITH_TIME_ZONE, null Strict, Stable, Always, declaration_only, operator 1327 "+";
-            TIMESTAMPTZ_MI = 1188: timestamptz_mi(TIMESTAMP_WITH_TIME_ZONE, TIMESTAMP_WITH_TIME_ZONE) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1328 "-";
-            TIMESTAMPTZ_MI_INTERVAL = 1190: timestamptz_mi_interval(TIMESTAMP_WITH_TIME_ZONE, INTERVAL) -> TIMESTAMP_WITH_TIME_ZONE, null Strict, Stable, Always, declaration_only, operator 1329 "-";
+            TIMESTAMPTZ_PL_INTERVAL = 1189: timestamptz_pl_interval(TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, declaration_only, operator 1327 "+";
+            TIMESTAMPTZ_MI = 1188: timestamptz_mi(TIMESTAMPTZ, TIMESTAMPTZ) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1328 "-";
+            TIMESTAMPTZ_MI_INTERVAL = 1190: timestamptz_mi_interval(TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, declaration_only, operator 1329 "-";
             INTERVAL_UM = 1168: interval_um(INTERVAL) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1336 "-";
             INTERVAL_PL = 1169: interval_pl(INTERVAL, INTERVAL) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1337 "+";
             INTERVAL_MI = 1170: interval_mi(INTERVAL, INTERVAL) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1338 "-";
             DATETIME_PL = 1272: datetime_pl(DATE, TIME) -> TIMESTAMP, null Strict, Immutable, Always, declaration_only, operator 1360 "+";
-            DATETIMETZ_PL = 1297: datetimetz_pl(DATE, TIME_WITH_TIME_ZONE) -> TIMESTAMP_WITH_TIME_ZONE, null Strict, Immutable, Always, declaration_only, operator 1361 "+";
+            DATETIMETZ_PL = 1297: datetimetz_pl(DATE, TIME_WITH_TIME_ZONE) -> TIMESTAMPTZ, null Strict, Immutable, Always, declaration_only, operator 1361 "+";
             TIMEDATE_PL = 1296: timedate_pl(TIME, DATE) -> TIMESTAMP, null Strict, Immutable, Always, declaration_only, operator 1363 "+";
-            TIMETZDATE_PL = 1298: timetzdate_pl(TIME_WITH_TIME_ZONE, DATE) -> TIMESTAMP_WITH_TIME_ZONE, null Strict, Immutable, Always, declaration_only, operator 1366 "+";
+            TIMETZDATE_PL = 1298: timetzdate_pl(TIME_WITH_TIME_ZONE, DATE) -> TIMESTAMPTZ, null Strict, Immutable, Always, declaration_only, operator 1366 "+";
             TIME_MI_TIME = 1690: time_mi_time(TIME, TIME) -> INTERVAL, null Strict, Immutable, Always, declaration_only, operator 1399 "-";
             CIRCLE_ADD_PT = 1146: circle_add_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1516 "+";
             CIRCLE_SUB_PT = 1147: circle_sub_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1517 "-";
@@ -516,7 +890,7 @@ macro_rules! builtin_procedures {
             INTERVAL_PL_DATE = 2546: interval_pl_date(INTERVAL, DATE) -> TIMESTAMP, null Strict, Immutable, Always, declaration_only, operator 2551 "+";
             INTERVAL_PL_TIMETZ = 2547: interval_pl_timetz(INTERVAL, TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Always, declaration_only, operator 2552 "+";
             INTERVAL_PL_TIMESTAMP = 2548: interval_pl_timestamp(INTERVAL, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Always, declaration_only, operator 2553 "+";
-            INTERVAL_PL_TIMESTAMPTZ = 2549: interval_pl_timestamptz(INTERVAL, TIMESTAMP_WITH_TIME_ZONE) -> TIMESTAMP_WITH_TIME_ZONE, null Strict, Stable, Always, declaration_only, operator 2554 "+";
+            INTERVAL_PL_TIMESTAMPTZ = 2549: interval_pl_timestamptz(INTERVAL, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Stable, Always, declaration_only, operator 2554 "+";
             INTEGER_PL_DATE = 2550: integer_pl_date(INT4, DATE) -> DATE, null Strict, Immutable, Always, declaration_only, operator 2555 "+";
             INETPL = 2630: inetpl(INET, INT8) -> INET, null Strict, Immutable, Always, declaration_only, operator 2637 "+";
             INT8PL_INET = 2631: int8pl_inet(INT8, INET) -> INET, null Strict, Immutable, Always, declaration_only, operator 2638 "+";
@@ -544,3 +918,19 @@ macro_rules! builtin_procedures {
 }
 
 builtin_procedures!(procedures);
+
+
+/// Return the order selected by a minimum or maximum transition function.
+pub const fn extremum(transition: Oid) -> Option<bool> {
+    match transition {
+        ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
+        | FLOAT8SMALLER | NUMERIC_SMALLER | TEXT_SMALLER | BPCHAR_SMALLER
+        | OIDSMALLER | DATE_SMALLER | TIMESTAMP_SMALLER | TIMESTAMPTZ_SMALLER
+        | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | BYTEA_SMALLER => Some(false),
+        ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
+        | FLOAT8LARGER | NUMERIC_LARGER | TEXT_LARGER | BPCHAR_LARGER
+        | OIDLARGER | DATE_LARGER | TIMESTAMP_LARGER | TIMESTAMPTZ_LARGER
+        | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | BYTEA_LARGER => Some(true),
+        _ => None,
+    }
+}

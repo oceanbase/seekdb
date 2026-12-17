@@ -1,0 +1,10 @@
+event	phase	level_name	arg	target	total
+TRUNCATE	AFTER	STATEMENT	finish	source	0
+TRUNCATE	BEFORE	STATEMENT	start	source	2
+count
+0
+count
+2
+event	phase	level_name	arg	target	total
+TRUNCATE	AFTER	STATEMENT	finish	source	0
+TRUNCATE	BEFORE	STATEMENT	start	source	2

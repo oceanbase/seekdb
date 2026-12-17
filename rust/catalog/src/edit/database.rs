@@ -45,14 +45,25 @@ impl ClusterEdit<'_> {
         for class in reader
             .all::<Class>()?
             .iter()
-            .filter(|c| c.relkind == "r" && c.oid >= Oid(FIRST))
+            .filter(|c| c.oid >= Oid(FIRST))
         {
-            tablets.extend(reader.open(class)?.tablets());
+            match class.relkind.as_str() {
+                "r" => tablets.extend(reader.open(class)?.tablets()),
+                "S" => tablets.push(class.root(reader.db)?),
+                _ => {}
+            }
         }
         Ok(DatabaseDrop { db, tablets })
     }
     pub fn stage_drop_database(&self, drop: DatabaseDrop) -> Result<(), Error> {
         let w = self.shared();
+        for row in w.read.all::<DbRoleSetting>()? {
+            if row.setdatabase == drop.db.oid { w.remove(&row)?; }
+        }
+        for dep in w.read.all::<SharedDependency>()? {
+            if dep.dbid == drop.db.oid { w.remove(&dep)?; }
+        }
+        w.remove_acl(&drop.db)?;
         w.remove(&w.read.require::<SharedDependency>(i64::from(drop.db.oid))?)?;
         w.remove(&drop.db)
     }

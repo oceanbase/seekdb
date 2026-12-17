@@ -1,0 +1,51 @@
+last_value	is_called	durable	kind
+1	f	t	pg_lsn
+last_value	log_cnt	is_called
+1	0	f
+nextval
+1
+last_value	log_cnt	is_called
+4	32	t
+nextval
+2
+3
+4
+5
+last_value	log_cnt	is_called
+8	28	t
+same_record
+t
+last_value	log_cnt	is_called
+8	28	t
+nextval
+9
+last_value	log_cnt	is_called
+12	24	t
+setval
+8
+last_value	log_cnt	is_called
+8	0	f
+new_record
+t
+nextval
+8
+last_value	log_cnt	is_called
+11	32	t
+last_value	is_called
+200	f
+last_value	log_cnt	is_called
+11	32	t
+nextval
+1
+last_reserved
+33
+last_value	log_cnt	is_called
+33	0	t
+previous_record
+t
+nextval
+34
+last_value	log_cnt	is_called
+34	32	t
+renewed
+t

@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE ROLE copier;
+CREATE TABLE origin(k int PRIMARY KEY,v text);
+CREATE SEQUENCE seq;
+ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+CREATE TYPE restricted_pair AS (x int,y int);
+SET ROLE copier;
+--error 42501
+CREATE TABLE denied (LIKE origin);
+--error 42501
+CREATE TABLE denied (LIKE restricted_pair);
+RESET ROLE;
+GRANT SELECT ON origin TO copier;
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON TYPES TO copier;
+CREATE TYPE pair AS (x int,y int);
+ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM copier;
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON TYPES TO PUBLIC;
+SET ROLE copier;
+CREATE TABLE accepted (LIKE origin INCLUDING INDEXES);
+CREATE TABLE accepted_pair (LIKE pair);
+--error 42501
+CREATE TABLE denied () INHERITS (origin);
+RESET ROLE;
+--error 42809
+CREATE TABLE invalid (LIKE seq);
+--error 42809
+CREATE TABLE invalid (LIKE origin_pkey);
+DROP TABLE origin;
+DROP TYPE restricted_pair;
+DROP TYPE pair;
+INSERT INTO accepted VALUES (1,'ok');
+INSERT INTO accepted_pair VALUES (10,20);
+SELECT * FROM accepted;
+SELECT * FROM accepted_pair;
+DROP TABLE accepted,accepted_pair;
+DROP ROLE copier;
+DROP SEQUENCE seq;

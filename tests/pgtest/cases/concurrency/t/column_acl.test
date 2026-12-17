@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE ROLE col_caller;
+CREATE TABLE acl_state(k int PRIMARY KEY,v int);
+INSERT INTO acl_state VALUES(1,10),(2,20);
+GRANT SELECT(k,v) ON acl_state TO col_caller;
+--connect reader
+SET ROLE col_caller;
+PREPARE read_v AS SELECT v FROM acl_state WHERE k=1;
+EXECUTE read_v;
+--switch default
+BEGIN;
+REVOKE SELECT(v) ON acl_state FROM col_caller;
+--switch reader
+EXECUTE read_v;
+--switch default
+COMMIT;
+--switch reader
+--error 42501
+EXECUTE read_v;
+SELECT k FROM acl_state WHERE k=2;
+--switch default
+BEGIN;
+GRANT SELECT(v) ON acl_state TO col_caller;
+ROLLBACK;
+--switch reader
+--error 42501
+EXECUTE read_v;
+--switch default
+GRANT SELECT(v) ON acl_state TO col_caller;
+--switch reader
+EXECUTE read_v;
+DEALLOCATE read_v;
+RESET ROLE;
+--switch default
+--disconnect reader
+DROP TABLE acl_state;
+DROP ROLE col_caller;

@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE v_reader;
+CREATE TABLE parent_cols(k int PRIMARY KEY, hidden int UNIQUE);
+INSERT INTO parent_cols VALUES(1,10);
+CREATE VIEW v_cols AS SELECT hidden AS val,k FROM parent_cols;
+GRANT SELECT(val) ON v_cols TO v_reader;
+GRANT SELECT(k),REFERENCES(k) ON parent_cols TO v_reader;
+CREATE OR REPLACE VIEW v_cols AS SELECT hidden AS val,k FROM parent_cols;
+SET ROLE v_reader;
+SELECT val FROM v_cols;
+--error 42501
+SELECT * FROM v_cols;
+--error 42501
+SELECT hidden FROM parent_cols;
+SELECT val,k FROM (SELECT val FROM v_cols) v CROSS JOIN parent_cols;
+CREATE TABLE child_ok(k int REFERENCES parent_cols);
+--error 42501
+CREATE TABLE child_bad(k int REFERENCES parent_cols(hidden));
+DROP TABLE child_ok;
+RESET ROLE;
+DROP VIEW v_cols;
+DROP TABLE parent_cols;
+DROP ROLE v_reader;

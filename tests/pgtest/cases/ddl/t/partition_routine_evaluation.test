@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE SEQUENCE argument_counter;
+CREATE FUNCTION twice(n bigint) RETURNS bigint LANGUAGE SQL AS 'SELECT n+n';
+CREATE FUNCTION ignore_value(n bigint) RETURNS bigint LANGUAGE SQL AS 'SELECT 42::bigint';
+SELECT twice(nextval('argument_counter')) AS doubled;
+SELECT ignore_value(nextval('argument_counter')) AS constant;
+--error 42P17
+CREATE TABLE ignored (n bigint) PARTITION BY LIST (ignore_value(n));
+SELECT nextval('argument_counter') AS following;
+CREATE FUNCTION one_row(a int) RETURNS SETOF int LANGUAGE SQL AS 'SELECT a+2';
+SELECT one_row(10) AS value;
+SELECT one_row(NULL::int) AS value;
+DROP FUNCTION one_row(int);
+DROP FUNCTION twice(bigint);
+DROP FUNCTION ignore_value(bigint);
+DROP SEQUENCE argument_counter;

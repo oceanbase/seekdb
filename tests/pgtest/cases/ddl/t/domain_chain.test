@@ -1,0 +1,73 @@
+--disable_query_log
+CREATE DOMAIN price AS int DEFAULT 7 CHECK (VALUE>0);
+CREATE DOMAIN small_price AS price CHECK (VALUE<20);
+CREATE DOMAIN blank_price AS small_price DEFAULT NULL;
+CREATE DOMAIN custom_price AS small_price DEFAULT 16;
+SELECT typname,typbasetype::regtype,typtypmod,typdefault,pg_get_expr(typdefaultbin,0) AS parsed FROM pg_type WHERE typname IN ('price','small_price','blank_price','custom_price') ORDER BY typname;
+CREATE TABLE prices(id int, a small_price, b blank_price, c custom_price);
+INSERT INTO prices(id) VALUES(1);
+--error 23514
+INSERT INTO prices(id,a) VALUES(2,-2);
+--error 23514
+INSERT INTO prices(id,a) VALUES(3,22);
+--kill
+--start
+--error 23514
+INSERT INTO prices(id,c) VALUES(4,-2);
+--error 23514
+INSERT INTO prices(id,c) VALUES(5,22);
+SELECT * FROM prices;
+CREATE ROLE sale;
+GRANT CREATE ON SCHEMA public TO sale;
+REVOKE USAGE ON DOMAIN price FROM PUBLIC;
+SET ROLE sale;
+--error 42501
+CREATE DOMAIN denied AS price;
+CREATE DOMAIN permitted AS small_price;
+CREATE TABLE items_sale (n small_price);
+INSERT INTO items_sale DEFAULT VALUES;
+SELECT * FROM items_sale;
+DROP TABLE items_sale;
+DROP DOMAIN permitted;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM sale;
+DROP ROLE sale;
+DROP TABLE prices;
+DROP DOMAIN custom_price;
+DROP DOMAIN blank_price;
+DROP DOMAIN small_price;
+DROP DOMAIN price;
+CREATE TYPE point_limits AS (x int);
+CREATE DOMAIN clamped AS int DEFAULT 7 CHECK (VALUE > ('(5)'::point_limits).x);
+CREATE DOMAIN secondary AS clamped CHECK (VALUE<20);
+CREATE TABLE nums(id int,n secondary);
+INSERT INTO nums(id) VALUES(1);
+--error 23514
+INSERT INTO nums VALUES(2,3);
+BEGIN;
+DROP TYPE point_limits CASCADE;
+INSERT INTO nums VALUES(3,3);
+ROLLBACK;
+--error 23514
+INSERT INTO nums VALUES(4,3);
+DROP TYPE point_limits CASCADE;
+INSERT INTO nums VALUES(5,3);
+--error 23514
+INSERT INTO nums VALUES(6,21);
+SELECT * FROM nums ORDER BY id;
+DROP TABLE nums;
+DROP DOMAIN secondary;
+DROP DOMAIN clamped;
+CREATE TYPE coord AS (x int);
+CREATE DOMAIN only_pair AS coord;
+CREATE DOMAIN pair_depth AS only_pair;
+CREATE TABLE pts(p pair_depth);
+INSERT INTO pts VALUES('(23)');
+--error 0A000
+ALTER TYPE coord ALTER ATTRIBUTE x TYPE bigint;
+SELECT p FROM pts;
+DROP TABLE pts;
+ALTER TYPE coord ALTER ATTRIBUTE x TYPE bigint;
+DROP DOMAIN pair_depth;
+DROP DOMAIN only_pair;
+DROP TYPE coord;

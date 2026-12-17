@@ -1,0 +1,413 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use values::ScalarValue;
+
+#[derive(Debug)]
+pub enum ReferenceFailure {
+    PartialNull,
+    Missing {
+        parent: String,
+        // Omit restricted values before the error leaves the checker.
+        key: Option<Vec<(String, Option<Oid>, ScalarValue)>>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReferenceAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+// A crash must never discard a referenced row while the referencing row survives.
+pub(crate) fn persistence_error(child: &str, parent: &str) -> Option<&'static str> {
+    match (child, parent) {
+        ("p", "p") | ("u", "u" | "p") | ("t", "t") => None,
+        ("p", _) => Some("constraints on permanent tables may reference only permanent tables"),
+        ("u", _) => Some("constraints on unlogged tables may reference only permanent or unlogged tables"),
+        _ => Some("constraints on temporary tables may reference only temporary tables"),
+    }
+}
+
+impl ReferenceAction {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NoAction => "a",
+            Self::Restrict => "r",
+            Self::Cascade => "c",
+            Self::SetNull => "n",
+            Self::SetDefault => "d",
+        }
+    }
+
+    pub(crate) fn decode(value: &str) -> Result<Self> {
+        match value {
+            "a" => Ok(Self::NoAction),
+            "r" => Ok(Self::Restrict),
+            "c" => Ok(Self::Cascade),
+            "n" => Ok(Self::SetNull),
+            "d" => Ok(Self::SetDefault),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConstraintTiming {
+    Immediate,
+    Deferrable,
+    Deferred,
+}
+
+impl ConstraintTiming {
+    pub(crate) fn flags(self) -> (i64, i64) {
+        ((self != Self::Immediate).into(), (self == Self::Deferred).into())
+    }
+}
+
+pub struct ForeignKeySpec<'a> {
+    pub timing: ConstraintTiming,
+    pub state: crate::CheckState,
+    pub name: Option<&'a str>,
+    pub columns: Vec<String>,
+    pub referenced: TableName<'a>,
+    pub referenced_columns: Vec<&'a str>,
+    pub match_full: bool,
+    pub update: ReferenceAction,
+    pub delete: ReferenceAction,
+}
+
+#[derive(Clone)]
+pub struct ForeignKey {
+    pub timing: ConstraintTiming,
+    pub oid: Oid,
+    pub index: Option<Oid>,
+    pub name: String,
+    pub child: Oid,
+    pub parent: Oid,
+    pub columns: Vec<u64>,
+    pub referenced: Vec<u64>,
+    pub match_full: bool,
+    pub update: ReferenceAction,
+    pub delete: ReferenceAction,
+}
+
+pub(crate) fn numbers(values: &str) -> Result<Vec<i64>> {
+    let values = values
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .ok_or(Error::InvalidCatalog)?;
+    values
+        .split(',')
+        .map(|n| {
+            n.parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= i16::MAX as i64)
+                .ok_or(Error::InvalidCatalog)
+        })
+        .collect()
+}
+
+impl Constraint {
+    pub(crate) fn foreign_triggers(&self) -> Result<impl ExactSizeIterator<Item = ReferenceTrigger>> {
+        let action = |code: &str, update: bool| -> Result<ReferenceTrigger> {
+            let rule = ReferenceAction::decode(code)?;
+            let pair = match rule {
+                ReferenceAction::Cascade => (1646, 1647),
+                ReferenceAction::Restrict => (1648, 1649),
+                ReferenceAction::SetNull => (1650, 1651),
+                ReferenceAction::SetDefault => (1652, 1653),
+                ReferenceAction::NoAction => (1654, 1655),
+            };
+            Ok(ReferenceTrigger {
+                check: false,
+                function: Oid(if update { pair.1 } else { pair.0 }),
+                event: if update { 17 } else { 9 },
+                may_defer: rule == ReferenceAction::NoAction,
+            })
+        };
+        Ok([
+            action(&self.confdeltype, false)?,
+            action(&self.confupdtype, true)?,
+            ReferenceTrigger { check: true, function: Oid(1644), event: 5, may_defer: true },
+            ReferenceTrigger { check: true, function: Oid(1645), event: 17, may_defer: true },
+        ].into_iter().take(if self.conenforced != 0 { 4 } else { 0 }))
+    }
+
+    pub(crate) fn foreign_dependencies(&self) -> Result<Vec<DependencyEdge>> {
+        let dependent = ObjectAddress::constraint(self.oid);
+        let mut edges = vec![DependencyEdge {
+            dependent,
+            referenced: ObjectAddress::relation(self.conindid),
+            kind: DependencyKind::Normal,
+        }];
+        for (rel, keys, kind) in [
+            (self.conrelid, self.conkey.as_str(), DependencyKind::Auto),
+            (
+                self.confrelid,
+                self.confkey.as_deref().ok_or(Error::InvalidCatalog)?,
+                DependencyKind::Normal,
+            ),
+        ] {
+            for num in numbers(keys)? {
+                edges.push(DependencyEdge {
+                    dependent,
+                    referenced: ObjectAddress::column(rel, num)?,
+                    kind,
+                });
+            }
+        }
+        Ok(edges)
+    }
+}
+
+/// An AFTER ROW check belongs to the child, an action to the referenced
+/// relation. PostgreSQL orders actions before checks on self references.
+pub(crate) struct ReferenceTrigger {
+    check: bool,
+    pub function: Oid,
+    event: i64,
+    may_defer: bool,
+}
+
+impl ReferenceTrigger {
+    pub fn row(&self, c: &Constraint, oid: Oid) -> Trigger {
+        let (rel, other, name) = if self.check {
+            (c.conrelid, c.confrelid, "c")
+        } else {
+            (c.confrelid, c.conrelid, "a")
+        };
+        Trigger {
+            oid,
+            tgrelid: rel,
+            tgparentid: Oid::INVALID,
+            tgname: format!("RI_ConstraintTrigger_{name}_{oid}"),
+            tgfoid: self.function,
+            tgtype: self.event,
+            tgenabled: "O".into(),
+            tgisinternal: 1,
+            tgconstrrelid: other,
+            tgconstrindid: c.conindid,
+            tgconstraint: c.oid,
+            tgdeferrable: if self.may_defer { c.condeferrable } else { 0 },
+            tginitdeferred: if self.may_defer { c.condeferred } else { 0 },
+            tgnargs: 0,
+            tgattr: String::new(),
+            tgargs: Vec::new(),
+            tgqual: None,
+            tgoldtable: None,
+            tgnewtable: None,
+        }
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn foreign_key(self, c: &Constraint) -> Result<ForeignKey> {
+        let cols = |rel: Oid, keys: &str| -> Result<Vec<u64>> {
+            numbers(keys)?
+                .into_iter()
+                .map(|n| {
+                    let attr = self.require::<Attribute>((i64::from(rel) << 16) | n)?;
+                    if attr.attisdropped != 0 {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    Ok(attr._id.try_into()?)
+                })
+                .collect()
+        };
+        let columns = cols(c.conrelid, &c.conkey)?;
+        let referenced = cols(
+            c.confrelid,
+            c.confkey.as_deref().ok_or(Error::InvalidCatalog)?,
+        )?;
+        if columns.len() != referenced.len() || !matches!(c.confmatchtype.as_str(), "s" | "f") {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(ForeignKey {
+            timing: match (c.condeferrable, c.condeferred) {
+                (0, 0) => ConstraintTiming::Immediate,
+                (1, 0) => ConstraintTiming::Deferrable,
+                (1, 1) => ConstraintTiming::Deferred,
+                _ => return Err(Error::InvalidCatalog),
+            },
+            index: (!self.clustered_index(c.conindid)?)
+                .then_some(c.conindid),
+            oid: c.oid,
+            name: c.conname.clone(),
+            child: c.conrelid,
+            parent: c.confrelid,
+            columns,
+            referenced,
+            match_full: c.confmatchtype == "f",
+            update: ReferenceAction::decode(&c.confupdtype)?,
+            delete: ReferenceAction::decode(&c.confdeltype)?,
+        })
+    }
+}
+
+impl DatabaseCatalog<'_> {
+    pub fn foreign_key_by_oid(&self, snapshot: &dyn catalog_storage::View, id: Oid) -> Result<Option<ForeignKey>> {
+        let reader = self.local(snapshot);
+        reader.get::<Constraint>(id)?.filter(|row| row.conenforced != 0).map(|row| reader.foreign_key(&row)).transpose()
+    }
+
+    pub fn foreign_keys(&self, snapshot: &dyn catalog_storage::View, oid: Oid) -> Result<Vec<ForeignKey>> {
+        let r = self.local(snapshot);
+        let mut result = Vec::new();
+        for c in r.children::<Constraint>(Oid(2665), oid)? {
+            if c.contype == "f" && c.conenforced != 0 {
+                result.push(r.foreign_key(&c)?);
+            }
+        }
+        for c in r.children::<Constraint>(Oid(5003), oid)? {
+            if c.conrelid != oid && c.conenforced != 0 {
+                result.push(r.foreign_key(&c)?);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Include clustered indexes, whose storage is the table's base tablet
+    /// and which therefore need no secondary IndexDescriptor.
+    pub fn validation_relation(
+        &self,
+        tx: &dyn catalog_storage::Edit,
+        snapshot: &dyn catalog_storage::View,
+        id: Oid,
+    ) -> Result<Relation> {
+        for index in self.local(snapshot).children::<IndexEntry>(Oid(2678), id)? {
+            if index.indisvalid != 0 {
+                self.lock_relation(tx, index.indexrelid, catalog_storage::ObjectLockMode::AccessShare, false)?;
+            }
+        }
+        self.key_relation(snapshot, id)
+    }
+
+    pub fn key_relation(&self, snapshot: &dyn catalog_storage::View, id: Oid) -> Result<Relation> {
+        let r = self.local(snapshot);
+        let class = r.require::<Class>(id)?;
+        let ns = r.require::<Namespace>(class.relnamespace)?;
+        let relation = if class.relkind == "p" {
+            r.open_parent(&class)?
+        } else {
+            r.cached_relation(&class, || r.open(&class))?
+        };
+        Ok(relation.in_schema(&ns.nspname))
+    }
+
+    /// Bind a logical referenced index once per statement. Attached leaves
+    /// can use different column IDs and different physical primary keys.
+    pub fn reference_lookup<R: storage_row::RowRead>(
+        &self,
+        snapshot: &dyn catalog_storage::View,
+        key: &ForeignKey,
+        parent: &Relation,
+        read: impl Fn(TabletId) -> error::Result<R>,
+    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
+        let reader = self.local(snapshot);
+        let mut probes = Vec::new();
+        for leaf in parent.leaves() {
+            let probe = if parent.is_partitioned() {
+                let root = key.index.ok_or(Error::InvalidCatalog)?;
+                let mut attached = None;
+                for entry in reader.children::<IndexEntry>(Oid(2678), leaf.oid())? {
+                    let class = reader.require::<Class>(entry.indexrelid)?;
+                    if reader.partition_parents(&class)?.iter().any(|c| c.oid == root) {
+                        attached = Some((entry, class));
+                        break;
+                    }
+                }
+                let (entry, class) = attached.ok_or(Error::InvalidCatalog)?;
+                let index = if entry.is_clustered_key(&class) {
+                    None
+                } else {
+                    Some(leaf.index_target(class.oid)?)
+                };
+                leaf.leaf()?.unique_probe(index, &leaf.leaf_ids(&key.referenced)?)?
+            } else {
+                key.probe(leaf)?
+            };
+            let target = read(probe.tablet)?;
+            probes.push((probe, target));
+        }
+        Ok(move |values: &[ScalarValue]| {
+            for (probe, target) in &probes {
+                if probe.contains(target, values)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+}
+
+impl ForeignKey {
+    pub fn needs_probe(&self, values: &[ScalarValue], schema: &std::sync::Arc<str>, table: &str) -> Result<bool> {
+        let nulls = values.iter().filter(|v| v.is_null()).count();
+        if self.match_full && nulls != 0 && nulls != values.len() {
+            return Err(Error::MissingReference {
+                schema: schema.clone(), table: table.into(), constraint: self.name.clone(),
+                reason: Box::new(ReferenceFailure::PartialNull),
+            });
+        }
+        Ok(nulls == 0)
+    }
+
+    pub fn missing_reference(
+        &self,
+        child: &Relation,
+        parent: &Relation,
+        slots: &[usize],
+        values: Vec<ScalarValue>,
+        disclose: bool,
+    ) -> Error {
+        let key = disclose.then(|| {
+            slots.iter().zip(values).map(|(&slot, value)| {
+                let column = &child.codec().columns()[slot];
+                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.builtin(), value)
+            }).collect()
+        });
+        Error::MissingReference {
+            schema: child.schema_name.clone(), table: child.name.clone(), constraint: self.name.clone(),
+            reason: Box::new(ReferenceFailure::Missing { parent: parent.name.clone(), key }),
+        }
+    }
+
+    pub fn slots(&self, relation: &Relation, referenced: bool) -> Result<Vec<usize>> {
+        let ids = if referenced {
+            &self.referenced
+        } else {
+            &self.columns
+        };
+        ids.iter()
+            .map(|id| {
+                relation
+                    .codec()
+                    .columns()
+                    .iter()
+                    .position(|c| c.id == *id)
+                    .ok_or(Error::InvalidCatalog)
+            })
+            .collect()
+    }
+
+    pub fn probe(&self, parent: &Relation) -> error::Result<row_store::UniqueProbe> {
+        let index = self.index.map(|id| parent.index_target(id)).transpose()?;
+        Ok(parent.leaf()?.unique_probe(index, &self.referenced)?)
+    }
+}

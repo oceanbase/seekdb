@@ -1,0 +1,50 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE ROLE maker;
+CREATE ROLE reader;
+CREATE SCHEMA work AUTHORIZATION maker;
+SET ROLE maker;
+GRANT USAGE ON SCHEMA work TO reader;
+CREATE TABLE work.early(id int);
+ALTER DEFAULT PRIVILEGES GRANT INSERT ON TABLES TO reader;
+BEGIN;
+ALTER DEFAULT PRIVILEGES IN SCHEMA work GRANT SELECT ON TABLES TO reader;
+CREATE TABLE work.scratch(id int);
+SELECT has_table_privilege('reader','work.scratch','SELECT') AS in_tx;
+ROLLBACK;
+CREATE TABLE work.middle(id int);
+RESET ROLE;
+ALTER DEFAULT PRIVILEGES FOR ROLE maker IN SCHEMA work GRANT SELECT ON TABLES TO reader;
+SET ROLE maker;
+CREATE TABLE work.late(id int);
+INSERT INTO work.late VALUES (42);
+CREATE TABLE outside_work(id int);
+RESET ROLE;
+--kill
+--start
+SELECT relname,has_table_privilege('reader',oid,'SELECT') AS can_read,
+has_table_privilege('reader',oid,'INSERT') AS can_add
+FROM pg_class WHERE relname IN ('early','middle','late','outside_work') ORDER BY relname;
+SELECT relacl FROM pg_class WHERE relname='late';
+SELECT count(*) AS auto_deps FROM pg_depend WHERE classid='pg_default_acl'::regclass AND deptype='a';
+SELECT deptype,count(*) AS n FROM pg_shdepend WHERE classid='pg_default_acl'::regclass GROUP BY deptype ORDER BY deptype;
+SET ROLE reader;
+SELECT id FROM work.late;
+--error 42501
+SELECT id FROM work.middle;
+--error 42501
+ALTER DEFAULT PRIVILEGES FOR ROLE maker GRANT DELETE ON TABLES TO reader;
+RESET ROLE;
+--error 2BP01
+DROP ROLE reader;
+ALTER DEFAULT PRIVILEGES FOR USER maker IN SCHEMA work REVOKE SELECT ON TABLES FROM reader;
+ALTER DEFAULT PRIVILEGES FOR USER maker REVOKE INSERT ON TABLES FROM reader;
+SELECT count(*) AS remaining FROM pg_default_acl;
+SELECT has_table_privilege('reader','work.late','SELECT') AS existing_grant;
+DROP OWNED BY maker;
+DROP ROLE maker, reader;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die default privileges leaked catalog records
+}

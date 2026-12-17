@@ -40,6 +40,9 @@ SET SESSION TRANSACTION READ WRITE;
 --error 25006
 DELETE FROM events WHERE id=99;
 COMMIT;
+-- COMMIT of the failed transaction rolled back the change to the session default.
+SHOW default_transaction_read_only;
+SET SESSION TRANSACTION READ WRITE;
 INSERT INTO events VALUES (2, 20);
 
 SET SESSION TRANSACTION READ ONLY;
@@ -68,8 +71,18 @@ CREATE TABLE blocked(id BIGINT PRIMARY KEY);
 --error 25006
 CREATE TABLE still_blocked(id BIGINT PRIMARY KEY);
 ROLLBACK;
+SHOW default_transaction_read_only;
+SET SESSION TRANSACTION READ WRITE;
 CREATE TABLE allowed(id BIGINT PRIMARY KEY);
 
 SET autocommit=1;
 DROP TABLE events;
 DROP TABLE allowed;
+BEGIN TRANSACTION READ ONLY;
+--error 25006
+CREATE TABLE forbidden(i int);
+ROLLBACK;
+START TRANSACTION READ WRITE;
+CREATE TABLE writable(i int);
+COMMIT;
+DROP TABLE writable;

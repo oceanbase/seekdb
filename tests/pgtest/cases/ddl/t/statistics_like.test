@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE src (a text, dropped int, b text, c int);
+ALTER TABLE src DROP COLUMN dropped;
+CREATE STATISTICS pair_stats ON b, a FROM src;
+CREATE STATISTICS join_stats ON (a || b) FROM src;
+CREATE STATISTICS mix_stats (dependencies,ndistinct) ON (a || b), c FROM src;
+COMMENT ON STATISTICS join_stats IS 'source expression';
+ALTER STATISTICS join_stats SET STATISTICS 50;
+CREATE TABLE copied (x int, y int, LIKE src INCLUDING ALL);
+CREATE TABLE keys_only (LIKE src INCLUDING STATISTICS);
+CREATE TABLE excluded (LIKE src INCLUDING ALL EXCLUDING STATISTICS);
+SELECT stxname,stxkeys,stxkind,pg_get_statisticsobjdef_columns(oid) AS items
+FROM pg_statistic_ext WHERE stxrelid='copied'::regclass ORDER BY stxname;
+SELECT stxname,stxstattarget IS NULL AS default_target,obj_description(oid,'pg_statistic_ext') AS description
+FROM pg_statistic_ext WHERE stxname IN ('join_stats','copied_expr_stat') ORDER BY stxname;
+SELECT stxname,stxkeys FROM pg_statistic_ext WHERE stxname='keys_only_a_b_stat';
+SELECT count(*) AS comments FROM pg_description d JOIN pg_statistic_ext s
+ON d.objoid = s.oid WHERE d.classoid='pg_statistic_ext'::regclass AND s.stxrelid='keys_only'::regclass;
+SELECT count(*) AS excluded FROM pg_statistic_ext WHERE stxrelid='excluded'::regclass;
+DROP TABLE src;
+ALTER TABLE copied RENAME COLUMN b TO label;
+SELECT pg_get_statisticsobjdef(oid) AS definition FROM pg_statistic_ext
+WHERE stxname='copied_c_expr_stat';
+ALTER TABLE copied DROP COLUMN label;
+SELECT count(*) AS remaining FROM pg_statistic_ext WHERE stxrelid='copied'::regclass;
+DROP TABLE copied, keys_only, excluded;

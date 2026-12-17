@@ -1,0 +1,18 @@
+tableoid
+morning
+evening
+source_table	k	payload
+morning	1	a
+evening	2	b
+k
+2
+source_table
+morning
+t	v	k
+tags	morning	1
+tags	evening	2
+t
+tags
+original	k
+morning	1
+evening	2

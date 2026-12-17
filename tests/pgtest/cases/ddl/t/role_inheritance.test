@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE USER employee;
+CREATE ROLE readers;
+CREATE ROLE team_lead;
+CREATE TABLE amounts(id int PRIMARY KEY);
+INSERT INTO amounts VALUES(42);
+GRANT SELECT ON amounts TO readers;
+GRANT readers TO team_lead WITH INHERIT TRUE, SET FALSE;
+GRANT team_lead TO employee;
+SET SESSION AUTHORIZATION employee;
+SELECT pg_has_role('readers','MEMBER') AS member_ok, pg_has_role('readers','USAGE') AS use_ok, pg_has_role('readers','SET') AS set_ok;
+SELECT * FROM amounts;
+--error 42501
+SET ROLE readers;
+SET ROLE team_lead;
+SELECT current_user AS actor, session_user AS login;
+RESET SESSION AUTHORIZATION;
+GRANT readers TO team_lead WITH INHERIT FALSE, SET TRUE;
+SET SESSION AUTHORIZATION employee;
+SELECT pg_has_role('readers','MEMBER') AS member_ok, pg_has_role('readers','USAGE') AS use_ok, pg_has_role('readers','SET') AS set_ok;
+--error 42501
+SELECT * FROM amounts;
+SET ROLE readers;
+SELECT * FROM amounts;
+RESET SESSION AUTHORIZATION;
+REVOKE SET OPTION FOR readers FROM team_lead;
+SELECT pg_has_role('employee','readers','SET') AS set_ok, pg_has_role('employee','readers','MEMBER') AS member_ok;
+SELECT 'employee'::regrole AS actor, to_regrole('missing_reader') IS NULL AS missing;
+--error 42704
+SELECT 'missing_reader'::regrole;
+--error 22023
+SELECT pg_has_role('employee','readers','invalid');
+DROP TABLE amounts;
+DROP ROLE employee, team_lead, readers;

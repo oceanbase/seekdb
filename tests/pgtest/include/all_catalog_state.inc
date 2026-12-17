@@ -1,12 +1,24 @@
--- Extend the eight local DDL catalogs to the full bootstrap inventory.
+-- Extend the local DDL catalogs to the full bootstrap inventory.
 --source include/catalog_state.inc
 --let $procedures = query_digest("SELECT * FROM pg_proc")
 --let $aggregates = query_digest("SELECT * FROM pg_aggregate")
 --let $operators = query_digest("SELECT * FROM pg_operator")
+--let $opclass = query_digest("SELECT * FROM pg_opclass")
+--let $opfamily = query_digest("SELECT * FROM pg_opfamily")
+--let $amop = query_digest("SELECT * FROM pg_amop")
+--let $amproc = query_digest("SELECT * FROM pg_amproc")
+--let $description = query_digest("SELECT * FROM pg_description")
+--let $enum_labels = query_digest("SELECT * FROM pg_enum")
 --let $casts = query_digest("SELECT * FROM pg_cast")
 --let $databases = query_digest("SELECT * FROM pg_database")
 --let $roles = query_digest("SELECT * FROM pg_authid")
 --let $members = query_digest("SELECT * FROM pg_auth_members")
 --let $owners = query_digest("SELECT * FROM pg_shdepend")
 --let $shared_state = $databases$roles$members$owners
---let $all_catalog_state = $catalog_state$procedures$aggregates$operators$casts$shared_state
+--let $conversions = query_digest("SELECT * FROM pg_conversion")
+--let $configs = query_digest("SELECT * FROM pg_ts_config")
+--let $dictionaries = query_digest("SELECT * FROM pg_ts_dict")
+--let $parsers = query_digest("SELECT * FROM pg_ts_parser")
+--let $templates = query_digest("SELECT * FROM pg_ts_template")
+--let $support_state = $conversions$configs$dictionaries$parsers$templates
+--let $all_catalog_state = $support_state$catalog_state$procedures$aggregates$operators$opclass$opfamily$amop$amproc$description$enum_labels$casts$shared_state

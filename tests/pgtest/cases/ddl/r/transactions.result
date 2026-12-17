@@ -12,3 +12,5 @@ id	v
 2	80
 id	v
 2	80
+Warnings:
+NOTICE	00000	table "missing" does not exist, skipping

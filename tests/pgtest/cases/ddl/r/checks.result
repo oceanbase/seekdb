@@ -1,0 +1,12 @@
+conname	convalidated
+bounded	t
+high	f
+samples_n_check	t
+id	n
+1	1
+2	NULL
+convalidated
+t
+convalidated
+f
+conname

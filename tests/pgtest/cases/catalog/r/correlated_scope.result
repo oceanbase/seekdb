@@ -19,3 +19,19 @@ id
 1
 2
 3
+id	all_rows	matches
+1	4	2
+2	4	1
+3	4	0
+4	4	0
+id	n
+1	2
+2	1
+3	0
+4	0
+id	n
+1	5
+1	5
+2	NULL
+3	NULL
+4	NULL

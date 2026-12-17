@@ -48,7 +48,7 @@ fn direct_calls_and_operators_use_the_same_implementation_and_check_result_width
                 info.invoke(&[ScalarValue::integer(i32::MAX), one], &context),
                 Err(FunctionError::SignedOutOfRange {
                     width: IntegerWidth::I32,
-                    value: i64::from(i32::MAX) + 1,
+                    value: i128::from(i32::MAX) + 1,
                 })
             );
         }
@@ -62,7 +62,7 @@ fn direct_calls_and_operators_use_the_same_implementation_and_check_result_width
         invoke(procedure::INT2PL, &mixed),
         Err(FunctionError::SignedOutOfRange {
             width: IntegerWidth::I16,
-            value: i64::from(i16::MAX) + 1,
+            value: i128::from(i16::MAX) + 1,
         })
     );
 }

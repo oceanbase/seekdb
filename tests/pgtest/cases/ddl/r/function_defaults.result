@@ -1,0 +1,24 @@
+short_call	partial_call	full_call
+13	15	19
+pronargs	pronargdefaults	defaults	parsed	args
+3	2	t	f	x integer, inc integer DEFAULT 2, bias integer DEFAULT 1
+v	fixed
+6	5
+v	fixed
+10	5
+v	fixed
+6	5
+v	fixed
+10	5
+v	fixed
+10	5
+first_schema	qualified
+7	3
+expr	args
+(3 + 2)	x integer, y integer DEFAULT (3 + 2)
+first_schema	qualified
+3	7
+omitted	supplied
+t	12
+omitted	supplied
+hello	ok

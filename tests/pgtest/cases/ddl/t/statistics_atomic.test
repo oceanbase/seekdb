@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE measures (id int, amount int);
+CREATE STATISTICS measure_keys ON id,amount FROM measures;
+INSERT INTO measures VALUES(1,1),(2,2);
+ANALYZE measures;
+INSERT INTO measures VALUES(3,0);
+CREATE STATISTICS expr ON (100/amount) FROM measures;
+--error 22012
+ANALYZE measures;
+SELECT stxdndistinct::text AS after_failure FROM pg_statistic_ext_data;
+DROP STATISTICS expr;
+ANALYZE measures(id);
+SELECT stxdndistinct::text AS after_partial FROM pg_statistic_ext_data;
+ANALYZE measures;
+SELECT stxdndistinct::text AS after_full FROM pg_statistic_ext_data;
+DROP TABLE measures;

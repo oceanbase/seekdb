@@ -16,6 +16,12 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Boolean,
+    Float8,
+    Date,
+    Composite,
+    NamedEnum,
+    CatalogScalar(sql_types::postgres::Oid),
+    PgTimestamp,
     Signed(sql_types::IntegerWidth),
     Float4,
     Varbinary,
@@ -29,10 +35,62 @@ pub enum ColumnKind {
 }
 
 impl ColumnKind {
+    /// Resolve the storage layout for a bound SQL type, including domains.
+    pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
+        use sql_types::{postgres::Oid, IntegerWidth, LobSize};
+        let ty = ty.base_type();
+        if ty.is_composite() || ty.record_element().is_some() {
+            return Some((Self::Composite, u16::MAX.into()));
+        }
+        if ty.is_named_enum() {
+            return Some((Self::NamedEnum, 4));
+        }
+        let lob = LobSize::Normal;
+        Some(match ty.builtin()? {
+            Oid::BOOL => (ColumnKind::Boolean, 1),
+            Oid::FLOAT4 => (ColumnKind::Float4, 4),
+            Oid::FLOAT8 => (ColumnKind::Float8, 8),
+            Oid::DATE => (ColumnKind::Date, 10),
+            Oid::TIMESTAMP => (ColumnKind::PgTimestamp, ty.typmod().try_into().unwrap_or(7)),
+            Oid::INT2 => (ColumnKind::Signed(IntegerWidth::I16), 6),
+            Oid::INT4 => (ColumnKind::Signed(IntegerWidth::I32), 11),
+            Oid::INT8 => (ColumnKind::Signed(IntegerWidth::I64), 20),
+            Oid::VARCHAR if ty.typmod() > 4 => (ColumnKind::Varchar(charset::TextCollation::C), (ty.typmod() - 4) as u32),
+            Oid::BPCHAR if ty.typmod() > 4 => (ColumnKind::Char(charset::TextCollation::C), (ty.typmod() - 4) as u32),
+            Oid::TEXT => (ColumnKind::Text(lob, charset::TextCollation::C), lob.max_bytes()),
+            Oid::BYTEA => (ColumnKind::Blob(lob), lob.max_bytes()),
+            builtin => ColumnKind::catalog_scalar(builtin)?,
+        })
+    }
+
+    pub fn catalog_scalar(ty: sql_types::Oid) -> Option<(Self, u32)> {
+        use sql_types::Oid;
+        let width = match ty {
+            Oid::CHAR => 1,
+            Oid::NAME => 63,
+            Oid::POINT | Oid::INET | Oid::CIDR => 64,
+            Oid::NUMERIC => 68,
+            Oid::LSEG | Oid::BOX | Oid::INTERVAL => 160,
+            Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
+            Oid::MONEY => 20,
+            Oid::XID8 => 20,
+            Oid::PG_LSN => 17,
+            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
+            Oid::TID => 18,
+            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
+            _ => return None,
+        };
+        Some((Self::CatalogScalar(ty), width))
+    }
+
     /// Combine the column storage constraints with its SQL type identity.
     pub fn declared_type(self, size: u32) -> Option<::sql_types::SqlType> {
         use ::sql_types::{SqlType, Oid};
         match self {
+            Self::CatalogScalar(ty) => Some(ty.sql_type()),
+            Self::Date => Some(Oid::DATE.sql_type()),
+            Self::PgTimestamp => Oid::TIMESTAMP.declared(size),
+            Self::Float8 => Some(Oid::FLOAT8.sql_type()),
             Self::Boolean => Some(Oid::BOOL.sql_type()),
             Self::Signed(width) => SqlType::integer(width),
             Self::Float4 => Some(Oid::FLOAT4.sql_type()),
@@ -45,6 +103,23 @@ impl ColumnKind {
             }
             _ => None,
         }
+    }
+
+    pub fn supports_index_key(self) -> bool {
+        self.supports_native_index_key()
+            || matches!(
+                self,
+                Self::Varbinary
+                    | Self::Varchar(_)
+                    | Self::Char(_)
+                    | Self::Text(..)
+                    | Self::Blob(_)
+                    | Self::Float4
+                    | Self::Float8
+                    | Self::Date
+                    | Self::PgTimestamp
+                    | Self::CatalogScalar(_)
+            )
     }
 
     pub fn supports_native_index_key(self) -> bool {
@@ -86,6 +161,129 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerWidth>
     })
 }
 
+/// SQL identity attributes. The sequence OID is assigned when the owning
+/// column is published and resolved through its internal dependency on load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub always: bool,
+    pub sequence: crate::Oid,
+    pub options: SequenceOptions,
+}
+
+/// Values shared by independent, serial and identity-owned sequences.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SequenceOptions {
+    pub start: i64,
+    /// Anchor of the current physical counter. RESTART WITH leaves start unchanged.
+    pub first: i64,
+    pub increment: i64,
+    pub min: i64,
+    pub max: i64,
+    pub cycle: bool,
+    pub cache: i64,
+}
+
+/// Missing fields preserve the current value on ALTER. A present field
+/// without a number requests the SQL default (NO MINVALUE, RESTART).
+#[derive(Default)]
+pub struct SequenceChanges {
+    pub width: Option<sql_types::IntegerWidth>,
+    pub restart: Option<Option<i64>>,
+    pub start: Option<i64>,
+    pub increment: Option<i64>,
+    pub min: Option<Option<i64>>,
+    pub max: Option<Option<i64>>,
+    pub cycle: Option<bool>,
+    pub cache: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceError {
+    Type,
+    ZeroIncrement,
+    Cache(i64),
+    Bounds(i64, i64),
+    OutOfRange(&'static str, i64, &'static str),
+    Below(&'static str, i64, i64),
+    Above(&'static str, i64, i64),
+}
+
+impl std::fmt::Display for SequenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Type => write!(f, "sequence type must be smallint, integer, or bigint"),
+            Self::ZeroIncrement => write!(f, "INCREMENT must not be zero"),
+            Self::Cache(n) => write!(f, "CACHE ({n}) must be greater than zero"),
+            Self::Bounds(min, max) => write!(f, "MINVALUE ({min}) must be less than MAXVALUE ({max})"),
+            Self::OutOfRange(option, n, ty) => write!(f, "{option} ({n}) is out of range for sequence data type {ty}"),
+            Self::Below(option, n, min) => write!(f, "{option} value ({n}) cannot be less than MINVALUE ({min})"),
+            Self::Above(option, n, max) => write!(f, "{option} value ({n}) cannot be greater than MAXVALUE ({max})"),
+        }
+    }
+}
+
+impl SequenceChanges {
+    pub fn apply(&self, kind: ColumnKind, previous: Option<(ColumnKind, SequenceOptions)>) -> Result<SequenceOptions, SequenceError> {
+        let (low, high) = SequenceOptions::bounds(kind).ok_or(SequenceError::Type)?;
+        let old = if let Some((old_kind, mut spec)) = previous {
+            let (old_low, old_high) = SequenceOptions::bounds(old_kind).ok_or(SequenceError::Type)?;
+            if spec.min == old_low { spec.min = low; }
+            if spec.max == old_high { spec.max = high; }
+            Some(spec)
+        } else {
+            None
+        };
+        let increment = self.increment.or(old.map(|s| s.increment)).unwrap_or(1);
+        let min = self.min.unwrap_or(old.map(|s| s.min)).unwrap_or(if increment > 0 { 1 } else { low });
+        let max = self.max.unwrap_or(old.map(|s| s.max)).unwrap_or(if increment > 0 { high } else { -1 });
+        let start = self.start.or(old.map(|s| s.start)).unwrap_or(if increment > 0 { min } else { max });
+        let first = self.restart.unwrap_or(old.map(|s| s.first)).unwrap_or(start);
+        let cycle = self.cycle.or(old.map(|s| s.cycle)).unwrap_or(false);
+        let cache = self.cache.or(old.map(|s| s.cache)).unwrap_or(1);
+        let spec = SequenceOptions { start, first, increment, min, max, cycle, cache };
+        spec.validate(kind)?;
+        Ok(spec)
+    }
+}
+
+impl SequenceOptions {
+    pub fn bounds(kind: ColumnKind) -> Option<(i64, i64)> {
+        use sql_types::IntegerWidth::*;
+        match kind {
+            ColumnKind::Signed(I16) => Some((i16::MIN.into(), i16::MAX.into())),
+            ColumnKind::Signed(I32) => Some((i32::MIN.into(), i32::MAX.into())),
+            ColumnKind::Signed(I64) => Some((i64::MIN, i64::MAX)),
+            _ => None,
+        }
+    }
+
+    pub fn valid(&self, kind: ColumnKind) -> bool {
+        self.validate(kind).is_ok()
+    }
+
+    fn validate(&self, kind: ColumnKind) -> Result<(), SequenceError> {
+        use sql_types::IntegerWidth;
+        let (low, high) = Self::bounds(kind).ok_or(SequenceError::Type)?;
+        let ty = match kind {
+            ColumnKind::Signed(IntegerWidth::I16) => "smallint",
+            ColumnKind::Signed(IntegerWidth::I32) => "integer",
+            ColumnKind::Signed(IntegerWidth::I64) => "bigint",
+            _ => return Err(SequenceError::Type),
+        };
+        if self.increment == 0 { return Err(SequenceError::ZeroIncrement); }
+        for (option, n) in [("MAXVALUE", self.max), ("MINVALUE", self.min)] {
+            if !(low..=high).contains(&n) { return Err(SequenceError::OutOfRange(option, n, ty)); }
+        }
+        if self.min >= self.max { return Err(SequenceError::Bounds(self.min, self.max)); }
+        for (option, n) in [("START", self.start), ("RESTART", self.first)] {
+            if n < self.min { return Err(SequenceError::Below(option, n, self.min)); }
+            if n > self.max { return Err(SequenceError::Above(option, n, self.max)); }
+        }
+        if self.cache < 1 { return Err(SequenceError::Cache(self.cache)); }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct ColumnDefinition {
     pub id: i64,
@@ -97,6 +295,11 @@ pub struct ColumnDefinition {
     pub nullable: bool,
     pub visible: bool,
     pub generated: bool,
+    pub identity: Option<Box<Identity>>,
+    /// SQL storage preference. None selects the declared type's default.
+    pub storage_strategy: Option<StorageStrategy>,
+    /// SQL compression preference persisted in pg_attribute.
+    pub compression: Option<CompressionMethod>,
     pub not_null_relied: bool,
     pub not_null_validated: bool,
     pub not_null_enabled: bool,
@@ -111,6 +314,8 @@ pub struct ColumnStorage {
     pub descending: bool,
     pub autoincrement: bool,
     pub skip_index_attr: u64,
+    /// No field in the physical row, including historical layouts after DROP.
+    pub virtual_only: bool,
     pub has_original_default: bool,
     pub original_default: Vec<u8>,
     pub has_current_default: bool,
@@ -118,7 +323,45 @@ pub struct ColumnStorage {
     pub current_default: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompressionMethod {
+    Pglz,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageStrategy {
+    Plain,
+    External,
+    Extended,
+    Main,
+}
+
+impl StorageStrategy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "PLAIN",
+            Self::External => "EXTERNAL",
+            Self::Extended => "EXTENDED",
+            Self::Main => "MAIN",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Plain => "p",
+            Self::External => "e",
+            Self::Extended => "x",
+            Self::Main => "m",
+        }
+    }
+}
+
 impl ColumnDefinition {
+    /// A NOT VALID constraint governs new rows but allows old nulls until validation.
+    pub fn has_unvalidated_not_null(&self) -> bool {
+        self.not_null_enabled && !self.not_null_validated
+    }
+
     pub fn change_type(&mut self, kind: ColumnKind, size: u32) {
         self.sql_type = kind.declared_type(size);
         self.data_type = kind;
@@ -143,6 +386,9 @@ impl ColumnDefinition {
             nullable,
             visible: true,
             generated: false,
+            identity: None,
+            storage_strategy: None,
+            compression: None,
             not_null_relied: false,
             not_null_validated: false,
             not_null_enabled: false,
@@ -153,6 +399,7 @@ impl ColumnDefinition {
                 descending: false,
                 autoincrement: false,
                 skip_index_attr: 0,
+                virtual_only: false,
                 has_original_default: false,
                 original_default: Vec::new(),
                 has_current_default: false,

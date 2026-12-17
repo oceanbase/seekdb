@@ -1,0 +1,15 @@
+id	units
+1	2
+2	3
+id	qty
+1	2
+id	units
+1	2
+2	4
+3	NULL
+yr	qty
+2000	9
+2000	12
+attrelid	attnum	atthasdef
+history	1	t
+by_year	2	t

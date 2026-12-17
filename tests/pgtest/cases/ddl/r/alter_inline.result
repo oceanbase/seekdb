@@ -1,0 +1,18 @@
+id
+1
+Warnings:
+NOTICE	42701	column "score" of relation "inline_empty" already exists, skipping
+conname	contype
+above_id	c
+code_key	u
+inline_empty_id_not_null	n
+inline_empty_score_not_null	n
+inline_pk	p
+id	score	code
+1	3	NULL
+2	3	NULL
+id	score	code
+1	3	1
+2	3	NULL
+k	v
+1	2

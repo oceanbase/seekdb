@@ -1,0 +1,23 @@
+objsubid
+-6
+-2
+explicit_col	any_col
+t	f
+src
+child_meta
+outer_src
+child_meta
+rows_seen
+1
+a
+1
+remaining
+0
+attname	attacl
+tableoid	{asset_reader=r/asset_owner}
+after_drop
+f
+after_rollback
+t
+after_commit
+f

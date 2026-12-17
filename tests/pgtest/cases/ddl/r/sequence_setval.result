@@ -1,0 +1,38 @@
+setval
+10
+nextval
+10
+last_value
+14
+nextval
+16
+setval
+3
+currval	lastval
+10	10
+uncalled
+t
+nextval
+18
+nextval
+3
+nextval
+31
+setval
+24
+currval	lastval
+24	31
+nextval
+26
+setval
+20
+nextval
+20
+nextval
+32
+setval
+44
+nextval
+45
+currval
+32

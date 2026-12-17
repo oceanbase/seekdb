@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE main_p(k int,v varchar(6), UNIQUE(k,v)) PARTITION BY RANGE(k);
+CREATE TABLE leaf_p PARTITION OF main_p FOR VALUES FROM(0) TO(10);
+COMMENT ON INDEX main_p_k_v_key IS 'parent index';
+COMMENT ON CONSTRAINT main_p_k_v_key ON main_p IS 'parent key';
+COMMENT ON INDEX leaf_p_k_v_key IS 'leaf index';
+COMMENT ON CONSTRAINT leaf_p_k_v_key ON leaf_p IS 'leaf key';
+INSERT INTO main_p VALUES(3,'abc');
+CREATE TEMP TABLE orig AS SELECT relname,oid AS old_oid,relfilenode AS old_file FROM pg_class WHERE relname IN ('main_p','leaf_p','main_p_k_v_key','leaf_p_k_v_key');
+--let $objects = SELECT relname,oid=old_oid AS same_oid,relfilenode=old_file AS same_file,obj_description(oid,'pg_class') AS description FROM pg_class JOIN orig USING(relname) ORDER BY relname
+BEGIN;
+ALTER TABLE main_p ALTER v TYPE varchar(12);
+--eval $objects
+--error 23505
+INSERT INTO main_p VALUES(3,'abc');
+ROLLBACK;
+--eval $objects
+ALTER TABLE main_p ALTER v TYPE varchar(12);
+INSERT INTO main_p VALUES(1,'expanded');
+--kill
+--start
+SELECT * FROM main_p ORDER BY k;
+SELECT conname,obj_description(oid,'pg_constraint') AS description FROM pg_constraint WHERE conname IN ('leaf_p_k_v_key','main_p_k_v_key') ORDER BY conname;
+DROP TABLE main_p;
+CREATE TABLE wide(k int);
+INSERT INTO wide VALUES(1);
+ALTER TABLE wide ADD label varchar(5) DEFAULT 'old';
+ALTER TABLE wide ALTER label SET DEFAULT 'new';
+ALTER TABLE wide ALTER label TYPE varchar(30);
+INSERT INTO wide(k) VALUES(2);
+SELECT * FROM wide ORDER BY k;
+DROP TABLE wide;

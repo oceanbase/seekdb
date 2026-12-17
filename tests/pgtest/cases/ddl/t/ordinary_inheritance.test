@@ -1,0 +1,57 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE TABLE a(id int PRIMARY KEY, x int DEFAULT 1, CONSTRAINT chk CHECK(x>0));
+CREATE TABLE b(id int NOT NULL, y int);
+CREATE TABLE c(id int, z int) INHERITS(a,b);
+CREATE TABLE d(t int) INHERITS(c);
+SELECT attname,attislocal,attinhcount,attnotnull FROM pg_attribute WHERE attrelid='c'::regclass AND attnum>0 ORDER BY attnum;
+SELECT conname,conislocal,coninhcount FROM pg_constraint WHERE conrelid='c'::regclass ORDER BY conname;
+INSERT INTO a VALUES(1,5);
+INSERT INTO c(id,y,z) VALUES(1,7,9);
+INSERT INTO d VALUES(2,3,8,9,10);
+--error 23514
+INSERT INTO d(id,x) VALUES(5,-1);
+SELECT tableoid::regclass,id,x FROM a ORDER BY x;
+SELECT id,y FROM b ORDER BY y;
+SELECT id,x FROM ONLY a;
+SELECT l.x,r.x FROM ONLY a l JOIN a r ON l.id=r.id ORDER BY r.x;
+CREATE VIEW local_a AS SELECT * FROM ONLY a;
+--kill
+--start
+SELECT * FROM local_a;
+SELECT id,x FROM a WHERE id=1 ORDER BY x;
+--error 2BP01
+DROP TABLE b;
+DROP VIEW local_a;
+DROP TABLE a CASCADE;
+DROP TABLE b;
+CREATE TABLE ancestor(k int);
+CREATE TABLE left_branch(l int) INHERITS(ancestor);
+CREATE TABLE right_branch(r int) INHERITS(ancestor);
+CREATE TABLE diamond(v int) INHERITS(left_branch,right_branch);
+INSERT INTO diamond VALUES(1,2,3,4);
+SELECT k FROM ancestor;
+DROP TABLE ancestor CASCADE;
+CREATE TABLE p(a int,CONSTRAINT ck CHECK(a>0));
+CREATE TABLE q(a int,CONSTRAINT ck CHECK(a>1));
+--error 42710
+CREATE TABLE bad() INHERITS(p,q);
+CREATE TABLE c() INHERITS(p);
+--error 42P16
+ALTER TABLE c RENAME a TO b;
+--error 42P16
+ALTER TABLE c ALTER COLUMN a TYPE bigint;
+CREATE TABLE r(b int,a int,CONSTRAINT ck CHECK(a>0));
+CREATE TABLE good() INHERITS(p,r);
+--error 42P16
+ALTER TABLE r RENAME a TO b2;
+--error 42P16
+ALTER TABLE r ALTER COLUMN a TYPE bigint;
+--error 23514
+INSERT INTO good(a) VALUES(-3);
+DROP TABLE good,c,p,q,r;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die ordinary inheritance dependencies leaked
+}

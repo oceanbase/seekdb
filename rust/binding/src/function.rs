@@ -18,26 +18,31 @@
 use crate::overload::{self, BoundCall};
 use crate::scalar::{ExpressionScope, OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::window::WindowSpecInput;
+use crate::tail::SortInput;
 use crate::{BindingCatalog, BindingContext, ColumnScope, Expr, Namespace};
 use catalog_types::ColumnWidth;
 use parser::{expression::FunctionSyntax, AggregateQuantifier, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
 pub(crate) struct CallInput<'sql> {
-    schema: Option<&'sql str>,
+    pub(super) schema: Option<&'sql str>,
+    pub(super) source: &'sql [parser::Node],
     pub(super) name: &'sql str,
     arguments: Vec<OperandInput<'sql>>,
+    order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
     distinct: bool,
     window: Option<WindowSpecInput<'sql>>,
 }
 
 impl<'sql> CallInput<'sql> {
-    pub(super) fn current_schema() -> Self {
+    pub(super) fn keyword(name: &'sql str) -> Self {
         Self {
             schema: None,
-            name: "current_schema",
+            source: &[],
+            name,
             arguments: vec![],
+            order: vec![],
             star: false,
             distinct: false,
             window: None,
@@ -61,6 +66,10 @@ impl<'sql> CallInput<'sql> {
             Some(spec) => Some(WindowSpecInput::read(spec, context, depth + 1, false)?),
             None => None,
         };
+        let order = syntax.order().map(|key| {
+            let operand = OperandInput::read_operand(key.expression, context, depth + 1)?;
+            Some(SortInput::new(operand, &key, context))
+        }).collect::<Option<Vec<_>>>()?;
         let star = matches!(syntax.arguments, [arg] if arg.kind() == NodeKind::Star);
         let arguments = if star {
             vec![]
@@ -76,9 +85,13 @@ impl<'sql> CallInput<'sql> {
             && !syntax.quoted
             && !star
             && window.is_none()
+            && order.is_empty()
             && syntax.quantifier == AggregateQuantifier::Default;
         if plain {
             match syntax.name {
+                "greatest" | "least" if context.catalog_types => {
+                    return Some(OperandInput::MinMax(syntax.name == "greatest", arguments.into()))
+                }
                 "coalesce" => return Some(OperandInput::Coalesce(arguments.into())),
                 "nullif" => return Some(OperandInput::NullIf(arguments.into())),
                 _ => {}
@@ -86,6 +99,8 @@ impl<'sql> CallInput<'sql> {
         }
         Some(OperandInput::Call(Box::new(Self {
             schema,
+            source: syntax.arguments,
+            order,
             name: syntax.name,
             arguments,
             star,
@@ -95,11 +110,11 @@ impl<'sql> CallInput<'sql> {
     }
 
     pub(super) fn scalar_arguments(&self) -> Option<&[OperandInput<'sql>]> {
-        (!self.star && !self.distinct && self.window.is_none()).then_some(&self.arguments)
+        (!self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
     }
 
     pub(super) fn references_column(&self) -> bool {
-        self.arguments.iter().any(OperandInput::references_column)
+        self.arguments.iter().chain(self.order.iter().map(|key| &key.value)).any(OperandInput::references_column)
             || self
                 .window
                 .as_ref()
@@ -114,13 +129,6 @@ impl<'sql> CallInput<'sql> {
         catalog: &impl BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
-        if !builtins.builtin_namespace(self.schema)? {
-            return Err(Diagnostic::error(
-                SqlState::UNDEFINED_FUNCTION,
-                format!("function {} does not exist", self.name),
-            )
-            .into());
-        }
         // HAVING must see the input columns while resolving arguments.
         // Aggregate placement and nesting are checked after overload selection.
         let argument_scope = if location == ColumnScope::Having {
@@ -138,7 +146,7 @@ impl<'sql> CallInput<'sql> {
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
         match overload::bind_function(builtins, self, arguments)? {
             BoundCall::Scalar(value) => {
-                if self.star || self.distinct || self.window.is_some() {
+                if self.scalar_arguments().is_none() {
                     return Err(wrong_kind(format!(
                         "{} is not an aggregate or window function",
                         self.name
@@ -147,7 +155,7 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(value))
             }
-            BoundCall::Aggregate(function, arguments) => {
+            BoundCall::Aggregate(function, arguments, result_type) => {
                 if arguments.is_empty() && !self.star {
                     return Err(wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function",
@@ -155,9 +163,23 @@ impl<'sql> CallInput<'sql> {
                     ))
                     .into());
                 }
-                if self.window.is_some() {
-                    // Ordinary aggregates as windows require frame-aware execution.
-                    return Err(sql_error::unsupported());
+                if let Some(window) = &self.window {
+                    if self.distinct || !self.order.is_empty() {
+                        return Err(sql_error::unsupported());
+                    }
+                    if arguments.iter().any(|value| value.has_window(scope)) {
+                        return Err(crate::diagnostic::window("window function calls cannot be nested"));
+                    }
+                    // Resolve the arguments and frame for privilege checks
+                    // before planning decides which windows can execute.
+                    return window.bind_call(function, arguments, scope, context, location, catalog);
+                }
+                let mut order = Vec::with_capacity(self.order.len());
+                for key in &self.order {
+                    let Some(value) = key.value.bind(scope, context, argument_scope, catalog)? else {
+                        return Ok(None);
+                    };
+                    order.push(key.bound(value));
                 }
                 if !scope.query_aggregates
                     || !matches!(
@@ -166,12 +188,14 @@ impl<'sql> CallInput<'sql> {
                     )
                     || arguments
                         .iter()
+                        .chain(order.iter().map(|key| &key.expression))
                         .any(|value| value.has_aggregate(scope) || value.has_window(scope))
                 {
                     return Err(crate::diagnostic::grouping());
                 }
                 if arguments
                     .iter()
+                    .chain(order.iter().map(|key| &key.expression))
                     .any(|value| value.uses_query_scope(scope) || matches!(value, Expr::Row(_)))
                 {
                     return Ok(None);
@@ -181,8 +205,8 @@ impl<'sql> CallInput<'sql> {
                     nullable: overload::nullable(function, &arguments),
                     arguments,
                     distinct: self.distinct,
-                    order: Vec::new(),
-                    return_type: Some(function.result.sql_type()),
+                    order,
+                    return_type: Some(result_type),
                     display_width: ColumnWidth::Default,
                 }))))
             }
@@ -194,7 +218,7 @@ impl<'sql> CallInput<'sql> {
                     ))
                     .into());
                 };
-                if self.distinct {
+                if self.distinct || !self.order.is_empty() {
                     return Err(sql_error::unsupported());
                 }
                 if arguments.iter().any(|value| value.has_window(scope)) {

@@ -18,9 +18,25 @@ use super::*;
 use ::sql_types::postgres::{builtins::CASTS, routines::Cast as ResolvedCast};
 
 impl Resolver<'_, '_> {
+    pub fn cast_oid(self, from: Oid, to: Oid) -> Result<Option<Oid>> {
+        Ok(self.reader.cast_by_types(from, to)?.map(|row| row.oid))
+    }
+
+    pub(crate) fn cast_label(self, oid: Oid) -> Result<String> {
+        let cast = self.reader.require::<Cast>(oid)?;
+        Ok(format!("cast from {} to {}", self.format_type(cast.castsource, None)?,
+            self.format_type(cast.casttarget, None)?))
+    }
+
+    pub fn cast_function(self, oid: Oid) -> Result<std::sync::Arc<query::SqlFunction>> {
+        self.load_function(self.reader.require::<Proc>(oid)?)
+    }
+
     pub fn cast(self, from: Oid, to: Oid) -> Result<Option<ResolvedCast>> {
-        if !from.is_builtin() || !to.is_builtin() {
-            return Err(Error::InvalidCatalog);
+        for oid in [from, to] {
+            if !oid.is_builtin() && self.type_definition(oid)?.is_none() {
+                return Err(Error::InvalidCatalog);
+            }
         }
         let Some(row) = self.reader.cast_by_types(from, to)? else {
             return Ok(None);
@@ -42,6 +58,10 @@ impl Resolver<'_, '_> {
         };
         match (row.castmethod, row.castfunc) {
             (CastMethod::Binary, Oid::INVALID) if registered() => {}
+            (CastMethod::Function, function) if function >= Oid(FIRST) && row.oid >= Oid(FIRST) => {
+                row.validate_function(&self.reader.require::<Proc>(function)?)
+                    .map_err(|_| Error::InvalidCatalog)?;
+            }
             (CastMethod::Function, function) if function != Oid::INVALID => {
                 let procedure = self.procedure_by_oid(function)?;
                 if procedure.kind != ProcedureKind::Function

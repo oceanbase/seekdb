@@ -100,6 +100,10 @@ impl PinnedTable {
             .ok_or(transaction::Error::ReplayIncomplete)
     }
 
+    pub fn is_undone(&self, id: TxId, sequence: u64) -> transaction::Result<bool> {
+        Ok(self.pending_pin(id, sequence)?.is_undone(sequence))
+    }
+
     pub fn pending_outcome(
         &self,
         id: TxId,
@@ -121,12 +125,12 @@ impl PinnedTable {
         self.0.pins.get()?.get(&id).cloned()
     }
 
-    pub fn transaction_outcome(&self, id: TxId) -> transaction::Result<transaction::Outcome> {
+    pub fn outcome_at(&self, id: TxId, boundary: transaction::DecisionBoundary) -> transaction::Result<transaction::Outcome> {
         self.0
             .pins
             .get()
             .and_then(|pins| pins.get(&id))
-            .map(|pin| pin.transaction_outcome())
+            .map(|pin| pin.outcome_at(boundary))
             .ok_or(transaction::Error::ReplayIncomplete)
     }
 }

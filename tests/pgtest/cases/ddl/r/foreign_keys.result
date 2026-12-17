@@ -1,0 +1,17 @@
+conname	conkey	confkey	conindid	confdeltype	confupdtype	confmatchtype	connoinherit	definition
+c_a_b_fkey	{1,2}	{1,2}	p_pkey	c	c	s	t	FOREIGN KEY (a, b) REFERENCES p(a, b) ON UPDATE CASCADE ON DELETE CASCADE
+a	b
+1	3
+1	3
+1	NULL
+n	id
+10	NULL
+20	2
+30	3
+remaining
+0
+k
+0
+2
+definition
+FOREIGN KEY (f) REFERENCES target(p) ON DELETE SET DEFAULT

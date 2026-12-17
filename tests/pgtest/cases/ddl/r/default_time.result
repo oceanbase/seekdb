@@ -1,0 +1,19 @@
+same_time
+t
+same_local
+t
+precision_ok
+t
+i	same_value	same_time
+1	t	t
+2	t	t
+3	t	t
+i	same_value	same_time
+1	t	t
+2	t	t
+4	t	t
+i	same_value
+1	t
+2	t
+4	t
+5	t

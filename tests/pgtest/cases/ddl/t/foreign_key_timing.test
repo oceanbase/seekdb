@@ -1,0 +1,45 @@
+--disable_query_log
+--error 39P01
+SELECT "RI_FKey_check_ins"();
+CREATE TABLE parent (id int PRIMARY KEY);
+CREATE TABLE child (pid int);
+INSERT INTO child VALUES (99);
+ALTER TABLE child ADD CONSTRAINT link FOREIGN KEY (pid) REFERENCES parent ON UPDATE CASCADE ON DELETE NO ACTION NOT VALID;
+ALTER TABLE child ALTER CONSTRAINT link DEFERRABLE INITIALLY DEFERRED;
+SELECT tgfoid::regproc AS fn,tgtype,tgdeferrable,tginitdeferred FROM pg_trigger JOIN pg_constraint ON tgconstraint=pg_constraint.oid WHERE conname='link' ORDER BY tgfoid;
+BEGIN;
+INSERT INTO child VALUES (1);
+SAVEPOINT ins;
+INSERT INTO child VALUES (2);
+ROLLBACK TO ins;
+INSERT INTO parent VALUES (1);
+COMMIT;
+BEGIN;
+INSERT INTO child VALUES (3);
+--error 23503
+COMMIT;
+SELECT * FROM child ORDER BY pid;
+BEGIN;
+DELETE FROM parent WHERE id=1;
+INSERT INTO parent VALUES (1);
+UPDATE parent SET id=4 WHERE id=1;
+SELECT * FROM child ORDER BY pid;
+COMMIT;
+--kill
+--start
+BEGIN;
+DELETE FROM parent WHERE id=4;
+--error 23503
+COMMIT;
+SELECT * FROM parent;
+BEGIN;
+INSERT INTO child VALUES(5);
+DELETE FROM child WHERE pid=5;
+COMMIT;
+ALTER TABLE child ALTER CONSTRAINT link NOT DEFERRABLE;
+--error 23503
+INSERT INTO child VALUES (3);
+SELECT tgfoid::regproc AS fn,tgdeferrable,tginitdeferred FROM pg_trigger JOIN pg_constraint ON tgconstraint=pg_constraint.oid WHERE conname='link' ORDER BY tgfoid;
+ALTER TABLE child DROP CONSTRAINT link;
+SELECT count(*) FROM pg_trigger WHERE tgrelid IN ('child'::regclass,'parent'::regclass);
+DROP TABLE child,parent;

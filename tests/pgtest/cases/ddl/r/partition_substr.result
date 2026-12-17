@@ -1,0 +1,16 @@
+middle
+字a
+prefix	clipped	tail	empty_len
+汉字	汉字	yz	0
+pg_get_partkeydef
+RANGE (((a + 1)), substr(b, 1, 5))
+a	b
+0	xyz
+1	alpha
+expr	keydef
+SUBSTRING(s FROM 2 FOR 3)	LIST (SUBSTRING(s FROM 2 FOR 3))
+proc
+pg_catalog.substr
+pg_catalog.substr
+pg_catalog."substring"
+pg_catalog."substring"

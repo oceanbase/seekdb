@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE target(id int PRIMARY KEY);
+CREATE TABLE other_target(id int PRIMARY KEY);
+CREATE TABLE parent(id int) PARTITION BY RANGE(id);
+CREATE TABLE leaf(id int);
+ALTER TABLE parent ADD CONSTRAINT parent_fk FOREIGN KEY(id) REFERENCES target NOT ENFORCED;
+ALTER TABLE leaf ADD CONSTRAINT parent_fk FOREIGN KEY(id) REFERENCES other_target NOT ENFORCED;
+ALTER TABLE parent ATTACH PARTITION leaf FOR VALUES FROM (1) TO (10);
+BEGIN;
+ALTER TABLE parent DROP CONSTRAINT parent_fk;
+ROLLBACK;
+SELECT conrelid::regclass AS owner, conenforced FROM pg_constraint WHERE conname='parent_fk' ORDER BY conrelid::regclass::text;
+ALTER TABLE parent DROP CONSTRAINT parent_fk;
+--kill
+--start
+SELECT conrelid::regclass AS owner, conenforced FROM pg_constraint WHERE conname='parent_fk';
+--error 2BP01
+DROP TABLE other_target;
+ALTER TABLE parent DETACH PARTITION leaf;
+ALTER TABLE leaf DROP CONSTRAINT parent_fk;
+ALTER TABLE parent ATTACH PARTITION leaf FOR VALUES FROM (1) TO (10);
+ALTER TABLE parent ADD CONSTRAINT ordinary_fk FOREIGN KEY(id) REFERENCES target;
+ALTER TABLE parent DROP CONSTRAINT ordinary_fk;
+INSERT INTO leaf VALUES(3);
+DROP TABLE target;
+DROP TABLE other_target;
+DROP TABLE parent;

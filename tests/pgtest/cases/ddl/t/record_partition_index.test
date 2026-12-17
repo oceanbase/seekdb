@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TYPE point_value AS (n numeric);
+CREATE FUNCTION label_of(v numeric) RETURNS point_value IMMUTABLE LANGUAGE sql AS $$SELECT ROW(v)::public.point_value$$;
+CREATE TABLE entries(part int, amount numeric) PARTITION BY LIST (part);
+CREATE TABLE entries_one PARTITION OF entries FOR VALUES IN (1);
+CREATE TABLE entries_two PARTITION OF entries FOR VALUES IN (2);
+CREATE UNIQUE INDEX entries_unique ON entries (part, ((label_of(amount)).n));
+INSERT INTO entries VALUES (1,1.1),(2,2.1);
+ALTER TYPE point_value ALTER ATTRIBUTE n TYPE bigint;
+--kill
+--start
+SELECT atttypid::regtype AS key_type FROM pg_attribute WHERE attrelid='entries_unique'::regclass AND attnum=2;
+--error 23505
+INSERT INTO entries VALUES (1,1.2);
+--error 23505
+INSERT INTO entries VALUES (2,2.2);
+SELECT part, (label_of(amount)).n AS key_value FROM entries ORDER BY part;
+DROP TABLE entries;
+DROP FUNCTION label_of;
+DROP TYPE point_value;

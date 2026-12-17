@@ -1,0 +1,13 @@
+--disable_query_log
+create table ax(k int primary key, v int);
+insert into ax values (1,20),(2,40);
+update ax set k=v, v=k;
+select * from ax order by 1;
+drop table ax;
+create table am(id int, a int[]);
+insert into am values (0,null),(1,'{}');
+--error 54000
+update am set a[2147483647]=1 where id=0;
+update am set a[2147483646]=2 where id=1;
+select * from am order by 1;
+drop table am;

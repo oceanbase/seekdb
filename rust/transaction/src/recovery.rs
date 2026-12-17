@@ -118,11 +118,15 @@ impl Recovery {
         wal: Stream,
         directory: Option<crate::CheckpointDirectory>,
         source: crate::PageSource,
+        memory: crate::TabletMemory,
+        bootstrap: TabletId,
     ) -> Result<Self> {
         let selected = directory.map(crate::CheckpointRecords::restore_directory).transpose()?;
         let recovery = Self::open_selected(wal, selected)?;
         {
-            let state = recovery.reader.state.read().unwrap();
+            let mut state = recovery.reader.state.write().unwrap();
+            state.rows.attach(memory)?;
+            state.bootstrap_tablet = Some(bootstrap);
             state.pages.attach(source, &state.transactions.records)?;
         }
         Ok(recovery)
@@ -349,8 +353,7 @@ impl Recovery {
                 _ => return Ok(()),
             };
             if covered(&state, tablet, start)?
-                || state.retired_tablets.get(&tablet).is_some_and(|&v| v <= state.checkpoint_read_floor)
-                || state.transactions.get(&id).is_none_or(|entry| entry.outcome() == Outcome::Aborted)
+                || !needs_checkpoint_rows(&state, id, tablet)?
             {
                 return Ok(());
             }
@@ -604,6 +607,21 @@ impl Recovery {
     pub fn promote(self) -> Result<Engine> {
         self.check_promotion()?;
         Engine::start(self.wal, self.reader)
+    }
+}
+
+/// Below transaction_from the selected topology already reflects all committed
+/// effects. An active writer may still publish its private root after the cut.
+fn needs_checkpoint_rows(state: &State, id: TxId, tablet: TabletId) -> Result<bool> {
+    let Some(entry) = state.transactions.get(&id) else { return Ok(false) };
+    if let Some(&retired) = state.retired_tablets.get(&tablet) {
+        return Ok(retired > state.checkpoint_read_floor && entry.outcome() != Outcome::Aborted);
+    }
+    match entry.outcome() {
+        Outcome::Aborted => Ok(false),
+        Outcome::Active => Ok(true),
+        Outcome::Committed { .. } => Ok(!state.requires_registration(tablet)
+            || state.live_tablets.contains(&tablet) || state.pages.contains_live(tablet)?),
     }
 }
 

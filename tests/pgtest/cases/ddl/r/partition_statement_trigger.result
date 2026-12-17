@@ -1,0 +1,22 @@
+tgname	tgrelid	tgfoid	tgtype	tgenabled	tgisinternal
+on_add	events	bootstrap_events	6	O	f
+prorettype	provolatile	prokind
+trigger	v	f
+classid	refclassid	deptype
+pg_trigger	pg_proc	n
+pg_trigger	pg_class	a
+relname
+events
+sink
+tableoid	id
+selected	2
+count
+0
+relname
+events
+first_event
+sink
+tableoid	id
+selected	2
+count
+0

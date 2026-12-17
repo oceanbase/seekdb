@@ -43,14 +43,23 @@ impl ObjectAddress {
     pub(crate) fn namespace(oid: Oid) -> Self {
         Self::whole(Namespace::DEF.oid, oid)
     }
-    pub(crate) fn type_definition(oid: Oid) -> Self {
+    pub(crate) fn opclass(oid: Oid) -> Self {
+        Self::whole(OperatorClass::DEF.oid, oid)
+    }
+    pub(crate) fn opfamily(oid: Oid) -> Self {
+        Self::whole(OperatorFamily::DEF.oid, oid)
+    }
+    pub(crate) fn procedure(oid: Oid) -> Self {
+        Self::whole(Proc::DEF.oid, oid)
+    }
+    pub(crate) fn row_type(oid: Oid) -> Self {
         Self::whole(TypeDefinition::DEF.oid, oid)
     }
     pub(crate) fn default_expr(oid: Oid) -> Self {
         Self::whole(DefaultExpr::DEF.oid, oid)
     }
 
-    pub(crate) fn column(oid: Oid, attnum: i64) -> Result<Self> {
+    pub fn column(oid: Oid, attnum: i64) -> Result<Self> {
         if attnum <= 0 {
             return Err(Error::InvalidCatalog);
         }
@@ -77,6 +86,8 @@ pub(crate) enum DependencyKind {
     Normal,
     Auto,
     Internal,
+    PartitionPrimary,
+    PartitionSecondary,
 }
 
 impl DependencyKind {
@@ -85,6 +96,8 @@ impl DependencyKind {
             Self::Normal => "n",
             Self::Auto => "a",
             Self::Internal => "i",
+            Self::PartitionPrimary => "P",
+            Self::PartitionSecondary => "S",
         }
     }
 }
@@ -94,6 +107,28 @@ pub(crate) struct DependencyEdge {
     pub dependent: ObjectAddress,
     pub referenced: ObjectAddress,
     pub kind: DependencyKind,
+}
+
+impl Class {
+    /// CREATE TYPE owns a descriptor relation. For CREATE TABLE and
+    /// CREATE VIEW, the relation owns the generated row type instead.
+    pub(crate) fn declared_address(&self) -> ObjectAddress {
+        if self.relkind == "c" {
+            ObjectAddress::row_type(self.reltype)
+        } else {
+            ObjectAddress::relation(self.oid)
+        }
+    }
+
+    pub(crate) fn row_type_dependency(&self) -> DependencyEdge {
+        let referenced = self.declared_address();
+        let dependent = if self.relkind == "c" {
+            ObjectAddress::relation(self.oid)
+        } else {
+            ObjectAddress::row_type(self.reltype)
+        };
+        DependencyEdge { dependent, referenced, kind: DependencyKind::Internal }
+    }
 }
 
 impl Dependency {
@@ -110,10 +145,26 @@ impl Dependency {
                 "n" => DependencyKind::Normal,
                 "a" => DependencyKind::Auto,
                 "i" => DependencyKind::Internal,
+                "P" => DependencyKind::PartitionPrimary,
+                "S" => DependencyKind::PartitionSecondary,
                 _ => return Err(Error::InvalidCatalog),
             },
         })
     }
+}
+
+impl Reader<'_> {
+    /// An element and its automatically generated array share a lock.
+    /// An array column references only the array OID in pg_depend.
+    pub(crate) fn type_references(self, oid: Oid) -> Result<Vec<Dependency>> {
+        let mut uses = self.incoming(ObjectAddress::row_type(oid))?;
+        let array = self.require::<TypeDefinition>(oid)?.typarray;
+        if array != Oid::INVALID {
+            uses.extend(self.incoming(ObjectAddress::row_type(array))?);
+        }
+        Ok(uses)
+    }
+
 }
 
 impl Writer<'_> {
@@ -133,5 +184,58 @@ impl Writer<'_> {
             refobjsubid: referenced.sub_id.into(),
             deptype: kind.code().into(),
         })
+    }
+}
+
+impl DependencyEdge {
+    pub(crate) fn references(
+        dependent: ObjectAddress,
+        references: &query::codec::References,
+        auto_owner: Option<Oid>,
+    ) -> crate::Result<Vec<Self>> {
+        let mut edges = Vec::new();
+        for &oid in &references.row_types {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::row_type(oid),
+                kind: DependencyKind::Normal,
+            });
+        }
+        for &oid in &references.procedures {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::procedure(oid),
+                kind: DependencyKind::Normal,
+            });
+        }
+        for (&oid, columns) in &references.relations {
+            // A check or index belongs to its table, but does not belong
+            // to other objects named in its expression.
+            let kind = if Some(oid) == auto_owner {
+                DependencyKind::Auto
+            } else {
+                DependencyKind::Normal
+            };
+            // Built-in objects are pinned. A relation reference is redundant
+            // when one or more of its columns already appear in the tree.
+            if oid < Oid(crate::FIRST) {
+                continue;
+            }
+            if columns.is_empty() {
+                edges.push(DependencyEdge {
+                    dependent,
+                    referenced: ObjectAddress::relation(oid),
+                    kind,
+                });
+            }
+            for &number in columns {
+                edges.push(DependencyEdge {
+                    dependent,
+                    referenced: ObjectAddress::column(oid, number.into())?,
+                    kind,
+                });
+            }
+        }
+        Ok(edges)
     }
 }

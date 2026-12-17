@@ -13,20 +13,50 @@
 // limitations under the License.
 
 use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub struct RevisionDependencies {
+    pub deletions: Vec<(ObjectAddress, DropBehavior)>,
+    pub foreign_keys: BTreeSet<Oid>,
+    domain_columns: BTreeSet<u64>,
+    pub(super) checks: BTreeSet<Oid>,
+    pub(super) indexes: BTreeSet<Oid>,
+    pub(super) statistics: BTreeSet<Oid>,
+}
+
+impl RevisionDependencies {
+    pub fn has_statistics_changes(&self) -> bool {
+        !self.statistics.is_empty()
+    }
+
+    pub fn has_domain_changes(&self) -> bool {
+        !self.domain_columns.is_empty()
+    }
+}
 
 impl CatalogEdit<'_> {
-    /// Match visible slots by attnum. Hidden storage keys may move on rewrite.
-    pub fn revision_deletions(
+    pub fn revised_domain_checks(
         &self,
-        edit: &TableEdit,
+        table: &crate::Relation,
+        impact: &RevisionDependencies,
+    ) -> Result<Vec<crate::Check>, Error> {
+        self.writer().read.domain_checks(table.codec(), |id| impact.domain_columns.contains(&id))
+    }
+
+    /// Match visible slots by attnum. Hidden storage keys may move on rewrite.
+    pub fn revision_dependencies(
+        &self,
+        edit: ColumnTarget<'_>,
         schema: &VersionedColumns,
-    ) -> Result<Vec<ObjectAddress>, Error> {
+        cascade: &std::collections::BTreeSet<u64>,
+        changes_value: impl Fn(u64) -> bool,
+    ) -> Result<RevisionDependencies, Error> {
         let read = self.writer().read;
-        let oid = edit.before.oid;
-        let mut roots = Vec::new();
+        let oid = edit.oid();
+        let mut impact = RevisionDependencies::default();
         let mut next = schema.columns.iter().filter(|c| c.definition.visible);
         for (i, old) in edit
-            .table
             .schema
             .columns
             .iter()
@@ -39,16 +69,56 @@ impl CatalogEdit<'_> {
             }
             let num = i64::try_from(i + 1)?;
             if new.lifetime.dropped.is_some() {
-                roots.push(ObjectAddress::column(oid, num)?);
+                let mode = if cascade.contains(&old.definition.storage.id) {
+                    DropBehavior::Cascade
+                } else {
+                    DropBehavior::Restrict
+                };
+                impact.deletions.push((ObjectAddress::column(oid, num)?, mode));
                 continue;
             }
-            if old.definition.storage.has_current_default
+            if old.definition.sql_type != new.definition.sql_type
+                || changes_value(old.definition.storage.id)
+            {
+                if new.definition.sql_type.as_ref().is_some_and(|ty| ty.is_domain()) {
+                    impact.domain_columns.insert(new.definition.storage.id);
+                }
+                for dep in read.incoming(ObjectAddress::column(oid, num)?)? {
+                    if dep.classid == Class::DEF.oid {
+                        impact.indexes.insert(dep.objid);
+                    } else if dep.classid == Statistics::DEF.oid {
+                        impact.statistics.insert(dep.objid);
+                    } else if dep.classid == Constraint::DEF.oid {
+                        let row = read.require::<Constraint>(dep.objid)?;
+                        match row.contype.as_str() {
+                            "f" => impact.foreign_keys.insert(row.oid),
+                            "c" => impact.checks.insert(row.oid),
+                            "x" => impact.indexes.insert(row.conindid),
+                            _ => false,
+                        };
+                    }
+                }
+            }
+            if !old.definition.generated
+                && old.definition.storage.has_current_default
                 && !new.definition.storage.has_current_default
             {
                 let default = read.attribute_default(oid, num)?;
-                roots.push(ObjectAddress::default_expr(default.oid));
+                impact.deletions.push((
+                    ObjectAddress::default_expr(default.oid),
+                    DropBehavior::Restrict,
+                ));
             }
             if !old.definition.nullable && new.definition.nullable {
+                for index in read.children::<IndexEntry>(Oid(2678), oid)? {
+                    if index.indisreplident != 0 && super::adopt_index::attributes(&index)?
+                        .into_iter().take(index.indnkeyatts as usize).any(|key| i64::from(key) == num)
+                    {
+                        return Err(Error::ReplicaColumnRequired(
+                            String::from_utf8_lossy(&old.definition.name).into_owned(),
+                        ));
+                    }
+                }
                 let mut required = None;
                 for dep in read.incoming(ObjectAddress::column(oid, num)?)? {
                     if dep.classid == Constraint::DEF.oid
@@ -58,25 +128,125 @@ impl CatalogEdit<'_> {
                         break;
                     }
                 }
-                roots.push(required.ok_or(Error::InvalidCatalog)?);
+                impact.deletions.push((
+                    required.ok_or(Error::InvalidCatalog)?,
+                    DropBehavior::Restrict,
+                ));
             }
         }
-        Ok(roots)
+        for added in next {
+            if added.lifetime.contains(schema.generation)
+                && added.definition.sql_type.as_ref().is_some_and(|ty| ty.is_domain())
+            {
+                impact.domain_columns.insert(added.definition.storage.id);
+            }
+        }
+        Ok(impact)
     }
 }
 
-impl Writer<'_> {
+impl CatalogEdit<'_> {
+    pub(super) fn lock_references(&self, refs: &query::codec::References) -> Result<(), Error> {
+        let reader = self.writer().read;
+        self.lock_column_types(None, refs.row_types.clone())?;
+        // A function's OID and pg_proc row survive a change to its argument
+        // or result layout. Pin those descriptors before the procedure, in
+        // ALTER's lock order. lock_relation_path rechecks pg_class revisions
+        // after waiting so a stale backfill cannot be published.
+        let mut layouts = BTreeSet::new();
+        for &oid in &refs.procedures {
+            for dep in reader.outgoing(ObjectAddress::procedure(oid))? {
+                if dep.refclassid == TypeDefinition::DEF.oid {
+                    let ty = reader.require::<TypeDefinition>(dep.refobjid)?;
+                    if ty.typtype == "c" {
+                        layouts.insert(ty.typrelid);
+                    }
+                }
+            }
+        }
+        for oid in layouts {
+            let owner = reader.require::<Class>(oid)?;
+            self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessShare)?;
+        }
+        for &oid in &refs.procedures {
+            self.lock_procedure(oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        }
+        for (&oid, columns) in &refs.relations {
+            if !columns.is_empty() || oid < Oid(crate::FIRST) {
+                continue;
+            }
+            let class = reader.require::<Class>(oid)?;
+            let ns = reader.require::<Namespace>(class.relnamespace)?;
+            let locked = self.lock_class(
+                TableName {
+                    schema: &ns.nspname,
+                    table: &class.relname,
+                },
+                &class.relkind,
+                catalog_storage::ObjectLockMode::AccessShare,
+            )?;
+            if locked.oid != oid {
+                return Err(Error::InvalidCatalog);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn alter_attributes(
+        &self,
+        class: &Class,
+        schema: &VersionedColumns,
+        names: &[NotNullName],
+        inherited: bool,
+    ) -> Result<(), Error> {
+        if class.relispartition == 0 || inherited {
+            return self.attributes(class, schema, names);
+        }
+        // An independent partition ALTER may change local NOT NULL
+        // constraints but must preserve the parent's inherited layout.
+        let previous = self.writer().read.attributes(class.oid)?;
+        let columns = schema.columns.iter().filter(|c| c.definition.visible);
+        if previous.len() != columns.clone().count() {
+            return Err(Error::UnsupportedConstraint);
+        }
+        for (index, (old, column)) in previous.iter().zip(columns).enumerate() {
+            let mut next = Attribute::table_column(class, index + 1, column, Some(old))?;
+            next.attnotnull = old.attnotnull;
+            if &next != old {
+                return Err(Error::UnsupportedConstraint);
+            }
+        }
+        // No new requirement is inherited from the parent in this command.
+        self.write_attributes(class, schema, names, Some(&[]))
+    }
+
     pub(super) fn attributes(
-        self,
-        resolver: crate::Resolver<'_, '_>,
+        &self,
         class: &Class,
         schema: &VersionedColumns,
         names: &[NotNullName],
     ) -> Result<(), Error> {
+        self.write_attributes(class, schema, names, None)
+    }
+
+    // During CREATE PARTITION a column can be required both locally
+    // and by the parent. A local declaration owns the constraint name.
+    pub(super) fn write_attributes(
+        &self,
+        class: &Class,
+        schema: &VersionedColumns,
+        names: &[NotNullName],
+        parent_names: Option<&[NotNullName]>,
+    ) -> Result<(), Error> {
+        let writer = self.writer();
+        let resolver = self.catalog.resolver(self.snapshot);
         let previous = if class._revision == 1 {
+            for attr in class.system_attributes() {
+                writer.insert(&attr)?;
+            }
             Vec::new()
         } else {
-            self.read.attributes(class.oid)?
+            writer.read.attributes(class.oid)?
         };
         for (i, column) in schema
             .columns
@@ -85,13 +255,13 @@ impl Writer<'_> {
             .enumerate()
         {
             let old = previous.get(i);
-            let a = Attribute::new(class.oid, i + 1, column)?;
+            let a = Attribute::table_column(class, i + 1, column, old)?;
             if a.attisdropped == 0
                 && old.is_some_and(|prev| {
                     (prev.atttypid, prev.atttypmod, prev.attcollation)
                         != (a.atttypid, a.atttypmod, a.attcollation)
                 })
-                && self
+                && writer
                     .read
                     .incoming(ObjectAddress::column(class.oid, a.attnum)?)?
                     .iter()
@@ -99,12 +269,32 @@ impl Writer<'_> {
             {
                 return Err(Error::ColumnUsedByView);
             }
-            if old != Some(&a) {
-                let ty = a.declaration(resolver)?;
-                if Some(&ty) != column.definition.sql_type.as_ref() {
-                    return Err(Error::InvalidCatalog);
+            if a.attisdropped == 0 && old.is_none_or(|old| old.atttypid != a.atttypid) {
+                if let Some(builtin) = sql_types::postgres::Oid::as_builtin(a.atttypid) {
+                    if resolver.builtin_type(builtin.name())? != Some(builtin) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                } else {
+                    writer.record_dependency(
+                        ObjectAddress::column(class.oid, a.attnum)?,
+                        ObjectAddress::row_type(a.atttypid),
+                        DependencyKind::Normal,
+                    )?;
                 }
-                self.change(old, Some(&a))?;
+            }
+            if old.is_some_and(|prev| {
+                prev.atttypid != a.atttypid
+                    && prev.attisdropped == 0
+                    && a.attisdropped == 0
+                    && sql_types::postgres::Oid::as_builtin(prev.atttypid).is_none()
+            }) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            if let Some(old) = old.filter(|_| a.attisdropped != 0) {
+                writer.remove_column_acl(old)?;
+            }
+            if old != Some(&a) {
+                writer.change(old, Some(&a))?;
             }
             if a.attisdropped != 0 {
                 continue;
@@ -112,60 +302,139 @@ impl Writer<'_> {
             let was_required = old.is_some_and(|o| o.attisdropped == 0 && o.attnotnull != 0);
             let required = a.attnotnull != 0 && a.attisdropped == 0;
             if required && !was_required {
-                let explicit = names.iter().find(|n| n.column == a.attname.as_bytes());
+                let local = names.iter().find(|n| n.column == a.attname.as_bytes());
+                let parent = parent_names.and_then(|names| names.iter().find(|n| n.column == a.attname.as_bytes()));
+                let inherited = parent_names.map_or(class.relispartition != 0, |_| parent.is_some());
+                let no_inherit = local.is_some_and(|n| n.no_inherit);
+                if no_inherit && class.relkind == "p" {
+                    return Err(Error::PartitionNotNull);
+                }
+                let explicit = local.or(parent).filter(|n| !n.constraint.is_empty());
                 let conname = match explicit {
                     Some(n) => {
-                        self.object_name(class, &n.constraint, false, NameScope::Constraint)?
+                        writer.object_name(class, &n.constraint, false, NameScope::Constraint)?
                     }
-                    None => self.object_name(
-                        class,
+                    None => writer.available_name(
+                        class.relnamespace,
+                        class.oid,
                         &format!("{}_{}_not_null", class.relname, a.attname),
                         true,
                         NameScope::Constraint,
+                        Some(&self.reserved_constraints),
                     )?,
                 };
-                let oid = self.oid()?;
-                self.insert(&Constraint {
+                let oid = writer.oid()?;
+                writer.insert(&Constraint {
+                    conislocal: (!inherited || (parent_names.is_some() && local.is_some())).into(),
+                    coninhcount: inherited.into(),
+                    convalidated: local.or(parent).is_none_or(|n| n.validated).into(),
+                    conbin: None,
                     oid,
                     conname,
                     connamespace: class.relnamespace,
                     contype: "n".into(),
                     conrelid: class.oid,
-                    conindid: Oid::INVALID,
+                    condeferrable: 0, condeferred: 0, conperiod: 0, conenforced: 1,
+                    conparentid: Oid::INVALID, confrelid: Oid::INVALID,
+                confkey: None, confupdtype: String::new(), confdeltype: String::new(), confmatchtype: String::new(),
+                    contypid: Oid::INVALID, conexclop: None, conkey: format!("{{{}}}", a.attnum), connoinherit: no_inherit.into(),
+                conindid: Oid::INVALID,
                 })?;
-                self.record_dependency(
+                writer.record_dependency(
                     ObjectAddress::constraint(oid),
                     ObjectAddress::column(class.oid, a.attnum)?,
                     DependencyKind::Auto,
                 )?;
             }
-            let default = if a.atthasdef != 0 && old.is_some_and(|a| a.atthasdef != 0) {
-                Some(self.read.attribute_default(a.attrelid, a.attnum)?)
-            } else {
-                None
-            };
-            if a.atthasdef != 0 {
-                let new = DefaultExpr {
-                    oid: match &default {
-                        Some(d) => d.oid,
-                        None => self.oid()?,
-                    },
-                    adrelid: class.oid,
-                    adnum: a.attnum,
-                    adbin: column.definition.storage.current_default.clone(),
-                };
-                if default.as_ref() != Some(&new) {
-                    self.change(default.as_ref(), Some(&new))?;
-                    if default.is_none() {
-                        self.record_dependency(
-                            ObjectAddress::default_expr(new.oid),
-                            ObjectAddress::column(class.oid, a.attnum)?,
-                            DependencyKind::Auto,
-                        )?;
+            if required && was_required {
+                if let Some(name) = names.iter().find(|n| n.column == a.attname.as_bytes() && !n.constraint.is_empty()) {
+                    if let Some(row) = writer.read.children::<Constraint>(Oid(2665), class.oid)?
+                        .into_iter().find(|c| c.contype == "n" && c.conname == name.constraint)
+                    {
+                        let mut next = row.clone();
+                        next.connoinherit = name.no_inherit.into();
+                        if next != row {
+                            writer.change(Some(&row), Some(&next))?;
+                        }
                     }
+                }
+            }
+            self.write_default(&a, old, &column.definition)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_default(
+        &self,
+        a: &Attribute,
+        old: Option<&Attribute>,
+        definition: &catalog_types::column_history::ColumnDefinition,
+    ) -> Result<(), Error> {
+        if a.atthasdef == 0 && !old.is_some_and(|o| !o.attgenerated.is_empty()) {
+            return Ok(());
+        }
+        let writer = self.writer();
+        let resolver = self.catalog.resolver(self.snapshot);
+        // Only an ALTER of the owning column may discard its internal
+        // generation expression. A regular DROP follows dependency edges.
+        let removed = old.is_some_and(|o| !o.attgenerated.is_empty() && a.attgenerated.is_empty());
+        if removed {
+            let owner = writer.read.attribute_default(a.attrelid, a.attnum)?;
+            writer.remove_object(ObjectAddress::default_expr(owner.oid))?;
+        }
+        let default = if !removed && a.atthasdef != 0 && old.is_some_and(|a| a.atthasdef != 0) {
+            Some(writer.read.attribute_default(a.attrelid, a.attnum)?)
+        } else {
+            None
+        };
+        if a.atthasdef != 0 {
+            let new = DefaultExpr {
+                oid: match &default {
+                    Some(d) => d.oid,
+                    None => writer.oid()?,
+                },
+                adrelid: a.attrelid,
+                adnum: a.attnum,
+                adbin: String::from_utf8(definition.storage.current_default.clone())
+                    .map_err(|_| Error::InvalidCatalog)?,
+            };
+            if default.as_ref() != Some(&new) {
+                let address = ObjectAddress::default_expr(new.oid);
+                if a.attgenerated.is_empty() {
+                    let refs = new.dependencies(resolver)?;
+                    self.lock_references(&refs)?;
+                    if default.is_some() {
+                        for dep in writer.read.outgoing(address)? {
+                            if dep.deptype == "n" {
+                                writer.remove(&dep)?;
+                            }
+                        }
+                    }
+                    for edge in crate::DependencyEdge::references(address, &refs, None)? {
+                        writer.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+                    }
+                }
+                writer.change(default.as_ref(), Some(&new))?;
+                if default.is_none() {
+                    writer.record_dependency(
+                        ObjectAddress::default_expr(new.oid),
+                        ObjectAddress::column(a.attrelid, a.attnum)?,
+                        DependencyKind::Auto,
+                    )?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+impl DefaultExpr {
+    pub(crate) fn dependencies(
+        &self,
+        resolver: crate::Resolver<'_, '_>,
+    ) -> Result<query::codec::References, Error> {
+        query::codec::decode_default_definition(self.adbin.as_bytes(), &resolver)
+            .map(|(_, refs)| refs)
+            .map_err(|_| Error::InvalidCatalog)
     }
 }

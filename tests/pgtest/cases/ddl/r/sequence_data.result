@@ -1,0 +1,10 @@
+no_value	no_flag	no_lsn
+t	t	t
+no_value
+t
+nextval
+500
+no_value	no_flag	no_lsn
+t	t	t
+last_value	is_called	durable
+500	t	t

@@ -132,6 +132,7 @@ impl StorageEngine {
         let recovery = replay(&tablets, &stream, checkpoint)?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::transaction)?;
+        engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(Self {
             engine: Arc::new(engine),
@@ -158,7 +159,9 @@ fn replay(
     directory: Option<transaction::CheckpointDirectory>,
 ) -> Result<Recovery, Error> {
     let log = RecoveryLog::open(stream).map_err(Error::wal)?;
-    let mut recovery = Recovery::open_paged(stream.clone(), directory, tablets.checkpoint_source())
+    let mut recovery = Recovery::open_paged(
+        stream.clone(), directory, tablets.checkpoint_source(), tablets.memory.clone(), crate::METADATA_TABLET,
+    )
         .map_err(Error::transaction)?;
     let coverage = tablets.recovery_coverage(recovery.required_wal_lsn()).map_err(Error::Tablet)?;
     let publications = coverage.iter().map(|&root| (root.replay_lsn, root.through, root));

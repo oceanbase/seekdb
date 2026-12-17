@@ -1,0 +1,10 @@
+ints	nonnull
+{NULL,2,NULL}	{1,2,1}
+kept_lower	absent
+[0:1]={b,c}	t
+emptied	floats
+{}	{2}
+inferred	numeric_elements
+{NULL,b}	{1}
+vals	typ
+{5,NULL}	integer[]

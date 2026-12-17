@@ -1,0 +1,11 @@
+Warnings:
+NOTICE	00000	merging column "a" with inherited definition
+Warnings:
+NOTICE	00000	merging constraint "pos_ck" with inherited definition
+conrelid	convalidated	conislocal	coninhcount
+above_ck	f	t	0
+below_ck	t	t	1
+conrelid	convalidated	conislocal	coninhcount
+below_ck	t	t	0
+Warnings:
+NOTICE	00000	drop cascades to table below_ck

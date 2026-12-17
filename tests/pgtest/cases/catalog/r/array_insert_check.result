@@ -1,0 +1,5 @@
+[Failing row contains (3, [-2:1]={4,NULL,NULL,1}, view).]
+k	a	b
+1	[4:4]={1}	view
+2	{1,2}	view
+4	[2:2]={12}	base

@@ -1,0 +1,16 @@
+empty_data
+0
+stxdinherit	nd	deps	mcv	expr
+f	[{"attributes": [2, -1], "ndistinct": 3}]	[{"attributes": [-1], "dependency": 2, "degree": 1.000000}]	t	t
+definitions
+1
+updated
+[{"attributes": [2, -1], "ndistinct": 4}]
+restored
+[{"attributes": [2, -1], "ndistinct": 3}]
+unchanged
+[{"attributes": [2, -1], "ndistinct": 3}]
+refreshed
+[{"attributes": [2, -1], "ndistinct": 4}]
+removed
+0

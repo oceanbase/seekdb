@@ -39,7 +39,7 @@ impl Resolver<'_, '_> {
         self.reader
             .operators_named(symbol)?
             .into_iter()
-            .filter(|row| (row.oprleft == Oid::INVALID) == (args.len() == 1))
+            .filter(|row| row.oprnamespace == PG_CATALOG && (row.oprleft == Oid::INVALID) == (args.len() == 1))
             .map(|row| self.operator_row(row))
             .collect()
     }
@@ -59,6 +59,7 @@ impl Resolver<'_, '_> {
         };
         if function.kind != ProcedureKind::Function
             || row.oid == Oid::INVALID
+            || row.oprkind != if left == Oid::INVALID { "l" } else { "b" }
             || row.oprleft != left
             || row.oprright != right
             || row.oprresult != function.result

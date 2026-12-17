@@ -19,6 +19,7 @@ use storage_row::TabletId;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexEncoding {
     Signed,
+    Tuple,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
@@ -32,15 +33,22 @@ pub struct LeafStorage {
 }
 
 pub struct IndexTarget {
+    pub predicate: Option<RowExpression>,
+    pub parts: Vec<KeyPart>,
     pub tablet: TabletId,
     pub column: u64,
     pub encoding: IndexEncoding,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
 }
 
+mod keys;
+pub use keys::{append as append_key, CoveringKey, equality_key, KeyPart, RecordKey, UniqueProbe};
+mod expression;
+pub use expression::{RowExpression, RowTransform};
 mod codec;
 
-pub use codec::{key, row_key, RowCodec};
+pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,8 +60,6 @@ pub enum Error {
     InvalidRow,
     #[error("numeric value out of range")]
     NumericOverflow,
-    #[error("null value violates not-null constraint")]
-    NotNullViolation,
     #[error("row exceeds the storage size limit")]
     RowTooLarge,
     #[error("null value in non-nullable column")]

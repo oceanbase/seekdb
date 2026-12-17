@@ -13,9 +13,7 @@ INSERT INTO names (id,label) VALUES (4,lower('FOUR')),(5,lower(NULL::text));
 INSERT INTO names (id,label) VALUES (5,lower('TOO-LONG-TO-ASSIGN'));
 --error 42883
 INSERT INTO names (id,label) VALUES (int4pl(1::bigint,2),lower('missing'));
---error 0A000
 INSERT INTO names (id,label) SELECT id+10,lower(label) FROM names;
---error 0A000
-INSERT INTO names (id,label) SELECT 42,setting FROM pg_settings WHERE name='port';
+INSERT INTO names (id,label) SELECT 42,lower(name) FROM pg_settings WHERE name='port';
 SELECT id,label,n FROM names ORDER BY id;
 DROP TABLE names;

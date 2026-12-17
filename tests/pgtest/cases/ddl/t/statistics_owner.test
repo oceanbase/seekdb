@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE ROLE stats_maker;
+CREATE ROLE stats_reader;
+CREATE SCHEMA stats_lab AUTHORIZATION stats_maker;
+SET ROLE stats_maker;
+CREATE TABLE stats_lab.p(k int,a int) PARTITION BY LIST(k);
+CREATE TABLE stats_lab.leaf PARTITION OF stats_lab.p FOR VALUES IN (1);
+GRANT USAGE ON SCHEMA stats_lab TO stats_reader;
+GRANT SELECT ON stats_lab.p TO stats_reader;
+CREATE STATISTICS stats_lab.s ON (a+1), k FROM stats_lab.p;
+RESET ROLE;
+SET ROLE stats_reader;
+--error 42501
+CREATE STATISTICS forbidden ON k,a FROM stats_lab.p;
+--error 42501
+COMMENT ON STATISTICS stats_lab.s IS 'forbidden';
+--error 42501
+DROP STATISTICS stats_lab.s;
+RESET ROLE;
+BEGIN;
+REASSIGN OWNED BY stats_maker TO stats_reader;
+SELECT stxowner::regrole AS owner_name FROM pg_statistic_ext;
+ROLLBACK;
+SELECT stxowner::regrole AS owner_name FROM pg_statistic_ext;
+ALTER TABLE stats_lab.p ALTER COLUMN a TYPE bigint;
+SELECT pg_get_statisticsobjdef_columns(oid) AS items FROM pg_statistic_ext;
+DROP OWNED BY stats_maker;
+SELECT count(*) AS remaining FROM pg_statistic_ext;
+DROP ROLE stats_maker,stats_reader;

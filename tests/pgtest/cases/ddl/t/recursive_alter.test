@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE parent_a(id int, tag int);
+CREATE TABLE middle_a(tag int, m int) INHERITS(parent_a);
+CREATE TABLE child_a(c int) INHERITS(middle_a);
+INSERT INTO child_a VALUES(1,2,3,4);
+ALTER TABLE parent_a ADD amount int NOT NULL DEFAULT 7;
+ALTER TABLE parent_a RENAME amount TO qty;
+ALTER TABLE parent_a ALTER qty SET DEFAULT 9;
+ALTER TABLE parent_a ADD CONSTRAINT positive_qty CHECK(qty>0);
+--error 23514
+INSERT INTO child_a(qty) VALUES(-1);
+INSERT INTO child_a(id) VALUES(5);
+--error 42P16
+ALTER TABLE middle_a DROP id;
+ALTER TABLE parent_a DROP tag;
+--kill
+--start
+SELECT * FROM parent_a ORDER BY id;
+SELECT * FROM child_a ORDER BY id;
+SELECT attname,attislocal,attinhcount FROM pg_attribute WHERE attrelid='middle_a'::regclass AND attnum>0 ORDER BY attnum;
+ALTER TABLE parent_a DROP CONSTRAINT positive_qty;
+ALTER TABLE parent_a DROP qty;
+--kill
+--start
+SELECT * FROM child_a ORDER BY id;
+DROP TABLE parent_a CASCADE;

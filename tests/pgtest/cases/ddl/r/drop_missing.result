@@ -1,0 +1,10 @@
+Warnings:
+NOTICE	00000	schema "absent_schema" does not exist, skipping
+Warnings:
+NOTICE	00000	table "absent" does not exist, skipping
+Warnings:
+NOTICE	00000	view "absent" does not exist, skipping
+Warnings:
+NOTICE	00000	sequence "absent" does not exist, skipping
+Warnings:
+NOTICE	00000	index "absent" does not exist, skipping

@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+pg_interval = { version = "0.6", default-features = false }
+fastrand = "2.5"
+regex = "1"
+json = { workspace = true }
 charset = { workspace = true }
 sql-session = { workspace = true }
 sql-types = { workspace = true }

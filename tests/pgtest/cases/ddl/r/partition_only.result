@@ -1,0 +1,12 @@
+name	conname	conislocal	coninhcount	definition
+branch	ok	t	0	CHECK (code <> 'xx'::bpchar)
+branch	parent_code_not_null	t	0	NOT NULL code
+leaf	ok	f	1	CHECK (code <> 'xx'::bpchar)
+leaf	parent_code_not_null	f	1	NOT NULL code
+indisvalid	indisprimary
+f	t
+built
+0
+id	code
+2	a
+2	a

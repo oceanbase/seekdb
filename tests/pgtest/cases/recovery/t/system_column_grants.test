@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE ROLE meta_reader;
+CREATE TABLE parent_meta(a int,b int);
+CREATE TABLE child_meta(c int) INHERITS(parent_meta);
+INSERT INTO child_meta VALUES(1,2,3);
+GRANT SELECT(tableoid,xmin) ON parent_meta TO meta_reader;
+BEGIN;
+REVOKE SELECT ON parent_meta FROM meta_reader;
+--kill
+--start
+SELECT objsubid FROM pg_shdepend WHERE objid='parent_meta'::regclass AND deptype='a' ORDER BY objsubid;
+SELECT has_column_privilege('meta_reader','parent_meta','tableoid','select') AS explicit_col,
+has_any_column_privilege('meta_reader','parent_meta','select') AS any_col;
+SET ROLE meta_reader;
+SELECT tableoid::regclass AS src FROM parent_meta;
+--error 42501
+SELECT tableoid FROM child_meta;
+--error 42501
+SELECT count(*) FROM parent_meta;
+--error 42501
+SELECT a FROM parent_meta;
+--error 42501
+SELECT l.tableoid FROM parent_meta l CROSS JOIN parent_meta r;
+SELECT l.tableoid::regclass AS outer_src FROM parent_meta l
+WHERE EXISTS(SELECT 1 FROM parent_meta r WHERE l.tableoid=r.tableoid);
+RESET ROLE;
+--error 2BP01
+DROP ROLE meta_reader;
+GRANT SELECT(a) ON parent_meta TO meta_reader;
+SET ROLE meta_reader;
+SELECT count(*) AS rows_seen FROM parent_meta;
+SELECT a FROM parent_meta;
+--error 42501
+SELECT a FROM child_meta;
+RESET ROLE;
+REVOKE ALL ON parent_meta FROM meta_reader;
+SELECT count(*) AS remaining FROM pg_shdepend WHERE objid='parent_meta'::regclass AND deptype='a';
+DROP ROLE meta_reader;
+DROP TABLE child_meta,parent_meta;
+CREATE ROLE asset_owner;
+CREATE ROLE asset_reader;
+CREATE TABLE asset(a int);
+GRANT SELECT(tableoid) ON asset TO asset_reader;
+ALTER TABLE asset OWNER TO asset_owner;
+SELECT attname,attacl FROM pg_attribute WHERE attrelid='asset'::regclass AND attacl IS NOT NULL;
+BEGIN;
+DROP OWNED BY asset_reader;
+SELECT has_column_privilege('asset_reader','asset','tableoid','SELECT') AS after_drop;
+ROLLBACK;
+SELECT has_column_privilege('asset_reader','asset','tableoid','SELECT') AS after_rollback;
+DROP OWNED BY asset_reader;
+SELECT has_column_privilege('asset_reader','asset','tableoid','SELECT') AS after_commit;
+DROP ROLE asset_reader;
+DROP TABLE asset;
+DROP ROLE asset_owner;

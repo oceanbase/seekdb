@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE sample(i int, t text);
+CREATE INDEX ON sample(i,t);
+CREATE UNIQUE INDEX ON sample(i,t);
+CREATE INDEX ON sample USING btree(i,t);
+CREATE INDEX ON sample((i+2));
+SELECT relname FROM pg_class WHERE relname LIKE 'sample_%' ORDER BY relname;
+INSERT INTO sample VALUES(1,'s');
+--error 23505
+INSERT INTO sample VALUES(1,'s');
+ALTER TABLE sample ALTER i TYPE bigint;
+SELECT relname FROM pg_class WHERE relname LIKE 'sample_%' ORDER BY relname;
+DROP TABLE sample;
+CREATE TABLE root_i(a int,b text) PARTITION BY RANGE(a);
+CREATE TABLE part_1 PARTITION OF root_i FOR VALUES FROM (0) TO (10);
+CREATE TABLE part_2(b text,a int);
+INSERT INTO part_2 VALUES('1.2',11);
+CREATE INDEX ON root_i(b);
+ALTER TABLE root_i ATTACH PARTITION part_2 FOR VALUES FROM (10) TO (20);
+ALTER TABLE root_i ALTER b TYPE numeric(8,1) USING b::numeric(8,1);
+SELECT c.relname,a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('part_1_b_idx','part_2_b_idx','root_i_b_idx') AND a.attnum>0 ORDER BY c.relname;
+--kill
+--start
+SELECT c.relname,a.atttypid FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid WHERE c.relname IN ('part_1_b_idx','part_2_b_idx','root_i_b_idx') AND a.attnum>0 ORDER BY c.relname;
+SELECT * FROM root_i;
+DROP TABLE root_i;

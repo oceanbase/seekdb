@@ -1,0 +1,61 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE tickets(k int GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+INSERT INTO tickets DEFAULT VALUES;
+--switch waiter
+INSERT INTO tickets DEFAULT VALUES;
+--switch default
+BEGIN;
+ALTER SEQUENCE tickets_k_seq SET UNLOGGED;
+INSERT INTO tickets DEFAULT VALUES;
+--switch waiter
+--send
+INSERT INTO tickets DEFAULT VALUES;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+SELECT k FROM tickets ORDER BY k;
+
+--switch default
+BEGIN;
+ALTER SEQUENCE tickets_k_seq SET UNLOGGED;
+INSERT INTO tickets DEFAULT VALUES;
+--switch waiter
+--send
+INSERT INTO tickets DEFAULT VALUES;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT k FROM tickets ORDER BY k;
+
+--switch default
+BEGIN;
+SELECT nextval('tickets_k_seq') AS allocated;
+--switch waiter
+--send
+ALTER SEQUENCE tickets_k_seq SET LOGGED;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO tickets DEFAULT VALUES;
+SELECT k FROM tickets ORDER BY k;
+
+--switch default
+BEGIN;
+ALTER TABLE tickets ALTER k RESTART WITH 100;
+--switch waiter
+--send
+SELECT nextval('tickets_k_seq') AS restarted;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+INSERT INTO tickets DEFAULT VALUES;
+SELECT k FROM tickets ORDER BY k;
+--disconnect waiter
+--disconnect observer
+--switch default
+DROP TABLE tickets;

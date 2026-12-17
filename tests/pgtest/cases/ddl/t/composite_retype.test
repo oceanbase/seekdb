@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TYPE item AS (v varchar);
+CREATE TYPE parcel AS (i item);
+CREATE TABLE stock(s varchar);
+CREATE STATISTICS stock_stat ON (row(row(s)::item)::parcel) FROM stock;
+--error 0A000
+ALTER TYPE item ALTER ATTRIBUTE v TYPE varchar;
+ALTER TYPE item RENAME ATTRIBUTE v TO label;
+--error 0A000
+ALTER TYPE item ALTER ATTRIBUTE label TYPE text;
+DROP STATISTICS stock_stat;
+ALTER TYPE item ALTER ATTRIBUTE label TYPE varchar;
+CREATE TABLE orders(i item);
+--error 0A000
+ALTER TYPE item ALTER ATTRIBUTE label TYPE varchar;
+DROP TABLE orders;
+DROP TABLE stock;
+DROP TYPE parcel;
+DROP TYPE item;

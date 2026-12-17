@@ -1,0 +1,32 @@
+table_name	is_insertable_into
+wb	YES
+wb1	YES
+wb2	NO
+wb3	YES
+wb4	NO
+wb5	NO
+wb6	NO
+wb7	NO
+table_name	is_updatable	is_insertable_into
+wb1	YES	YES
+wb2	NO	NO
+wb3	YES	YES
+wb4	NO	NO
+wb5	NO	NO
+wb6	NO	NO
+wb7	NO	NO
+table_name	column_name	is_updatable
+wb	id	YES
+wb	x	YES
+wb	d	YES
+wb1	x	YES
+wb1	id	YES
+wb1	e	NO
+wb1	d	YES
+wb2	n	NO
+wb3	e	NO
+wb3	id	YES
+wb4	id	NO
+wb5	id	NO
+wb6	a	NO
+wb7	c	NO

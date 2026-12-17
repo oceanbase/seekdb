@@ -16,7 +16,11 @@
 //! index selection. Each catalog module validates its own declarations.
 
 use super::*;
-use ::sql_types::postgres::routines::{CallName, ProcedureKind, Routine};
+use ::sql_types::postgres::{
+    identifier,
+    routines::{CallName, Coercion, ProcedureKind, Routine, Volatility},
+    DateStyle,
+};
 
 /// Built-ins live in pg_catalog in each database. Compiled statements
 /// never own a snapshot or a cache reference.
@@ -24,6 +28,9 @@ use ::sql_types::postgres::routines::{CallName, ProcedureKind, Routine};
 pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
+    date_style: DateStyle,
+    // Used only while checking stored programs against a proposed ALTER.
+    projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }
 
 mod aggregate;
@@ -31,11 +38,17 @@ mod cast;
 mod collation;
 mod declaration;
 mod definition;
+mod deparse;
+mod describe;
+mod metadata;
 mod namespace;
 mod operator;
+mod partition_def;
 mod procedure;
+mod routine;
 #[cfg(test)]
 mod tests;
+
 pub use namespace::{ResolvedRelation, SearchPath};
 
 impl<'a> DatabaseCatalog<'a> {
@@ -63,6 +76,8 @@ impl<'s> Reader<'s> {
         Resolver {
             reader: self,
             path: SearchPath::empty(),
+            date_style: DateStyle::Iso,
+            projected: None,
         }
     }
 }
@@ -71,14 +86,35 @@ impl Resolver<'_, '_> {
     /// Probe the unique signature first. Only an unresolved call needs
     /// the name prefix of the index, under the same catalog snapshot.
     pub fn candidates(self, name: CallName<'_>, args: &[Option<Oid>]) -> Result<Vec<Routine>> {
-        // Zero in pg_operator.oprleft denotes a unary operator. An invalid
-        // argument OID must never select it for a binary expression.
-        if args.iter().flatten().any(|oid| !oid.is_builtin()) {
-            return Err(Error::InvalidCatalog);
+        for &oid in args.iter().flatten() {
+            if !oid.is_builtin() && self.type_definition(oid)?.is_none() {
+                return Err(Error::InvalidCatalog);
+            }
         }
         match name {
-            CallName::Function(name) => self.function_candidates(name, args),
+            CallName::Function(name) => self.builtin_candidates(name, args),
             CallName::Operator(symbol) => self.operator_candidates(symbol, args),
         }
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn validated_checks(self, oid: Oid) -> Result<Vec<query::Expr>> {
+        self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
+            .filter(|c| c.contype == "c" && c.convalidated != 0 && c.conenforced != 0)
+            .map(|c| self.reader.check_expression(&c).map(|(expr, _)| expr))
+            .collect()
+    }
+
+    pub(crate) fn checks(self, oid: Oid) -> Result<Vec<(String, query::Expr)>> {
+        self.reader
+            .children::<Constraint>(Oid(2665), oid)?
+            .into_iter()
+            .filter(|row| row.contype == "c" && row.conenforced != 0)
+            .map(|row| {
+                let (expr, _) = self.reader.check_expression(&row)?;
+                Ok((row.conname, expr))
+            })
+            .collect()
     }
 }

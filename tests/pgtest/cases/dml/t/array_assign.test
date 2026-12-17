@@ -1,0 +1,25 @@
+--disable_query_log
+create table aa(k int primary key, v int[], t text[]);
+insert into aa values(1,array[1,2,3],array['one',null,'three']), (2,null,null);
+update aa set v[2]=-v[2],t[1]='a,b' where k=1;
+update aa set v[3]=8, t[0]='null' where k=2;
+select * from aa order by k;
+update aa set v[1]=v[3],v[3]=v[1],v[2]=null where k=1;
+update aa set v[1]=2,v[1]=v[1]+1,t[2]='q"' where k=2;
+select * from aa order by k;
+update aa set v[k-1]=6, v[5]=k;
+select * from aa order by k;
+--error 0A000
+update aa set v[1]=default;
+--error 22004
+update aa set v[null]=2;
+--error 42804
+update aa set k[1]=4;
+--error 42601
+update aa set v[1]=1,v=array[1,2];
+--error 22P02
+update aa set v[1]='oops';
+update aa set v[1]='12';
+update aa set v[1]=v[2], k=k+10 where k=2;
+select * from aa order by k;
+drop table aa;

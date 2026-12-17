@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE owner_first(a int);
+CREATE TABLE owner_second(b int);
+--error 42703
+CREATE SEQUENCE owned_counter OWNED BY owner_first.missing;
+CREATE SEQUENCE owned_counter INCREMENT 2 OWNED BY public.owner_first.a START 9;
+SELECT nextval('owned_counter');
+CREATE SEQUENCE IF NOT EXISTS owned_counter OWNED BY owner_second.b;
+TRUNCATE owner_first RESTART IDENTITY;
+SELECT nextval('owned_counter');
+BEGIN;
+SAVEPOINT keep;
+ALTER SEQUENCE owned_counter OWNED BY owner_second.b RESTART WITH 40;
+SELECT nextval('owned_counter');
+ROLLBACK TO keep;
+COMMIT;
+SELECT nextval('owned_counter');
+ALTER SEQUENCE owned_counter RESTART WITH 31 OWNED BY owner_second.b;
+DROP TABLE owner_first;
+SELECT nextval('owned_counter');
+--kill
+--start
+DROP TABLE owner_second;
+--error 42P01
+SELECT nextval('owned_counter');

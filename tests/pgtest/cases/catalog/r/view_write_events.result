@@ -1,0 +1,14 @@
+base	mix	expr	ro
+28	28	16	0
+upd	ins	del
+f	f	t
+expr	direct	nested
+f	t	f
+missing	systemcol	unknown
+0	f	NULL
+table_name	is_updatable	is_insertable_into	is_trigger_updatable	is_trigger_deletable	is_trigger_insertable_into
+event_e	NO	NO	NO	NO	NO
+event_r	NO	NO	NO	NO	NO
+event_v	YES	YES	NO	NO	NO
+redirected
+8

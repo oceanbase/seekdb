@@ -1,0 +1,39 @@
+id	n
+1	10
+id	n
+1	10
+id	n
+1	10
+id	n
+1	10
+2	20
+plus1
+7
+pg_get_serial_sequence
+two.t_id_seq
+relname	relkind
+c	c
+t	r
+t_id_seq	S
+t_pkey	i
+v	v
+typname
+_c
+_d
+_t
+_v
+c
+d
+t
+v
+conname
+t_id_not_null
+t_n_check
+t_pkey
+id	n
+1	10
+2	20
+plus1
+11
+Warnings:
+NOTICE	00000	drop cascades to 5 other objects

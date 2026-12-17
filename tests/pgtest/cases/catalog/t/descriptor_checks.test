@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TYPE point_pair AS (x int, y int);
+CREATE TABLE locations(id int primary key, pos point_pair, n int);
+INSERT INTO locations VALUES (1,'(1,2)',1);
+--connect (other,,,,)
+INSERT INTO locations VALUES (2,'(3,4)',2);
+--switch default
+ALTER TABLE locations ADD CONSTRAINT floor_n CHECK(n>0);
+--switch other
+--error 23514
+INSERT INTO locations VALUES (3,'(5,6)',0);
+INSERT INTO locations VALUES (3,'(5,6)',3);
+--switch default
+BEGIN;
+ALTER TABLE locations DROP CONSTRAINT floor_n;
+ALTER TYPE point_pair ADD ATTRIBUTE z int;
+INSERT INTO locations VALUES (4,'(1,2,3)',0);
+ROLLBACK;
+--switch other
+--error 23514
+UPDATE locations SET n=0 WHERE id=3;
+UPDATE locations SET pos='(7,8)' WHERE id=3;
+--switch default
+ALTER TYPE point_pair ADD ATTRIBUTE z int;
+ALTER TABLE locations DROP CONSTRAINT floor_n;
+ALTER TABLE locations ADD CONSTRAINT floor_n CHECK (n<10);
+--switch other
+INSERT INTO locations VALUES (4,'(9,10,11)',0);
+--error 23514
+UPDATE locations SET n=10 WHERE id=3;
+SELECT * FROM locations ORDER BY id;
+--disconnect other
+--switch default
+DROP TABLE locations;
+DROP TYPE point_pair;

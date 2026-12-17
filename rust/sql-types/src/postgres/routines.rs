@@ -14,7 +14,7 @@
 
 //! Resolved calls and the contracts between binding, planning and execution.
 
-use super::{builtins::procedure, Comparison, Oid};
+use super::{builtins::{procedure, CASTS}, Comparison, Oid};
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -34,7 +34,8 @@ pub struct AggregateDefinition {
     pub final_function: Oid,
     pub state_type: Oid,
     pub result_type: Oid,
-    pub initial_value: Option<i64>,
+    /// pg_aggregate.agginitval, in the input format of state_type.
+    pub initial_value: Option<String>,
 }
 
 /// A selected pg_cast edge. Zero castfunc denotes a binary coercion.
@@ -45,6 +46,24 @@ pub struct Cast {
     pub target: Oid,
     pub context: Coercion,
     pub function: Oid,
+}
+
+impl Cast {
+    /// User casts invoke a SQL function bound in the same snapshot.
+    pub fn sql_function(self) -> Option<Oid> {
+        (self.function >= Oid::FIRST_USER).then_some(self.function)
+    }
+}
+
+/// Array conversion invokes the element conversion procedure.
+pub fn builtin_cast_function(source: Oid, target: Oid) -> Option<Oid> {
+    if source == target { return None; }
+    let (source, target) = match (source.array_element(), target.array_element()) {
+        (Some(from), Some(to)) => (from, to),
+        _ => (source, target),
+    };
+    CASTS.iter().find(|c| c.source == source && c.target == target)
+        .map(|c| c.function).filter(|&oid| oid != Oid::INVALID)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,9 +99,173 @@ impl NullBehavior {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Resolved at bind time, evaluated against the executing session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionFunction {
+    ObjectName(Oid),
+    ObjectId(Oid),
+    ToRegclass,
+    ToRegnamespace,
+    ToRegrole,
+    PartitionRoot,
+    RelationIsUpdatable,
+    ColumnIsUpdatable,
+    PartitionKey,
+    PartitionConstraint,
+    GenerateSeries,
+    AvailableExtensions,
+    Unnest(Oid),
+    CurrentSchemas,
+    Block { oid: Oid, strict: bool, returns_set: bool },
+    ToJson(Option<Oid>),
+    TrimBoth,
+    TrimLeft,
+    TrimRight,
+    StartsWith,
+    Replace,
+    PartitionTree,
+    PartitionAncestors,
+    Publishable,
+    StatisticsDefinition,
+    StatisticsExpressions,
+    StatisticsColumns,
+    Version,
+    Database,
+    User,
+    SessionUser,
+    UserById,
+    TableVisible,
+    FunctionVisible,
+    FunctionResult,
+    FunctionArguments,
+    RuleDefinition,
+    ObjectDescription,
+    ColumnDescription,
+    TableSize,
+    RelationFilenode,
+    FilenodeRelation,
+    SizePretty,
+    EncodingName,
+    TypeVisible,
+    CatalogVisible(Oid),
+    SharedDescription,
+    DatabaseEncoding,
+    EncodingId,
+    TablespaceLocation,
+    TablespaceSize,
+    TablespaceSizeByName,
+    DatabaseSize,
+    DatabaseSizeByOid,
+    DatabasePrivilege,
+    SchemaPrivilege,
+    FunctionPrivilege,
+    TypePrivilege,
+    TablePrivilege,
+    ColumnPrivilege,
+    AnyColumnPrivilege,
+    ObjectAcl,
+    SequencePrivilege,
+    SequenceParameters,
+    SequenceData,
+    CurrentWalLsn,
+    SequenceLastValue,
+    HasRole,
+    ConcatWs,
+    Format,
+    FunctionDefinition,
+    QuoteLiteral,
+    QuoteLiteralAny,
+    OptionsToTable,
+    FormatType,
+    IndexDef,
+    ConstraintDef,
+    TriggerDef,
+    ExpressionDef,
+    CurrentSchema,
+    CurrentXactId,
+    CurrentValue,
+    SetValue,
+    LastValue,
+    EnumInput(Oid),
+    DomainInput(Oid),
+    RecordInput(Oid),
+    BackendPid,
+    CurrentSetting,
+    SetConfig,
+    IsBlocked,
+}
+
+impl SessionFunction {
+    /// Number of fixed arguments before the variadic values.
+    pub fn variadic_start(self) -> Option<usize> {
+        match self {
+            Self::Format | Self::ConcatWs => Some(1),
+            _ => None,
+        }
+    }
+
+    /// OUT columns of functions, independently of whether they return a set.
+    pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
+        match self {
+            Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
+            Self::SequenceData => &[
+                ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
+            ],
+            Self::SequenceParameters => &[
+                ("start_value", Oid::INT8), ("minimum_value", Oid::INT8),
+                ("maximum_value", Oid::INT8), ("increment", Oid::INT8),
+                ("cycle_option", Oid::BOOL), ("cache_size", Oid::INT8), ("data_type", Oid::OID),
+            ],
+            Self::PartitionTree => &[
+                ("relid", Oid::REGCLASS), ("parentrelid", Oid::REGCLASS),
+                ("isleaf", Oid::BOOL), ("level", Oid::INT4),
+            ],
+            Self::PartitionAncestors => &[("relid", Oid::REGCLASS)],
+            Self::AvailableExtensions => &[("name", Oid::NAME), ("default_version", Oid::TEXT),
+                ("location", Oid::TEXT), ("comment", Oid::TEXT)],
+            _ => &[],
+        }
+    }
+
+    pub fn returns_set(self) -> bool {
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::AvailableExtensions)
+    }
+
+    pub fn strict(self) -> bool {
+        !matches!(self, Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrayPredicate {
+    Overlap,
+    Contains,
+    ContainedBy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Implementation {
+    /// An ordinary OID-resolved call requiring no additional binding information.
+    Builtin,
+    ReferentialTrigger,
+    ArrayConcat,
+    ArrayRemove,
+    ArrayPredicate(ArrayPredicate),
+    ArrayToString,
+    ArrayUpper,
+    ArrayLength,
+    ConcatWithCast,
+    NextValue,
+    SerialSequence,
+    ViewDefinition,
+    Regex { insensitive: bool, negate: bool },
+    Session(SessionFunction),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Volatility {
+    #[default]
     Immutable,
     Stable,
     Volatile,
@@ -115,6 +298,8 @@ pub enum ProcedureKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Routine {
+    pub name: &'static str,
+    pub implementation: Implementation,
     pub kind: ProcedureKind,
     /// pg_proc.provariadic, or zero for a fixed-arity signature.
     pub variadic: Oid,
@@ -133,6 +318,10 @@ pub struct Routine {
 }
 
 impl Routine {
+    pub fn returns_set(self) -> bool {
+        matches!(self.implementation, Implementation::Session(f) if f.returns_set())
+    }
+
     pub fn accepts_arity(self, count: usize) -> bool {
         count == self.args.len() || (self.expands_variadic() && count > self.args.len())
     }
@@ -162,6 +351,8 @@ pub fn routine(oid: Oid) -> Option<Routine> {
     }
     Some(Routine {
         oid,
+        name: signature.name,
+        implementation: procedure::implementation(oid),
         kind: signature.kind,
         variadic: signature.variadic,
         operator: None,
@@ -174,6 +365,32 @@ pub fn routine(oid: Oid) -> Option<Routine> {
         collation: signature.collation,
         comparison: signature.comparison,
     })
+}
+
+/// regproc output is qualified for overloaded PostgreSQL names. A numeric
+/// OID remains printable even when there is no corresponding pg_proc row.
+pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow::{Borrowed, Owned};
+    if oid == Oid::INVALID {
+        return Borrowed("-");
+    }
+    let Some(name) = procedure::signature(oid).map(|p| p.name) else {
+        return Owned(oid.to_string());
+    };
+    let label = if super::identifier::unquoted(name) {
+        Borrowed(name)
+    } else {
+        Owned(super::identifier::quote(name.into()))
+    };
+    // Some names have additional PostgreSQL overloads outside the local seed.
+    if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
+        | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
+        || procedure::PROCEDURES.iter().filter(|p| p.name == name).nth(1).is_some()
+    {
+        Owned(format!("pg_catalog.{label}"))
+    } else {
+        label
+    }
 }
 
 #[derive(Clone, Copy)]

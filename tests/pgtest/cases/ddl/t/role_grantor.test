@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE parent_role;
+CREATE ROLE unrelated;
+CREATE ROLE captain;
+CREATE ROLE voter;
+CREATE ROLE guest_role;
+GRANT parent_role TO captain WITH ADMIN OPTION GRANTED BY CURRENT_ROLE;
+SET ROLE captain;
+--error 42501
+GRANT parent_role, unrelated TO guest_role;
+--error 42501
+GRANT parent_role TO guest_role GRANTED BY unrelated;
+RESET ROLE;
+SELECT pg_has_role('guest_role','parent_role','MEMBER') AS partial_grant;
+--error 42704
+REVOKE ADMIN OPTION FOR parent_role FROM captain GRANTED BY absent_role;
+--error 42501
+GRANT parent_role TO guest_role GRANTED BY unrelated;
+GRANT parent_role TO voter GRANTED BY captain;
+SELECT member::regrole, grantor::regrole FROM pg_auth_members WHERE roleid='parent_role'::regrole ORDER BY member;
+SELECT pg_has_role('captain','parent_role','MEMBER WITH ADMIN OPTION') AS admin_ok;
+--error 2BP01
+DROP ROLE unrelated, captain;
+SELECT to_regrole('unrelated') AS retained;
+DROP ROLE captain, parent_role;
+SELECT count(*) AS remaining FROM pg_auth_members WHERE member='voter'::regrole;
+DROP ROLE unrelated, voter, guest_role;

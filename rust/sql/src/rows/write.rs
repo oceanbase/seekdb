@@ -19,23 +19,224 @@ use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct Writer<'a> {
+    pub details: crate::diagnostic::RowDetails,
+    pub date_style: sql_types::postgres::DateStyle,
+    pub sequences: &'a std::cell::RefCell<catalog::SequenceSession>,
+    pub notice: &'a dyn Fn(String),
     pub rows: row_store::RowWriter<engine::StatementWrites<'a>>,
-    pub access: &'a super::Access<'a>,
+    pub engine: &'a engine::StorageEngine,
+    pub tx: &'a engine::Transaction,
+    pub(crate) references: super::references::References,
+    pub snapshot: &'a engine::Snapshot,
+    pub(crate) resolver: catalog::Resolver<'a, 'a>,
+    pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
+    pub(crate) row_actions: Vec<RowInsert<'a>>,
+    pub(crate) transitions: Vec<TransitionReport>,
 }
 
-impl StatementWriter for Writer<'_> {
+pub(crate) struct RowInsert<'a> {
+    pub before: bool,
+    pub input: InsertInput,
+    pub target: Relation,
+    pub writer: Writer<'a>,
+}
+
+pub(crate) enum InsertInput {
+    Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
+    Projection(Vec<(usize, usize)>),
+}
+
+/// Project a transition row as soon as it is available. For a loop whose
+/// only action is RAISE, the formatted output is all the AFTER trigger needs.
+pub(crate) struct TransitionReport {
+    format: scalar::FunctionNotice,
+    pub messages: Vec<String>,
+}
+
+impl Writer<'_> {
+    /// Nested writes share the storage statement, never the outer relation's
+    /// actions, pending FK changes or transition rows.
+    pub(crate) fn nested(&self) -> Self {
+        Self {
+            notice: self.notice,
+            details: Default::default(),
+            date_style: self.date_style,
+            sequences: self.sequences,
+            rows: self.rows,
+            engine: self.engine,
+            tx: self.tx,
+            references: Default::default(),
+            row_actions: Vec::new(),
+            transitions: Vec::new(),
+            snapshot: self.snapshot,
+            resolver: self.resolver,
+            authorized_functions: Default::default(),
+        }
+    }
+
+    pub(crate) fn bind_transitions(
+        &mut self,
+        root: &Relation,
+        storage: &Relation,
+        event: catalog::TriggerEvent,
+    ) -> error::Result<()> {
+        let mut index = 0;
+        for action in root.statement_triggers(event, false) {
+            let catalog::TriggerProgram::TransitionLoop { fields, parts, .. } = &action.program else {
+                continue;
+            };
+            let mut arguments = Vec::with_capacity(fields.len());
+            for field in fields {
+                let (slot, column) = storage.codec().columns().iter().enumerate().find(|(_, c)| {
+                    c.visibility == catalog_types::ColumnVisibility::Visible && c.name == field.as_bytes()
+                }).ok_or_else(|| catalog::Error::UnknownAttribute(field.clone(), root.name.clone()))?;
+                let ty = column.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
+                arguments.push((slot, ty));
+            }
+            let format = scalar::FunctionNotice { arguments, parts: parts.clone() };
+            if let Some(report) = self.transitions.get_mut(index) {
+                report.format = format;
+            } else {
+                self.transitions.push(TransitionReport { format, messages: Vec::new() });
+            }
+            index += 1;
+        }
+        Ok(())
+    }
+
+    fn capture_old(&mut self, row: &[ScalarValue]) -> error::Result<()> {
+        for report in &mut self.transitions {
+            report.messages.push(report.format.render(row)?);
+        }
+        Ok(())
+    }
+
+    fn fire_update(
+        &mut self,
+        storage: &Relation,
+        before: bool,
+        old: &[ScalarValue],
+        new: &[ScalarValue],
+    ) -> error::Result<()> {
+        for action in self.row_actions.iter_mut().filter(|a| a.before == before) {
+            let (row, plan) = match &action.input {
+                InsertInput::Projection(slots) => {
+                    let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
+                    for &(src, dest) in slots {
+                        row[dest] = new[src].clone();
+                    }
+                    action.writer.direct().insert(&action.target, &row)?;
+                    continue;
+                }
+                InsertInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
+            };
+            let mut fields = Vec::new();
+            let mut types = Vec::new();
+            for (value,column) in row.iter().zip(storage.codec().columns()) {
+                if column.visibility == catalog_types::ColumnVisibility::Visible {
+                    types.push(column.column_type.sql_type.clone());
+                    fields.push(value.clone());
+                }
+            }
+            let value = scalar::record::construct(fields, &types)?;
+            scalar::with_standalone_context(|context| {
+                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn normalize<'a>(
+        &mut self,
+        values: &'a [ScalarValue],
+        storage: &Relation,
+        assigned: Option<&[u64]>,
+    ) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
+        // Check only the leaf receiving this row. A read or DELETE does not
+        // evaluate a stored generation expression or a CHECK constraint.
+        for oid in storage.write_functions() {
+            if self.authorized_functions.insert(oid) {
+                self.resolver.require_execute(oid)?;
+            }
+        }
+        let mut row = std::borrow::Cow::Borrowed(values);
+        for (slot, types) in storage.record_fields() {
+            if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
+                continue;
+            }
+            row.to_mut()[*slot] = scalar::record::normalize(&values[*slot], types)?;
+        }
+        for (slot, program) in storage.generated_columns() {
+            let value = program.evaluate(&row)?;
+            row.to_mut()[*slot] = value;
+            if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
+                return Err(crate::diagnostic::write_failure(
+                    &self.details, self.date_style,
+                    row_store::Error::NotNull { slot: *slot }, storage, &row,
+                ));
+            }
+        }
+        Ok(row)
+    }
+}
+
+/// One execution of a write plan. Nested rules, COPY and referential
+/// actions must never inherit checks from the caller's view chain.
+pub(crate) struct StatementRows<'w, 'a> {
+    writer: &'w mut Writer<'a>,
+    view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
+}
+
+impl<'a> Writer<'a> {
+    pub(crate) fn statement<'w>(
+        &'w mut self,
+        checks: &'w [crate::write::ViewCheck],
+        eval: scalar::EvalContext<'w>,
+    ) -> StatementRows<'w, 'a> {
+        StatementRows { writer: self, view: (!checks.is_empty()).then_some((checks, eval)) }
+    }
+
+    pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
+        StatementRows { writer: self, view: None }
+    }
+}
+
+impl StatementRows<'_, '_> {
+    fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+        let Some((checks, context)) = self.view else { return Ok(()) };
+        let parent = leaf.parent_values(row)?;
+        for check in checks {
+            if !check.accepts(&parent, context)? {
+                let mut error = sql_error::Diagnostic::error(
+                    sql_error::SqlState::WITH_CHECK_OPTION_VIOLATION,
+                    format!(r#"new row violates check option for view "{}""#, check.name),
+                );
+                error.detail = crate::diagnostic::failing_row(
+                    &self.writer.details, self.writer.date_style, leaf, row,
+                );
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl StatementWriter for StatementRows<'_, '_> {
     type Storage = Relation;
+    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
     type Row<'row> = Row;
     type Error = error::Error;
     fn layout(storage: &Relation) -> &RowLayout {
         storage.codec().layout()
     }
-    fn primary_slot(storage: &Relation) -> usize {
-        storage.codec().primary_slot()
-    }
 
     fn column_id(storage: &Relation, slot: usize) -> u64 {
         storage.codec().columns()[slot].id
+    }
+
+    fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
+        let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
+        Ok(ScalarValue::bigint(self.writer.sequences.borrow_mut().next(sequence, &self.writer.engine.catalog_transaction(self.writer.tx))?))
     }
 
     fn visit(
@@ -44,28 +245,47 @@ impl StatementWriter for Writer<'_> {
         selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
-        let read = self
-            .access
-            .instance
-            .engine()
-            .read(storage.leaf().base.tablet, &self.access.snapshot, None)?;
-        let mut rows = scan(storage, &read, selection)?;
-        while let Some(row) = rows.advance()? {
-            consume(row)?;
+        for leaf in storage.leaves() {
+            let read = self.writer
+                .engine
+                .read(leaf.leaf()?.base.tablet, self.writer.snapshot, None)?;
+            let mut rows = scan(storage, leaf, &read, selection)?;
+            while let Some(row) = rows.advance()? {
+                consume(row)?;
+            }
         }
         Ok(())
     }
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        self.rows
-            .insert(storage.leaf(), row)
-            .map_err(|error| crate::diagnostic::write_failure(error, storage, row))
+        let storage = storage.route(row)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
+        let values = storage.leaf_values(row)?;
+        let normalized = self.writer.normalize(&values, storage, None)?;
+        let row = normalized.as_ref();
+        storage.check_row(row, self.writer.notice)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
+        self.writer.references.record(None, Some(&storage.parent_values(row)?))?;
+        self.writer.rows
+            .insert(storage.leaf()?, row)
+            .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row))?;
+        self.check_view(storage, row)
     }
 
-    fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        self.rows
-            .delete(storage.leaf(), row)
-            .map_err(|e| crate::diagnostic::write_failure(e, storage, row))
+    fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        // The supported row program returns NEW. It is NULL for DELETE,
+        // so a BEFORE program cancels the deletion and its RI actions.
+        if storage.row_triggers(catalog::TriggerEvent::Delete).any(|t| t.before()) {
+            return Ok(false);
+        }
+        self.writer.capture_old(row)?;
+        let storage = storage.route(row)?;
+        let values = storage.leaf_values(row)?;
+        self.writer.references.record(Some(row), None)?;
+        self.writer.rows
+            .delete(storage.leaf()?, &values)
+            .map(|_| true)
+            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))
     }
 
     fn update(
@@ -75,8 +295,50 @@ impl StatementWriter for Writer<'_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<()> {
-        self.rows
-            .update(storage.leaf(), before, after, assigned)
-            .map_err(|error| crate::diagnostic::write_failure(error, storage, after))
+        self.writer.fire_update(storage, true, before, after)?;
+        let old = before;
+        let source = storage.route(before)?;
+        let dest = storage.route(after)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, after))?;
+        let original = source.leaf_values(before)?;
+        let before = original.as_ref();
+        let values = dest.leaf_values(after)?;
+        let mut ids = dest.leaf_ids(assigned)?;
+        for (slot, _) in dest.generated_columns() {
+            let id = dest.codec().columns()[*slot].id;
+            if !ids.contains(&id) {
+                ids.to_mut().push(id);
+            }
+        }
+        let assigned = ids.as_ref();
+        let normalized = self.writer.normalize(&values, dest, Some(assigned))?;
+        let after = normalized.as_ref();
+        dest.check_row(after, self.writer.notice)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
+        self.writer.references.record(Some(old), Some(&dest.parent_values(after)?))?;
+        // The destination key is final only after stored columns have been
+        // generated. A new leaf allocates its own hidden locator on insert.
+        // Temporary heaps have no concurrent readers in other sessions.
+        // Append the new tuple and retire its old locator on UPDATE.
+        let temporary_heap = source.is_temporary()
+            && source.codec().columns()[source.codec().primary_slot()].visibility
+                == catalog_types::ColumnVisibility::Hidden;
+        if temporary_heap || source.oid() != dest.oid()
+            || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()]
+        {
+            self.writer.rows.delete(source.leaf()?, before)?;
+            self.writer.rows.insert(dest.leaf()?, after)
+                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
+        } else {
+            self.writer.rows.update(source.leaf()?, before, after, assigned)
+                .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
+        }
+        self.check_view(dest, after)?;
+        self.writer.capture_old(old)?;
+        if self.writer.row_actions.iter().any(|action| !action.before) {
+            let new = dest.parent_values(after)?;
+            self.writer.fire_update(storage, false, old, &new)?;
+        }
+        Ok(())
     }
 }

@@ -1,0 +1,14 @@
+id	n
+1	11
+2	17
+3	17
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+id
+1
+id	value
+1	3
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+id
+1

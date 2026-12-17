@@ -1,0 +1,147 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! ADD CONSTRAINT USING INDEX reuses a validated unique index. The former
+//! column dependencies move to the constraint, which owns the index.
+use super::*;
+use catalog_storage::ObjectLockMode;
+
+pub(super) fn attributes(entry: &IndexEntry) -> Result<Vec<i16>, Error> {
+    entry
+        .indkey
+        .split_ascii_whitespace()
+        .map(|s| s.parse().map_err(|_| Error::InvalidCatalog))
+        .collect()
+}
+
+impl CatalogEdit<'_> {
+    pub fn lock_constraint_index(
+        &self,
+        table: ColumnTarget<'_>,
+        index: &str,
+        name: Option<&str>,
+        primary: bool,
+    ) -> Result<(Oid, InlineIndex), Error> {
+        let r = self.writer().read;
+        if table.class.relkind != "r" {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let idx = r
+            .class(index, table.class.relnamespace)?
+            .ok_or_else(|| Error::MissingTableIndex(index.into(), table.name().into()))?;
+        let entry = r
+            .get::<IndexEntry>(idx.oid)?
+            .filter(|e| e.indrelid == table.oid())
+            .ok_or_else(|| Error::WrongTableIndex(index.into(), table.name().into()))?;
+        self.lock_resolved(idx, ObjectLockMode::AccessExclusive, None)?;
+        if r.outgoing(ObjectAddress::relation(entry.indexrelid))?.iter().any(|dep| {
+            dep.deptype == "i" && dep.refclassid == Constraint::DEF.oid
+        }) {
+            return Err(Error::IndexAlreadyOwned(index.into()));
+        }
+        if entry.indisunique == 0 {
+            return Err(Error::IndexNotUnique(index.into()));
+        }
+        if entry.indpred.is_some() || entry.indexprs.is_some() || entry.indisvalid == 0 {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let mut columns = attributes(&entry)?
+            .into_iter()
+            .map(|n| {
+                let attr = r.require::<Attribute>((i64::from(table.oid()) << 16) | i64::from(n))?;
+                Ok(attr.attname.into_bytes())
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let include = columns.split_off(usize::try_from(entry.indnkeyatts)?);
+        Ok((
+            entry.indexrelid,
+            InlineIndex {
+                include,
+                only: false,
+                columns,
+                primary,
+                unique: true,
+                nulls_not_distinct: entry.indnullsnotdistinct != 0,
+                generated: false,
+                name: name.unwrap_or(index).as_bytes().to_vec(),
+            },
+        ))
+    }
+
+    /// Re-open after publishing any ALTER TYPE rewrite so a rename never
+    /// overwrites the new index root with the pre-rewrite catalog image.
+    pub fn adopt_constraint_index(
+        &self,
+        owner: Oid,
+        oid: Oid,
+        key: &InlineIndex,
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        let base = w.read.require::<Class>(owner)?;
+        let mut class = w.read.require::<Class>(oid)?;
+        let entry = w.read.require::<IndexEntry>(oid)?;
+        if entry.indrelid != owner {
+            return Err(Error::InvalidCatalog);
+        }
+        let address = ObjectAddress::relation(oid);
+        for row in w.read.outgoing(address)? {
+            let dep = row.edge()?;
+            if dep.kind == DependencyKind::Internal {
+                return Err(Error::IndexAlreadyOwned(class.relname));
+            }
+            if dep.kind == DependencyKind::Auto
+                && dep.referenced.class_id == Class::DEF.oid
+                && dep.referenced.object_id == owner
+            {
+                w.remove(&row)?;
+            }
+        }
+        let name = std::str::from_utf8(&key.name).map_err(|_| Error::InvalidCatalog)?;
+        let rename = name != class.relname;
+        w.object_name(
+            &base,
+            name,
+            false,
+            if rename {
+                NameScope::Both
+            } else {
+                NameScope::Constraint
+            },
+        )?;
+        if rename {
+            let old = class.clone();
+            class.relname = name.into();
+            w.change(Some(&old), Some(&class))?;
+        }
+        if key.primary {
+            let next = IndexEntry {
+                indisprimary: 1,
+                ..entry.clone()
+            };
+            w.change(Some(&entry), Some(&next))?;
+        }
+        w.insert_key_constraint(
+            &base,
+            &class,
+            &attributes(&entry)?,
+            usize::try_from(entry.indnkeyatts)?,
+            crate::index_keys::KeyConstraint {
+                oid: w.oid()?,
+                primary: key.primary,
+                parent: Oid::INVALID,
+            },
+        )?;
+        w.invalidate_relation(owner)
+    }
+}

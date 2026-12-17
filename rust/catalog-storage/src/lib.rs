@@ -28,6 +28,13 @@ pub const LAYOUT_PREFIX: u8 = 3;
 pub enum ObjectLockKind {
     Table,
     Namespace,
+    Type,
+    Procedure,
+    OperatorClass,
+    OperatorFamily,
+    Publication,
+    SchemaMember,
+
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +55,51 @@ pub enum ObjectLockMode {
     AccessExclusive,
 }
 
+pub struct RelationLock {
+    pub id: u64,
+    pub client_id: u32,
+    pub relation: NonZeroU64,
+    pub mode: ObjectLockMode,
+    pub fast_path: bool,
+    pub waiting_since: Option<std::time::SystemTime>,
+}
+
+pub struct LockSnapshot {
+    pub owners: Vec<(u64, u32)>,
+    pub objects: Vec<RelationLock>,
+}
+
+/// A sequence's last reserved value. The revision advances even on a backward
+/// setval, so concurrent reservations can detect an intervening reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequencePosition {
+    pub revision: NonZeroU64,
+    pub value: i64,
+    pub called: bool,
+    /// Number of additional steps covered by the durable WAL reservation.
+    pub log_cnt: u8,
+    /// WAL record that established the reservation, zero before publication.
+    pub page_lsn: u64,
+}
+
+impl SequencePosition {
+    pub fn initial(value: i64, called: bool) -> Self {
+        Self { revision: NonZeroU64::MIN, value, called, log_cnt: 0, page_lsn: 0 }
+    }
+}
+
+/// A reset must log a new bound even when its value did not change.
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceLog {
+    ReserveThrough(i64),
+    Covered,
+}
+
 /// The records, schema and cache epochs must all come from the same pinned view.
 pub trait View: Sync {
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    fn lock_activity(&self) -> error::Result<LockSnapshot>;
+    fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn has_transaction_writes(&self) -> bool;
@@ -64,9 +114,18 @@ pub trait View: Sync {
 
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
 pub trait Edit {
+    fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
     fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
+    fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
+    /// Install the next revision only if the preceding one is still current.
+    fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;
+    fn initialize_sequence(&self, tablet: TabletId, value: i64, called: bool) -> error::Result<bool> {
+        self.update_sequence(tablet, SequencePosition::initial(value, called), SequenceLog::ReserveThrough(value))
+    }
+    fn allocated_row_ids(&self, tablet: TabletId) -> error::Result<u64>;
+    fn reserve_row_ids(&self, tablet: TabletId, count: NonZeroU64) -> error::Result<Range<u64>>;
     fn reserve(
         &self,
         tablet: TabletId,
@@ -96,7 +155,8 @@ pub trait NewIndex {
         table: TabletId,
         revision: NonZeroU64,
         unique: bool,
-        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<Vec<u8>>>,
+        project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;
 }
 

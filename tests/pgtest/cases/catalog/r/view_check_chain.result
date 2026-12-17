@@ -1,0 +1,23 @@
+[Failing row contains (2, 9, 18).]
+[Failing row contains (4, null, null).]
+[Failing row contains (3, 7, 14).]
+[Failing row contains (3, -1, -2).]
+k	n	g
+3	4	8
+5	8	16
+k	n	g
+3	4	8
+5	8	16
+6	11	22
+[Failing row contains (6, 11, 22).]
+k	n	g
+3	4	8
+5	8	16
+[Failing row contains (6, virtual).]
+[Failing row contains (10, virtual).]
+n	g
+3	6
+[Failing row contains (5, {3,4}).]
+[Failing row contains (4, {1,2}).]
+k	v
+4	{3,4}

@@ -1,0 +1,16 @@
+--disable_query_log
+--error 42704
+DROP INDEX absent;
+--error 42P01
+DROP SEQUENCE absent;
+--error 42P01
+DROP VIEW absent;
+--error 42P01
+DROP TABLE absent;
+--error 3F000
+DROP TABLE absent_schema.tbl;
+DROP TABLE IF EXISTS absent_schema.tbl;
+DROP TABLE IF EXISTS public.absent;
+DROP VIEW IF EXISTS absent;
+DROP SEQUENCE IF EXISTS absent;
+DROP INDEX IF EXISTS public.absent;

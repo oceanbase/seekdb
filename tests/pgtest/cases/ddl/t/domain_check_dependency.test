@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE ROLE domain_creator;
+GRANT CREATE ON SCHEMA public TO domain_creator;
+CREATE TYPE allowed AS (n int);
+REVOKE USAGE ON TYPE allowed FROM PUBLIC;
+SET ROLE domain_creator;
+--error 42501
+CREATE DOMAIN threshold AS int CHECK (VALUE > ('(1)'::allowed).n);
+RESET ROLE;
+GRANT USAGE ON TYPE allowed TO domain_creator;
+SET ROLE domain_creator;
+CREATE DOMAIN threshold AS int CHECK (VALUE > ('(1)'::allowed).n);
+CREATE TABLE samples(n threshold);
+--error 23514
+INSERT INTO samples VALUES(1);
+INSERT INTO samples VALUES(2);
+RESET ROLE;
+--kill
+--start
+--error 0A000
+ALTER TYPE allowed ALTER ATTRIBUTE n TYPE bigint;
+--error 2BP01
+DROP TYPE allowed;
+SELECT n FROM samples;
+DROP TABLE samples;
+DROP DOMAIN threshold;
+ALTER TYPE allowed ALTER ATTRIBUTE n TYPE bigint;
+DROP TYPE allowed;
+REVOKE CREATE ON SCHEMA public FROM domain_creator;
+DROP ROLE domain_creator;
+CREATE TYPE limits AS (n int);
+CREATE DOMAIN positive AS int CHECK (VALUE > ('(1)'::limits).n);
+CREATE TABLE numbers(n positive);
+--connect observer
+--error 23514
+INSERT INTO numbers VALUES(1);
+--switch default
+BEGIN;
+DROP TYPE limits CASCADE;
+INSERT INTO numbers VALUES(1);
+SELECT n FROM numbers;
+ROLLBACK;
+--error 23514
+INSERT INTO numbers VALUES(1);
+DROP TYPE limits CASCADE;
+--switch observer
+INSERT INTO numbers VALUES(1);
+--disconnect observer
+--switch default
+--kill
+--start
+SELECT n FROM numbers;
+SELECT count(*) AS remaining FROM pg_constraint WHERE contypid='positive'::regtype;
+DROP TABLE numbers;
+DROP DOMAIN positive;

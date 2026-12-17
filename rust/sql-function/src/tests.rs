@@ -79,7 +79,7 @@ fn window_call_uses_the_position_supplied_by_each_partition() {
             Ok(ScalarValue::bigint(position))
         );
     }
-    for oid in [procedure::COUNT_STAR, procedure::INT8INC, procedure::LOWER] {
+    for oid in [procedure::COUNT_STAR, procedure::INT8INC, procedure::LOWER, procedure::RANK] {
         assert!(FunctionManager::prepare_window(oid).is_none());
     }
 }
@@ -92,7 +92,7 @@ fn aggregate_support_requires_the_correct_calling_convention() {
         state_type: Oid::INT8,
         final_function,
         result_type: Oid::INT8,
-        initial_value: Some(0),
+        initial_value: Some("0".into()),
     };
     // These procedures all have signature (int8) -> int8.
     let rows = count(procedure::INT8INC, Oid::INVALID);
@@ -100,6 +100,11 @@ fn aggregate_support_requires_the_correct_calling_convention() {
     let state = aggregate.advance(aggregate.initial, None).unwrap();
     assert_eq!(aggregate.finish(state), Ok(ScalarValue::bigint(1)));
 
+    for invalid in ["{0,0}", "9223372036854775808"] {
+        let mut rows = count(procedure::INT8INC, Oid::INVALID);
+        rows.initial_value = Some(invalid.into());
+        assert!(FunctionManager::prepare_aggregate(rows, false).is_none());
+    }
     let scalar_transition = count(procedure::ABS_INT8, Oid::INVALID);
     assert!(FunctionManager::prepare_aggregate(scalar_transition, false).is_none());
     let transition_as_final = count(procedure::INT8INC, procedure::INT8DEC);
@@ -482,6 +487,9 @@ fn catalog_comparisons_accept_only_the_bound_literal_layouts() {
     for (source, valid) in [
         (Oid::INT4, true),
         (Oid::REGPROC, true),
+        (Oid::REGPROCEDURE, true),
+        (Oid::REGOPERATOR, true),
+        (Oid::REGCLASS, true),
         (Oid::INT8, false),
         (Oid::BOOL, false),
     ] {
@@ -489,4 +497,25 @@ fn catalog_comparisons_accept_only_the_bound_literal_layouts() {
         call.argument_types[1] = source.sql_type();
         assert_eq!(FunctionManager::prepare(call).is_ok(), valid);
     }
+}
+
+#[test]
+fn array_calls_preserve_bounds_and_remove_null_elements() {
+    let mut remove = description(procedure::ARRAY_REMOVE);
+    remove.argument_types = Box::new([Oid::INT4_ARRAY.sql_type(), Oid::INT4.sql_type()]);
+    remove.return_type = Oid::INT4_ARRAY.sql_type();
+    let remove = FunctionManager::prepare(remove).unwrap();
+    let mut upper = description(procedure::ARRAY_UPPER);
+    upper.argument_types[0] = Oid::INT4_ARRAY.sql_type();
+    let upper = FunctionManager::prepare(upper).unwrap();
+    with_context(|context| {
+        let result = remove
+            .invoke(&[text("[3:5]={1,NULL,2}"), ScalarValue::NULL], &context)
+            .unwrap();
+        assert_eq!(result, text("[3:4]={1,2}"));
+        assert_eq!(
+            upper.invoke(&[result, ScalarValue::integer(1)], &context),
+            Ok(ScalarValue::integer(4))
+        );
+    });
 }

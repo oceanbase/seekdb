@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TYPE pair AS (x int);
+CREATE DOMAIN dpair AS pair DEFAULT ROW(333)::pair;
+CREATE TABLE holder(i int, v dpair);
+INSERT INTO holder(i) VALUES(1);
+INSERT INTO holder VALUES(2,'(123)');
+--kill
+--start
+SELECT i,v FROM holder ORDER BY i;
+SELECT typdefault,pg_get_expr(typdefaultbin,0) AS parsed FROM pg_type WHERE typname='dpair';
+--error 0A000
+ALTER TYPE pair ALTER ATTRIBUTE x TYPE bigint CASCADE;
+DROP TABLE holder;
+--error 0A000
+ALTER TYPE pair ALTER ATTRIBUTE x TYPE bigint CASCADE;
+DROP DOMAIN dpair;
+CREATE DOMAIN plain AS pair DEFAULT NULL;
+SELECT typdefaultbin IS NULL AS no_tree FROM pg_type WHERE typname='plain';
+ALTER TYPE pair ALTER ATTRIBUTE x TYPE bigint CASCADE;
+DROP DOMAIN plain;
+DROP TYPE pair;
+CREATE TYPE coordinate_pair AS (n int);
+CREATE DOMAIN coord_list AS coordinate_pair[] DEFAULT '{(1),NULL,(2)}'::coordinate_pair[];
+CREATE TABLE places(id int, points coord_list);
+INSERT INTO places(id) VALUES(1);
+INSERT INTO places VALUES(2,'{(3)}');
+--kill
+--start
+SELECT id,points FROM places ORDER BY id;
+--error 0A000
+ALTER TYPE coordinate_pair ALTER ATTRIBUTE n TYPE bigint CASCADE;
+DROP TABLE places;
+--error 0A000
+ALTER TYPE coordinate_pair ALTER ATTRIBUTE n TYPE bigint CASCADE;
+DROP DOMAIN coord_list;
+ALTER TYPE coordinate_pair ALTER ATTRIBUTE n TYPE bigint CASCADE;
+DROP TYPE coordinate_pair;

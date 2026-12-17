@@ -1,0 +1,14 @@
+a	b	c	d
+1	2	3	4
+2	3	4	5
+3	5	6	7
+attname	attidentity	attgenerated	attnotnull
+a			t
+b			f
+c		s	f
+d		v	f
+a	b	c	d
+1	8	9	10
+2	3	4	5
+3	5	6	7
+4	9	10	11

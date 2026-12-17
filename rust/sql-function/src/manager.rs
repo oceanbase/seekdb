@@ -40,8 +40,10 @@ impl FunctionManager {
         let entry = FunctionRegistry::scalar(description.function_oid)?;
         entry.validate_layout(&description)?;
         Ok(FunctionInfo {
-            description,
             entry: entry.function,
+            implementation: entry.implementation,
+            pattern: Default::default(),
+            description,
         })
     }
 }
@@ -68,7 +70,7 @@ impl ScalarEntry {
                         && cast.target == result
                 })
         });
-        if !shared_cast && result != signature.result {
+        if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }
         for (index, argument) in arguments.iter().enumerate() {
@@ -80,9 +82,9 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
-            if expected != Oid::ANY
-                && argument.oid() != expected
-                && !(signature.comparison.is_some() && comparison_layout(argument, expected))
+            if !matches_type(argument.base_type().oid(), expected)
+                && !(signature.comparison.is_some()
+                    && comparison_layout(argument.base_type(), expected))
             {
                 return Err(PrepareError::ArgumentType(index));
             }
@@ -91,12 +93,25 @@ impl ScalarEntry {
     }
 }
 
+fn matches_type(actual: Oid, expected: Oid) -> bool {
+    actual == expected
+        || match expected {
+            Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE => true,
+            Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => actual.array_element().is_some(),
+            Oid::ANYNONARRAY => actual.array_element().is_none(),
+            _ => false,
+        }
+}
+
 /// The predicate binder has already checked literal ranges, byte lengths and
 /// column provenance. These are only the payload representations it may keep.
 fn comparison_layout(source: &SqlType, target: Oid) -> bool {
     match (source.oid(), target) {
         (Oid::VARCHAR, Oid::TEXT | Oid::BPCHAR)
-        | (Oid::REGPROC | Oid::INT4, Oid::OID)
+        | (
+            Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::INT4,
+            Oid::OID,
+        )
         | (Oid::UNKNOWN | Oid::TEXT, Oid::CHAR | Oid::NAME) => true,
         // The physical representation of a string literal is a bounded
         // varchar, even when its logical declaration is text. The binder

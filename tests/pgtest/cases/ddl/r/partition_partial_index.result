@@ -1,0 +1,14 @@
+definition	predicate
+CREATE INDEX by_sign ON entries USING btree ((code = 7)) WHERE flag <> 1	(flag <> 1)
+CREATE UNIQUE INDEX active_code ON entries USING btree (code) WHERE flag = 1	(flag = 1)
+id
+1
+2
+3
+id	code	flag
+1	7	0
+2	7	NULL
+3	7	NULL
+4	7	1
+relname
+entries

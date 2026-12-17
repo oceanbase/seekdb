@@ -1,0 +1,31 @@
+--disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
+CREATE ROLE delegator;
+CREATE ROLE recipient;
+CREATE ROLE next_owner;
+CREATE TABLE shared_cols(a int,b int);
+GRANT SELECT(a,b) ON shared_cols TO delegator WITH GRANT OPTION;
+SET ROLE delegator;
+GRANT SELECT(a,b) ON shared_cols TO recipient;
+RESET ROLE;
+--error 2BP01
+REVOKE GRANT OPTION FOR SELECT(a) ON shared_cols FROM delegator RESTRICT;
+REVOKE GRANT OPTION FOR SELECT(a) ON shared_cols FROM delegator CASCADE;
+SELECT attname,attacl FROM pg_attribute WHERE attrelid='shared_cols'::regclass AND attnum>0 ORDER BY attnum;
+ALTER TABLE shared_cols RENAME COLUMN b TO label;
+ALTER TABLE shared_cols OWNER TO next_owner;
+SELECT attname,attacl FROM pg_attribute WHERE attrelid='shared_cols'::regclass AND attnum>0 ORDER BY attnum;
+--error 2BP01
+DROP ROLE recipient;
+ALTER TABLE shared_cols DROP COLUMN label;
+DROP ROLE recipient;
+DROP OWNED BY delegator;
+DROP ROLE delegator;
+SELECT count(*) AS remaining FROM pg_shdepend WHERE objid='shared_cols'::regclass AND deptype='a';
+DROP TABLE shared_cols;
+DROP ROLE next_owner;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die column grants leaked dependencies
+}

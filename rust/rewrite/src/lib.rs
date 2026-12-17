@@ -16,6 +16,9 @@
 
 use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, Source};
 
+mod generated;
+pub use generated::{expand_virtuals, expand_write};
+
 pub fn query(block: &mut Query<'_>) {
     for child in &mut block.subqueries {
         query(child);
@@ -74,7 +77,9 @@ pub fn query(block: &mut Query<'_>) {
         expression(&mut key.expression);
     }
     if let Some(limit) = &mut block.limit {
-        expression(&mut limit.count.expression);
+        if let Some(count) = &mut limit.count {
+            expression(&mut count.expression);
+        }
         if let Some(offset) = &mut limit.offset {
             expression(&mut offset.expression);
         }
@@ -145,4 +150,62 @@ fn predicate(value: &mut Predicate) {
         } => Predicate::between(subject, lower, upper, comparison_types, operators, negated),
         _ => unreachable!(),
     };
+}
+
+/// Expand each range-table entry independently, keeping the outer scope
+/// and projection intact. Siblings may reference the same view.
+pub fn expand<E>(
+    block: &mut Query<'_>,
+    resolve: &mut impl FnMut(
+        &query::RelationRef<'_>,
+        &[query::codec::Oid],
+    ) -> Result<Option<Box<Query<'static>>>, E>,
+) -> Result<(), E> {
+    expand_block(block, resolve, &mut Vec::new())
+}
+
+fn expand_block<E>(
+    block: &mut Query<'_>,
+    resolve: &mut impl FnMut(
+        &query::RelationRef<'_>,
+        &[query::codec::Oid],
+    ) -> Result<Option<Box<Query<'static>>>, E>,
+    path: &mut Vec<query::codec::Oid>,
+) -> Result<(), E> {
+    use query::{RangeTableEntry as Entry, SetInput};
+    for mut entry in std::mem::take(&mut block.relations) {
+        match &mut entry {
+            Entry::Table(table) => {
+                if let Some(mut child) = resolve(table, path)? {
+                    path.push(table.id);
+                    expand_block(&mut child, resolve, path)?;
+                    path.pop();
+                    let Entry::Table(table) = entry else {
+                        unreachable!()
+                    };
+                    entry = Entry::View {
+                        table,
+                        query: child,
+                    };
+                }
+            }
+            Entry::Derived { query, .. } => expand_block(query, resolve, path)?,
+            _ => {}
+        }
+        block.relations.push(entry);
+    }
+    for child in &mut block.subqueries {
+        expand_block(child, resolve, path)?;
+    }
+    for cte in &mut block.common_tables {
+        expand_block(&mut cte.query, resolve, path)?;
+    }
+    if let Some(set) = &mut block.set {
+        if let SetInput::Compound(branches) = &mut set.input {
+            for branch in branches {
+                expand_block(&mut branch.query, resolve, path)?;
+            }
+        }
+    }
+    Ok(())
 }

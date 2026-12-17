@@ -1,0 +1,13 @@
+typname	access
+address	t
+people	t
+state_code	t
+zipcode	t
+accessible
+0
+street	number
+Market	9
+after_rename
+t
+after_revoke
+f

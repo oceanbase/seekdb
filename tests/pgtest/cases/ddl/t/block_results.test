@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE block_t(a int PRIMARY KEY, b text);
+--delimiter //
+CREATE FUNCTION write_pair(n int) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO block_t VALUES(n, 'first');
+ INSERT INTO block_t VALUES(n+1, 'second');
+END
+$$//
+CREATE FUNCTION read_pair(OUT k int, OUT label text) RETURNS SETOF record LANGUAGE plpgsql AS $$
+BEGIN
+ RETURN QUERY SELECT a, b FROM block_t ORDER BY a;
+END
+$$//
+--delimiter ;
+BEGIN;
+SELECT write_pair(10);
+SELECT * FROM read_pair();
+ROLLBACK;
+SELECT * FROM read_pair();
+SELECT write_pair(12);
+--error 23505
+SELECT write_pair(11);
+--shutdown
+--start
+SELECT * FROM read_pair();
+DROP TABLE block_t;
+DROP FUNCTION write_pair(int), read_pair();

@@ -1,0 +1,33 @@
+attname	attidentity	attnotnull	atthasdef
+id	a	t	f
+n	d	t	f
+v		f	f
+relname	relkind	seqtypid	seqstart	seqincrement	seqmin	seqmax	seqcache	seqcycle
+tickets_id_seq	S	23	1	1	1	2147483647	1	f
+tickets_n_seq	S	20	10	2	1	9223372036854775807	1	f
+relname	refobjsubid	deptype
+tickets_id_seq	1	i
+tickets_n_seq	2	i
+id	n	v
+1	16	one
+2	12	two
+4	100	NULL
+id	n	v
+1	16	one
+2	12	two
+4	100	NULL
+5	18	NULL
+id	n	v
+1	16	one
+2	12	two
+4	100	NULL
+5	18	NULL
+6	20	NULL
+99	101	NULL
+relname
+tickets_id_seq
+id	note
+3	1
+1	2
+-1	3
+3	4

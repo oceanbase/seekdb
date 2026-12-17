@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE source_rows(id int primary key, n int);
+INSERT INTO source_rows VALUES(1,4),(2,5),(3,6);
+CREATE VIEW filtered AS SELECT id, n+1 AS x FROM source_rows WHERE n>4;
+SELECT v.id, v.x, t.n FROM filtered v JOIN source_rows t ON v.id=t.id ORDER BY v.id;
+SELECT t.id, v.x FROM source_rows t JOIN filtered v ON v.id=t.id ORDER BY t.id;
+SELECT a.id,b.x FROM filtered a JOIN filtered b ON a.id=b.id ORDER BY a.id;
+CREATE VIEW pairs AS SELECT a.id,b.x FROM filtered a JOIN filtered b ON a.id=b.id;
+--kill
+--start
+SELECT * FROM pairs ORDER BY id;
+DROP TABLE source_rows CASCADE;

@@ -16,8 +16,10 @@ pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod comparison;
 pub(crate) mod numeric;
+mod postgres;
 mod string;
 mod system;
+pub(crate) use postgres::*;
 
 pub(crate) use cast::convert;
 pub(crate) use comparison::*;

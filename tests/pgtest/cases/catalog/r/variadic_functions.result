@@ -1,0 +1,11 @@
+escaped	mixed
+escaped %	42 pg_class "MyTable" 'a''b'
+joined	null_separator
+a:22:b:c	t
+nulls	quoted	literal
+/NULL	'42'	'abc'
+flags	flag
+t,f	t
+n	pair	joined
+4	4='a'	4-a-end
+7	7=NULL	7-end

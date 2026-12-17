@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE idxpart (a int, b int, c text) PARTITION BY RANGE (a);
+CREATE INDEX idxparti ON idxpart (a);
+CREATE INDEX idxparti2 ON idxpart (b,c);
+CREATE TABLE idxpart1 (LIKE idxpart);
+ALTER TABLE idxpart ATTACH PARTITION idxpart1 FOR VALUES FROM (0) TO (10);
+SELECT pg_get_partition_constraintdef('idxpart1'::regclass) IS NOT NULL AS has_bound;
+SELECT inhparent::regclass AS parent_index,pg_get_partition_constraintdef(inhrelid) IS NULL AS no_bound
+FROM pg_inherits JOIN pg_index ON indexrelid=inhrelid WHERE indrelid='idxpart1'::regclass ORDER BY inhparent;
+DROP TABLE idxpart;

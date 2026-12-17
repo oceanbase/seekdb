@@ -28,7 +28,7 @@ impl Resolver<'_, '_> {
         if function.kind != ProcedureKind::Aggregate
             || row.aggkind != AggregateKind::Normal
             || row.aggnumdirectargs != 0
-            || row.aggfinalextra != 0
+            || !matches!(row.aggfinalextra, 0 | 1)
             || row.aggfinalmodify != AggregateFinalModify::ReadOnly
         {
             return Err(Error::InvalidCatalog);
@@ -40,30 +40,41 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         if row.aggfinalfn == Oid::INVALID {
-            if state != function.result {
+            if row.aggfinalextra != 0 || state != function.result {
                 return Err(Error::InvalidCatalog);
             }
         } else {
             let final_function = self.aggregate_support_signature(row.aggfinalfn)?;
-            if final_function.args != [state] || final_function.result != function.result {
+            let extra = if row.aggfinalextra == 1 { function.args } else { &[] };
+            if final_function.args.split_first() != Some((&state, extra))
+                || final_function.result != function.result
+            {
                 return Err(Error::InvalidCatalog);
             }
         }
         // Without a seed a strict transition initializes the state from its
         // first non-null argument. This requires a compatible input type.
         let transition_strict = transition.null_behavior.is_strict();
-        let initial_value = match (&row.agginitval, state) {
-            (Some(text), Oid::INT8) => Some(text.parse().map_err(|_| Error::InvalidCatalog)?),
-            (None, _) if !transition_strict || function.args.first() == Some(&state) => None,
+        match (row.agginitval.as_deref(), state) {
+            (Some(text), Oid::INT8) if text.parse::<i64>().is_ok() => {}
+            (Some(text), Oid::INT8_ARRAY | Oid::FLOAT8_ARRAY) => {
+                let seed = ::sql_types::postgres::Array::parse(text, state)
+                    .ok_or(Error::InvalidCatalog)?;
+                let width = if state == Oid::INT8_ARRAY { 2 } else { 3 };
+                if seed.elements.len() != width || seed.elements.iter().any(Option::is_none) {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
+            (None, _) if !transition_strict || function.args.first() == Some(&state) => {}
             _ => return Err(Error::InvalidCatalog),
-        };
+        }
         Ok(AggregateDefinition {
             transition: row.aggtransfn,
             transition_strict,
             final_function: row.aggfinalfn,
             state_type: state,
             result_type: function.result,
-            initial_value,
+            initial_value: row.agginitval,
         })
     }
 }

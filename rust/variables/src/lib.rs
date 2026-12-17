@@ -14,4 +14,4 @@
 
 pub mod instance;
 
-pub use variable_types::{Isolation, Key, SessionSettings, Settings, Value};
+pub use variable_types::{Isolation, Key, SessionSettings, Source, Settings, Value};

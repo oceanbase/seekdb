@@ -1,0 +1,10 @@
+[Valid values are "local" and "cascaded".]
+relname	reloptions
+bad6	NULL
+wx	{security_barrier=true,check_option=LOCAL}
+table_name	check_option
+bad6	NONE
+wx	NONE
+[Valid values are "local" and "cascaded".]
+reloptions
+{security_barrier=true}

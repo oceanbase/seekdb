@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TABLE source (a int);
+CREATE TABLE history (event text, phase text, level_name text, arg text, target text, total bigint);
+--delimiter //
+CREATE FUNCTION log_event() RETURNS trigger AS $$
+DECLARE n bigint;
+BEGIN
+ EXECUTE 'SELECT count(*) FROM ' || quote_ident(TG_TABLE_NAME) INTO n;
+ INSERT INTO history VALUES (TG_OP,TG_WHEN,TG_LEVEL,TG_ARGV[0],TG_TABLE_NAME,n);
+ RETURN NULL;
+END;
+$$ LANGUAGE plpgsql//
+--delimiter ;
+CREATE TRIGGER pre BEFORE TRUNCATE ON source FOR EACH STATEMENT EXECUTE FUNCTION log_event('start');
+CREATE TRIGGER post AFTER TRUNCATE ON source FOR EACH STATEMENT EXECUTE FUNCTION log_event('finish');
+INSERT INTO source VALUES (1),(2);
+BEGIN;
+TRUNCATE source;
+SELECT * FROM history ORDER BY total;
+ROLLBACK;
+SELECT count(*) FROM history;
+SELECT count(*) FROM source;
+TRUNCATE source;
+SELECT * FROM history ORDER BY total;
+DROP TABLE source,history;
+DROP FUNCTION log_event();

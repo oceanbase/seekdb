@@ -1,0 +1,26 @@
+--disable_query_log
+create table pages(k int primary key);
+insert into pages select i from generate_series(1,260) g(i);
+select k from pages order by k limit 4 offset 127;
+select k from pages order by k desc offset 254 rows limit 3;
+select k from pages order by k offset 258;
+select k from pages order by k limit 0 offset 10;
+select k from pages order by k offset 300;
+select 1 as n offset 1;
+select 1 as n union all select 2 union all select 3 union all select 4 limit 2 offset 1;
+select k from pages where k<4 union all select k from pages where k>=258 limit 3 offset 2;
+select (select k from pages order by k limit 1 offset 200) as chosen;
+select exists(select k from pages where k<2 offset 1) as exhausted;
+select exists(select k from pages where k<3 offset 1) as remaining;
+select exists(select 1 offset 1) as no_rows;
+select exists(select 1 from pages limit 0) as empty_page;
+select p.k from pages p where p.k<4 and exists(select 1 from pages q where q.k<=p.k offset 1) order by 1;
+select p.k from pages p where p.k<4 and not exists(select 1 from pages q where q.k<=p.k offset 1) order by 1;
+create view page_front as select k from pages order by k limit 4 offset 127;
+create view page_tail as select k from page_front order by k offset 2;
+--kill
+--start
+select * from page_tail order by k;
+select table_name,is_updatable from information_schema.views where table_name like 'page%' and table_schema='public' order by 1;
+drop view page_tail,page_front;
+drop table pages;

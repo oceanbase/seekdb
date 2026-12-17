@@ -1,0 +1,5 @@
+id	p
+1	(1,2.5)
+2	(-3.25,4)
+3	(1e-300,Infinity)
+4	(NaN,-Infinity)

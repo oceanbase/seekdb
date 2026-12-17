@@ -56,11 +56,21 @@ impl<'a> Reader<'a> {
         self.lookup(Class::NAME_INDEX, &qualified(name, namespace))
     }
 
+    /// A tuple descriptor uses positive attnums only, including dropped
+    /// slots. The high bit of the packed int2 distinguishes system columns.
     pub(crate) fn attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
-        let rel = i64::from(rel);
+        self.attribute_range(rel, 1 << 15)
+    }
+
+    pub(crate) fn all_attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
+        self.attribute_range(rel, 1 << 16)
+    }
+
+    fn attribute_range(self, rel: Oid, end: i64) -> Result<Vec<Attribute>> {
+        let base = i64::from(rel) << 16;
         self.records(Attribute::DEF.tablet(self.db)).range(
-            &key(rel << 16),
-            Some(&key((rel + 1) << 16)),
+            &key(base),
+            Some(&key(base + end)),
             |k, v| Attribute::decode(primary(k)?, v),
         )
     }
@@ -79,7 +89,7 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn rewrite_rule(self, relation: Oid, name: &str) -> Result<Option<Rewrite>> {
-        self.lookup(Rewrite::RELATION_NAME_INDEX, &rule_key(relation, name))
+        self.lookup(Rewrite::RELATION_NAME_INDEX, &relation_name_key(relation, name))
     }
 
     pub(crate) fn outgoing(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
@@ -110,7 +120,7 @@ impl<'a> Reader<'a> {
     /// newly inserted positions that differ from the order of their OIDs.
     pub(crate) fn enum_members(self, oid: Oid) -> Result<Vec<EnumMember>> {
         let members = self.children::<EnumMember>(EnumMember::ORDER_INDEX, oid)?;
-        if !members.is_sorted_by(|a, b| a.enumsortorder < b.enumsortorder)
+        if !members.is_sorted_by(|a, b| a.enumsortorder.value() < b.enumsortorder.value())
             || members
                 .iter()
                 .any(|m| m.enumtypid != oid || m.oid < Oid(FIRST))
