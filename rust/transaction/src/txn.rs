@@ -25,6 +25,8 @@ mod directory;
 mod xid;
 pub use xid::TransactionIds;
 pub(crate) use directory::TransactionDirectory;
+mod index_changes;
+pub use index_changes::IndexChanges;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
@@ -1520,6 +1522,7 @@ pub(crate) struct State {
 // so lock release and publication stay atomic for readers and waiters.
 #[derive(Default)]
 struct LiveState {
+    index_builds: BTreeMap<TabletId, Mutex<BTreeSet<Vec<u8>>>>,
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
     statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
@@ -4309,6 +4312,16 @@ impl Engine {
                     continue;
                 }
             };
+            // Registration and writer publication use the same state lock.
+            // Even an aborted write is safe to revisit using the two snapshots.
+            if let Some(changes) = state.live.index_builds.get(&tablet) {
+                let mut keys = changes.lock().unwrap();
+                for row in mutations {
+                    if !keys.contains(row.key()) {
+                        keys.insert(row.key().to_vec());
+                    }
+                }
+            }
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {

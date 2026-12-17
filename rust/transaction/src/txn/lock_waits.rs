@@ -483,6 +483,13 @@ impl Engine {
     pub fn wait_for_relation_holders(
         &self, tx: &Transaction, relation: std::num::NonZeroU64, mode: ObjectLockMode,
     ) -> Result<()> {
+        self.wait_for_holders(tx, relation, mode, None)
+    }
+
+    pub(super) fn wait_for_holders(
+        &self, tx: &Transaction, relation: std::num::NonZeroU64, mode: ObjectLockMode,
+        source: Option<crate::mvcc::TabletId>,
+    ) -> Result<()> {
         let start = Instant::now();
         self.reader.check_owner(&tx.owner)?;
         let object = LockObject { kind: ObjectLockKind::Table, id: relation };
@@ -500,6 +507,15 @@ impl Engine {
                     holders.insert(owner);
                 }
             }
+            // Storage writers may not own SQL relation locks. Their changes
+            // before registration must be visible in the initial snapshot.
+            if let Some(tablet) = source {
+                for (&id, entry) in state.transactions.active_entries() {
+                    if entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet) {
+                        holders.insert(id);
+                    }
+                }
+            }
             holders.remove(&tx.id);
             holders
         };
@@ -508,6 +524,10 @@ impl Engine {
                 state.running()?;
                 let held = state.live.transient_object_locks.get(&holder)
                     .is_some_and(|locks| locks.iter().any(conflicts))
+                    || source.is_some_and(|tablet| state.transactions.get(&holder).is_some_and(|entry| {
+                        entry.outcome() == Outcome::Active &&
+                            entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet)
+                    }))
                     || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active
                             && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
