@@ -716,17 +716,27 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::NamedCast(value, schema, name, modifiers) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                // An empty constructor has no element from which to infer its
-                // type. Only an explicit array cast supplies it in PostgreSQL.
-                if matches!(&**value, Self::Array(query::Function::ArrayConstructor, items) if items.is_empty())
-                    && modifiers.is_empty()
+                // An explicit target supplies the element type before unknown
+                // literals and parameters default to text, even for ARRAY[].
+                if let (Self::Array(query::Function::ArrayConstructor, items), []) =
+                    (&**value, modifiers.as_ref())
                 {
                     let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
-                    if let Some(array) = oid.as_builtin().filter(|ty| ty.array_element().is_some()) {
+                    if let Some(element) = oid.as_builtin().and_then(|ty| ty.array_element()) {
+                        use sql_types::postgres::routines::Coercion;
+                        let mut operands = Vec::with_capacity(items.len());
+                        for item in items.iter() {
+                            let Some(expr) = item.bind(scope, context, location, parameters)? else {
+                                return Ok(None);
+                            };
+                            operands.push(crate::overload::coerce(
+                                catalog, expr, element.sql_type(), Coercion::Explicit,
+                            )?);
+                        }
                         return Ok(Some(Expr::Call {
                             function: query::Function::ArrayConstructor,
-                            operands: Box::new([]),
-                            return_type: array.sql_type(),
+                            operands: operands.into(),
+                            return_type: oid.sql_type(),
                             nullable: false,
                             sql: None,
                         }));
