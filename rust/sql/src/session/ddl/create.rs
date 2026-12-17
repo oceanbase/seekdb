@@ -201,6 +201,12 @@ impl Session {
                 format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)),
             ).at_offset(expression.span().start))
         };
+        if index.concurrently && table.is_partitioned() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"cannot create index on partitioned table "{}" concurrently"#, name.table),
+            ).into());
+        }
         let mut gin = None;
         for key in &index.keys {
             if let Some(class) = &key.class {
@@ -280,6 +286,9 @@ impl Session {
             generated = ddl.choose_index_name(name, &fields, exclusion)?;
             generated.as_bytes()
         };
+        if index.concurrently {
+            ddl.wait_for_index_writers(name)?;
+        }
         let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
                 && !index.keys[0].descending && !index.keys[0].nulls_first

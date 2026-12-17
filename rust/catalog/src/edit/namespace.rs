@@ -146,6 +146,16 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&new))
     }
 
+    pub fn wait_for_index_writers(&self, name: TableName<'_>) -> Result<(), Error> {
+        // Exclude competing schema changes, but let DML finish or start while
+        // existing writers drain. The build still takes Share before scanning.
+        let owner = self.lock_class(name, "r", ObjectLockMode::ShareUpdateExclusive)?;
+        self.tx.wait_for_relation_holders(
+            self.catalog.db.relation_lock(owner.oid)?, ObjectLockMode::Share,
+        )?;
+        Ok(())
+    }
+
     pub fn lock_concurrent_index_drop(&self, owner: TableName<'_>, index: ObjectAddress) -> Result<TableEdit, Error> {
         use catalog_storage::ObjectLockMode;
         let edit = self.lock_table(owner, ObjectLockMode::ShareUpdateExclusive)?;
@@ -154,7 +164,9 @@ impl CatalogEdit<'_> {
         if target.indrelid != table {
             return Err(Error::IndexNotFound);
         }
-        self.tx.wait_for_relation_holders(self.catalog.db.relation_lock(table)?)?;
+        self.tx.wait_for_relation_holders(
+            self.catalog.db.relation_lock(table)?, ObjectLockMode::AccessExclusive,
+        )?;
         // Storage revises the base tablet and retires its index atomically.
         // Serialize that final publication against new writers, not readers.
         self.catalog.lock_relation(self.tx, table, ObjectLockMode::Exclusive, false)?;

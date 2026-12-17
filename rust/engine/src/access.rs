@@ -198,6 +198,21 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
     }
 }
 
+pub(crate) fn transaction_lock_mode(mode: ObjectLockMode) -> transaction::ObjectLockMode {
+    match mode {
+        ObjectLockMode::AccessShare => transaction::ObjectLockMode::AccessShare,
+        ObjectLockMode::RowShare => transaction::ObjectLockMode::RowShare,
+        ObjectLockMode::RowExclusive => transaction::ObjectLockMode::RowExclusive,
+        ObjectLockMode::ShareUpdateExclusive => {
+            transaction::ObjectLockMode::ShareUpdateExclusive
+        }
+        ObjectLockMode::Share => transaction::ObjectLockMode::Share,
+        ObjectLockMode::ShareRowExclusive => transaction::ObjectLockMode::ShareRowExclusive,
+        ObjectLockMode::Exclusive => transaction::ObjectLockMode::Exclusive,
+        ObjectLockMode::AccessExclusive => transaction::ObjectLockMode::AccessExclusive,
+    }
+}
+
 impl StorageEngine {
     pub fn statement_writes<'a>(
         &'a self,
@@ -360,18 +375,7 @@ impl StorageEngine {
             kind,
             id: object.id,
         };
-        let mode = match mode {
-            ObjectLockMode::AccessShare => transaction::ObjectLockMode::AccessShare,
-            ObjectLockMode::RowShare => transaction::ObjectLockMode::RowShare,
-            ObjectLockMode::RowExclusive => transaction::ObjectLockMode::RowExclusive,
-            ObjectLockMode::ShareUpdateExclusive => {
-                transaction::ObjectLockMode::ShareUpdateExclusive
-            }
-            ObjectLockMode::Share => transaction::ObjectLockMode::Share,
-            ObjectLockMode::ShareRowExclusive => transaction::ObjectLockMode::ShareRowExclusive,
-            ObjectLockMode::Exclusive => transaction::ObjectLockMode::Exclusive,
-            ObjectLockMode::AccessExclusive => transaction::ObjectLockMode::AccessExclusive,
-        };
+        let mode = transaction_lock_mode(mode);
         let (timeout, expired) = if nowait {
             (
                 Duration::ZERO,

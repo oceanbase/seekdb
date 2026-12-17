@@ -198,6 +198,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
+    pub fn wait_for_index_writers(&self, name: TableName<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.wait_for_index_writers(name)?))
+    }
+
     pub fn create_index(
         &self,
         name: TableName<'_>,

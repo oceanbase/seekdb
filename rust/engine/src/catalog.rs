@@ -210,8 +210,8 @@ impl Edit for CatalogTransaction<'_> {
     fn view(&self) -> error::Result<Box<dyn View>> {
         Ok(Box::new(self.engine.catalog_snapshot(self.tx)?))
     }
-    fn wait_for_relation_holders(&self, relation: NonZeroU64) -> error::Result<()> {
-        Ok(self.engine.engine.wait_for_relation_holders(&self.tx.0, relation)
+    fn wait_for_relation_holders(&self, relation: NonZeroU64, mode: ObjectLockMode) -> error::Result<()> {
+        Ok(self.engine.engine.wait_for_relation_holders(&self.tx.0, relation, crate::access::transaction_lock_mode(mode))
             .map_err(crate::TransactionError::classify)?)
     }
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()> {

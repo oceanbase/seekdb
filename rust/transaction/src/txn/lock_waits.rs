@@ -478,18 +478,25 @@ impl Engine {
         Ok(())
     }
 
-    /// Drain only transactions that already held this relation. A queued
-    /// AccessExclusive request would also block subsequent readers and writers.
-    pub fn wait_for_relation_holders(&self, tx: &Transaction, relation: std::num::NonZeroU64) -> Result<()> {
+    /// Wait for the current conflicting holders without queuing a lock
+    /// request that would prevent new compatible work from passing.
+    pub fn wait_for_relation_holders(
+        &self, tx: &Transaction, relation: std::num::NonZeroU64, mode: ObjectLockMode,
+    ) -> Result<()> {
         let start = Instant::now();
         self.reader.check_owner(&tx.owner)?;
         let object = LockObject { kind: ObjectLockKind::Table, id: relation };
+        let wait_for_readers = !mode.compatible(ObjectLockMode::AccessShare);
+        let conflicts = |&(held, granted): &(LockObject, ObjectLockMode)| held == object && !mode.compatible(granted);
         let holders = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
-            let mut holders: BTreeSet<_> = state.first_readers(object).collect();
+            let mut holders = BTreeSet::new();
+            if wait_for_readers {
+                holders.extend(state.first_readers(object));
+            }
             for (&owner, locks) in &state.live.transient_object_locks {
-                if locks.iter().any(|(held, _)| *held == object) {
+                if locks.iter().any(conflicts) {
                     holders.insert(owner);
                 }
             }
@@ -500,8 +507,8 @@ impl Engine {
             while let Some(watch) = self.watch_row_blocker(tx, |state| {
                 state.running()?;
                 let held = state.live.transient_object_locks.get(&holder)
-                    .is_some_and(|locks| locks.iter().any(|(held, _)| *held == object))
-                    || state.transactions.get(&holder).is_some_and(|entry| {
+                    .is_some_and(|locks| locks.iter().any(conflicts))
+                    || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active
                             && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
                     });
