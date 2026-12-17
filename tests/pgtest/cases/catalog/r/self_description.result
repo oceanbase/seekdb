@@ -64,6 +64,8 @@ indexrelid	indrelid	indisprimary	indisunique	indkey
 112	2328	t	t	1
 113	1417	t	t	1
 174	1418	t	t	1
+548	2328	f	t	2
+549	1417	f	t	2
 827	826	f	t	2 3 4
 828	826	t	t	1
 2187	2611	f	f	2

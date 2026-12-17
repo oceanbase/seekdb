@@ -630,6 +630,7 @@ relations! {
         srvversion: OptionalText, srvacl: Acl, srvoptions: OptionalArray,
     }
     primary 113 pg_foreign_server_oid_index (oid);
+    index 549 pg_foreign_server_name_index (srvname) true;
 
     table ForeignTable pg_foreign_table 3118 false {
         ftrelid: OID, ftserver: OID, ftoptions: OptionalArray,
@@ -646,6 +647,7 @@ relations! {
         fdwacl: Acl, fdwoptions: OptionalArray,
     }
     primary 112 pg_foreign_data_wrapper_oid_index (oid);
+    index 548 pg_foreign_data_wrapper_name_index (fdwname) true;
 
     table Language pg_language 2612 false {
         oid: OID, lanname: NAME, lanowner: OID, lanispl: BOOL, lanpltrusted: BOOL,

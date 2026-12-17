@@ -35,6 +35,8 @@ pub use attributes::RevisionDependencies;
 pub use attribute_edit::{AttributeEdit, AttributeOperation};
 mod checks;
 mod generation;
+mod foreign;
+pub use foreign::ForeignObject;
 mod foreign_key;
 mod acl;
 pub use acl::{PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};

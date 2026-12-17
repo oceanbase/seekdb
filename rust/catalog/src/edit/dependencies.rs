@@ -164,6 +164,31 @@ impl CatalogEdit<'_> {
         let resolver = read.resolver().with_search_path(path);
         let mut blockers = Vec::new();
         for &root in roots {
+            if root.class_id == ForeignDataWrapper::DEF.oid || root.class_id == ForeignServer::DEF.oid {
+                let source = if root.class_id == ForeignDataWrapper::DEF.oid {
+                    format!("foreign-data wrapper {}", quote(read.require::<ForeignDataWrapper>(root.object_id)?.fdwname))
+                } else {
+                    format!("server {}", quote(read.require::<ForeignServer>(root.object_id)?.srvname))
+                };
+                let mut dependents = Vec::new();
+                let mut pending = vec![(root, None)];
+                while let Some((parent, via)) = pending.pop() {
+                    for dep in read.incoming(parent)? {
+                        let target = dep.edge()?.dependent;
+                        let object = if target.class_id == ForeignServer::DEF.oid {
+                            let label = format!("server {}", quote(read.require::<ForeignServer>(target.object_id)?.srvname));
+                            pending.push((target, Some(label.clone())));
+                            label
+                        } else if target.class_id == Class::DEF.oid {
+                            format!("foreign table {}", resolver.relation_label(target.object_id)?.ok_or(Error::InvalidCatalog)?)
+                        } else { continue };
+                        dependents.push(crate::Dependent { object, via: via.clone() });
+                    }
+                }
+                if !dependents.is_empty() {
+                    return Ok(Some(Error::ObjectInUse(source, dependents)));
+                }
+            }
             if root.class_id == Extension::DEF.oid {
                 let extension = read.require::<Extension>(root.object_id)?;
                 let mut blockers = BTreeMap::new();
@@ -364,6 +389,10 @@ impl CatalogEdit<'_> {
                 let trigger = writer.read.require::<Trigger>(address.object_id)?;
                 let owner = writer.read.require::<Class>(trigger.tgrelid)?;
                 self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            }
+            if address.class_id == ForeignServer::DEF.oid && !roots.contains_key(address) {
+                self.lock_record(&writer.read.require::<ForeignServer>(address.object_id)?,
+                    catalog_storage::ObjectLockKind::SchemaMember, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
             if address.class_id == Extension::DEF.oid && !roots.contains_key(address) {
                 self.lock_extension(&writer.read.require::<Extension>(address.object_id)?)?;
@@ -622,6 +651,10 @@ impl DependencyClosure<'_> {
             }
             if let Some(kind) = SupportKind::from_class(object.class_id) {
                 tables.push(kind.describe(read, object.object_id)?);
+            }
+            if object.class_id == ForeignServer::DEF.oid {
+                let server = read.require::<ForeignServer>(object.object_id)?;
+                tables.push(format!("server {}", quote(server.srvname)));
             }
             if dropping_schema && object.class_id == Statistics::DEF.oid {
                 let stats = read.require::<Statistics>(object.object_id)?;
@@ -1052,6 +1085,8 @@ impl Writer<'_> {
                 self.remove_statistics_data(oid)?;
                 self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
             }
+            id if id == ForeignServer::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignServer>(oid)?), None)?,
+            id if id == ForeignDataWrapper::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignDataWrapper>(oid)?), None)?,
             id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
             id if id == Publication::DEF.oid => self.remove(&self.read.require::<Publication>(oid)?)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,

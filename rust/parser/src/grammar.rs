@@ -3460,6 +3460,17 @@ peg::parser! {
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
+            / enabled(mode.postgres) kw("create") kw("foreign") kw("data") kw("wrapper") name:ident() {
+                Node::new(Kind::CreateForeignDataWrapper, vec![]).text(name.text)
+            }
+            / enabled(mode.postgres) kw("create") kw("server") name:ident()
+                kw("foreign") kw("data") kw("wrapper") wrapper:ident() {
+                Node::new(Kind::CreateServer, vec![Node::name(wrapper)]).text(name.text)
+            }
+            / enabled(mode.postgres) kw("drop") kind:(kw("foreign") kw("data") kw("wrapper") { Kind::DropForeignDataWrapper }
+                / kw("server") { Kind::DropServer }) present:if_exists()? name:ident() behavior:drop_behavior() {
+                Node::new(kind, vec![]).text(name.text).value(behavior | present.is_some() as u64)
+            }
             / enabled(mode.postgres) kw("create") kw("extension") absent:if_not_exists()? name:ident()
               ns:(kw("with")? kw("schema") ns:ident() { Node::name(ns) })? {
                 Node::new(Kind::CreateExtension, vec![Node::optional(ns)]).text(name.text).value(absent.is_some() as u64)

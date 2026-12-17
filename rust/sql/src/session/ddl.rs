@@ -896,6 +896,24 @@ impl Session {
                 self.alter_table(&ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
+            CreateForeignObject { name, wrapper } => {
+                ddl.create_foreign_object(name, wrapper)?;
+                if wrapper.is_some() { "CREATE SERVER" } else { "CREATE FOREIGN DATA WRAPPER" }
+            }
+            DropForeignObject { kind, name, if_exists, behavior } => {
+                if let Some(objects) = ddl.drop_foreign_object(kind, name, behavior, self.search_path())? {
+                    report_dropped(objects, notices);
+                } else if if_exists {
+                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
+                        format!(r#"{} "{name}" does not exist, skipping"#, kind.label())));
+                } else {
+                    return Err(catalog::Error::MissingMember(kind.label(), name.into()).into());
+                }
+                match kind {
+                    catalog::ForeignObject::Server => "DROP SERVER",
+                    catalog::ForeignObject::Wrapper => "DROP FOREIGN DATA WRAPPER",
+                }
+            }
             CreateExtension { name, schema, if_absent } => {
                 let access = self.read_access()?;
                 extension::create(&ddl, access.resolver()?, notices, name, schema, if_absent)?;

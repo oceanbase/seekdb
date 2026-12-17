@@ -179,6 +179,20 @@ impl Reader<'_> {
         }
         self.verify_extensions(&mut edges)?;
         self.verify_operator_classes(&mut edges)?;
+        for wrapper in self.all::<ForeignDataWrapper>()? {
+            check_name(&wrapper.fdwname)?;
+            self.verify_owner(&wrapper)?;
+        }
+        for server in self.all::<ForeignServer>()? {
+            check_name(&server.srvname)?;
+            self.verify_owner(&server)?;
+            self.require::<ForeignDataWrapper>(server.srvfdw)?;
+            ensure(edges.remove(&DependencyEdge {
+                dependent: Address::whole(ForeignServer::DEF.oid, server.oid),
+                referenced: Address::whole(ForeignDataWrapper::DEF.oid, server.srvfdw),
+                kind: Normal,
+            }))?;
+        }
         self.verify_members(&mut edges)?;
         let edge = |dependent, referenced, kind| DependencyEdge {
             dependent,

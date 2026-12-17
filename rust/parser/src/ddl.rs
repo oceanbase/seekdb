@@ -1552,6 +1552,14 @@ impl Node {
         ))
     }
 
+    pub fn server_wrapper(&self) -> Option<&[u8]> {
+        (self.kind == Kind::CreateServer).then(|| self.children[0].as_text())
+    }
+
+    pub fn drop_foreign_if_exists(&self) -> bool {
+        matches!(self.kind, Kind::DropForeignDataWrapper | Kind::DropServer) && self.value & 1 != 0
+    }
+
     pub fn extension_options(&self) -> Option<(bool, Option<&[u8]>)> {
         matches!(self.kind, Kind::CreateExtension | Kind::DropExtension).then(|| {
             (self.value & 1 != 0, self.children.first().filter(|n| n.kind != Kind::Missing).map(Node::as_text))

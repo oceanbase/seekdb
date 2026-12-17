@@ -76,6 +76,18 @@ impl OwnedRecord for Statistics {
     }
 }
 
+impl OwnedRecord for ForeignServer {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.srvowner)
+    }
+}
+
+impl OwnedRecord for ForeignDataWrapper {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.fdwowner)
+    }
+}
+
 impl OwnedRecord for Publication {
     fn owner(&self) -> Option<Oid> {
         Some(self.pubowner)
@@ -243,6 +255,24 @@ impl CatalogEdit<'_> {
                 if let Some(owner) = target {
                     let mut next = row.clone();
                     next.stxowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
+            kind if kind == ForeignServer::DEF.oid => {
+                let row = read.require::<ForeignServer>(id)?;
+                self.lock_record(&row, ObjectLockKind::SchemaMember, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.srvowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
+            kind if kind == ForeignDataWrapper::DEF.oid => {
+                let row = read.require::<ForeignDataWrapper>(id)?;
+                self.lock_record(&row, ObjectLockKind::SchemaMember, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let mut next = row.clone();
+                    next.fdwowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
             }
