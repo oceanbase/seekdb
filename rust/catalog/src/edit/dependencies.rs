@@ -193,6 +193,59 @@ impl CatalogEdit<'_> {
         Ok((!blockers.is_empty()).then_some(Error::ObjectsInUse(blockers)))
     }
 
+    /// Describe a rejected deletion without changing the selected objects.
+    /// A view's SELECT rule is internal, so show its owner and use that view
+    /// as the parent when reporting the next layer of dependents.
+    fn column_blockers(
+        &self, root: ObjectAddress, roots: &BTreeMap<ObjectAddress, DropBehavior>,
+    ) -> Result<Option<Error>, Error> {
+        let read = self.writer().read;
+        let resolver = read.resolver().with_search_path(self.path);
+        let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+        let mut pending = std::collections::VecDeque::from([(root, None)]);
+        let mut seen = BTreeSet::new();
+        let mut blockers = Vec::new();
+        while let Some((object, via)) = pending.pop_front() {
+            for row in read.incoming(object)? {
+                let edge = row.edge()?;
+                if edge.kind != DependencyKind::Normal || roots.contains_key(&edge.dependent) {
+                    continue;
+                }
+                let label = if row.classid == Rewrite::DEF.oid {
+                    let rule = read.require::<Rewrite>(row.objid)?;
+                    if rule.ev_type != "1" { continue; }
+                    let view = ObjectAddress::relation(rule.ev_class);
+                    if roots.contains_key(&view) || !seen.insert(view) { continue; }
+                    let label = format!("view {}", name(rule.ev_class)?);
+                    pending.push_back((view, Some(label.clone())));
+                    label
+                } else if row.classid == DefaultExpr::DEF.oid {
+                    let expr = read.require::<DefaultExpr>(row.objid)?;
+                    let column = ObjectAddress::column(expr.adrelid, expr.adnum)?;
+                    if roots.contains_key(&column) || !seen.insert(column) { continue; }
+                    let label = resolver.default_label(&expr)?;
+                    pending.push_back((column, Some(label.clone())));
+                    label
+                } else if row.classid == Constraint::DEF.oid {
+                    let key = read.require::<Constraint>(row.objid)?;
+                    if roots.contains_key(&ObjectAddress::relation(key.conrelid)) { continue; }
+                    if !seen.insert(edge.dependent) { continue; }
+                    format!("constraint {} on table {}", quote(key.conname), name(key.conrelid)?)
+                } else {
+                    continue;
+                };
+                blockers.push(crate::Dependent { object: label, via: via.clone() });
+            }
+        }
+        if blockers.is_empty() { return Ok(None); }
+        let table = read.require::<Class>(root.object_id)?;
+        let key = (i64::from(table.oid) << 16) | i64::from(root.sub_id);
+        let column = read.require::<Attribute>(key)?;
+        let kind = if table.relkind == "c" { "composite type" } else { "table" };
+        let label = format!("column {} of {kind} {}", quote(column.attname), name(table.oid)?);
+        Ok(Some(Error::ObjectInUse(label, blockers)))
+    }
+
     /// Each ALTER subcommand owns its drop policy. Build one closure so
     /// shared dependents are locked and removed only once.
     pub fn plan_deletions(
@@ -211,23 +264,8 @@ impl CatalogEdit<'_> {
             if matches!(error, Error::DependentObjects) {
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id > 0) {
                     if roots[root] != DropBehavior::Restrict { continue; }
-                    let row = writer.read.require::<Class>(root.object_id)?;
-                    if row.relkind != "c" { continue; }
-                    let key = (i64::from(row.oid) << 16) | i64::from(root.sub_id);
-                    let column = writer.read.require::<Attribute>(key)?;
-                    let mut blockers = Vec::new();
-                    for dep in writer.read.incoming(*root)? {
-                        if dep.classid == Constraint::DEF.oid && dep.deptype == "n" {
-                            let key = writer.read.require::<Constraint>(dep.objid)?;
-                            let owner = writer.read.require::<Class>(key.conrelid)?;
-                            blockers.push(crate::Dependent::from(format!(
-                                "constraint {} on table {}", quote(key.conname), quote(owner.relname),
-                            )));
-                        }
-                    }
-                    if !blockers.is_empty() {
-                        let label = format!("column {} of composite type {}", quote(column.attname), quote(row.relname));
-                        return Err(Error::ObjectInUse(label, blockers));
+                    if let Some(blocked) = self.column_blockers(*root, &roots)? {
+                        return Err(blocked);
                     }
                 }
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
@@ -424,6 +462,7 @@ fn deletion_order(
     pending.sort_unstable_by_key(|(_, mode)| *mode == DropBehavior::Cascade);
     let mut children = BTreeMap::new();
     let mut required = BTreeSet::new();
+    let mut owners = BTreeMap::new();
     while let Some((object, behavior)) = pending.pop() {
         if children.contains_key(&object) || children.contains_key(&object.parent()) {
             continue;
@@ -443,6 +482,7 @@ fn deletion_order(
             if roots.contains_key(&object) {
                 required.insert(edge.referenced);
             } else {
+                owners.insert(object, edge.referenced);
                 pending.push((edge.referenced, behavior));
             }
         }
@@ -477,7 +517,9 @@ fn deletion_order(
     let mut order = Vec::with_capacity(children.len());
     let mut visited = BTreeSet::new();
     let mut stack = Vec::new();
-    for &start in children.keys() {
+    // Start at the requested objects. An earlier attnum may itself depend
+    // on a later column and must not jump ahead of its siblings.
+    for &start in roots.keys().chain(children.keys()) {
         stack.push((covering(start), false));
         while let Some((object, expanded)) = stack.pop() {
             if expanded {
@@ -486,6 +528,12 @@ fn deletion_order(
                 stack.push((object, true));
                 for &child in children.get(&object).ok_or(Error::InvalidCatalog)? {
                     stack.push((covering(child), false));
+                    // A view depends on the source through its SELECT rule.
+                    // Visit the owner here so the rule precedes the view and
+                    // the view precedes the source, regardless of OID order.
+                    if let Some(&owner) = owners.get(&child) {
+                        stack.push((covering(owner), false));
+                    }
                 }
             }
         }
@@ -579,7 +627,9 @@ impl DependencyClosure<'_> {
             }
             if object.class_id == DefaultExpr::DEF.oid {
                 let value = read.require::<DefaultExpr>(object.object_id)?;
-                if !self.selected.contains(&ObjectAddress::relation(value.adrelid)) {
+                if !self.selected.contains(&ObjectAddress::relation(value.adrelid))
+                    && !roots.contains(&ObjectAddress::column(value.adrelid, value.adnum)?)
+                {
                     let label = resolver.default_label(&value)?;
                     if !tables.contains(&label) { tables.push(label); }
                 }
@@ -1081,9 +1131,7 @@ mod tests {
             [part, owner]
         );
         let order = plan(&[source], Cascade, &edges).unwrap();
-        assert_eq!(order.len(), 3);
-        assert_eq!(order[0], part);
-        assert!(order.contains(&owner));
+        assert_eq!(order, [part, owner, source]);
     }
 
     #[test]

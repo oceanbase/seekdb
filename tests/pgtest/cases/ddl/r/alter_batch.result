@@ -28,3 +28,5 @@ attnum	attisdropped
 8	f
 x
 y
+Warnings:
+NOTICE	00000	drop cascades to view vx

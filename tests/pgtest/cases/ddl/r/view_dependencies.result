@@ -22,6 +22,8 @@ pair
 totals
 Warnings:
 NOTICE	00000	view "missing" does not exist, skipping
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
 relname
 labels
 metadata

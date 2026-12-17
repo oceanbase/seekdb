@@ -32,7 +32,7 @@ impl Session {
         let owner = relation.name();
         let resolver = access.resolver()?;
         let functions = super::super::functions::Calls::new(self, access);
-        let merged = functions.evaluate(|eval| {
+        let outcome = functions.evaluate(|eval| {
             let mut dropped_checks = std::collections::BTreeMap::new();
             let mut added = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
             let mut drops = std::collections::BTreeMap::<&[u8],std::collections::BTreeSet<catalog::Oid>>::new();
@@ -301,7 +301,8 @@ impl Session {
                 Ok(())
             })
         })?;
-        super::merged_constraints(notices, merged);
+        super::report_dropped(outcome.cascaded, notices);
+        super::merged_constraints(notices, outcome.merged);
         *settings = functions.changes();
         Ok(())
     }

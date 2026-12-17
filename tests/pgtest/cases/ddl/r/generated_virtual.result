@@ -31,6 +31,8 @@ k	n	id	other	extra
 2	5	1	2	0
 2	5	2	2	0
 NULL	NULL	3	NULL	NULL
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
 id	other
 1	2
 2	2

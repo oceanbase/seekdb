@@ -190,12 +190,18 @@ impl<'a> Alteration<'a> {
 }
 
 #[derive(Default)]
+pub struct AlterNotices {
+    pub merged: Vec<String>,
+    pub cascaded: Vec<String>,
+}
+
+#[derive(Default)]
 struct RowPhase<'a> {
     foreign_keys: Vec<catalog::ForeignKey>,
     rows: Vec<RowWork<'a>>,
     indexes: Vec<catalog::IndexBuild>,
     record_indexes: catalog::RecordIndexes,
-    merged: Vec<String>,
+    notices: AlterNotices,
 }
 
 impl<'bind> PreparedAlter<'bind> {
@@ -349,7 +355,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         expected: RelationVersion,
         mode: AlterMode,
         mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
-    ) -> error::Result<Vec<String>> {
+    ) -> error::Result<AlterNotices> {
         self.execute(|catalog| {
             let tree = catalog.lock_alteration(name, expected, mode.lock())?;
             let mut changes = RelationChanges::default();
@@ -403,7 +409,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             if !changes.options.is_empty() {
                 self.with_catalog(|edit| Ok(edit.alter_options(name, &changes.options)?))?;
             }
-            let merged = self.finish_alter(work)?;
+            let notices = self.finish_alter(work)?;
             for id in changes.required_validations {
                 self.validate_required(id)?;
             }
@@ -414,7 +420,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     self.apply_persistence(edit.stage_persistence(name, unlogged, Some(original_columns))?)
                 })?;
             }
-            Ok(merged)
+            Ok(notices)
         })
     }
 
@@ -454,7 +460,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             mut tables,
             owners,
         } = tree;
-        let mut merged = Vec::new();
+        let mut notices = AlterNotices::default();
         // Stage every target's catalog changes before reading any of
         // their rows. A conflict on a later partition must win over an
         // earlier partition's data error.
@@ -464,7 +470,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         catalog.lock_foreign_relations(&recheck)?;
         let refresh = !deletions.is_empty() || !parents.is_empty();
         if !deletions.is_empty() {
-            let closure = catalog.plan_deletions(deletions.into_iter())?;
+            let closure = catalog.plan_deletions(deletions.iter().copied())?;
+            if deletions.iter().any(|(_, mode)| *mode == DropBehavior::Cascade) {
+                let roots: Vec<_> = deletions.iter().map(|(root, _)| *root).collect();
+                notices.cascaded = closure.cascade_notices(&roots, self.path)?;
+            }
             for (edit, plan) in tables.iter().zip(&mut plans[parents.len()..]) {
                 if let Some(plan) = plan {
                     closure.apply_column_drops(edit.table().oid, &mut plan.schema)?;
@@ -486,7 +496,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     mode,
                     &mut plans[i + 1..],
                     inherited,
-                    &mut merged,
+                    &mut notices.merged,
                     &mut record_indexes,
                 )?
             } else {
@@ -507,12 +517,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let next = if mode != AlterMode::Definition {
                 self.stage_validation(edit, plan)?
             } else if !refresh && serials.is_empty() {
-                self.stage_alteration(catalog, edit, plan, None, &mut merged, &mut check_names, &mut record_indexes)?
+                self.stage_alteration(catalog, edit, plan, None, &mut notices.merged, &mut check_names, &mut record_indexes)?
             } else {
                 // See our own deletes and prior targets before reconciling
                 // constraint and index names.
                 self.with_catalog(|catalog| {
-                    self.stage_alteration(&catalog, edit, plan, inherited, &mut merged, &mut check_names, &mut record_indexes)
+                    self.stage_alteration(&catalog, edit, plan, inherited, &mut notices.merged, &mut check_names, &mut record_indexes)
                 })?
             };
             work.extend(next);
@@ -549,11 +559,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             rows: work,
             indexes,
             record_indexes,
-            merged,
+            notices,
         })
     }
 
-    fn finish_alter(&self, work: RowPhase<'_>) -> error::Result<Vec<String>> {
+    fn finish_alter(&self, work: RowPhase<'_>) -> error::Result<AlterNotices> {
         for task in work.rows {
             self.apply_rows(task)?;
         }
@@ -562,6 +572,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         for fk in work.foreign_keys {
             self.validate_foreign_key(fk)?;
         }
-        Ok(work.merged)
+        Ok(work.notices)
     }
 }

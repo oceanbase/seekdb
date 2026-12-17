@@ -53,4 +53,6 @@ nums	k	23
 subt	v	23
 relname	attname	atttypid
 converted	id	23
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects
 relname	attname	atttypid

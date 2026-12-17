@@ -44,7 +44,7 @@ mod view;
 
 pub use catalog::DropBehavior;
 pub use relation::CreateTable;
-pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterMode, LockedTable};
+pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
 pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
 pub use index::IndexKind;
 pub use partition::{PartitionKey, PartitionOptions};
