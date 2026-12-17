@@ -45,7 +45,10 @@ impl Session {
             let mut column = binding::ddl::bind_column_type(1, target.name, base, true, true)
                 .map_err(crate::ddl::column_error)?;
             crate::ddl::resolve_column_type(resolver, base, &mut column)?;
-            column.sql_type.ok_or_else(sql_error::unsupported)?
+            let declared = column.sql_type.ok_or_else(sql_error::unsupported)?;
+            // PostgreSQL stores the base OID, typmod and collation. The LOB
+            // storage tier of a table column is not part of a domain type.
+            resolver.resolve_type(declared.oid(), declared.typmod(), declared.collation_oid())?
         };
         let default = default.filter(|n| n.kind() != parser::NodeKind::Null || ty.is_domain());
         if !ty.supports_value() && (default.is_some() || !checks.is_empty()) {

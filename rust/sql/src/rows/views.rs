@@ -84,7 +84,7 @@ impl Access<'_> {
                     }
                     self.writable_view(relation, kind, depth + 1)?
                 } else {
-                    if relation.has_ordinary_children() {
+                    if relation.has_ordinary_children()? {
                         return Err(sql_error::unsupported());
                     }
                     ViewWrite {

@@ -279,7 +279,11 @@ impl CatalogEdit<'_> {
                     let key = read.require::<Constraint>(row.objid)?;
                     if roots.contains_key(&ObjectAddress::relation(key.conrelid)) { continue; }
                     if !seen.insert(edge.dependent) { continue; }
-                    format!("constraint {} on table {}", quote(key.conname), name(key.conrelid)?)
+                    if key.contypid != Oid::INVALID {
+                        format!("constraint {}", quote(key.conname))
+                    } else {
+                        format!("constraint {} on table {}", quote(key.conname), name(key.conrelid)?)
+                    }
                 } else {
                     continue;
                 };

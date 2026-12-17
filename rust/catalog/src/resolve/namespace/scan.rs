@@ -43,7 +43,7 @@ enum Root {
 impl ResolvedRelation<'_, '_> {
     pub fn scan_definition(self) -> Result<ScanDefinition> {
         let reader = self.reader;
-        let descendants = self.has_ordinary_children();
+        let descendants = self.has_ordinary_children()?;
         let version = self.revision()?;
         let cached = if self.is_system() {
             Some(self.open()?)

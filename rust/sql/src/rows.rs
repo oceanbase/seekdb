@@ -320,7 +320,7 @@ impl Access<'_> {
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
                 // Point plans only store a relation version. Rebind the
                 // projection and predicate when grants are column-specific.
-                if r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()
+                if r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()
                 {
                     Ok(None)
@@ -402,7 +402,7 @@ impl Access<'_> {
                 actions = route.actions;
                 return Ok((route.base, None));
             }
-            if !insert && relation.has_ordinary_children() {
+            if !insert && relation.has_ordinary_children()? {
                 if let Some(children) = descendants {
                     let family = relation.open_for_scan()?;
                     children.extend(family.leaves().iter().skip(1).cloned());

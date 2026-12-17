@@ -730,6 +730,11 @@ impl Session {
                             statement.metadata.usage.record(generic);
                             let values = crate::relation_names::bind(access, types, &values)?.into_owned();
                             Ok(ReadExecution::Ordinary(plan, values))
+                        }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+                            // The recompiled SQL belongs to PREPARE. Its offset
+                            // cannot be applied to the current EXECUTE text.
+                            Ok(located) => located.diagnostic.into(),
+                            Err(error) => error,
                         })
                     }
                     Statement::Write(write) => {

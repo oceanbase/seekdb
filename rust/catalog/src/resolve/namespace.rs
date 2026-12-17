@@ -705,13 +705,16 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(table)
     }
 
-    pub fn has_ordinary_children(&self) -> bool {
-        self.class.relkind == "r" && self.class.relhassubclass != 0
+    pub fn has_ordinary_children(&self) -> Result<bool> {
+        // relhassubclass may remain set after the last child goes away.
+        // Binding and opening the scan must agree on the hidden key layout.
+        Ok(self.class.relkind == "r" && self.class.relhassubclass != 0
+            && !self.reader.children::<Inheritance>(Oid(2187), self.class.oid)?.is_empty())
     }
 
     pub fn open_for_scan(&self) -> Result<Relation> {
         let root = self.open()?;
-        if !self.has_ordinary_children() {
+        if !self.has_ordinary_children()? {
             return Ok(root);
         }
         self.reader.with_descendants(root)
