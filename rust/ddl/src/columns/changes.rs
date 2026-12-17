@@ -30,8 +30,8 @@ pub(super) enum Conversion {
 }
 
 /// Composite attributes use the same representation as table columns.
-pub fn retype_column(column: &mut VersionedColumn, next: ColumnDefinition) -> bool {
-    apply_type(column, next, false)
+pub fn retype_column(column: &mut VersionedColumn, next: ColumnDefinition) {
+    apply_type(column, next, false);
 }
 
 fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bool) -> bool {
@@ -351,18 +351,12 @@ impl Alteration<'_> {
                     self.identity_changes.entry(oid).or_default().push(delta);
                 }
             }
-            Default(value) => {
-                column.storage.has_current_default = value.is_some();
-                column.storage.current_default_is_expression = value.is_some();
-                column.storage.current_default = value.unwrap_or_default();
-            }
+            Default(value) => column.storage.replace_default_expression(value),
             Generation { replace } => {
                 // The final expression is bound after all edits have supplied
                 // their column identities. Remove the old encoded expression now.
                 column.generated = false;
-                column.storage.has_current_default = false;
-                column.storage.current_default_is_expression = false;
-                column.storage.current_default.clear();
+                column.storage.replace_default_expression(None);
                 if replace {
                     self.regenerated.insert(id);
                 }

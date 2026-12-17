@@ -330,6 +330,16 @@ pub struct ColumnStorage {
     pub current_default: Vec<u8>,
 }
 
+impl ColumnStorage {
+    /// A new expression changes future writes only. The missing value for
+    /// older tuples belongs to the generation that introduced the column.
+    pub fn replace_default_expression(&mut self, expression: Option<Vec<u8>>) {
+        self.has_current_default = expression.is_some();
+        self.current_default_is_expression = expression.is_some();
+        self.current_default = expression.unwrap_or_default();
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompressionMethod {
     Pglz,

@@ -77,7 +77,6 @@ impl<'a> Alteration<'a> {
         }
     }
 
-
     fn needs_rebind(&self) -> bool {
         !self.type_changes.is_empty() || !self.regenerated.is_empty()
     }
@@ -577,12 +576,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         column: &str,
-        bind: impl Fn(&mut catalog_types::column_history::ColumnDefinition) -> error::Result<()>,
+        bind: impl Fn(&catalog_types::column_history::ColumnDefinition) -> error::Result<Option<Vec<u8>>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
             for edit in catalog.lock_attributes(name, expected, column, catalog::AttributeOperation::Default)? {
                 let mut definition = catalog.default_column(&edit)?;
-                bind(&mut definition)?;
+                let expression = bind(&definition)?;
+                definition.storage.replace_default_expression(expression);
                 catalog.stage_column_default(&edit, &definition)?;
                 if let Some((tablet, revision)) = catalog.publish_attribute(edit)? {
                     self.storage

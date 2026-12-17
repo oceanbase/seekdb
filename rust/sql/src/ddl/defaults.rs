@@ -31,7 +31,16 @@ pub(crate) fn declaration<'a>(
         .iter()
         .find(|n| n.kind() == NodeKind::ColumnDefault)
     {
-        return set(resolver, context, column, Some(node), addition);
+        if addition.is_none() {
+            let expression = current(resolver, context, column, Some(node))?;
+            column.storage.replace_default_expression(expression);
+            return Ok(None);
+        }
+        let Some(assigned) = bind(resolver, context, column, Some(node))? else {
+            column.storage.replace_default_expression(None);
+            return Ok(None);
+        };
+        return install(resolver, column, assigned, addition);
     }
     if let Some(context) = addition.filter(|_| !column.generated && column.identity.is_none()) {
         if let Some(ty) = column.sql_type.as_ref().filter(|ty| ty.is_domain()) {
@@ -39,20 +48,37 @@ pub(crate) fn declaration<'a>(
                 // ADD needs the historical value, but future writes should
                 // still consult the type, not a copied column default.
                 let program = super::compile_assignment(&value, &[], column)?;
-                return backfill(column, program, &value, Some(context), false);
+                return backfill(column, program, &value, context);
             }
         }
     }
     Ok(None)
 }
 
-pub(crate) fn set<'a>(
+pub(crate) fn current(
     resolver: Resolver<'_, '_>,
     context: BindingContext<'_>,
-    column: &mut ColumnDefinition,
+    column: &ColumnDefinition,
     value: Option<&Node>,
-    addition: Option<scalar::EvalContext<'a>>,
-) -> error::Result<Option<row_store::RowTransform<'a>>> {
+) -> error::Result<Option<Vec<u8>>> {
+    let Some(assigned) = bind(resolver, context, column, value)? else {
+        return Ok(None);
+    };
+    let program = super::compile_assignment(&assigned, &[], column)?;
+    // Check string input at definition time, without evaluating volatile defaults.
+    if value.map(parser::default_source).and_then(Node::literal)
+        .is_some_and(|v| v.kind == parser::LiteralKind::String) {
+        program.evaluate(&[])?;
+    }
+    encode(resolver, assigned).map(Some)
+}
+
+fn bind(
+    resolver: Resolver<'_, '_>,
+    context: BindingContext<'_>,
+    column: &ColumnDefinition,
+    value: Option<&Node>,
+) -> error::Result<Option<query::Expr>> {
     let node = value.map(parser::default_source);
     // A typed NULL suppresses an inherited default. DROP DEFAULT has no node.
     if let Some(node) = node.filter(|n| n.kind() != NodeKind::Null
@@ -61,15 +87,13 @@ pub(crate) fn set<'a>(
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;
-        let literal = node
-            .literal()
-            .is_some_and(|v| v.kind == parser::LiteralKind::String);
-        return install(resolver, column, assigned, addition, literal);
+        return Ok(Some(assigned));
     }
-    column.storage.has_current_default = false;
-    column.storage.current_default_is_expression = false;
-    column.storage.current_default.clear();
     Ok(None)
+}
+
+fn encode(resolver: Resolver<'_, '_>, assigned: query::Expr) -> error::Result<Vec<u8>> {
+    query::codec::encode_default(assigned, &resolver).map_err(|_| sql_error::unsupported())
 }
 
 pub(crate) fn serial<'a>(
@@ -81,7 +105,7 @@ pub(crate) fn serial<'a>(
     let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
     let assigned = binding::ddl::serial_default(&lookup, sequence, ty)?;
-    install(resolver, column, assigned, addition, false)
+    install(resolver, column, assigned, addition)
 }
 
 fn install<'a>(
@@ -89,14 +113,13 @@ fn install<'a>(
     column: &mut ColumnDefinition,
     assigned: query::Expr,
     addition: Option<scalar::EvalContext<'a>>,
-    literal: bool,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let program = super::compile_assignment(&assigned, &[], column)?;
-    let transform = backfill(column, program, &assigned, addition, literal)?;
-    column.storage.current_default =
-        query::codec::encode_default(assigned, &resolver).map_err(|_| sql_error::unsupported())?;
-    column.storage.has_current_default = true;
-    column.storage.current_default_is_expression = true;
+    let transform = match addition {
+        Some(context) => backfill(column, program, &assigned, context)?,
+        None => None,
+    };
+    column.storage.replace_default_expression(Some(encode(resolver, assigned)?));
     Ok(transform)
 }
 
@@ -104,23 +127,12 @@ fn backfill<'a>(
     column: &mut ColumnDefinition,
     program: std::sync::Arc<scalar::PhysicalExpr>,
     assigned: &query::Expr,
-    addition: Option<scalar::EvalContext<'a>>,
-    literal: bool,
+    context: scalar::EvalContext<'a>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    let volatile = assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable);
-    let mut per_row = None;
-    // Validate unknown strings with the type input function. Only an
-    // addition needs a missing value or a program for preexisting rows.
-    if let Some(context) = addition.filter(|_| volatile) {
-        per_row = Some(crate::row_transform(program, context));
-    } else if addition.is_some() || literal {
-        let value = match addition {
-            Some(context) => program.evaluate_with_context(&[], context)?,
-            None => program.evaluate(&[])?,
-        };
-        if addition.is_some() {
-            row_store::set_missing_value(column, value)?;
-        }
+    if assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
+        return Ok(Some(crate::row_transform(program, context)));
     }
-    Ok(per_row)
+    let value = program.evaluate_with_context(&[], context)?;
+    row_store::set_missing_value(column, value)?;
+    Ok(None)
 }

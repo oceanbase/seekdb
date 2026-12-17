@@ -94,7 +94,8 @@ impl Session {
                 }
             }
             if let Some(value) = default {
-                crate::ddl::defaults::set(resolver, context, column, Some(value), None)?;
+                let expression = crate::ddl::defaults::current(resolver, context, column, Some(value))?;
+                column.storage.replace_default_expression(expression);
             }
         }
         Ok(result)

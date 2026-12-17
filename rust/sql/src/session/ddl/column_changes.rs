@@ -598,9 +598,7 @@ fn apply_column<'a, 'eval>(
             AttributeChange::Generation { replace: expression.is_some() }
         }
         ColumnChange::Default(_, value) => {
-            let mut bound = column.clone();
-            change_default(&mut bound, resolver, context, relname, value)?;
-            AttributeChange::Default(bound.storage.has_current_default.then_some(bound.storage.current_default))
+            AttributeChange::Default(bind_default(column, resolver, context, relname, value)?)
         }
         ColumnChange::Drop { .. } | ColumnChange::Primary { .. }
         | ColumnChange::Type { .. } | ColumnChange::Add { .. } => unreachable!(),
@@ -622,13 +620,13 @@ fn identity_error(relname: &str, column_name: &[u8], dropping: bool) -> error::E
     report.into()
 }
 
-pub(super) fn change_default(
-    column: &mut catalog_types::column_history::ColumnDefinition,
+pub(super) fn bind_default(
+    column: &catalog_types::column_history::ColumnDefinition,
     resolver: catalog::Resolver<'_, '_>,
     context: binding::BindingContext<'_>,
     relname: &str,
     value: Option<&parser::Node>,
-) -> error::Result<()> {
+) -> error::Result<Option<Vec<u8>>> {
     let column_name = &column.name;
     if column.identity.is_some() {
         return Err(identity_error(relname, column_name, value.is_none()));
@@ -647,8 +645,7 @@ pub(super) fn change_default(
         ));
         return Err(report.into());
     }
-    crate::ddl::defaults::set(resolver, context, column, value, None)?;
-    Ok(())
+    crate::ddl::defaults::current(resolver, context, column, value)
 }
 
 fn bind_identity(

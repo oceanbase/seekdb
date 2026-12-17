@@ -14,7 +14,7 @@
 
 //! Resolve the target once and dispatch standalone operations. The batch
 //! path binds against locked descriptors and publishes a single layout.
-use super::{column_changes::change_default, Ddl, Session};
+use super::{column_changes::bind_default, Ddl, Session};
 use crate::ddl::alter::{AlterTable, AlterTableCmd as Cmd};
 use crate::{ColumnChange, TableReference};
 
@@ -180,7 +180,7 @@ impl Session {
                     .compile_settings()
                     .binding(owner.schema.as_bytes(), false);
                 return ddl.alter_default(owner, expected, text(column)?, |def| {
-                    change_default(def, resolver, context, owner.table, *value)
+                    bind_default(def, resolver, context, owner.table, *value)
                 });
             }
             _ => {}
