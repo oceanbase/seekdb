@@ -3292,12 +3292,13 @@ peg::parser! {
                     / kw("as") source:sql_body() kw("language") kw("plpgsql") { source }) {?
                 Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,body]).value(replace.is_some() as u64))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("trigger") name:ident()
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0})
                 events:((kw("insert") {(4, vec![])} / kw("delete") {(8, vec![])}
                     / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? { (16, cols.unwrap_or_default()) }
                     / kw("truncate") {(32, vec![])}) ++ kw("or"))
                 kw("on") table:relation_name()
+                properties:(enabled(constraint.is_some()) value:constraint_property() { value })*
                 old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
                 row:(kw("for") kw("each")?
                     level:(kw("statement") {0} / kw("row") {1}) {level})?
@@ -3317,6 +3318,12 @@ peg::parser! {
                 children.push(old.unwrap_or_else(|| Node::new(Kind::Missing, vec![])));
                 children.push(Node::new(Kind::ColumnList, columns));
                 children.push(Node::optional(condition));
+                if constraint.is_some() {
+                    if kind & 3 != 1 || replace.is_some() { return Err("AFTER ROW constraint trigger"); }
+                    let props = Node::new(Kind::ConstraintTiming, properties);
+                    if props.key_property_error().is_some() { return Err("valid constraint trigger timing"); }
+                    children.push(props);
+                }
                 children.extend(args);
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))

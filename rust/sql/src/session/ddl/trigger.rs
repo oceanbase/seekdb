@@ -69,7 +69,7 @@ pub(super) fn execute(
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {
-            replace,
+            timing, replace,
             name,
             table,
             function,
@@ -115,7 +115,7 @@ pub(super) fn execute(
             }
             let condition = condition.map(|(source, _)| text(source)).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments,
-                old_table.map(text).transpose()?, &columns, condition, replace)?;
+                old_table.map(text).transpose()?, &columns, condition, replace, timing.map(crate::ddl::definition::key_timing))?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {

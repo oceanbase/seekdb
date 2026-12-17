@@ -722,6 +722,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     }
                 }
                 triggers.push(crate::StatementTrigger {
+                    constraint: trigger.tgconstraint,
+                    timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
+                        else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
+                        else { crate::ConstraintTiming::Immediate },
                     name: trigger.tgname.clone(),
                     kind: trigger.tgtype,
                     condition: trigger.tgqual.clone(),

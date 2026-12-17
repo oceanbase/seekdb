@@ -95,7 +95,7 @@ impl Datum {
 
     fn display(&self, resolver: Resolver<'_, '_>) -> error::Result<String> {
         match self {
-            Self::Null => Ok("<NULL>".into()),
+            Self::Null | Self::AbsentRow(_) => Ok("<NULL>".into()),
             Self::Text(s) => Ok(s.clone()),
             _ => {
                 let mut out = vec![b'('];
@@ -736,6 +736,7 @@ impl Session {
             };
             define("tg_name".into(), &trigger.name);
             define("tg_op".into(), op);
+            define("tg_relname".into(), &table.name);
             define("tg_table_name".into(), &table.name);
             define("tg_table_schema".into(), &table.schema_name);
             define("tg_level".into(), "ROW");

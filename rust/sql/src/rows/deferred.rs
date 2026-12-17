@@ -51,6 +51,7 @@ struct Event {
 }
 
 enum Check {
+    Trigger(Box<super::write::AfterRow>),
     Reference { key: Vec<u8>, parent_change: bool },
     Index {
         index: Oid,
@@ -97,6 +98,10 @@ impl DeferredChecks {
             check: Check::Reference { key: identity(values)?, parent_change },
         });
         Ok(())
+    }
+
+    pub(super) fn record_trigger(&mut self, relation: Oid, constraint: Oid, row: super::write::AfterRow) {
+        self.events.push(Event { pending: true, relation, constraint, check: Check::Trigger(Box::new(row)) });
     }
 
     pub(super) fn record_indexes(
@@ -199,17 +204,40 @@ impl DeferredChecks {
     }
 
     pub(crate) fn validate(
-        &self, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
+        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
     ) -> error::Result<()> {
-        self.validate_selected(store, tx, path, None)
+        self.validate_selected(session, store, tx, path, None)
     }
 
     pub(crate) fn validate_selected(
-        &self, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
+        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
         selected: Option<&BTreeSet<Oid>>,
     ) -> error::Result<()> {
         if self.events.is_empty() {
             return Ok(());
+        }
+        // A deferred trigger can itself enqueue constraints. Process each
+        // generation before opening the final-state index and FK snapshots.
+        let mut nested = Self::default();
+        for event in &self.events {
+            if event.pending && selected.is_none_or(|ids| ids.contains(&event.constraint)) {
+                if let Check::Trigger(row) = &event.check {
+                    row.fire(session, tx, &mut nested)?;
+                }
+            }
+        }
+        let current = &mut nested;
+        let mut offset = 0;
+        while offset < current.events.len() {
+            let end = current.events.len();
+            let mut extra = Self::default();
+            for event in &current.events[offset..end] {
+                if let Check::Trigger(row) = &event.check {
+                    row.fire(session, tx, &mut extra)?;
+                }
+            }
+            current.append(extra);
+            offset = end;
         }
         let engine = store.engine();
         let catalog = store.catalog()?;
@@ -217,8 +245,9 @@ impl DeferredChecks {
         let resolver = catalog.resolver(&snapshot).with_search_path(path);
         let mut checked = BTreeSet::new();
         let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
-        for event in &self.events {
-            if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
+        for event in self.events.iter().filter(|event| selected.is_none_or(|ids| ids.contains(&event.constraint)))
+            .chain(&nested.events) {
+            if !event.pending || matches!(event.check, Check::Trigger(_)) {
                 continue;
             }
             let Check::Reference { key, parent_change } = &event.check else {

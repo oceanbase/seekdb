@@ -985,7 +985,7 @@ impl Session {
             })?;
             if implicit {
                 if let Some(tx) = access.owner {
-                    checks.borrow().validate(&session.instance, tx, session.search_path())?;
+                    checks.borrow().validate(session, &session.instance, tx, session.search_path())?;
                 }
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
@@ -1286,7 +1286,7 @@ impl Session {
             return Ok(());
         };
         if !deferred {
-            self.deferred.validate_selected(&self.instance, tx, self.search_path(), selected.as_ref())?;
+            self.deferred.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref())?;
         }
         self.deferred.set_mode(selected.as_ref(), deferred);
         Ok(())
@@ -1424,7 +1424,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx, self.search_path())
+                pending.validate(self, &self.instance, &tx, self.search_path())
                     .and_then(|()| self.drop_temporary_tables(&tx, &pending.drop_on_commit))
                     .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };

@@ -646,7 +646,7 @@ impl Session {
                 };
                 result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
             })?;
-            writer.fire_after_rows(relation)?;
+            writer.fire_after_rows()?;
             self.finish_writes(access, writer, pending)?;
         }
         self.fire_triggers(writer, &table, event, false, pending)?;
@@ -767,7 +767,7 @@ impl Session {
                 catalog.key_relation(&snapshot, action.child())?
             };
             action.apply(&mut nested, catalog, &snapshot, &child)?;
-            nested.fire_after_rows(&child)?;
+            nested.fire_after_rows()?;
             pending.append(std::mem::take(&mut nested.trigger_checks));
             work.append(nested.take_references());
             if let Some(event) = event {
@@ -912,7 +912,7 @@ impl Session {
 
         if implicit && result.is_ok() {
             let pending = std::mem::take(&mut self.deferred);
-            if let Err(error) = pending.validate(&instance, &txn, self.search_path())
+            if let Err(error) = pending.validate(self, &instance, &txn, self.search_path())
                 .and_then(|()| self.drop_temporary_tables(&txn, &pending.drop_on_commit))
             {
                 let _ = engine.abort(&txn);

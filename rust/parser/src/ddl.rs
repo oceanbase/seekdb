@@ -2832,7 +2832,7 @@ pub enum PartitionAction<'a> {
 
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
+    Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2852,7 +2852,8 @@ impl Node {
                 old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
                 columns: &self.children[4].children,
                 condition: (self.children[5].kind == Kind::Where).then(|| (self.children[5].as_text(), &self.children[5].children[0])),
-                arguments: &self.children[6..],
+                timing: self.children.get(6).filter(|n| n.kind == Kind::ConstraintTiming).map(Node::key_timing),
+                arguments: &self.children[if self.children.get(6).is_some_and(|n| n.kind == Kind::ConstraintTiming) { 7 } else { 6 }..],
             },
             Kind::DropStatementTrigger => StatementTrigger::Drop {
                 name: self.children[0].as_text(), table: relation(1), if_exists: self.children.len() > 2,

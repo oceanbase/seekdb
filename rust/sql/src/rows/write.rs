@@ -19,10 +19,19 @@ use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
 pub(crate) struct AfterRow {
+    table: Relation,
     old: Option<Vec<ScalarValue>>,
     new: Option<Vec<ScalarValue>>,
-    // Positions in this statement's immutable row trigger descriptor.
-    triggers: Vec<usize>,
+    // Position in this statement's immutable row trigger descriptor.
+    trigger: usize,
+}
+
+impl AfterRow {
+    pub(super) fn fire(&self, session: &crate::Session, tx: &engine::Transaction, checks: &mut super::DeferredChecks) -> error::Result<()> {
+        session.row_blocks(tx, &self.table, Some(&[self.trigger]), self.old.as_deref(),
+            self.new.as_deref(), &[], checks)?;
+        Ok(())
+    }
 }
 
 pub(crate) struct Writer<'a> {
@@ -83,10 +92,9 @@ impl Writer<'_> {
     // PostgreSQL evaluates WHEN on the final row image immediately,
     // but invokes matching AFTER functions only at statement end.
     fn queue_after_row(
-        &mut self, table: &Relation, event: catalog::TriggerEvent,
+        &mut self, table: &Relation, leaf: &Relation, event: catalog::TriggerEvent,
         old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>, assigned: &[u64],
     ) -> error::Result<()> {
-        let mut triggers = Vec::new();
         for (index, trigger) in table.row_triggers(event).enumerate() {
             if trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
                 continue;
@@ -96,20 +104,24 @@ impl Writer<'_> {
                 continue;
             }
             if let Some(condition) = &trigger.condition {
-                if !self.session.after_row_condition(self.tx, table, old, new, condition)? { continue; }
+                if !self.session.after_row_condition(self.tx, leaf, old, new, condition)? { continue; }
             }
-            triggers.push(index);
-        }
-        if !triggers.is_empty() {
-            self.after_rows.push(AfterRow { old: old.map(<[_]>::to_vec), new: new.map(<[_]>::to_vec), triggers });
+            let row = AfterRow {
+                table: table.trigger_target(leaf), old: old.map(<[_]>::to_vec),
+                new: new.map(<[_]>::to_vec), trigger: index,
+            };
+            if self.session.defers_constraint(trigger.constraint, trigger.timing) {
+                self.trigger_checks.record_trigger(leaf.oid(), trigger.constraint, row);
+            } else {
+                self.after_rows.push(row);
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn fire_after_rows(&mut self, table: &Relation) -> error::Result<()> {
+    pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
         for row in self.after_rows.drain(..) {
-            self.session.row_blocks(self.tx, table, Some(&row.triggers), row.old.as_deref(),
-                row.new.as_deref(), &[], &mut self.trigger_checks)?;
+            row.fire(self.session, self.tx, &mut self.trigger_checks)?;
         }
         Ok(())
     }
@@ -341,7 +353,7 @@ impl StatementRows<'_, '_> {
         if !self.writer.row_actions.is_empty() {
             self.writer.fire_actions(target, false, &[], &[], &image)?;
         }
-        self.writer.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
+        self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.into_owned();
             if self.writer.return_images {
@@ -442,7 +454,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.references.record(storage, false, Some(row), None)?;
         self.writer.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
-        self.writer.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
+        self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = row.to_vec();
             if self.writer.return_images {
@@ -535,9 +547,11 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
         self.check_view(dest, after)?;
         self.writer.capture_old(old)?;
-        if storage.row_triggers(catalog::TriggerEvent::Update).any(|trigger| !trigger.before()) {
-            self.writer.queue_after_row(storage, catalog::TriggerEvent::Update, Some(old),
-                Some(&dest.parent_values(after)?), target_columns)?;
+        if source.oid() != dest.oid() {
+            self.writer.queue_after_row(storage, source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
+            self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Insert, None, Some(after), &[])?;
+        } else {
+            self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
         }
         if let Some(rows) = &mut self.writer.returned {
             let mut values = dest.parent_values(after)?.into_owned();

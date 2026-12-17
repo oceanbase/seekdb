@@ -110,6 +110,7 @@ impl CatalogEdit<'_> {
         columns: &[&str],
         condition: Option<&str>,
         replace: bool,
+        timing: Option<crate::ConstraintTiming>,
     ) -> Result<(), Error> {
         check_name(name)?;
         if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
@@ -173,6 +174,24 @@ impl CatalogEdit<'_> {
             Some(old) => old.oid,
             None => w.oid()?,
         };
+        let (tgdeferrable, tginitdeferred) = timing.unwrap_or_default().flags();
+        let tgconstraint = if timing.is_some() {
+            let constraint = Constraint {
+                oid: w.oid()?, conname: name.into(), connamespace: class.relnamespace,
+                contype: "t".into(), conrelid: class.oid, conindid: Oid::INVALID,
+                condeferrable: tgdeferrable, condeferred: tginitdeferred,
+                conperiod: 0, conenforced: 1, convalidated: 1,
+                conparentid: Oid::INVALID, confrelid: Oid::INVALID,
+                confkey: None, confupdtype: " ".into(), confdeltype: " ".into(),
+                confdelsetcols: None, confmatchtype: " ".into(),
+                contypid: Oid::INVALID, conexclop: None, conkey: "{}".into(),
+                connoinherit: 1, conislocal: 1, coninhcount: 0, conbin: None,
+            };
+            w.insert(&constraint)?;
+            w.record_dependency(ObjectAddress::constraint(constraint.oid),
+                ObjectAddress::relation(class.oid), DependencyKind::Auto)?;
+            constraint.oid
+        } else { Oid::INVALID };
         let trigger = Trigger {
             oid,
             tgrelid: class.oid,
@@ -184,9 +203,7 @@ impl CatalogEdit<'_> {
             tgisinternal: 0,
             tgconstrrelid: Oid::INVALID,
             tgconstrindid: Oid::INVALID,
-            tgconstraint: Oid::INVALID,
-            tgdeferrable: 0,
-            tginitdeferred: 0,
+            tgconstraint, tgdeferrable, tginitdeferred,
             tgnargs: arguments.len() as i64,
             tgattr: attributes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
             tgargs: args,
@@ -195,6 +212,9 @@ impl CatalogEdit<'_> {
             tgnewtable: None,
         };
         let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
+        if tgconstraint != Oid::INVALID {
+            w.record_dependency(object, ObjectAddress::constraint(tgconstraint), DependencyKind::Internal)?;
+        }
         if let Some(old) = existing {
             w.change(Some(&old), Some(&trigger))?;
             for dependency in w.read.outgoing(object)? {
@@ -232,6 +252,8 @@ impl CatalogEdit<'_> {
     ) -> Result<Option<ObjectAddress>, Error> {
         let class = self.lock_definition(table, &["r", "p"], ObjectLockMode::AccessExclusive)?;
         let existing = self.find_trigger(&class, name)?;
-        Ok(existing.map(|t| ObjectAddress::whole(Trigger::DEF.oid, t.oid)))
+        Ok(existing.map(|t| if t.tgconstraint == Oid::INVALID || t.tgisinternal != 0 {
+            ObjectAddress::whole(Trigger::DEF.oid, t.oid)
+        } else { ObjectAddress::constraint(t.tgconstraint) }))
     }
 }

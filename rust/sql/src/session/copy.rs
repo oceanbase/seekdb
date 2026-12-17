@@ -281,7 +281,7 @@ impl Session {
                     })?;
                     Ok(count)
                 })?;
-                writer.fire_after_rows(table)?;
+                writer.fire_after_rows()?;
                 session.finish_writes(access, writer, pending)?;
                 session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
                 Ok((count, functions.changes()))

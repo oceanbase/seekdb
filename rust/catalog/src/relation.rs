@@ -325,6 +325,8 @@ pub enum TriggerProgram {
 }
 
 pub struct StatementTrigger {
+    pub constraint: Oid,
+    pub timing: crate::ConstraintTiming,
     pub name: String,
     pub condition: Option<String>,
     /// Storage IDs of UPDATE OF columns. Other events ignore this list.
@@ -346,6 +348,14 @@ impl Relation {
             table: self.name.clone(),
             column: String::from_utf8_lossy(&self.codec().columns()[slot].name).into_owned(),
         }
+    }
+
+    /// Use the statement's trigger descriptor with a routed leaf's
+    /// physical tuple layout, table name and composite type.
+    pub fn trigger_target(&self, leaf: &Self) -> Self {
+        let mut target = leaf.clone();
+        target.triggers = self.triggers.clone();
+        target
     }
 
     pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
