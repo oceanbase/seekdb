@@ -593,8 +593,8 @@ peg::parser! {
                     None => Node::new(Kind::GetUserVariable,vec![value]),
                 }.expression(start,end)
             }
-            / enabled(mode.postgres) depth(level) start:position!() kw("array") "[" _ args:expr_list(level+1) "]" end:position!() _
-                {? Node::callable(Kind::ArrayConstructor, args).expression(start, end) }
+            / enabled(mode.postgres) depth(level) start:position!() kw("array") "[" _ args:expr_list(level+1)? "]" end:position!() _
+                {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::callable(Kind::ArrayLiteral,vec![query]).expression(start,end) }
             / depth(level) start:position!() "(" _ query:select(level+1) ")" end:position!() _

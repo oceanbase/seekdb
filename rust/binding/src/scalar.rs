@@ -714,8 +714,24 @@ impl<'sql> OperandInput<'sql> {
                 .map(Some);
             }
             Self::NamedCast(value, schema, name, modifiers) => {
-                let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
+                // An empty constructor has no element from which to infer its
+                // type. Only an explicit array cast supplies it in PostgreSQL.
+                if matches!(&**value, Self::Array(query::Function::ArrayConstructor, items) if items.is_empty())
+                    && modifiers.is_empty()
+                {
+                    let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
+                    if let Some(array) = oid.as_builtin().filter(|ty| ty.array_element().is_some()) {
+                        return Ok(Some(Expr::Call {
+                            function: query::Function::ArrayConstructor,
+                            operands: Box::new([]),
+                            return_type: array.sql_type(),
+                            nullable: false,
+                            sql: None,
+                        }));
+                    }
+                }
+                let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 return crate::overload::explicit(catalog, value, *schema, name, modifiers).map(Some);
             }
             Self::BinaryOperator { schema, symbol, operands } => {
@@ -762,6 +778,101 @@ impl<'sql> OperandInput<'sql> {
                     };
                     values.push(value);
                 }
+                if let Some(catalog) = parameters.builtins() {
+                    match self {
+                        Self::Coalesce(_) => {
+                            let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
+                            return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.sql_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
+                        }
+                        Self::NullIf(_, _) => {
+                            return crate::overload::null_if(catalog, values).map(Some);
+                        }
+                        Self::Concat(crate::ConcatSyntax::WithSeparator(name), _) => {
+                            return crate::overload::function(catalog, name, values).map(Some);
+                        }
+                        Self::Concat(crate::ConcatSyntax::Operator, _) => {
+                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
+                            return crate::overload::operator(catalog, "||", left, right).map(Some);
+                        }
+                        Self::QualifiedOperator(schema, symbol, _) => {
+                            if let [left, right] = values.as_slice() {
+                                if let (Some(l),Some(r)) = (left.sql_type(),right.sql_type()) {
+                                    if let Some(def) = catalog.operator_function((!schema.is_empty()).then_some(*schema),symbol,l.oid(),r.oid())? {
+                                        let result = def.result.clone();
+                                        return Ok(Some(query::Expr::Call {
+                                            function: query::Function::Sql(def.oid),return_type:result,
+                                            operands: values.into_boxed_slice(),
+                                            nullable:true, sql: Some(def),
+                                        }));
+                                    }
+                                }
+                            }
+                            if !catalog.builtin_namespace((!schema.is_empty()).then_some(*schema))? {
+                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
+                                    format!("operator {schema}.{symbol} does not exist")).into());
+                            }
+                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
+                            return crate::overload::operator(catalog, symbol, left, right).map(Some);
+                        }
+                        Self::Array(query::Function::ArrayConstructor, _) => {
+                            if values.is_empty() {
+                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INDETERMINATE_DATATYPE,
+                                    "cannot determine type of empty array").into());
+                            }
+                            let ty = crate::overload::common(catalog, &mut values, "ARRAY")?;
+                            let array = ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?;
+                            return Ok(Some(Expr::Call {
+                                function: query::Function::ArrayConstructor,
+                                operands: values.into(),
+                                return_type: array.sql_type(),
+                                nullable: false,
+                                sql: None,
+                            }));
+                        }
+                        Self::ArrayComparison(op, all, _) => {
+                            return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
+                        }
+                        Self::Array(function, _) => {
+                            let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
+                                .ok_or_else(sql_error::unsupported)?;
+                            let result = if matches!(function, query::Function::ArrayMember) {
+                                sql_types::Oid::BOOL
+                            } else {
+                                element
+                            };
+                            return crate::overload::call(*function, values, result.sql_type()).map(Some);
+                        }
+                        Self::Call(schema, name, _, args) => {
+                            return crate::overload::bind_at(catalog, *schema,
+                                sql_types::postgres::routines::CallName::Function(name), values, args).map(Some);
+                        }
+                        Self::Trim(TrimFunction::Trim, _, _) => {
+                            // SQL TRIM stores direction first and the input last.
+                            let name = if values.len() == 1 {
+                                "btrim"
+                            } else {
+                                let direction = values.remove(0);
+                                values.reverse();
+                                match direction {
+                                    Expr::SignedInteger { value: 0, .. } => "btrim",
+                                    Expr::SignedInteger { value: 1, .. } => "ltrim",
+                                    Expr::SignedInteger { value: 2, .. } => "rtrim",
+                                    _ => return Err(sql_error::unsupported()),
+                                }
+                            };
+                            return crate::overload::function(catalog, name, values).map(Some);
+                        }
+                        Self::Trim(_, name, _) | Self::Round(name, _)
+                        | Self::Numeric(NumericFunction::Abs | NumericFunction::Sign
+                            | NumericFunction::Floor | NumericFunction::Ceil | NumericFunction::Ceiling, name, _)
+                        | Self::StringEdit(StringEditFunction::Substring | StringEditFunction::Replace, name, _)
+                        | Self::CaseConversion(_, name, _) | Self::StringLength(_, name, _) => {
+                            return crate::overload::function(catalog, name, values).map(Some);
+                        }
+                        _ => {}
+                    }
+                }
+                if matches!(self, Self::Call(..) | Self::QualifiedOperator(..)) { return Ok(None) }
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
                     Self::Array(query::Function::ArrayConstructor, _) => {

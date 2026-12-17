@@ -547,6 +547,17 @@ pub(crate) fn coerce(
     checked_call(catalog, function, value, target)
 }
 
+pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: &str) -> error::Result<Oid> {
+    let canonical = match name {
+        "char" if schema.is_none() => "bpchar",
+        "\"char\"" => "char",
+        _ => name,
+    };
+    catalog.type_oid(schema, canonical)?.ok_or_else(|| {
+        Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!("type \"{name}\" does not exist")).into()
+    })
+}
+
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
     value: Expr,
@@ -554,14 +565,7 @@ pub(crate) fn explicit(
     name: &str,
     modifiers: &[parser::Node],
 ) -> error::Result<Expr> {
-    let canonical = match name {
-        "char" if schema.is_none() => "bpchar",
-        "\"char\"" => "char",
-        _ => name,
-    };
-    let oid = catalog.type_oid(schema, canonical)?.ok_or_else(|| {
-        Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!("type \"{name}\" does not exist"))
-    })?;
+    let oid = cast_type_oid(catalog, schema, name)?;
     let Some(builtin) = Oid::as_builtin(oid) else {
         if !modifiers.is_empty() {
             return Err(sql_error::unsupported());
