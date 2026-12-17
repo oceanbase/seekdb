@@ -32,6 +32,7 @@ pub enum IndexAccess {
     Btree,
     Gist,
     Spgist,
+    HashInt4,
     HashRecord,
     GinRecordArray,
     GinPath,
@@ -41,6 +42,7 @@ pub enum IndexAccess {
 impl IndexAccess {
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
+            Self::HashInt4 => Some(row_store::IndexEncoding::IntegerHash),
             Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
             Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
             Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
@@ -54,7 +56,7 @@ impl IndexAccess {
             Self::Btree => BTREE,
             Self::Gist => GIST,
             Self::Spgist => SPGIST,
-            Self::HashRecord => HASH,
+            Self::HashRecord | Self::HashInt4 => HASH,
             Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
         }
     }

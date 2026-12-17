@@ -117,6 +117,10 @@ pub fn lookup<R: RowRead>(
             let values = std::slice::from_ref(value);
             tuple_range(read, Some(values), Some(values))?
         }
+        IndexEncoding::IntegerHash => {
+            let hash = row_format::integer_hash(signed()?);
+            return signed_range(read, hash, hash);
+        }
         IndexEncoding::Signed => {let n=signed()?; return signed_range(read,n,n)},
         IndexEncoding::PackedColumn => {let n=signed()?;
             let prefix = n << 16;

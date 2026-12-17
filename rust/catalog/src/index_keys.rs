@@ -81,6 +81,8 @@ impl IndexPart {
 impl crate::IndexAccess {
     pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute]) -> Result<String> {
         let class = match self {
+            Self::HashInt4 => OperatorClass::default_oid(self.oid(), Oid::INT4)
+                .ok_or(Error::InvalidCatalog)?,
             Self::HashRecord => OperatorClass::default_oid(self.oid(), Oid::RECORD)
                 .ok_or(Error::InvalidCatalog)?,
             Self::GinRecordArray => {
@@ -101,7 +103,7 @@ impl crate::IndexAccess {
 }
 
 impl IndexEntry {
-    pub(crate) fn gin_class(&self) -> Result<Oid> {
+    pub(crate) fn single_class(&self) -> Result<Oid> {
         Ok(Oid(self.indclass.parse().map_err(|_| Error::InvalidCatalog)?))
     }
 
@@ -241,10 +243,18 @@ impl Reader<'_> {
     }
 
     pub(crate) fn index_access(self, method: Oid, entry: &IndexEntry) -> Result<crate::IndexAccess> {
+        if method == crate::opclass::HASH {
+            let class = self.require::<OperatorClass>(entry.single_class()?)?;
+            return match class.opcintype {
+                Oid::RECORD => Ok(crate::IndexAccess::HashRecord),
+                Oid::INT4 => Ok(crate::IndexAccess::HashInt4),
+                _ => Err(Error::InvalidCatalog),
+            };
+        }
         if method != crate::opclass::GIN {
             return crate::IndexAccess::from_oid(method);
         }
-        let class = self.require::<OperatorClass>(entry.gin_class()?)?;
+        let class = self.require::<OperatorClass>(entry.single_class()?)?;
         if class.oid == crate::opclass::JSONB_PATH_OPS {
             Ok(crate::IndexAccess::GinPath)
         } else if class.oid == crate::opclass::ARRAY_OPS {
@@ -381,6 +391,9 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                     }
                 }
             };
+            if method == crate::opclass::HASH && attr.atttypid != Oid::INT4 {
+                return Err(Error::UnsupportedConstraint);
+            }
             if method == crate::opclass::GIN && attr.atttypid < Oid(FIRST) {
                 let key = crate::opclass::index_key_type(method, attr.atttypid)
                     .ok_or(Error::UnsupportedConstraint)?;

@@ -64,6 +64,12 @@ impl RowCodec {
     }
 }
 
+/// Stable bucket used by both index maintenance and point scans.
+/// The executor rechecks equality for every row in the bucket.
+pub fn integer_hash(value: i64) -> i64 {
+    i64::from(sql_types::postgres::hash_bytes_extended(&value.to_be_bytes(), 0) as u32)
+}
+
 impl IndexTarget {
     pub fn expression_bytes(&self) -> usize {
         self.predicate.as_ref().map_or(0, |expr| expr.heap_bytes())
@@ -101,6 +107,16 @@ impl IndexTarget {
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
             }
+        }
+        if self.encoding == super::IndexEncoding::IntegerHash {
+            let [KeyPart::Column(slot, _)] = self.parts.as_slice() else {
+                return Err(Error::InvalidRow);
+            };
+            let value = row.get(*slot).ok_or(Error::InvalidRow)?.as_i64().map_err(|_| Error::InvalidRow)?;
+            let Some(value) = value else { return Ok(Default::default()) };
+            let mut key = super::key(integer_hash(value)).to_vec();
+            key.extend_from_slice(primary);
+            return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
         }
         if matches!(self.encoding, super::IndexEncoding::RecordHash | super::IndexEncoding::RecordArray) {
             let [KeyPart::Record(eval, layout, _)] = self.parts.as_slice() else {

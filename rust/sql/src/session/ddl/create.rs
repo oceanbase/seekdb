@@ -238,6 +238,15 @@ impl Session {
                 }.ok_or_else(sql_error::unsupported)?;
                 if index.method == IndexMethod::Gin {
                     gin = Some(super::opclass::gin_class(access.resolver()?, class, ty)?);
+                } else if index.method == IndexMethod::Hash {
+                    let method = catalog::IndexMethod::Hash;
+                    let resolver = access.resolver()?;
+                    let opclass = super::opclass::object_name(class)?;
+                    if super::opclass::resolve_class(resolver, method, ty, Some(opclass))?
+                        != super::opclass::resolve_class(resolver, method, ty, None)?
+                    {
+                        return Err(sql_error::unsupported());
+                    }
                 } else {
                     super::opclass::check_index_class(access.resolver()?, class, ty)?;
                 }
@@ -253,7 +262,12 @@ impl Session {
                 let access = match (index.method, gin) {
                     (IndexMethod::Gin, Some(access)) => access,
                     (IndexMethod::Gin, None) if key.class.is_none() => catalog::IndexAccess::GinRecordArray,
-                    (IndexMethod::Hash, None) if key.class.is_none() => catalog::IndexAccess::HashRecord,
+                    (IndexMethod::Hash, None) => match key.plain_name {
+                        Some(name) if column(name, key.expression)?.column_type.sql_type.builtin()
+                            == Some(sql_types::Oid::INT4) => catalog::IndexAccess::HashInt4,
+                        None if key.class.is_none() => catalog::IndexAccess::HashRecord,
+                        _ => return Err(sql_error::unsupported()),
+                    },
                     _ => return Err(sql_error::unsupported()),
                 };
                 if key.descending || key.nulls_first || index.unique

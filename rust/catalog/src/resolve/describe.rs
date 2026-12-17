@@ -580,7 +580,7 @@ impl Resolver<'_, '_> {
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;
         if class.relam == crate::opclass::GIN {
-            let op = self.reader.require::<OperatorClass>(index.gin_class()?)?;
+            let op = self.reader.require::<OperatorClass>(index.single_class()?)?;
             let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
             if op.is_trigram() && index.indexprs.is_some() {
                 let parts = self.reader.index_parts(&index)?.parts;

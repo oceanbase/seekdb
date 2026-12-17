@@ -1,0 +1,16 @@
+pg_get_indexdef
+CREATE INDEX lookup ON public.ints USING hash (k)
+tag
+a
+b
+tag
+c
+tag
+g
+tag
+b
+c
+tag
+e
+tag
+d
