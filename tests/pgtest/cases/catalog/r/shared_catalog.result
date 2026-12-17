@@ -1,8 +1,8 @@
-oid	datname	datdba	datallowconn
-5	test	10	t
-oid	rolname	rolsuper	rolcanlogin
-10	root	t	t
-oid	roleid	member	grantor
+oid	datname	datdba	datallowconn	datacl
+5	test	10	t	NULL
+oid	rolname	rolsuper	rolcanlogin	rolinherit	rolcreaterole	rolcreatedb	rolreplication	rolconnlimit	rolpassword	rolvaliduntil	rolbypassrls	rolconfig
+10	root	t	t	t	t	t	t	-1	NULL	NULL	t	NULL
+oid	roleid	member	grantor	admin_option	inherit_option	set_option
 dbid	classid	objid	refclassid	refobjid	deptype
 0	1262	5	1260	10	o
 datname	datallowconn	dbid	classid	refclassid	rolname	deptype

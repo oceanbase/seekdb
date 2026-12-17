@@ -16,21 +16,34 @@ atthasdef	0	0	16	1	0	-1	0
 attisdropped	0	0	16	1	0	-1	0
 atttypmod	0	0	23	4	0	-1	0
 attcollation	0	0	26	4	0	-1	0
-attrelid	attname	atttypid	attnum	attnotnull	atthasdef	attisdropped	atttypmod	attcollation
+attacl	0	0	1034	-1	0	-1	0
+attrelid	attname	atttypid	attnum	attnotnull	atthasdef	attisdropped	atttypmod	attcollation	attacl
 pg_auth_members
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 roleid	0	0	26	4	0	-1	0
 member	0	0	26	4	0	-1	0
 grantor	0	0	26	4	0	-1	0
-oid	roleid	member	grantor
+admin_option	0	0	16	1	0	-1	0
+inherit_option	0	0	16	1	0	-1	0
+set_option	0	0	16	1	0	-1	0
+oid	roleid	member	grantor	admin_option	inherit_option	set_option
 pg_authid
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 rolname	0	0	19	64	0	-1	0
 rolsuper	0	0	16	1	0	-1	0
 rolcanlogin	0	0	16	1	0	-1	0
-oid	rolname	rolsuper	rolcanlogin
+rolinherit	0	0	16	1	0	-1	0
+rolcreaterole	0	0	16	1	0	-1	0
+rolcreatedb	0	0	16	1	0	-1	0
+rolreplication	0	0	16	1	0	-1	0
+rolconnlimit	0	0	23	4	0	-1	0
+rolpassword	0	0	25	-1	0	-1	0
+rolvaliduntil	0	0	25	-1	0	-1	0
+rolbypassrls	0	0	16	1	0	-1	0
+rolconfig	0	0	25	-1	0	-1	0
+oid	rolname	rolsuper	rolcanlogin	rolinherit	rolcreaterole	rolcreatedb	rolreplication	rolconnlimit	rolpassword	rolvaliduntil	rolbypassrls	rolconfig
 pg_cast
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -55,7 +68,8 @@ relisshared	0	0	16	1	0	-1	0
 relpersistence	0	0	18	1	0	-1	0
 relispartition	0	0	16	1	0	-1	0
 relhasrules	0	0	16	1	0	-1	0
-oid	relname	relnamespace	reltype	relowner	relfilenode	relkind	relnatts	relhasindex	relisshared	relpersistence	relispartition	relhasrules
+relacl	0	0	1034	-1	0	-1	0
+oid	relname	relnamespace	reltype	relowner	relfilenode	relkind	relnatts	relhasindex	relisshared	relpersistence	relispartition	relhasrules	relacl
 pg_collation
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -80,7 +94,16 @@ oid	0	0	26	4	0	-1	0
 datname	0	0	19	64	0	-1	0
 datdba	0	0	26	4	0	-1	0
 datallowconn	0	0	16	1	0	-1	0
-oid	datname	datdba	datallowconn
+datacl	0	0	1034	-1	0	-1	0
+oid	datname	datdba	datallowconn	datacl
+pg_default_acl
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+oid	0	0	26	4	0	-1	0
+defaclrole	0	0	26	4	0	-1	0
+defaclnamespace	0	0	26	4	0	-1	0
+defaclobjtype	0	0	18	1	0	-1	0
+defaclacl	0	0	1034	-1	0	-1	0
+oid	defaclrole	defaclnamespace	defaclobjtype	defaclacl
 pg_depend
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 classid	0	0	26	4	0	-1	0
@@ -112,7 +135,8 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 nspname	0	0	19	64	0	-1	0
 nspowner	0	0	26	4	0	-1	0
-oid	nspname	nspowner
+nspacl	0	0	1034	-1	0	-1	0
+oid	nspname	nspowner	nspacl
 pg_operator
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -131,7 +155,8 @@ pronamespace	0	0	26	4	0	-1	0
 prorettype	0	0	26	4	0	-1	0
 pronargs	0	0	21	2	0	-1	0
 proargtypes	0	0	30	-1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes
+proacl	0	0	1034	-1	0	-1	0
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	proacl
 pg_rewrite
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -163,4 +188,5 @@ typlen	0	0	21	2	0	-1	0
 typcollation	0	0	26	4	0	-1	0
 typcategory	0	0	18	1	0	-1	0
 typispreferred	0	0	16	1	0	-1	0
-oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred
+typacl	0	0	1034	-1	0	-1	0
+oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred	typacl
