@@ -122,6 +122,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         slot_expressions.push(expression);
         columns.push(column);
     }
+    let mut session_outputs = Vec::new();
     for item in &query.projection {
         let descriptor = target_column(item)?;
         output.push(descriptor.clone());
@@ -172,7 +173,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             }
             expression => (expression, descriptor),
         };
+        let before = lowering.session_calls;
         slots.push(lowering.expression(expression)?);
+        if lowering.session_calls != before {
+            session_outputs.push(slots.len() - 1);
+        }
         columns.push(column);
         slot_expressions.push(expression);
     }
@@ -245,6 +250,20 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
+    // LIMIT already bounds its child's pull. A sort, however, consumes
+    // every row before its parent can stop. Keep only required calls below it.
+    let order_keys = ordering.as_deref().unwrap_or_default();
+    let window_keys = window_plan.as_ref().map_or(&[][..], |(_, _, keys)| keys.as_slice());
+    if !aggregates.is_empty() || query.distinct || (order_keys.is_empty() && window_keys.is_empty()) {
+        session_outputs.clear();
+    }
+    session_outputs.retain(|slot| !order_keys.iter().chain(window_keys).any(|key| key.slot.0 == *slot));
+    let final_projection = if !session_outputs.is_empty() {
+        Some(projection::defer_outputs(&mut slots, &mut columns, &output, session_outputs)
+            .map_err(LoweringError::from)?)
+    } else {
+        has_hidden_columns.then_some(Projection::Prefix(visible_width))
+    };
     let projection = share_projection(slots, &columns).map_err(LoweringError::from)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
@@ -292,11 +311,8 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }
-    if has_hidden_columns {
-        root = PhysicalNode::Projection {
-            input: Box::new(root),
-            expressions: Projection::Prefix(visible_width),
-        };
+    if let Some(expressions) = final_projection {
+        root = PhysicalNode::Projection { input: Box::new(root), expressions };
     }
     Ok(LoweredQuery {
         plan: PhysicalPlan { root, output },

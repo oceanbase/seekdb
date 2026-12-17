@@ -22,6 +22,44 @@ use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
+/// Pass the raw input columns of a delayed output through the sort. Other
+/// targets and sort keys retain their original slot numbers.
+pub(super) fn defer_outputs(
+    slots: &mut Vec<Arc<PhysicalExpr>>,
+    columns: &mut Vec<ColumnDesc>,
+    output: &[ColumnDesc],
+    delayed: Vec<usize>,
+) -> Result<Projection, Error> {
+    fn rebase(
+        expression: Arc<PhysicalExpr>,
+        slots: &mut Vec<Arc<PhysicalExpr>>,
+        columns: &mut Vec<ColumnDesc>,
+    ) -> Result<Arc<PhysicalExpr>, Error> {
+        let result = expression.result_type().clone();
+        if let Some(input) = expression.input_slot() {
+            let slot = slots.iter().position(|slot| slot.input_slot() == Some(input)).unwrap_or_else(|| {
+                slots.push(expression);
+                columns.push(ColumnDesc::new(result.clone(), true));
+                slots.len() - 1
+            });
+            return Ok(PhysicalExpr::input(InputSlot(slot), result));
+        }
+        let kind = expression.kind().clone().try_map_children(|child| rebase(child, slots, columns))?;
+        PhysicalExpr::try_new(kind, result)
+    }
+
+    let mut targets: Vec<_> = output.iter().enumerate()
+        .map(|(index, column)| PhysicalExpr::input(InputSlot(index), column.sql_type.clone()))
+        .collect();
+    for index in delayed {
+        columns[index].nullable = true;
+        let placeholder = PhysicalExpr::constant(values::ScalarValue::NULL, columns[index].sql_type.clone());
+        let expression = std::mem::replace(&mut slots[index], placeholder);
+        targets[index] = rebase(expression, slots, columns)?;
+    }
+    share_projection(targets, output)
+}
+
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
 enum Key {

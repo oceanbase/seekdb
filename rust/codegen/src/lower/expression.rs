@@ -56,6 +56,7 @@ pub(crate) struct Lowering<'a> {
     inner_scope: bool,
     inline_width: Option<usize>,
     parameter_types: BTreeMap<usize, SqlType>,
+    pub(super) session_calls: usize,
 }
 
 impl<'a> Lowering<'a> {
@@ -69,6 +70,7 @@ impl<'a> Lowering<'a> {
             inner_scope: false,
             inline_width: None,
             parameter_types: BTreeMap::new(),
+            session_calls: 0,
         }
     }
 
@@ -225,6 +227,13 @@ impl<'a> Lowering<'a> {
                             position: self.expression(position)?,
                             length: rest.first().map(|length| self.expression(length)).transpose()?,
                             mode: SubstringMode::Postgres,
+                        }
+                    }
+                    (Implementation::Session(function), inputs) => {
+                        self.session_calls += 1;
+                        PhysicalExprKind::SessionCall {
+                            function,
+                            inputs: inputs.iter().map(|input| self.expression(input)).collect::<Result<_, _>>()?,
                         }
                     }
                     (Implementation::ConcatValues, inputs) if !inputs.is_empty() => {

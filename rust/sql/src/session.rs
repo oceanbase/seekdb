@@ -37,6 +37,7 @@ mod ddl;
 mod point_reads;
 pub(crate) mod environment;
 mod functions;
+pub(crate) use functions::Functions;
 mod write;
 #[cfg(test)]
 mod tests;
@@ -238,12 +239,9 @@ impl Session {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
             crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
         })?);
-        let statement = self.bind_session_function(parsed.classify()?)?;
+        let statement = parsed.classify()?;
         let hints = Parameters::Prepared(supplied);
         let (mut parameters, columns) = match statement {
-            Statement::Session(SessionCommand::Function { procedure, args, label }) => {
-                functions::describe(procedure, args, label, count)?
-            }
             Statement::Session(SessionCommand::ShowSearchPath) => {
                 (Vec::new(), self.instance.environment.show().0)
             }
@@ -328,7 +326,7 @@ impl Session {
                 }
             }
         }
-        let statement = self.bind_session_function(parsed.classify()?)?;
+        let statement = parsed.classify()?;
         if failed_transaction && !matches!(statement,
             Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
             | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))))
@@ -346,10 +344,6 @@ impl Session {
             },
             Statement::Session(SessionCommand::ShowSearchPath) => {
                 self.emit_rows(self.instance.environment.show(), &mut emit)
-            }
-            Statement::Session(SessionCommand::Function { procedure, args, label }) => {
-                let rows = self.session_function(procedure, args, label, prepared)?;
-                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
                 use engine::ObjectLockMode as Mode;
@@ -457,8 +451,12 @@ impl Session {
                 system_view::Relation::Settings => system_view::settings(self.config.as_ref(), &self.settings),
                 system_view::Relation::FileSettings => system_view::file_settings(self.config.as_ref())?,
             };
-            let rows = system_view::select(&self.read_access()?, query, relation, rows, types, parameters)?;
-            return self.emit_rows(rows, emit);
+            let access = self.read_access()?;
+            let functions = Functions::new(&access, self.client_id);
+            let rows = system_view::select(&access, query, relation, rows, types, parameters, &functions)?;
+            let reply = self.emit_rows(rows, emit)?;
+            self.publish_settings(functions.changes());
+            return Ok(reply);
         }
         let settings = self.compile_settings();
         self.execute_read(emit, |access, cache| {
@@ -480,17 +478,19 @@ impl Session {
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         let implicit = self.active.is_none() && self.autocommit();
+        let client_id = self.client_id;
         let mut run = |access: &Access<'_>, execution: ReadExecution| {
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
+            let functions = Functions::new(access, client_id);
             let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), scalar::EvalContext::default(), |mut batches| {
+            plan.execute(parameters, access, Default::default(), functions.context(), |mut batches| {
                 while let Some(batch) = batches.next_batch(limit)? {
                     emit(columns, batch)?;
                 }
                 Ok(())
             })?;
-            Ok::<_, error::Error>(columns.to_vec())
+            Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
@@ -504,14 +504,15 @@ impl Session {
             let execution = compile(&access, &mut self.point_reads);
             if let Some(_locks) = access.snapshot.try_statement_locks(reads.take().into_keys())? {
                 self.next = TransactionOverrides::default();
-                let columns = run(&access, execution?)?;
+                let (columns, changes) = run(&access, execution?)?;
                 emit(&columns, Vec::new())?;
+                self.publish_settings(changes);
                 return Ok(Reply::Rows);
             }
         }
         // Rebind under a normal owner when a lock needs to wait. No rows
         // have been sent. The entire query uses one post-wait data view.
-        let columns = self.with_read_access(|access, cache| {
+        let (columns, changes) = self.with_read_access(|access, cache| {
             let execution = compile(access, cache)?;
             if implicit || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
                 let owner = if implicit { None } else { access.owner };
@@ -521,6 +522,7 @@ impl Session {
             run(access, execution)
         })?;
         emit(&columns, Vec::new())?;
+        self.publish_settings(changes);
         Ok(Reply::Rows)
     }
 

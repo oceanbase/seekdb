@@ -38,10 +38,10 @@ fn append_text(result: &mut String, bytes: &[u8], source: Oid) -> Result<(), Err
     Ok(())
 }
 
-fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
+fn render(context: crate::EvalContext<'_>, value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
     Ok(match value {
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
-            sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
+            context.procedure_labels.ok_or(Error::InvalidProgram)?.label(Oid(n as u32)).into_owned()
         }
         ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => {
@@ -73,6 +73,7 @@ fn render(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error> {
 /// concat uses type output functions. For example, boolout returns t/f,
 /// whereas an explicit cast to text returns true/false.
 pub(super) fn append_output(
+    context: crate::EvalContext<'_>,
     result: &mut String,
     value: ScalarValueView<'_>,
     source: Oid,
@@ -90,7 +91,7 @@ pub(super) fn append_output(
         ScalarValueView::Float64 { value, .. } => {
             values::write_postgres_float(result, value).map_err(|_| Error::InvalidProgram)?;
         }
-        _ => result.push_str(&render(value, source)?),
+        _ => result.push_str(&render(context, value, source)?),
     }
     Ok(())
 }
@@ -108,6 +109,7 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
 }
 
 fn convert(
+    context: crate::EvalContext<'_>,
     value: ScalarValue,
     source_type: &SqlType,
     source: Oid,
@@ -163,7 +165,7 @@ fn convert(
                 return Ok(ScalarValue::bigint(i64::from(n as u32)));
             }
             if target == Oid::REGTYPE {
-                let name = render(view, source)?;
+                let name = render(context, view, source)?;
                 if let Some(ty) = Oid::BUILTINS
                     .iter()
                     .find(|ty| ty.name() == name || ty.display_name() == name)
@@ -171,7 +173,7 @@ fn convert(
                     return Ok(ScalarValue::bigint((*ty).into()));
                 }
             }
-            let n = render(view, source)?
+            let n = render(context, view, source)?
                 .trim()
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidText)?;
@@ -190,8 +192,8 @@ fn convert(
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
-        Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
-            let mut s = render(view, source)?;
+        Oid::TEXT | Oid::INT4_ARRAY | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
+            let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
             }
@@ -243,7 +245,7 @@ fn convert(
             let number = match view {
                 ScalarValueView::Signed { .. }
                 | ScalarValueView::Decimal { .. } => super::decimal_operand(view)?.cast(result),
-                _ => Decimal::parse_literal(render(view, source)?.trim().as_bytes(), result),
+                _ => Decimal::parse_literal(render(context, view, source)?.trim().as_bytes(), result),
             }.map_err(|e| match e {
                 DecimalError::InvalidLiteral => Error::InvalidText,
                 _ => Error::Decimal(e),
@@ -255,7 +257,7 @@ fn convert(
             {
                 return Ok(ScalarValue::double(f64::from(n)));
             }
-            let s = render(view, source)?;
+            let s = render(context, view, source)?;
             let n = s.trim().parse::<f64>().map_err(|_| Error::InvalidText)?;
             if target == Oid::FLOAT4 {
                 if n.is_finite() && !(n as f32).is_finite() {
@@ -301,6 +303,7 @@ pub(super) fn quantize(op: Implementation, n: &Decimal, places: i64) -> Result<S
 }
 
 pub(super) fn unary(
+    context: crate::EvalContext<'_>,
     function: Implementation,
     source: Oid,
     result: &SqlType,
@@ -317,10 +320,11 @@ pub(super) fn unary(
     }
     let view = value.view(source_type)?;
     let value = match function {
-        Implementation::Convert => convert(value, source_type, source, result),
+        Implementation::Convert => convert(context, value, source_type, source, result),
         Implementation::Identity => Ok(value),
         Implementation::Negate => match view {
             ScalarValueView::Signed { value: n, .. } => convert(
+                context,
                 ScalarValue::bigint(n.checked_neg().ok_or(Error::NegationOverflow)?),
                 &Oid::INT8.sql_type(),
                 source,
@@ -363,7 +367,7 @@ pub(super) fn unary(
             }
             _ => {
                 let abs = super::numeric_function(view, result, None)?;
-                convert(abs, result, source, result)
+                convert(context, abs, result, source, result)
             }
         },
         Implementation::Length | Implementation::Octets => {
@@ -387,7 +391,7 @@ pub(super) fn unary(
             Ok(ScalarValue::bigint(len as i64))
         }
         Implementation::Lower | Implementation::Upper => {
-            let s = render(view, source)?;
+            let s = render(context, view, source)?;
             Ok(text(if function == Implementation::Lower {
                 s.to_lowercase()
             } else {

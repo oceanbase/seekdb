@@ -14,7 +14,35 @@ current_setting
 reader/outer
 current_setting
 reader
+app	upper_app
+reader	READER
+set_config
+appreader
+reset
+t
+reset_visible
+t
 blocked
 f
 oid
 2026
+reset
+t
+app
+x
+app
+x
+app
+xx
+app
+xx
+app	visible
+XXB	xxb
+app
+xxbk
+app
+xxbkk
+changed
+t
+app
+xxbkkdd

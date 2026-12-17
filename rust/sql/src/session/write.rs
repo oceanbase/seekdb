@@ -67,7 +67,9 @@ impl Session {
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<Reply> {
-        self.with_statement(|access, writer, control| {
+        let client_id = self.client_id;
+        let (reply, changes) = self.with_statement(|access, writer, control| {
+            let functions = super::Functions::new(access, client_id);
             let (types, parameters) = super::execution_parameters(prepared);
             let plan = compile_write(access, write, types)?;
             if access.owner.is_some_and(|tx| tx.is_read_only()) {
@@ -79,7 +81,7 @@ impl Session {
                     writer,
                     &table,
                     parameters,
-                    scalar::EvalContext::default(),
+                    functions.context(),
                     control,
                 )
                 .map_err(|error| crate::diagnostic::with_assignment_target(error, &table))?;
@@ -88,8 +90,10 @@ impl Session {
                 crate::WriteKind::Update => "UPDATE",
                 crate::WriteKind::Delete => "DELETE",
             };
-            Ok(Reply::Command(tag, Some(changed)))
-        })
+            Ok((Reply::Command(tag, Some(changed)), functions.changes()))
+        })?;
+        self.publish_settings(changes);
+        Ok(reply)
     }
 
     fn with_statement<T>(

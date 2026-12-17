@@ -20,6 +20,7 @@ use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
+use scalar::ProcedureLabels as _;
 use values::ScalarValue;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -66,6 +67,7 @@ impl<M> ReadTable<M> {
 
 #[derive(Clone)]
 pub struct SelectColumn {
+    pub(crate) procedure_labels: Option<std::sync::Arc<crate::catalog::ProcedureLabels>>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
@@ -77,8 +79,15 @@ pub struct SelectColumn {
     pub original_name: Vec<u8>,
 }
 
+impl SelectColumn {
+    pub fn procedure_label(&self, oid: sql_types::Oid) -> error::Result<std::borrow::Cow<'_, str>> {
+        Ok(self.procedure_labels.as_ref().ok_or_else(sql_error::invalid_row)?.label(oid))
+    }
+}
+
 pub(crate) struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
+    procedure_labels: Option<std::sync::Arc<crate::catalog::ProcedureLabels>>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
@@ -150,6 +159,10 @@ impl<T, I> CompiledQuery<T, I> {
     where
         R: StatementReader<Table = T, Index = I>,
     {
+        let eval = scalar::EvalContext {
+            procedure_labels: self.procedure_labels.as_deref().map(|labels| labels as _),
+            ..eval
+        };
         executor::execute(&self.plan, parameters, reader, control, eval, consume)
     }
 }
@@ -228,6 +241,7 @@ pub(crate) enum SelectPurpose<'a> {
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
+    needs_procedure_labels: bool,
     catalog: C,
     tables: Vec<ReadTable<C::Table>>,
     parallel: bool,
@@ -260,7 +274,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     };
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
-    let bound = {
+    let (bound, needs_procedure_labels) = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
                 let table = catalog.lookup_table(TableReference {
@@ -274,7 +288,8 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             parameters,
             resolver,
         );
-        binding::bind_native_read(node, sql, context, &snapshot)
+        let bound = binding::bind_native_read(node, sql, context, &snapshot);
+        (bound, snapshot.needs_procedure_labels.get())
     };
     // Check privilege even when binding rejected a column on a table it resolved.
     let tables = tables
@@ -284,6 +299,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
     Ok(AnalyzedSelect {
         query: bound,
+        needs_procedure_labels,
         catalog,
         tables,
         parallel,
@@ -302,6 +318,7 @@ pub fn prepare_select<C: ReadCatalog>(
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
+        needs_procedure_labels,
         mut catalog,
         tables,
         parallel,
@@ -313,6 +330,17 @@ pub fn prepare_select<C: ReadCatalog>(
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
+    if needs_procedure_labels || plan.columns.iter().any(|c| c.descriptor.sql_type.oid() == sql_types::Oid::REGPROC) {
+        let labels = std::sync::Arc::new(crate::catalog::ProcedureLabels::load(
+            resolver.ok_or_else(sql_error::unsupported)?,
+        )?);
+        for column in &mut plan.columns {
+            if column.descriptor.sql_type.oid() == sql_types::Oid::REGPROC {
+                column.procedure_labels = Some(labels.clone());
+            }
+        }
+        plan.procedure_labels = Some(labels);
+    }
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
 }
@@ -386,6 +414,7 @@ fn make_plan<T, I>(
         let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
         let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
         Ok(SelectColumn {
+            procedure_labels: None,
             descriptor: descriptor.clone(),
             display_length,
             computed,
@@ -397,5 +426,5 @@ fn make_plan<T, I>(
             original_name,
         })
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None, procedure_labels: None })
 }

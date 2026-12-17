@@ -34,6 +34,7 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
+    procedure_labels: Option<crate::catalog::ProcedureLabels>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
@@ -81,6 +82,8 @@ pub fn prepare_write<T>(
         table: table.handle,
         kind: target.kind,
         operation,
+        procedure_labels: snapshot.needs_procedure_labels.get()
+            .then(|| crate::catalog::ProcedureLabels::load(resolver)).transpose()?,
         parameter_types,
     })
 }
@@ -94,6 +97,10 @@ impl<T> CompiledWrite<T> {
         &self, writer: &mut W, storage: &W::Storage, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> Result<(u64, u64), W::Error> {
+        let eval = scalar::EvalContext {
+            procedure_labels: self.procedure_labels.as_ref().map(|labels| labels as _),
+            ..eval
+        };
         executor::execute_write(&self.operation, parameters, writer, storage, eval, control)
     }
 }

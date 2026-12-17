@@ -15,12 +15,12 @@
 //! Resolved calls and the contracts between binding, planning and execution.
 
 use super::{
-    builtins::{procedure, ProcedureSignature, PROCEDURES},
+    builtins::procedure,
     Oid,
 };
 
 mod registry;
-pub use registry::{aggregate_support, implementation, AggregateSupport, SESSION_PROCEDURES};
+pub use registry::{aggregate_support, implementation, AggregateSupport};
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -90,6 +90,7 @@ pub enum Implementation {
     Concat,
     ConcatValues,
     CurrentSchema,
+    Session(SessionFunction),
     TypeOf,
     TypeOfValue(Oid),
     Charset,
@@ -165,15 +166,10 @@ pub enum SessionFunction {
     IsBlocked,
 }
 
-pub struct SessionProcedure {
-    pub signature: &'static ProcedureSignature,
-    pub function: SessionFunction,
-}
-
 pub fn routine(oid: Oid) -> Option<Routine> {
     let signature = procedure::signature(oid)?;
     let implementation = implementation(oid);
-    if implementation.is_none() && is_special_procedure(oid) {
+    if implementation.is_none() && aggregate_support(oid).is_some() {
         return None;
     }
     Some(Routine {
@@ -185,38 +181,6 @@ pub fn routine(oid: Oid) -> Option<Routine> {
         result: signature.result,
         implementation,
     })
-}
-
-pub fn is_special_procedure(oid: Oid) -> bool {
-    aggregate_support(oid).is_some() || SESSION_PROCEDURES.iter().any(|p| p.signature.oid == oid)
-}
-
-/// regproc output is qualified for overloaded PostgreSQL names. A numeric
-/// OID remains printable even when there is no corresponding pg_proc row.
-pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
-    use std::borrow::Cow::{Borrowed, Owned};
-    if oid == Oid::INVALID {
-        return Borrowed("-");
-    }
-    let Some(signature) = procedure::signature(oid) else {
-        return Owned(oid.to_string());
-    };
-    let name = signature.name;
-    match name {
-        "current_schema" => Borrowed("\"current_schema\""),
-        "char" | "varchar" | "numeric" | "substring" => Owned(format!("pg_catalog.\"{name}\"")),
-        // PostgreSQL also declares overloads on types outside the local seed.
-        "bool" | "lower" | "upper" => Owned(format!("pg_catalog.{name}")),
-        _ if PROCEDURES
-            .iter()
-            .filter(|p| p.name == name)
-            .nth(1)
-            .is_some() =>
-        {
-            Owned(format!("pg_catalog.{name}"))
-        }
-        _ => Borrowed(name),
-    }
 }
 
 #[derive(Clone, Copy)]

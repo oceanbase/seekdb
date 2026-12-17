@@ -787,3 +787,75 @@ fn routine_syntax_parses_without_preparing_the_body_for_execution() {
         assert_eq!(error.state, sql_error::SqlState::FEATURE_NOT_SUPPORTED, "{source}");
     }
 }
+
+#[test]
+fn regproc_text_and_wire_labels_follow_the_execution_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let sql = format!("SELECT oid::regproc, oid::regproc::text, concat(oid::regproc) FROM pg_proc WHERE oid={}", procedure::INT4EQ);
+    let sql = sql.as_bytes();
+    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let check = |session: &mut Session, name: &str| {
+        let mut count = 0;
+        session.query(sql, Some((&prepared, &[])), false, |columns, rows| {
+            for row in rows {
+                assert_eq!(row[0].as_i64().unwrap(), Some(procedure::INT4EQ.into()));
+                assert_eq!(columns[0].procedure_label(procedure::INT4EQ)?, name);
+                assert_eq!(row[1], crate::system_view::text(name));
+                assert_eq!(row[2], row[1]);
+                count += 1;
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(count, 1);
+    };
+    check(&mut session, "int4eq");
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(tx), &engine.catalog_snapshot(tx).unwrap())
+        .rename_procedure_for_test(procedure::INT4EQ, "renamed_eq").unwrap();
+    check(&mut session, "renamed_eq");
+    assert_eq!(query(&mut session, "SELECT 'renamed_eq'::regproc::text").unwrap(),
+        [vec![crate::system_view::text("renamed_eq")]]);
+    query(&mut session, "ROLLBACK").unwrap();
+    check(&mut session, "int4eq");
+}
+
+#[test]
+fn session_calls_use_catalog_expressions_and_publish_only_after_success() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let current = "SELECT current_setting('application_name')";
+    let expected = [vec![crate::system_view::text("ok")]];
+    let sql = b"SELECT set_config('application_name',lower($1) || $2,$3)";
+    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    assert_eq!(prepared.parameters, [Oid::TEXT, Oid::TEXT, Oid::BOOL].map(|oid| Some(oid.sql_type())));
+    assert_eq!(query(&mut session, current).unwrap(), [vec![crate::system_view::text("")]]);
+    let values = [crate::system_view::text("O"), crate::system_view::text("k"), ScalarValue::boolean(false)];
+    session.query(sql, Some((&prepared, &values)), false, |_, _| Ok(())).unwrap();
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+    assert!(query(&mut session, "SELECT set_config('application_name','bad',false), 1/0").is_err());
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let db = database(engine);
+    let transaction = engine.catalog_transaction(tx);
+    db.edit(&transaction, &engine.catalog_snapshot(tx).unwrap())
+        .rename_procedure_for_test(procedure::CURRENT_SETTING, "renamed_setting").unwrap();
+    assert_eq!(query(&mut session, "SELECT upper(renamed_setting('application_name'))").unwrap(),
+        [vec![crate::system_view::text("OK")]]);
+    let tx = session.active.as_ref().unwrap();
+    db.edit(&engine.catalog_transaction(tx), &engine.catalog_snapshot(tx).unwrap())
+        .replace_operator_procedure_for_test(Oid(654), procedure::INT4EQ).unwrap();
+    let sql = "SELECT set_config('application_name',renamed_setting('application_name') || 'bad',false)";
+    assert!(query(&mut session, sql).is_err());
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+}

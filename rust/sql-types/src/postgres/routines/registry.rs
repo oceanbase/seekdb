@@ -16,40 +16,21 @@
 //! participate in overload resolution even if it has no local implementation.
 
 use super::{
-    AggregateImplementation, Arithmetic, Implementation, SessionFunction, SessionProcedure,
+    AggregateImplementation, Arithmetic, Implementation, SessionFunction,
 };
 use crate::postgres::{builtins::procedure::*, Comparison, Oid};
 
-pub const SESSION_PROCEDURES: &[SessionProcedure] = &[
-    SessionProcedure {
-        signature: signature(PG_BACKEND_PID).unwrap(),
-        function: SessionFunction::BackendPid,
-    },
-    SessionProcedure {
-        signature: signature(CURRENT_SETTING).unwrap(),
-        function: SessionFunction::CurrentSetting,
-    },
-    SessionProcedure {
-        signature: signature(CURRENT_SETTING_MISSING_OK).unwrap(),
-        function: SessionFunction::CurrentSetting,
-    },
-    SessionProcedure {
-        signature: signature(SET_CONFIG).unwrap(),
-        function: SessionFunction::SetConfig,
-    },
-    SessionProcedure {
-        signature: signature(PG_ISOLATION_TEST_SESSION_IS_BLOCKED).unwrap(),
-        function: SessionFunction::IsBlocked,
-    },
-];
-
-/// Expression kernels only. Session commands and aggregate support calls have
-/// their own calling conventions and must not be exposed as scalar functions.
+/// Session-dependent kernels receive the execution context after ordinary
+/// function binding. Aggregate support calls have a separate calling convention.
 #[deny(unreachable_patterns)]
 pub fn implementation(oid: Oid) -> Option<Implementation> {
     Some(match oid {
         COUNT_STAR | COUNT_ANY | SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_FLOAT4 | SUM_FLOAT8
         | SUM_NUMERIC => Implementation::Aggregate,
+        PG_BACKEND_PID => Implementation::Session(SessionFunction::BackendPid),
+        CURRENT_SETTING | CURRENT_SETTING_MISSING_OK => Implementation::Session(SessionFunction::CurrentSetting),
+        SET_CONFIG => Implementation::Session(SessionFunction::SetConfig),
+        PG_ISOLATION_TEST_SESSION_IS_BLOCKED => Implementation::Session(SessionFunction::IsBlocked),
         CONCAT => Implementation::ConcatValues,
         ROW_NUMBER => Implementation::RowNumber,
         CURRENT_SCHEMA => Implementation::CurrentSchema,

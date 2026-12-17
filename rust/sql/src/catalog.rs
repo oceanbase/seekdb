@@ -32,6 +32,7 @@ pub(crate) struct Snapshot<'a, F> {
     resolver: Option<::catalog::Resolver<'a, 'a>>,
     lookup: RefCell<F>,
     inference: ParameterInference,
+    pub(crate) needs_procedure_labels: std::cell::Cell<bool>,
     parameters: Parameters<'a>,
 }
 
@@ -46,6 +47,7 @@ impl<'a, F> Snapshot<'a, F> {
             lookup: RefCell::new(lookup),
             parameters,
             inference: ParameterInference::default(),
+            needs_procedure_labels: Default::default(),
         }
     }
 }
@@ -69,6 +71,10 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
 
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
+    }
+
+    fn require_procedure_labels(&self) {
+        self.needs_procedure_labels.set(true);
     }
 
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
@@ -140,5 +146,47 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
     }
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
         None
+    }
+}
+
+/// Statement-local regproc display names. SQL casts and the wire encoder share
+/// one map, built only for statements that request a procedure name.
+pub(crate) struct ProcedureLabels(std::collections::BTreeMap<Oid, String>);
+
+impl ProcedureLabels {
+    pub(crate) fn load(resolver: ::catalog::Resolver<'_, '_>) -> error::Result<Self> {
+        let names = resolver.procedure_names()?;
+        let mut counts = std::collections::HashMap::new();
+        for (_, name) in &names {
+            *counts.entry(name.as_str()).or_insert(0usize) += 1;
+        }
+        let mut labels = std::collections::BTreeMap::new();
+        for (oid, name) in &names {
+            let mut label = String::new();
+            // PostgreSQL also has overloads on types outside the local seed.
+            if counts[name.as_str()] > 1 || matches!(name.as_str(), "bool" | "lower" | "upper") {
+                label.push_str("pg_catalog.");
+            }
+            let simple = name.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            if !simple || matches!(name.as_str(), "current_schema" | "char" | "varchar" | "numeric" | "substring") {
+                label.push('"');
+                label.push_str(&name.replace('"', "\"\""));
+                label.push('"');
+            } else {
+                label.push_str(name);
+            }
+            labels.insert(*oid, label);
+        }
+        Ok(Self(labels))
+    }
+}
+
+impl scalar::ProcedureLabels for ProcedureLabels {
+    fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
+        if oid == Oid::INVALID {
+            return "-".into();
+        }
+        self.0.get(&oid).map_or_else(|| oid.to_string().into(), |name| name.as_str().into())
     }
 }

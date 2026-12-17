@@ -17,9 +17,7 @@
 use super::*;
 use ::sql_types::postgres::{
     builtins::{procedure, ProcedureSignature},
-    routines::{
-        aggregate_support, is_special_procedure, routine, SessionProcedure, SESSION_PROCEDURES,
-    },
+    routines::{aggregate_support, routine},
 };
 
 impl Resolver<'_, '_> {
@@ -33,7 +31,7 @@ impl Resolver<'_, '_> {
                 .reader
                 .procedure_by_signature(name, &known, PG_CATALOG)?
             {
-                if is_special_procedure(row.oid) {
+                if aggregate_support(row.oid).is_some() {
                     return Ok(Vec::new());
                 }
                 return Ok(vec![self.validate_procedure(row)?]);
@@ -45,7 +43,7 @@ impl Resolver<'_, '_> {
             .filter(|row| {
                 (row.pronargs == args.len() as i64
                     || (row.provariadic != Oid::INVALID && row.pronargs < args.len() as i64))
-                    && !is_special_procedure(row.oid)
+                    && aggregate_support(row.oid).is_none()
             })
             .map(|row| self.validate_procedure(row))
             .collect()
@@ -62,37 +60,13 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
-    pub fn session_procedure(
-        self,
-        name: &str,
-        arity: usize,
-    ) -> Result<Option<&'static SessionProcedure>> {
-        // Unresolved literals and parameters use the supported argument
-        // signatures. Only the catalog maps a SQL name to a procedure OID.
-        for candidate in SESSION_PROCEDURES
-            .iter()
-            .filter(|p| p.signature.args.len() == arity)
-        {
-            let Some(row) =
-                self.reader
-                    .procedure_by_signature(name, candidate.signature.args, PG_CATALOG)?
-            else {
-                continue;
-            };
-            if routine(row.oid).is_some() {
-                return Ok(None);
-            }
-            let implementation = SESSION_PROCEDURES
-                .iter()
-                .find(|p| p.signature.oid == row.oid)
-                .ok_or(Error::InvalidCatalog)?;
-            if implementation.signature.args != candidate.signature.args {
-                return Err(Error::InvalidCatalog);
-            }
-            self.check_signature(&row, implementation.signature)?;
-            return Ok(Some(implementation));
-        }
-        Ok(None)
+    /// Read names from the caller's snapshot, including overloads and support
+    /// functions which are not callable directly in a SQL expression.
+    pub fn procedure_names(self) -> Result<Vec<(Oid, String)>> {
+        Ok(self.reader.all::<Proc>()?.into_iter()
+            .filter(|row| row.pronamespace == PG_CATALOG)
+            .map(|row| (row.oid, row.proname))
+            .collect())
     }
 
     fn check_signature(self, row: &Proc, signature: &ProcedureSignature) -> Result<()> {

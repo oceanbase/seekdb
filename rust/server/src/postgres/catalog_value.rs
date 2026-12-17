@@ -17,7 +17,7 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
-use ::sql_types::postgres::{routines::procedure_label, Oid};
+use ::sql_types::postgres::Oid;
 use std::error::Error;
 
 #[derive(Debug)]
@@ -80,8 +80,8 @@ impl ToSqlText for Vector<'_> {
 }
 
 #[derive(Debug)]
-pub(super) struct Procedure(pub u32);
-impl ToSql for Procedure {
+pub(super) struct Procedure<'a>(pub u32, pub &'a str);
+impl ToSql for Procedure<'_> {
     fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
         out.put_u32(self.0);
         Ok(IsNull::No)
@@ -92,9 +92,9 @@ impl ToSql for Procedure {
     to_sql_checked!();
 }
 
-impl ToSqlText for Procedure {
+impl ToSqlText for Procedure<'_> {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        out.put_slice(procedure_label(Oid(self.0)).as_bytes());
+        out.put_slice(self.1.as_bytes());
         Ok(IsNull::No)
     }
 }

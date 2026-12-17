@@ -347,6 +347,9 @@ pub(crate) fn coerce(
         }
     }
     let source = input(&value)?;
+    if source == Some(Oid::REGPROC) && target.is_text() {
+        catalog.require_procedure_labels();
+    }
     let function = if let Some(from) = source {
         if from == to
             && ((context != Coercion::Explicit && target.typmod() == -1)
@@ -600,6 +603,11 @@ fn scalar(
             return_type: proc.result.sql_type(),
             nullable: true,
         });
+    }
+    if proc.implementation == Some(Implementation::ConcatValues)
+        && values.iter().any(|arg| arg.sql_type().is_some_and(|ty| ty.oid() == Oid::REGPROC))
+    {
+        catalog.require_procedure_labels();
     }
     let result = result_collation(proc.result.sql_type(), values.iter())?;
     let operands = arguments(catalog, proc, values)?;

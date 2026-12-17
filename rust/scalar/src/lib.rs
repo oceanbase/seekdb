@@ -17,7 +17,7 @@
 use charset::{CharacterSet, EncodingError};
 use std::cmp::Ordering;
 use std::sync::Arc;
-use sql_types::Oid;
+use sql_types::{Oid, postgres::routines::SessionFunction};
 
 mod postgres;
 mod diagnostic;
@@ -34,9 +34,21 @@ pub use sql_types::{ColumnDesc, RowLayout};
 pub use values::{Decimal, DecimalError};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, ScalarValue, ScalarValueView, Truth};
 
+/// Resolved session calls and catalog output use the same statement snapshot.
+pub trait SessionFunctions {
+    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, Error>;
+}
+
+/// Names resolved on the binding snapshot. Evaluation performs no catalog I/O.
+pub trait ProcedureLabels {
+    fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str>;
+}
+
 /// The session semantics used by every scalar expression in one execution.
 #[derive(Clone, Copy, Default)]
 pub struct EvalContext<'a> {
+    pub session: Option<&'a dyn SessionFunctions>,
+    pub procedure_labels: Option<&'a dyn ProcedureLabels>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
@@ -97,6 +109,7 @@ pub enum Error {
     TypeMismatch,
     InvalidText,
     InvalidIntegerText,
+    UnknownSetting,
     Assignment(AssignmentDiagnostic),
     SpillMemory,
     SpillLimit,
@@ -751,6 +764,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         mode: SubstringMode,
     },
     /// PostgreSQL concat(any, ...), distinct from strict text concatenation.
+    SessionCall { function: SessionFunction, inputs: Vec<T> },
     ConcatValues(Vec<T>),
     Concat {
         inputs: Vec<T>,
@@ -888,6 +902,10 @@ impl<T> PhysicalExprKind<T> {
                 length: length.map(&mut map).transpose()?,
                 mode,
             },
+            Self::SessionCall { function, inputs } => PhysicalExprKind::SessionCall {
+                function,
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+            },
             Self::ConcatValues(inputs) => PhysicalExprKind::ConcatValues(
                 inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             ),
@@ -996,6 +1014,7 @@ impl<T> PhysicalExprKind<T> {
                 members.iter().for_each(&mut visit);
             }
             Self::FirstNonNull { inputs, .. }
+            | Self::SessionCall { inputs, .. }
             | Self::ConcatValues(inputs)
             | Self::Concat { inputs, .. } => {
                 inputs.iter().for_each(&mut visit);
@@ -1443,7 +1462,7 @@ impl PhysicalExpr {
                 Ok(ScalarValue::NULL)
             }
             PhysicalExprKind::Unary { input, function, source, result } => {
-                postgres::unary(*function, *source, result, child(input)?, input.result_type())
+                postgres::unary(context, *function, *source, result, child(input)?, input.result_type())
             }
             PhysicalExprKind::Absolute { input, result } => {
                 numeric_function(operand(input)?.view()?, result, None)
@@ -1561,11 +1580,16 @@ impl PhysicalExpr {
                     None => Ok(ScalarValue::binary(result)),
                 }
             }
+            PhysicalExprKind::SessionCall { function, inputs } => {
+                let session = context.session.ok_or(Error::InvalidProgram)?;
+                let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;
+                session.call(*function, &arguments)
+            }
             PhysicalExprKind::ConcatValues(inputs) => {
                 let mut result = String::new();
                 for (index, input) in inputs.iter().enumerate() {
                     context.check_iteration(index)?;
-                    postgres::append_output(&mut result, operand(input)?.view()?, input.result_type().oid())?;
+                    postgres::append_output(context, &mut result, operand(input)?.view()?, input.result_type().oid())?;
                     if result.len() > i32::MAX as usize {
                         return Err(Error::StringTooLong);
                     }
@@ -1702,7 +1726,7 @@ impl PhysicalExpr {
                     ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
                     | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
                         use sql_types::postgres::routines::Implementation;
-                        return postgres::unary(Implementation::Convert, Oid::TEXT, target, value, input.result_type());
+                        return postgres::unary(context, Implementation::Convert, Oid::TEXT, target, value, input.result_type());
                     }
                     ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
                         return values::decimal::assign_floating_decimal(

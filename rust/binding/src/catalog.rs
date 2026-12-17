@@ -23,6 +23,8 @@ pub trait Builtins {
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
+    /// Record output dependencies so the plan can resolve them before evaluation.
+    fn require_procedure_labels(&self) {}
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>>;
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>>;

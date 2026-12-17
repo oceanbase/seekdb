@@ -11,6 +11,12 @@ ROLLBACK TO s;
 SELECT current_setting('application_name');
 ROLLBACK;
 SELECT current_setting('application_name');
+SELECT current_setting('application_name') AS app,
+       upper(current_setting('application_name')) AS upper_app
+  FROM pg_type WHERE oid = 23;
+SELECT set_config('application_name', lower('APP') || current_setting('application_name'), false);
+SELECT set_config('application_name',NULL || 'ignored',false) = '' AS reset;
+SELECT current_setting('application_name') = '' AS reset_visible;
 --let $reader = `SELECT pg_backend_pid()`
 --connect peer
 --let $peer = `SELECT pg_backend_pid()`
@@ -23,3 +29,21 @@ if ($reader == $peer) {
 --kill
 --start
 SELECT oid FROM pg_proc WHERE proname='pg_backend_pid';
+CREATE TABLE session_input(id INT PRIMARY KEY, suffix TEXT);
+INSERT INTO session_input VALUES (1,'a'),(2,'b');
+SELECT set_config('application_name','',false) = '' AS reset;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) AS app
+  FROM session_input ORDER BY id LIMIT 1;
+SELECT current_setting('application_name') AS app;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) AS app
+  FROM session_input LIMIT 1;
+SELECT current_setting('application_name') AS app;
+SELECT upper(set_config('application_name',current_setting('application_name') || suffix,false)) AS app,
+       current_setting('application_name') AS visible FROM session_input ORDER BY id DESC LIMIT 1;
+SELECT set_config('application_name',current_setting('application_name') || 'k',false) AS app
+  FROM session_input ORDER BY app LIMIT 1;
+SELECT current_setting('application_name') AS app;
+SELECT DISTINCT set_config('application_name',current_setting('application_name') || 'd',false) IS NOT NULL AS changed
+  FROM session_input LIMIT 1;
+SELECT current_setting('application_name') AS app;
+DROP TABLE session_input;

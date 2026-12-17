@@ -15,7 +15,7 @@
 use super::*;
 use ::sql_types::postgres::{
     builtins::{procedure, CASTS, PROCEDURES},
-    routines::{routine, SESSION_PROCEDURES},
+    routines::routine,
 };
 
 #[test]
@@ -162,9 +162,8 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
     ] {
         assert!(original.procedure_oids(name)?.contains(&oid));
         for input in [Some(argument), None] {
-            assert!(original
-                .candidates(CallName::Function(name), &[input])?
-                .is_empty());
+            let candidates = original.candidates(CallName::Function(name), &[input])?;
+            assert_eq!(candidates.as_slice(), routine(oid).as_slice());
         }
     }
 
@@ -233,23 +232,6 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     }
     for &cast in CASTS {
         assert_eq!(resolver.cast(cast.source, cast.target)?, Some(cast));
-    }
-    for entry in SESSION_PROCEDURES.iter().map(|p| p.signature) {
-        let proc = resolver
-            .session_procedure(entry.name, entry.args.len())?
-            .unwrap();
-        assert_eq!(proc.signature.oid, entry.oid);
-        let arity = entry.args.len() + 1;
-        let expected = SESSION_PROCEDURES
-            .iter()
-            .map(|p| p.signature)
-            .find(|other| other.name == entry.name && other.args.len() == arity);
-        assert_eq!(
-            resolver
-                .session_procedure(entry.name, arity)?
-                .map(|p| p.signature.oid),
-            expected.map(|p| p.oid)
-        );
     }
     for entry in PROCEDURES {
         let inputs: Vec<_> = entry.args.iter().copied().map(Some).collect();
@@ -327,9 +309,9 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     // visible definition as a direct lookup, including the missing row.
     assert!(local.relation(attributes)?.unwrap().open().is_err());
     resolver.relation(attributes)?.unwrap().open()?;
-    assert!(local.session_procedure("current_setting", 1)?.is_none());
+    assert!(local.candidates(CallName::Function("current_setting"), &[Some(Oid::TEXT)])?.is_empty());
     assert_eq!(
-        local.session_procedure("renamed", 1)?.unwrap().signature.oid,
+        local.candidates(CallName::Function("renamed"), &[Some(Oid::TEXT)])?[0].oid,
         proc.oid
     );
     // A visible pg_proc row also requires visible input and result types.
@@ -352,12 +334,9 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     let after = engine.snapshot(None)?;
     let resolver = db.resolver(&after);
     assert_eq!(resolver.builtin_type("int4")?, Some(Oid::INT4));
-    assert!(resolver.session_procedure("renamed", 1)?.is_none());
+    assert!(resolver.candidates(CallName::Function("renamed"), &[Some(Oid::TEXT)])?.is_empty());
     assert_eq!(
-        resolver
-            .session_procedure("current_setting", 1)?
-            .unwrap()
-            .signature.oid,
+        resolver.candidates(CallName::Function("current_setting"), &[Some(Oid::TEXT)])?[0].oid,
         proc.oid
     );
 
@@ -372,17 +351,14 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     engine.commit(&tx)?;
     let current = engine.snapshot(None)?;
     let published = db.resolver(&current);
-    assert!(published.session_procedure("current_setting", 1)?.is_none());
+    assert!(published.candidates(CallName::Function("current_setting"), &[Some(Oid::TEXT)])?.is_empty());
     assert_eq!(
-        published.session_procedure("renamed", 1)?.unwrap().signature.oid,
+        published.candidates(CallName::Function("renamed"), &[Some(Oid::TEXT)])?[0].oid,
         proc.oid
     );
-    assert!(resolver.session_procedure("renamed", 1)?.is_none());
+    assert!(resolver.candidates(CallName::Function("renamed"), &[Some(Oid::TEXT)])?.is_empty());
     assert_eq!(
-        resolver
-            .session_procedure("current_setting", 1)?
-            .unwrap()
-            .signature.oid,
+        resolver.candidates(CallName::Function("current_setting"), &[Some(Oid::TEXT)])?[0].oid,
         proc.oid
     );
     Ok(())

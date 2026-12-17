@@ -733,6 +733,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             name
         } else if context.catalog_types && context.view_definition {
             projection::view_name(item.expression().as_node(), &expression)
+        } else if context.catalog_types {
+            item.expression().as_node().function_syntax()
+                .map_or(names.alias, |call| call.name.as_bytes())
         } else {
             names.alias
         };

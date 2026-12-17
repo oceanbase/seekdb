@@ -105,6 +105,7 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 
 pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
+        procedure_labels: None,
         display_length: None,
         computed: true,
         primary_key: false,
@@ -185,6 +186,7 @@ pub(crate) fn select(
     rows: Vec<Vec<ScalarValue>>,
     types: crate::catalog::Parameters<'_>,
     parameters: &[ScalarValue],
+    functions: &crate::session::Functions<'_>,
 ) -> error::Result<QueryRows> {
     let plan = select_plan(access, query, relation, types)?;
     let view = View { relation, rows };
@@ -193,7 +195,7 @@ pub(crate) fn select(
         parameters,
         &view,
         Default::default(),
-        Default::default(),
+        functions.context(),
         |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
                 rows.extend(batch);

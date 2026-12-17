@@ -115,7 +115,15 @@ pub(super) fn encode(
         return Err(sql_error::invalid_row());
     }
     for (column, value) in columns.iter().zip(values) {
-        encode_value(encoder, &column.descriptor.sql_type, value)?;
+        let ty = &column.descriptor.sql_type;
+        if ty.oid() == Oid::REGPROC && !value.is_null() {
+            let number = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(sql_error::invalid_row)?;
+            let label = column.procedure_label(Oid(number))?;
+            encoder.encode_field(&Procedure(number, &label)).map_err(|_| sql_error::invalid_row())?;
+        } else {
+            encode_value(encoder, ty, value)?;
+        }
     }
     Ok(encoder.take_row())
 }
@@ -175,9 +183,6 @@ fn encode_integer(
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
         Oid::REGTYPE => encoder.encode_field(&Regtype(
-            value.try_into().map_err(|_| sql_error::invalid_row())?,
-        )),
-        Oid::REGPROC => encoder.encode_field(&Procedure(
             value.try_into().map_err(|_| sql_error::invalid_row())?,
         )),
         Oid::INT2 => {
