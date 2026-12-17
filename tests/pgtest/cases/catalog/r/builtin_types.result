@@ -58,7 +58,7 @@ oid	typname	typlen
 2951	_uuid	-1
 3802	jsonb	-1
 4089	regnamespace	4
-4096	regrole	4
+5038	pg_snapshot	-1
 5069	xid8	8
 attname	typname
 tableoid	oid

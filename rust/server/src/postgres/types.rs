@@ -262,6 +262,10 @@ fn encode_value(
                         let interval = pg_interval::Interval::from_postgres(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::IntervalField(interval))
                     }
+                    Some(Oid::PG_SNAPSHOT) => {
+                        let snapshot = sql_types::postgres::PgSnapshot::parse(text).ok_or_else(sql_error::invalid_row)?;
+                        encoder.encode_field(&super::catalog_value::SnapshotField(snapshot))
+                    }
                     Some(Oid::POINT) => {
                         let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
                         encoder.encode_field(&super::catalog_value::PointField(point))
@@ -422,7 +426,26 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     };
                     Some(ScalarValue::bigint(cents))
                 }
-                Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID => {
+                Type::PG_SNAPSHOT => {
+                    let bytes = portal.parameters[i].as_deref().unwrap();
+                    let snapshot = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let short = || error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message");
+                        let count = u32::from_be_bytes(*bytes.first_chunk().ok_or_else(short)?) as usize;
+                        // A snapshot must fit in one PostgreSQL varlena, including
+                        // the length word, count and two 64-bit bounds.
+                        if count < (1 << 27) - 3 && bytes.len() < 20 + count * 8 {
+                            return Err(short());
+                        }
+                        sql_types::postgres::PgSnapshot::from_binary(bytes)
+                            .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary pg_snapshot"))?
+                    } else {
+                        std::str::from_utf8(bytes).ok().and_then(sql_types::postgres::PgSnapshot::parse)
+                            .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input for pg_snapshot"))?
+                    };
+                    Some(ScalarValue::binary(snapshot.to_string().into_bytes().into()))
+                }
+                Type::TID | Type::XID | Type::XID8 | Type::CID => {
+                    let bytes = portal.parameters[i].as_deref().unwrap();
                     let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
                     let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {
                         let state = if binary {

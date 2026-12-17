@@ -317,6 +317,10 @@ pub enum SessionFunction {
     ExpressionDef,
     CurrentSchema,
     CurrentXactId,
+    CurrentSnapshot,
+    SnapshotXmin,
+    SnapshotXmax,
+    VisibleInSnapshot,
     CurrentValue,
     SetValue,
     LastValue,
@@ -408,7 +412,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::SnapshotXmin | Self::SnapshotXmax | Self::VisibleInSnapshot | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -739,6 +743,10 @@ routines! {
     2509: pg_get_expr(PG_NODE_TREE,OID,BOOL) -> TEXT, Session(ExpressionDef);
     1402: current_schema() -> NAME, Session(CurrentSchema);
     5059: pg_current_xact_id() -> XID8, Session(CurrentXactId);
+    5061: pg_current_snapshot() -> PG_SNAPSHOT, Session(CurrentSnapshot);
+    5062: pg_snapshot_xmin(PG_SNAPSHOT) -> XID8, Session(SnapshotXmin);
+    5063: pg_snapshot_xmax(PG_SNAPSHOT) -> XID8, Session(SnapshotXmax);
+    5065: pg_visible_in_snapshot(XID8,PG_SNAPSHOT) -> BOOL, Session(VisibleInSnapshot);
     5071: xid(XID8) -> XID, Convert;
     2880: pg_advisory_lock(INT8) -> VOID, Session(AdvisoryLock(false));
     2881: pg_advisory_lock_shared(INT8) -> VOID, Session(AdvisoryLock(true));

@@ -73,7 +73,7 @@ impl ColumnKind {
             Oid::POINT | Oid::INET | Oid::CIDR => 64,
             Oid::NUMERIC => 68,
             Oid::LSEG | Oid::BOX | Oid::INTERVAL => 160,
-            Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
+            Oid::PG_SNAPSHOT | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
             Oid::MONEY => 20,
             Oid::XID8 => 20,
             Oid::PG_LSN => 17,

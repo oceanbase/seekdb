@@ -606,9 +606,25 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.privilege_function(function, args),
             (SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
+            (CurrentSnapshot, []) => {
+                let ids = self.access.snapshot.transaction_ids()?;
+                let snapshot = sql_types::postgres::PgSnapshot {
+                    xmin: ids.xmin, xmax: ids.xmax, xip: ids.in_progress,
+                };
+                Ok(system_view::text(snapshot.to_string()))
+            }
+            (SnapshotXmin | SnapshotXmax, [value]) => {
+                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
+                Ok(ScalarValue::bigint(if function == SnapshotXmin { snap.xmin } else { snap.xmax } as i64))
+            }
+            (VisibleInSnapshot, [xid, value]) => {
+                let id = xid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
+                Ok(ScalarValue::boolean(snap.visible(id as u64)))
+            }
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                Ok(ScalarValue::bigint(tx.id() as i64))
+                Ok(ScalarValue::bigint(tx.exposed_id() as i64))
             }
             (AdvisoryUnlockAll, []) => {
                 self.access.instance.engine().advisory_unlock_all(self.session.client_id);

@@ -72,6 +72,7 @@ fn render_view(value: ScalarValueView<'_>, source: Oid) -> Result<String, Error>
         ScalarValueView::Signed { value: n, .. } if source == Oid::MONEY => {
             sql_types::postgres::Money(n).to_string()
         }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::XID8 => (n as u64).to_string(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
             sql_types::postgres::TupleId::unpack(n).ok_or(Error::InvalidText)?.to_string()
         }
@@ -177,6 +178,11 @@ fn convert(
             }
             .map_err(|_| Error::InvalidTemporal)?;
             Ok(text(interval.to_postgres()))
+        }
+        Oid::PG_SNAPSHOT => {
+            let snapshot = sql_types::postgres::PgSnapshot::parse(&render_view(view, source)?)
+                .ok_or(Error::InvalidText)?;
+            Ok(text(snapshot.to_string()))
         }
         Oid::POINT => {
             let point =
@@ -327,6 +333,10 @@ fn convert(
             }
         }
         Oid::BOOL => boolean(view),
+        Oid::XID8 if matches!(view, ScalarValueView::Text { .. }) => {
+            let xid = render_view(view, source)?.trim().parse::<u64>().map_err(|_| Error::InvalidText)?;
+            Ok(ScalarValue::bigint(xid as i64))
+        }
         Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::XID8 => {
             let integer = result.integer_width().ok_or(Error::InvalidProgram)?;
             let bigint = Oid::INT8.sql_type();

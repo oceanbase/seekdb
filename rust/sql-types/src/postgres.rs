@@ -19,6 +19,8 @@ use std::cmp::Ordering;
 
 pub mod builtins;
 pub mod acl;
+mod snapshot;
+pub use snapshot::PgSnapshot;
 mod hash;
 pub use hash::hash_bytes_extended;
 
@@ -140,6 +142,8 @@ types! {
     OID = 26, "oid", 4;
     TID = 27, "tid", 6;
     XID = 28, "xid", 4;
+    PG_SNAPSHOT = 5038, "pg_snapshot", -1;
+    XID8 = 5069, "xid8", 8;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
     JSONB = 3802, "jsonb", -1;
@@ -404,7 +408,7 @@ impl Oid {
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
-            Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
+            Self::PG_SNAPSHOT | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR

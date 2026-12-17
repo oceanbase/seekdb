@@ -22,6 +22,8 @@ use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 mod parallel;
 mod statement;
 mod directory;
+mod xid;
+pub use xid::TransactionIds;
 pub(crate) use directory::TransactionDirectory;
 mod lock_waits;
 
@@ -413,6 +415,7 @@ impl SnapshotReservations {
             version,
             deadline,
             current: AtomicBool::new(false),
+            xids: OnceLock::new(),
         }
     }
 
@@ -434,6 +437,7 @@ impl SnapshotReservations {
 }
 
 struct SnapshotReservation {
+    xids: OnceLock<Arc<xid::Frontier>>,
     current: AtomicBool,
     reservations: Arc<SnapshotReservations>,
     shard: usize,
@@ -1131,6 +1135,7 @@ pub(crate) struct TxEntry {
 /// reads the published outcome atomically and checks undo through the undo lock.
 pub(crate) struct TxVisibility {
     id: TxId,
+    exposed: AtomicBool,
     handle_live: AtomicBool,
     state: AtomicU8,
     decision_scn: AtomicU64,
@@ -1145,6 +1150,7 @@ impl TxVisibility {
         Self {
             id,
             state: AtomicU8::new(0),
+            exposed: AtomicBool::new(false),
             handle_live: AtomicBool::new(false),
             decision_scn: AtomicU64::new(0),
             buffered_rows: AtomicU64::new(0),
@@ -1520,6 +1526,7 @@ struct LiveState {
     // Highest WAL SCN reflected in checkpointable state during this engine lifetime.
     // Receipt acknowledgement can lag the state change or arrive out of order.
     checkpoint_min_scn: u64,
+    highest_completed: u64,
     current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
@@ -1966,16 +1973,10 @@ impl State {
                 }
             }
         }
+        self.finish_xid(tx);
         self.transactions.decide(tx, part, outcome, NonZeroU64::new(version));
         if decision != Decision::Commit {
             return outcome;
-        }
-        if self.latest_version != version {
-            for slot in &mut self.live.current_read_pins {
-                if let Some(pin) = slot.take() {
-                    pin.current.store(false, Ordering::Release);
-                }
-            }
         }
         self.latest_version = version;
         if let Some(catalog_version) = effects.iter().filter_map(StorageEffect::schema_version).max() {
@@ -2253,6 +2254,18 @@ impl Reader {
     }
 
     fn make_snapshot(self: &Arc<Self>, state: &State, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
+        let pin = if view.version == state.latest_version {
+            self.current_pin(state)
+        } else {
+            self.snapshots.reserve(view.version)
+        };
+        self.pinned_snapshot(view, transaction, pin)
+    }
+
+    fn pinned_snapshot(
+        self: &Arc<Self>, view: ReadView, transaction: Option<&TxEntry>, pin: Arc<SnapshotReservation>,
+    ) -> Snapshot {
+        debug_assert_eq!(view.version, pin.version);
         debug_assert_eq!(view.transaction.is_some(), transaction.is_some());
         Snapshot {
             handles: SnapshotHandles::Owned(SnapshotAccess {
@@ -2265,19 +2278,7 @@ impl Reader {
             view,
             statement: None,
             branch: None,
-            _reservation: if view.version == state.latest_version {
-                // The current frontier is already retained. Publication drops this
-                // owner while outstanding statements retain their own references.
-                let shard = SNAPSHOT_SHARD.with(|shard| *shard);
-                Arc::clone(state.live.current_read_pins[shard]
-                    .get_or_init(|| {
-                        let pin = self.snapshots.reserve(view.version);
-                        pin.current.store(true, Ordering::Relaxed);
-                        pin
-                    }))
-            } else {
-                self.snapshots.reserve(view.version)
-            },
+            _reservation: pin,
         }
     }
     fn check_owner(&self, owner: &Arc<()>) -> Result<()> {
@@ -3818,8 +3819,7 @@ impl Engine {
             if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            let version = state.latest_version;
-            entry.read_state().reservation.get_or_insert_with(|| self.reader.snapshots.reserve(version));
+            entry.read_state().reservation.get_or_insert_with(|| self.reader.current_pin(state));
         }
         Ok(())
     }
@@ -3858,13 +3858,16 @@ impl Engine {
             transaction: None,
         };
         let entry = transaction.map(|tx| &state.transactions[&tx.id]);
+        let mut pinned = None;
         if let Some((tx, entry)) = transaction.zip(entry) {
             if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             let read = entry.read_state();
             if tx.isolation == Isolation::RepeatableRead {
-                view.version = read.version().ok_or(Error::InvalidSnapshot)?;
+                let pin = read.reservation.as_ref().ok_or(Error::InvalidSnapshot)?;
+                view.version = pin.version;
+                pinned = Some(Arc::clone(pin));
             }
             view.transaction = Some(OwnWrites {
                 tx: tx.id,
@@ -3872,7 +3875,8 @@ impl Engine {
                 view_clock: read.view_clock(),
             });
         }
-        Ok(self.reader.make_snapshot(state, view, entry))
+        let pin = pinned.unwrap_or_else(|| self.reader.current_pin(state));
+        Ok(self.reader.pinned_snapshot(view, entry, pin))
     }
 
     fn validate_statement(&self, state: &State, tx: TxId, statement: &Statement) -> Result<()> {
@@ -4838,6 +4842,7 @@ impl Engine {
                 state.running()?;
                 let entry = &state.transactions[&tx.id];
                 if entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
+                    && !entry.visibility.exposed.load(Ordering::Acquire)
                     && !state.live.lock_waits.needs_finish(tx.id)
                 {
                     if let Err(error) = self.wal.check_local_append_enabled() {
@@ -5039,6 +5044,9 @@ impl Engine {
                         return Err(self.handle_append_error(error));
                     }
                     let outcome = Outcome::Committed { version: state.latest_version };
+                    if entry.visibility.exposed.load(Ordering::Acquire) {
+                        state.finish_xid(id);
+                    }
                     state.transactions.decide(id, 0, outcome, None);
                     let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
                     drop(state);
@@ -5253,13 +5261,14 @@ impl Engine {
 
     fn finish_replay(&self) -> Result<()> {
         let pending = {
-            let state = self.reader.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             let pending: Vec<_> = state
                 .transactions
                 .active_entries()
                 .map(|(&id, entry)| (id, Arc::clone(&entry.visibility)))
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
+            state.live.highest_completed = state.reserved_until;
             state.live.last_id.store(state.reserved_until, Ordering::Relaxed);
             state.live.undecided.store(pending.len(), Ordering::Relaxed);
             pending

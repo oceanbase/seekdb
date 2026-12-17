@@ -1,0 +1,21 @@
+--disable_query_log
+SELECT pg_typeof(pg_current_snapshot()) AS kind, pg_typeof(pg_snapshot_xmin('2:3:')) AS bound;
+SELECT ' 2:+8:2,3,3,7,'::pg_snapshot AS canonical, ('4:4:'::text)::pg_snapshot::text AS empty;
+SELECT pg_snapshot_xmax('1:18446744073709551616:')::text AS upper_bound, pg_visible_in_snapshot('18446744073709551614','1:-1:') AS high_xid;
+SELECT pg_snapshot_xmin('4:9:4,5,8') AS xmin, pg_snapshot_xmax('4:9:4,5,8') AS xmax;
+SELECT pg_visible_in_snapshot('3','4:9:4,5,8') AS before_xmin, pg_visible_in_snapshot('4','4:9:4,5,8') AS running, pg_visible_in_snapshot('6','4:9:4,5,8') AS finished, pg_visible_in_snapshot('9','4:9:4,5,8') AS after_xmax;
+SELECT pg_visible_in_snapshot(NULL,'5:5:') IS NULL AS nil_xid, pg_snapshot_xmin(NULL) IS NULL AS nil_snapshot;
+--error 22P02
+SELECT '0:2:'::pg_snapshot;
+--error 22P02
+SELECT '4:3:'::pg_snapshot;
+--error 22P02
+SELECT '1:3:3'::pg_snapshot;
+--error 22P02
+SELECT '1:5:3,2'::pg_snapshot;
+--error 22P02
+SELECT '1:3:1,,'::pg_snapshot;
+--error 22P02
+SELECT '5:8:2'::pg_snapshot;
+--error 22P02
+SELECT '1:x:'::pg_snapshot;

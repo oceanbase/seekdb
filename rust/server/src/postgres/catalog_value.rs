@@ -411,3 +411,31 @@ impl ToSqlText for GeometryField {
         Ok(IsNull::No)
     }
 }
+
+#[derive(Debug)]
+pub(super) struct SnapshotField(pub sql_types::postgres::PgSnapshot);
+
+impl ToSql for SnapshotField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(i32::try_from(self.0.xip.len())?);
+        out.put_u64(self.0.xmin);
+        out.put_u64(self.0.xmax);
+        for &id in &self.0.xip {
+            out.put_u64(id);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::PG_SNAPSHOT
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for SnapshotField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.extend_from_slice(self.0.to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}

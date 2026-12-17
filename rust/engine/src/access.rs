@@ -42,6 +42,10 @@ impl Isolation {
 pub struct Transaction(pub(super) transaction::Transaction);
 
 impl Transaction {
+    pub fn exposed_id(&self) -> u64 {
+        self.0.exposed_id().0
+    }
+
     pub fn id(&self) -> u64 {
         self.0.id().0
     }
@@ -113,6 +117,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn transaction_ids(&self) -> Result<transaction::TransactionIds, TransactionError> {
+        self.view.transaction_ids().map_err(TransactionError::classify)
+    }
+
     pub fn version(&self) -> u64 {
         self.view.version()
     }
