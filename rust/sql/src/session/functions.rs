@@ -153,7 +153,7 @@ impl<'a> Calls<'a> {
         &self,
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let zone = crate::temporal::StatementClock::new(self.session.time_zone());
+        let zone = crate::temporal::StatementClock(self.session.time_zone());
         self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
             run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
         })

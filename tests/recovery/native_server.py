@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 import os
@@ -74,8 +75,30 @@ def connect(port, password, database=None, **startup):
 
 def check_parameter_status(port, password):
     # Check libpq's own cache, which can only be updated by ParameterStatus.
+    with closing(connect(port, password)) as client:
+        # psycopg uses the advertised zoneinfo key for binary timestamptz.
+        assert client.info.parameter_status("TimeZone") == "Etc/GMT-8"
+        before = datetime.now(timezone.utc)
+        client.execute("BEGIN")
+        now = client.execute("SELECT now()", binary=True).fetchone()[0]
+        assert before <= now <= datetime.now(timezone.utc)
+        assert now.utcoffset() == timedelta(hours=8)
+        assert client.execute("SELECT localtimestamp").fetchone()[0] == now.replace(tzinfo=None)
+        client.execute("SET LOCAL TIME ZONE 'UTC'")
+        assert client.execute("SELECT now()", binary=True).fetchone()[0] == now
+        client.execute("SET LOCAL TIME ZONE '+05:45'")
+        # Check the server's raw value even when the driver has no zoneinfo key.
+        for fmt in (0, 1):
+            row = client.pgconn.exec_params(b"SELECT now()", [], result_format=fmt)
+            field = row.get_value(0, 0)
+            if fmt:
+                epoch = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                assert epoch + timedelta(microseconds=int.from_bytes(field, "big", signed=True)) == now
+            else:
+                assert field.endswith(b"+05:45") and datetime.fromisoformat(field.decode()) == now
+        client.execute("ROLLBACK")
     with closing(connect(port, password, application_name="initial",
-                         options="-c TimeZone=Asia/Shanghai -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
+                         options="-c TimeZone=-05:00 -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
         status = client.info.parameter_status
         assert status("application_name") == "initial"
         assert status("IntervalStyle") == "postgres_verbose"
@@ -83,7 +106,7 @@ def check_parameter_status(port, password):
         assert status("IntervalStyle") == "iso_8601"
         client.execute("RESET IntervalStyle")
         assert status("IntervalStyle") == "postgres_verbose"
-        assert status("TimeZone") == "Asia/Shanghai"
+        assert status("TimeZone") == "Etc/GMT+5"
         assert client.execute("SHOW statement_timeout").fetchone() == ("5s",)
         client.execute("BEGIN")
         client.execute("SET LOCAL application_name='outer'")
@@ -106,13 +129,13 @@ def check_parameter_status(port, password):
         try:
             client.execute("SHOW unknown_parameter")
         except psycopg.errors.UndefinedObject:
-            assert status("TimeZone") == "Asia/Shanghai"
+            assert status("TimeZone") == "Etc/GMT+5"
         else:
             raise AssertionError("unknown parameter accepted")
         client.execute("ROLLBACK")
         for binary in (True, False):
             now = client.execute("SELECT now()", binary=binary).fetchone()[0]
-            assert now.utcoffset().total_seconds() == 8 * 3600
+            assert now.utcoffset() == timedelta(hours=-5)
     try:
         connect(port, password, options="-c client_encoding=LATIN1").close()
     except psycopg.OperationalError as error:

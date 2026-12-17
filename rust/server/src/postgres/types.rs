@@ -121,7 +121,7 @@ pub(super) fn encode(
     columns: &[SelectColumn],
     values: &[ScalarValue],
     names: sql::ObjectNames<'_>,
-    zone: chrono_tz::Tz,
+    zone: chrono::FixedOffset,
     format: &Format,
 ) -> error::Result<DataRow> {
     if columns.len() != values.len() {
@@ -145,7 +145,7 @@ fn encode_value(
     ty: &SqlType,
     value: &ScalarValue,
     names: Option<sql::ObjectNames<'_>>,
-    zone: chrono_tz::Tz,
+    zone: chrono::FixedOffset,
     format: FieldFormat,
 ) -> error::Result<()> {
     let ty = ty.base_type();
@@ -163,21 +163,12 @@ fn encode_value(
             let date=chrono::DateTime::from_timestamp(days.checked_mul(86400).ok_or_else(sql_error::invalid_row)?,0).ok_or_else(sql_error::invalid_row)?.date_naive();
             encoder.encode_field(&date)
         }
-        ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
-                use chrono::TimeZone;
-                if oid==Oid::TIMESTAMPTZ {
-                    let local = chrono::DateTime::from_timestamp_micros(micros)
-                        .ok_or_else(sql_error::invalid_row)?
-                        .naive_utc();
-                    let instant = zone
-                        .from_local_datetime(&local)
-                        .latest()
-                        .ok_or_else(sql_error::invalid_row)?;
-                    encoder.encode_field(&instant.fixed_offset())
-                } else {
-                    encoder.encode_field(&Timestamp(micros))
-                }
-            }
+        ScalarValueView::Signed { value: micros, .. } if matches!(oid, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
+            encoder.encode_field(&Timestamp {
+                micros,
+                offset: (oid == Oid::TIMESTAMPTZ).then_some(zone),
+            })
+        }
         ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
         ScalarValueView::Float32 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
@@ -472,7 +463,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &state, &member, None, chrono_tz::UTC, FieldFormat::Binary).unwrap();
+        encode_value(&mut encoder, &state, &member, None, chrono::Offset::fix(&chrono::Utc), FieldFormat::Binary).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
@@ -519,7 +510,11 @@ mod tests {
 }
 
 #[derive(Debug)]
-struct Timestamp(i64);
+struct Timestamp {
+    // The expression evaluator supplies local wall-clock microseconds.
+    micros: i64,
+    offset: Option<chrono::FixedOffset>,
+}
 
 impl postgres_types::ToSql for Timestamp {
     fn to_sql(
@@ -528,16 +523,17 @@ impl postgres_types::ToSql for Timestamp {
         output: &mut bytes::BytesMut,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
         // PostgreSQL counts microseconds from 2000-01-01.
+        let offset = self.offset.map_or(0, |zone| i64::from(zone.local_minus_utc()));
         let relative = self
-            .0
-            .checked_sub(946_684_800_000_000)
+            .micros
+            .checked_sub(946_684_800_000_000 + offset * 1_000_000)
             .ok_or("timestamp out of range")?;
         output.extend_from_slice(&relative.to_be_bytes());
         Ok(postgres_types::IsNull::No)
     }
 
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::TIMESTAMP
+        matches!(*ty, Type::TIMESTAMP | Type::TIMESTAMPTZ)
     }
 
     postgres_types::to_sql_checked!();
@@ -550,15 +546,32 @@ impl pgwire::types::ToSqlText for Timestamp {
         output: &mut bytes::BytesMut,
         options: &pgwire::types::format::FormatOptions,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        if let Some(offset) = self.offset {
+            use chrono::TimeZone;
+            use std::fmt::Write;
+            let local = chrono::DateTime::from_timestamp_micros(self.micros)
+                .ok_or("timestamp out of range")?
+                .naive_utc();
+            let instant = offset
+                .from_local_datetime(&local)
+                .single()
+                .ok_or("timestamp out of range")?;
+            // pgwire's ISO format uses %:::z, which discards offset minutes.
+            if options.date_style.starts_with("ISO") && offset.local_minus_utc() % 3600 != 0 {
+                write!(output, "{}", instant.format("%Y-%m-%d %H:%M:%S%.6f%:z"))?;
+                return Ok(postgres_types::IsNull::No);
+            }
+            return instant.to_sql_text(&Type::TIMESTAMPTZ, output, options);
+        }
         if !options.date_style.starts_with("ISO") {
-            let local = chrono::DateTime::from_timestamp_micros(self.0).ok_or("timestamp out of range")?.naive_utc();
+            let local = chrono::DateTime::from_timestamp_micros(self.micros).ok_or("timestamp out of range")?.naive_utc();
             if options.date_style.starts_with("Postgres") {
                 let pattern = if options.date_style.ends_with("DMY") {
                     "%a %d %b %H:%M:%S"
                 } else {
                     "%a %b %d %H:%M:%S"
                 };
-                let fraction = self.0.rem_euclid(1_000_000);
+                let fraction = self.micros.rem_euclid(1_000_000);
                 let mut text = local.format(pattern).to_string();
                 if fraction != 0 {
                     text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
@@ -569,7 +582,7 @@ impl pgwire::types::ToSqlText for Timestamp {
             }
             return pgwire::types::ToSqlText::to_sql_text(&local, &Type::TIMESTAMP, output, options);
         }
-        let text = values::Temporal::DateTime(Some(self.0))
+        let text = values::Temporal::DateTime(Some(self.micros))
             .iso_text()
             .ok_or("timestamp out of range")?;
         output.extend_from_slice(text.as_bytes());

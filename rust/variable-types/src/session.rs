@@ -104,10 +104,11 @@ impl SessionSettings {
         }
         let mut changes = Vec::new();
         for key in Key::all().filter(|key| key.report()) {
-            let text = key.show(
-                self.get(key)
-                    .unwrap_or_else(|| self.inherited.effective.get(key)),
-            );
+            let value = self.get(key).unwrap_or_else(|| self.inherited.effective.get(key));
+            let text = match value {
+                Value::TimeZone(zone) => zone.parameter_status(),
+                _ => key.show(value),
+            };
             if self.reported.get(&key) != Some(&text) {
                 self.reported.insert(key, text.clone());
                 changes.push((key.name(), text));

@@ -26,7 +26,7 @@ name	setting	active_schema
 application_name	first	public
 id	setting
 1	first
-2	UTC
+2	+08:00
 name	id
 application_name	1
 TimeZone	2

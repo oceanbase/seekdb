@@ -6,5 +6,5 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
-chrono-tz = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 logger = { workspace = true }
