@@ -1939,10 +1939,15 @@ peg::parser! {
                         node.value(overriding.unwrap_or_default())
                     })
             }
+        rule write_filter() -> Node
+            = enabled(mode.postgres) kw("current") kw("of") cursor:ident() {
+                Node::new(Kind::PgCurrentOf, vec![]).text(cursor.text)
+            }
+            / expr(0)
         rule update() -> Node = with:with_clause(0)? keyword("update") hints:hint_slot() kw("low_priority")? ignore:kw("ignore")?
             tables:(table(0) ++ ("," _)) kw("set") values:assignments()
             source:(enabled(mode.postgres) kw("from") items:(table(0) ++ ("," _)) { items })?
-            filter:(kw("where") value:expr(0) { value })?
+            filter:(kw("where") value:write_filter() { value })?
             order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
             limit:limit()? {
                 let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
@@ -1976,7 +1981,7 @@ peg::parser! {
                 Ok(Node::new(Kind::DeleteTables,vec![Node::new(Kind::FromList,vec![table])]))
             }
         rule delete() -> Node = with:with_clause(0)? keyword("delete") hints:hint_slot() ignore:kw("ignore")? (kw("low_priority") / kw("quick"))*
-            tables:delete_tables() filter:(kw("where") value:expr(0) { value })?
+            tables:delete_tables() filter:(kw("where") value:write_filter() { value })?
             order:(enabled(tables.children.len()==1) kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
             limit:(enabled(tables.children.len()==1) value:limit() { value })? {
                 let mut children=tables.into_children();
@@ -4778,7 +4783,19 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule sql_statement() -> Node = select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_matched() / merge_insert() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule pg_cursor() -> Node
+            = enabled(mode.postgres) kw("declare") name:ident() kw("cursor") kw("for") select:select(0) {
+                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text)
+            }
+            / enabled(mode.postgres) kw("fetch") kw("forward")?
+              count:(kw("all") { u64::MAX } / kw("next") { 1 } / n:number() { n.value })?
+              (kw("from") / kw("in"))? name:ident() {
+                Node::new(Kind::PgFetchCursor, vec![]).text(name.text).value(count.unwrap_or(1))
+            }
+            / enabled(mode.postgres) kw("close") name:ident() {
+                Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
+            }
+        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_matched() / merge_insert() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

@@ -259,6 +259,7 @@ pub(crate) enum SavepointCommand<'sql> {
 }
 
 pub(crate) enum SessionCommand<'sql> {
+    Cursor(&'sql Node),
     LockRelation(parser::RelationLock<'sql>),
     ShowParameter(&'sql [u8]),
     DiscardSequences,
@@ -312,6 +313,8 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
+        NodeKind::PgDeclareCursor | NodeKind::PgFetchCursor | NodeKind::PgCloseCursor =>
+            return Some(SessionCommand::Cursor(root)),
         NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
             local: root.local_identity(),
             authorization: root.kind() == NodeKind::PgSetAuthorization,

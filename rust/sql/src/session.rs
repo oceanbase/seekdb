@@ -35,6 +35,7 @@ use engine::{Isolation, Transaction};
 use crate::system_view;
 
 mod ddl;
+mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
 pub use prepared::PreparedStatement;
@@ -196,6 +197,7 @@ pub struct Session {
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
+    cursors: std::collections::BTreeMap<String, cursor::Cursor>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
     transaction_timestamp: i64,
@@ -251,6 +253,7 @@ impl Session {
             backend_activity: Default::default(),
             config,
             active: None,
+            cursors: Default::default(),
             deferred: Default::default(),
             sequences: Default::default(),
             transaction_timestamp: 0,
@@ -651,6 +654,9 @@ impl Session {
                 self.settings.set_identity(authorization, role, local, self.active.is_some());
                 Ok(Reply::Command(if name.is_some() { "SET" } else { "RESET" }, None))
             }
+            Statement::Session(SessionCommand::Cursor(node)) => {
+                self.cursor(node, query, &mut emit).map_err(|err| parsed.locate(err))
+            }
             Statement::Session(SessionCommand::LockRelation(lock)) => {
                 use engine::ObjectLockMode as Mode;
                 use parser::RelationLockMode::*;
@@ -867,6 +873,8 @@ impl Session {
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
+                let positioned = self.positioned_write(write.node)?;
+                let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
                 self.write(write, prepared, &mut emit)
                     .map_err(|err| parsed.locate(err))
             }
@@ -1397,6 +1405,7 @@ impl Session {
         }
         let engine = &self.instance.engine;
         if let Some(tx) = self.active.take() {
+            self.cursors.clear();
             let pending = std::mem::take(&mut self.deferred);
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)

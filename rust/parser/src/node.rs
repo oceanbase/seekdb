@@ -693,6 +693,30 @@ impl Node {
         Some((write, Self::select(read).ok()?))
     }
 
+    pub fn cursor_query(&self) -> Option<&Self> {
+        self.children.first().filter(|_| self.kind == Kind::PgDeclareCursor)
+    }
+
+    pub fn fetch_count(&self) -> Option<u64> {
+        (self.kind == Kind::PgFetchCursor).then_some(self.value)
+    }
+
+    pub fn current_of(&self) -> Option<&[u8]> {
+        let filter = self.children.iter().find(|node| node.kind == Kind::Where)?.children.first()?;
+        (filter.kind == Kind::PgCurrentOf).then(|| filter.as_text())
+    }
+
+    pub fn positioned_write(&self, key: &str, value: i64) -> Option<Self> {
+        self.current_of()?;
+        let mut write = self.copy_subtree();
+        let filter = write.children.iter_mut().find(|node| node.kind == Kind::Where)?;
+        let name = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
+        let column = Self::new(Kind::Column, vec![name]);
+        let value = Self::number(&value.to_string(), 0, 0).ok()?;
+        filter.children[0] = Self::binary("=".into(), column, value).ok()?;
+        Some(write)
+    }
+
     /// Separate target inference from the ordinary INSERT binding path.
     pub fn conflict_target(&self) -> Option<(crate::query::ConflictTarget<'_>, Self)> {
         use crate::query::ConflictTarget;
