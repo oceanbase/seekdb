@@ -63,15 +63,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         ordered.sort_unstable();
         ordered.dedup();
         self.execute(|catalog| {
-            let mut roots = Vec::new();
+            let mut locked = std::collections::BTreeMap::new();
             let mut missing = std::collections::BTreeSet::new();
             for name in ordered {
                 match catalog.lock_schema_for_drop(name) {
                     Err(catalog::Error::SchemaNotFound) => { missing.insert(name); }
-                    value => roots.push(value?),
+                    value => { locked.insert(name, value?); }
                 }
             }
-            // Lock schemas in a stable order, but report names in SQL order.
+            // Locks are acquired by name. Dependency traversal follows
+            // the original target list, including for unsorted names.
+            let roots = names.iter().filter_map(|name| locked.remove(name)).collect::<Vec<_>>();
             names.retain(|name| missing.contains(name));
             if let Some(name) = names.first().filter(|_| !if_exists) {
                 return Err(catalog::Error::MissingSchema((*name).into()).into());

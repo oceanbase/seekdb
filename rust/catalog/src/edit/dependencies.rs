@@ -684,7 +684,22 @@ impl DependencyClosure<'_> {
         // creation order, independently of their catalog's class OID.
         let mut order = self.order.iter().rev().collect::<Vec<_>>();
         let dropping_extension = roots.iter().any(|r| r.class_id == Extension::DEF.oid);
-        if dropping_schema || dropping_extension {
+        if dropping_schema && roots.len() > 1 {
+            // The deletion report walks the root list backwards, while
+            // retaining creation order inside each dropped namespace.
+            let mut groups = std::collections::BTreeMap::new();
+            for &object in &order {
+                for dep in read.outgoing(*object)? {
+                    if dep.refclassid == Namespace::DEF.oid {
+                        if let Some(rank) = roots.iter().rev().position(|r| r.object_id == dep.refobjid) {
+                            groups.insert(*object, rank);
+                        }
+                        break;
+                    }
+                }
+            }
+            order.sort_by_key(|o| (groups.get(o).copied().unwrap_or(roots.len()), o.object_id));
+        } else if dropping_schema || dropping_extension {
             order.sort_by_key(|o| o.object_id);
         }
         for object in order {
