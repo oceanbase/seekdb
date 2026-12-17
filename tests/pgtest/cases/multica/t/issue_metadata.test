@@ -1,0 +1,36 @@
+--disable_query_log
+-- SetIssueMetadataKey and DeleteIssueMetadataKey. A missing key and a JSON
+-- null differ. Repeating the same write must not bump the issue revision.
+CREATE TABLE issue (
+    id int PRIMARY KEY, workspace_id int NOT NULL, revision bigint NOT NULL,
+    metadata jsonb NOT NULL, updated_at timestamptz NOT NULL, last_activity_at timestamptz
+);
+INSERT INTO issue VALUES (1, 10, 7, '{"keep":true}', '2000-01-01 00:00:00+00', NULL);
+PREPARE set_key(int, int, text, jsonb) AS
+UPDATE issue SET metadata = jsonb_set(metadata, ARRAY[$3], $4),
+    revision = revision + 1,
+    last_activity_at = greatest(coalesce(last_activity_at, updated_at), now()),
+    updated_at = now()
+WHERE id = $1 AND workspace_id = $2 AND metadata -> $3 IS DISTINCT FROM $4;
+--enable_command_tag
+EXECUTE set_key(1, 20, 'state', '"hidden"');
+EXECUTE set_key(1, 10, 'state', 'null');
+--disable_command_tag
+SELECT metadata, revision FROM issue;
+--enable_command_tag
+EXECUTE set_key(1, 10, 'state', 'null');
+EXECUTE set_key(1, 10, 'state', '{"priority":1,"open":true}');
+EXECUTE set_key(1, 10, 'state', '{"open":true,"priority":1}');
+--disable_command_tag
+SELECT metadata, revision, updated_at = last_activity_at AS active FROM issue;
+DEALLOCATE set_key;
+PREPARE delete_key(int, int, text) AS
+UPDATE issue SET metadata = metadata - $3, revision = revision + 1
+WHERE id = $1 AND workspace_id = $2 AND metadata ? $3;
+--enable_command_tag
+EXECUTE delete_key(1, 10, 'state');
+EXECUTE delete_key(1, 10, 'state');
+--disable_command_tag
+DEALLOCATE delete_key;
+SELECT metadata, revision FROM issue;
+DROP TABLE issue;
