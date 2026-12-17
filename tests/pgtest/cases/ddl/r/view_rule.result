@@ -30,3 +30,15 @@ Warnings:
 NOTICE	00000	drop cascades to rule send_rows on view relay
 active_rules
 0
+a	b
+1	first
+2	second
+a	b
+1	undone
+count
+0
+a	b
+2	after
+a	b
+1	first
+2	after
