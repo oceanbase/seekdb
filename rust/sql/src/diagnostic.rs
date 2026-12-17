@@ -529,6 +529,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.table = Some(table.clone());
                 report.constraint = Some(constraint.clone());
                 report.detail = match reason.as_ref() {
+                    ReferenceFailure::Removal { partition, key } => {
+                        report.message = format!(r#"removing partition "{partition}" violates foreign key constraint "{constraint}""#);
+                        let text = key.as_ref().and_then(|cols| stored_key(cols)).unwrap_or_else(|| "Key".into());
+                        Some(format!(r#"{text} is still referenced from table "{table}"."#))
+                    }
                     ReferenceFailure::PartialNull => Some("MATCH FULL does not allow mixing of null and nonnull key values.".into()),
                     ReferenceFailure::Missing { parent, key: None } =>
                         Some(format!(r#"Key is not present in table "{parent}"."#)),
@@ -553,7 +558,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
-            Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
             Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog

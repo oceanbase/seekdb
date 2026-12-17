@@ -458,6 +458,27 @@ impl CatalogEdit<'_> {
             }
         }
         let selected: BTreeSet<_> = order.iter().copied().collect();
+        // A referenced partition owns only the action branch. RESTRICT
+        // must report the surviving logical constraint, even on empty heaps.
+        for (&root, mode) in &roots {
+            if root.class_id != Class::DEF.oid || root.sub_id != 0 || *mode != DropBehavior::Restrict { continue; }
+            let read = writer.read;
+            let mut blockers = Vec::new();
+            let resolver = read.resolver().with_search_path(self.path);
+            let label = |id| resolver.relation_label(id)?.ok_or(Error::InvalidCatalog);
+            for mut key in read.children::<Constraint>(Oid(5003), root.object_id)? {
+                if key.conparentid == Oid::INVALID { continue; }
+                while key.conparentid != Oid::INVALID {
+                    key = read.require::<Constraint>(key.conparentid)?;
+                }
+                if !selected.contains(&ObjectAddress::constraint(key.oid)) {
+                    blockers.push(crate::Dependent::from(format!("constraint {} on table {}", quote(key.conname), label(key.conrelid)?)));
+                }
+            }
+            if !blockers.is_empty() {
+                return Err(Error::ObjectInUse(format!("table {}", label(root.object_id)?), blockers));
+            }
+        }
         // A normal dependency may remove a default while leaving both
         // its column and its table in place. Publish that schema change
         // together with any other column effects on the same owner.

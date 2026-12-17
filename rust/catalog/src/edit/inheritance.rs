@@ -94,7 +94,7 @@ impl CatalogEdit<'_> {
         let row = read.children::<Constraint>(Oid(2665), target.oid())?.into_iter()
             .find(|c| c.conname.as_bytes() == name).ok_or(Error::ConstraintNotFound)?;
         if row.contype != "n" {
-            return Err(Error::WrongObjectType);
+            return Err(Error::NotNullRequired(row.conname, target.name().into()));
         }
         if local && target.class.relkind == "p" {
             return Err(Error::PartitionNotNullChange(row.conname, target.name().into()));

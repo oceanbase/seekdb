@@ -328,7 +328,7 @@ impl StatementRows<'_, '_> {
         self.writer.trigger_checks.record_indexes(self.writer.resolver, storage, &self.writer.details, self.writer.date_style)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
-        self.writer.references.record(storage.oid(), false, None, Some(&image))?;
+        self.writer.references.record(storage, false, None, Some(&image))?;
         if !self.writer.row_actions.is_empty() {
             self.writer.fire_actions(target, false, &[], &[], &image)?;
         }
@@ -427,7 +427,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             None
         };
-        self.writer.references.record(storage.oid(), false, Some(row), None)?;
+        self.writer.references.record(storage, false, Some(row), None)?;
         self.writer.rows.delete(storage.leaf()?, &values)
             .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         self.writer.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
@@ -501,7 +501,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         {
             self.writer.reserve_old_key(source, before)?;
         }
-        self.writer.references.record(dest.oid(), source.oid() != dest.oid(), Some(old), Some(&dest.parent_values(after)?))?;
+        self.writer.references.record(dest, source.oid() != dest.oid(), Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         if source.oid() != dest.oid()

@@ -165,6 +165,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             self.check_inactive(edit.columns().oid(), parent.table, "ALTER TABLE")?;
             let keys = catalog.membership_foreign_keys(edit.columns().oid(), bound.is_some())?;
             let mut tree = catalog.lock_membership_target(child)?;
+            if bound.is_none() && !keys.is_empty() {
+                let id = tree.parents.first().map(|p| p.columns().oid())
+                    .or_else(|| tree.tables.first().map(|t| t.columns().oid()))
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                for key in &keys {
+                    self.check_detach(key, id)?;
+                }
+            }
             catalog.stage_membership(&edit, &mut tree, bound.as_ref(), false)?;
             if let Some(bound) = &bound {
                 self.validate_default(&catalog, &edit, bound)?;
@@ -179,9 +187,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             if bound.is_some() {
                 self.inherit_indexes(child)?;
-            }
-            for key in keys {
-                self.validate_foreign_key(key)?;
+                for key in keys {
+                    self.validate_foreign_key(key)?;
+                }
             }
             Ok(())
         })

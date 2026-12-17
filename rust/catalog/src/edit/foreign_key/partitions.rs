@@ -76,7 +76,10 @@ impl CatalogEdit<'_> {
             let w = self.writer();
             let snapshot = w.tx.view()?;
             let read = Reader { snapshot: snapshot.as_ref(), ..w.read };
-            for link in read.children::<Inheritance>(Oid(2187), class.oid)? {
+            let mut links = read.children::<Inheritance>(Oid(2187), class.oid)?;
+            let default = read.require::<Partitioned>(class.oid)?.partdefid;
+            links.sort_by_key(|link| link.inhrelid == default);
+            for link in links {
                 let leaf = self.lock_child(link.inhrelid, ShareRowExclusive)?;
                 self.copy_foreign_branch(key, &leaf, side)?;
             }
@@ -159,8 +162,12 @@ impl CatalogEdit<'_> {
             }
         }
         if constraints.iter().any(|c| c.conname == next.conname) {
+            let mut ancestor = key.clone();
+            while ancestor.conparentid != Oid::INVALID {
+                ancestor = read.require::<Constraint>(ancestor.conparentid)?;
+            }
             for suffix in 1u64.. {
-                let candidate = format!("{}_{suffix}", key.conname);
+                let candidate = format!("{}_{suffix}", ancestor.conname);
                 if !read.named::<Constraint>(Oid(2664), &candidate)?.iter().any(|c| c.connamespace == child.relnamespace) {
                     next.conname = candidate;
                     break;

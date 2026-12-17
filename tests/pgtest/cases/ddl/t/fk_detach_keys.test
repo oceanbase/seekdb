@@ -1,0 +1,20 @@
+--disable_query_log
+create table products(id int primary key) partition by list(id);
+create table first_product partition of products for values in (1);
+create table others partition of products default;
+insert into products values (1),(2);
+create table orders(id int);
+insert into orders values(2),(3);
+alter table orders add foreign key(id) references products not valid;
+alter table products detach partition first_product;
+--error 23503
+alter table products detach partition others;
+--error 2BP01
+drop table others;
+--kill
+--start
+select * from products;
+delete from orders where id = 2;
+alter table products detach partition others;
+select count(*) from products;
+select * from orders;

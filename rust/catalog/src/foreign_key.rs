@@ -18,6 +18,10 @@ use values::ScalarValue;
 #[derive(Debug)]
 pub enum ReferenceFailure {
     PartialNull,
+    Removal {
+        partition: String,
+        key: Option<Vec<(String, Option<Oid>, ScalarValue)>>,
+    },
     Missing {
         parent: String,
         // Omit restricted values before the error leaves the checker.
@@ -410,6 +414,22 @@ impl ForeignKey {
             });
         }
         Ok(nulls == 0)
+    }
+
+    pub fn removal_error(
+        &self, child: &Relation, parent: &Relation, values: Vec<ScalarValue>, disclose: bool,
+    ) -> Result<Error> {
+        let slots = self.slots(parent, true)?;
+        let key = disclose.then(|| {
+            slots.iter().zip(values).map(|(&slot, value)| {
+                let column = &parent.codec().columns()[slot];
+                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.builtin(), value)
+            }).collect()
+        });
+        Ok(Error::MissingReference {
+            schema: child.schema_name.clone(), table: child.name.clone(), constraint: self.name.clone(),
+            reason: Box::new(ReferenceFailure::Removal { partition: parent.name.clone(), key }),
+        })
     }
 
     pub fn missing_reference(

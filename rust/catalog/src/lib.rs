@@ -293,6 +293,8 @@ pub enum Error {
     MissingForeignColumn(String),
     #[error("system columns cannot be used in foreign keys")]
     ForeignSystemColumn,
+    #[error(r#"constraint "{0}" of relation "{1}" is not a not-null constraint"#)]
+    NotNullRequired(String, String),
     #[error(r#"column "{0}" referenced in ON DELETE SET action must be part of foreign key"#)]
     ForeignActionColumn(String),
     #[error(r#"there is no unique constraint matching given keys for referenced table "{0}""#)]

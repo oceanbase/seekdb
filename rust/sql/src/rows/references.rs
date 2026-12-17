@@ -30,8 +30,6 @@ pub(crate) struct References {
 
 struct Check {
     deferred: bool,
-    schema: std::sync::Arc<str>,
-    table: String,
     key: ForeignKey,
     slots: Vec<usize>,
     values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
@@ -86,7 +84,7 @@ pub(super) fn still_referenced(
 impl References {
     pub(super) fn record(
         &mut self,
-        leaf: catalog::Oid,
+        leaf: &Relation,
         moved: bool,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
@@ -102,8 +100,8 @@ impl References {
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
                         self.deferred.record(&check.key, &values, false)?;
                     }
-                } else if check.key.needs_probe(&values, &check.schema, &check.table)? {
-                    check.values.push((leaf, values));
+                } else if check.key.needs_probe(&values, &leaf.schema_name, &leaf.name)? {
+                    check.values.push((leaf.oid(), values));
                 }
             }
         }
@@ -125,7 +123,7 @@ impl References {
                 if rule == ReferenceAction::NoAction && action.deferred {
                     self.deferred.record(&action.key, &previous, true)?;
                 } else {
-                    let parent = if moved { action.key.parent } else { leaf };
+                    let parent = if moved { action.key.parent } else { leaf.oid() };
                     action.changes.insert(key, (parent, next));
                 }
             }
@@ -167,8 +165,6 @@ impl Writer<'_> {
                     }
                     refs.checks.push(Check {
                         deferred,
-                        schema: relation.schema_name.clone(),
-                        table: relation.name.clone(),
                         slots: slots(&key, false)?,
                         key: key.clone(),
                         values: Vec::new(),
