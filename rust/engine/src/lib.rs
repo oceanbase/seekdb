@@ -20,12 +20,15 @@ use storage_row::catalog_step;
 mod access;
 mod catalog;
 pub use catalog::CatalogTransaction;
-pub use transaction::{AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode};
 pub use access::{
+    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, TransactionIds,
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError,
 };
-pub use storage::io::thread_block_reads;
+/// Number of physical block reads completed by the calling thread.
+pub fn thread_block_reads() -> u64 {
+    storage::io::thread_block_reads()
+}
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 use kv_api as kv;

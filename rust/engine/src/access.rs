@@ -38,6 +38,50 @@ impl Isolation {
     }
 }
 
+/// Visibility bounds and active transaction IDs at the statement snapshot.
+pub struct TransactionIds {
+    pub xmin: u64,
+    pub xmax: u64,
+    pub in_progress: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdvisoryKey {
+    Single(i64),
+    Pair(i32, i32),
+}
+
+impl AdvisoryKey {
+    fn internal(self) -> transaction::AdvisoryKey {
+        match self {
+            Self::Single(key) => transaction::AdvisoryKey::Single(key),
+            Self::Pair(first, second) => transaction::AdvisoryKey::Pair(first, second),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdvisoryScope {
+    Session,
+    Transaction,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowLockMode {
+    KeyShare,
+    Share,
+    NoKeyUpdate,
+    Update,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockWaitKind {
+    Transaction,
+    Relation,
+    Object,
+    Advisory,
+}
+
 /// A client transaction. Only Engine can modify its state or end it.
 pub struct Transaction(pub(super) transaction::Transaction);
 
@@ -117,8 +161,9 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn transaction_ids(&self) -> Result<transaction::TransactionIds, TransactionError> {
-        self.view.transaction_ids().map_err(TransactionError::classify)
+    pub fn transaction_ids(&self) -> Result<TransactionIds, TransactionError> {
+        let ids = self.view.transaction_ids().map_err(TransactionError::classify)?;
+        Ok(TransactionIds { xmin: ids.xmin, xmax: ids.xmax, in_progress: ids.in_progress })
     }
 
     pub fn version(&self) -> u64 {
@@ -341,20 +386,32 @@ impl StorageEngine {
         &self, tx: &Transaction, database: u32, key: crate::AdvisoryKey,
         scope: crate::AdvisoryScope, shared: bool, wait: bool,
     ) -> Result<bool, TransactionError> {
-        self.engine.advisory_lock(&tx.0, database, key, scope, shared, wait)
+        let scope = match scope {
+            AdvisoryScope::Session => transaction::AdvisoryScope::Session,
+            AdvisoryScope::Transaction => transaction::AdvisoryScope::Transaction,
+        };
+        self.engine.advisory_lock(&tx.0, database, key.internal(), scope, shared, wait)
             .map_err(TransactionError::classify)
     }
 
     pub fn advisory_unlock(&self, client: u32, database: u32, key: crate::AdvisoryKey, shared: bool) -> bool {
-        self.engine.advisory_unlock(client, database, key, shared)
+        self.engine.advisory_unlock(client, database, key.internal(), shared)
     }
 
     pub fn advisory_unlock_all(&self, client: u32) {
         self.engine.advisory_unlock_all(client);
     }
 
-    pub fn lock_waiting_clients(&self) -> std::collections::BTreeMap<u32, transaction::LockWaitKind> {
-        self.engine.lock_waiting_clients()
+    pub fn lock_waiting_clients(&self) -> std::collections::BTreeMap<u32, LockWaitKind> {
+        self.engine.lock_waiting_clients().into_iter().map(|(client, kind)| {
+            let kind = match kind {
+                transaction::LockWaitKind::Transaction => LockWaitKind::Transaction,
+                transaction::LockWaitKind::Relation => LockWaitKind::Relation,
+                transaction::LockWaitKind::Object => LockWaitKind::Object,
+                transaction::LockWaitKind::Advisory => LockWaitKind::Advisory,
+            };
+            (client, kind)
+        }).collect()
     }
 
     pub fn blocking_clients(&self, client: u32) -> std::collections::BTreeSet<u32> {
@@ -518,9 +575,15 @@ impl StorageEngine {
         statement: &Statement,
         target: WriteTarget,
         key: &[u8],
-        mode: transaction::RowLockMode,
+        mode: RowLockMode,
         wait: bool,
     ) -> error::Result<bool> {
+        let mode = match mode {
+            RowLockMode::KeyShare => transaction::RowLockMode::KeyShare,
+            RowLockMode::Share => transaction::RowLockMode::Share,
+            RowLockMode::NoKeyUpdate => transaction::RowLockMode::NoKeyUpdate,
+            RowLockMode::Update => transaction::RowLockMode::Update,
+        };
         let result = self.engine.lock_statement_row(&tx.0, &statement.0, target, key, mode);
         match result {
             Ok(()) => Ok(true),
