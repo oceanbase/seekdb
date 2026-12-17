@@ -708,21 +708,23 @@ fn instantiate<R: StatementReader>(
         PhysicalNode::Page { input, count, offset } => {
             use crate::plan::RowBound;
             use sql_error::SqlState;
-            let resolve = |bound: RowBound, default, state, message| -> Result<u64, Error> {
-                let slot = match bound {
-                    RowBound::Constant(n) => return Ok(n),
-                    RowBound::Parameter(slot) => slot,
+            // Bounds run once when the page opens, before any row is read or locked.
+            let resolve = |bound: &RowBound, default, state, message| -> Result<u64, Error> {
+                let value = match bound {
+                    RowBound::Constant(n) => return Ok(*n),
+                    RowBound::Parameter(slot) => params.get(*slot).ok_or(Error::MissingInput)?.as_i64()?,
+                    RowBound::Expression(expr) => expr.evaluate_without_row(params, eval)?.as_i64()?,
                 };
-                match params.get(slot).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? {
+                match value {
                     None => Ok(default),
                     Some(n) => u64::try_from(n).map_err(|_| Error::Function(Box::new(
                         sql_error::Diagnostic::error(state, message),
                     ))),
                 }
             };
-            let mut skip = resolve(offset.unwrap_or(RowBound::Constant(0)), 0,
+            let mut skip = resolve(offset.as_ref().unwrap_or(&RowBound::Constant(0)), 0,
                 SqlState::INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE, "OFFSET must not be negative")?;
-            let mut remaining = resolve(*count, u64::MAX,
+            let mut remaining = resolve(count, u64::MAX,
                 SqlState::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE, "LIMIT must not be negative")?;
             if remaining == 0 {
                 validate_tables(input, reader)?;

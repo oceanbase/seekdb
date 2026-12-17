@@ -291,14 +291,6 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
     if query.is_approximate() {
         return None;
     }
-    if let Some(limit) = query.limit() {
-        for bound in std::iter::once(limit.count).chain(limit.offset) {
-            if !matches!(bound.kind(), parser::NodeKind::Parameter | parser::NodeKind::Cast) {
-                bound.literal()
-                    .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
-            }
-        }
-    }
     Some((parallel, timeout))
 }
 

@@ -19,6 +19,7 @@ use parser::{
 };
 
 use crate::namespace::Namespace;
+use crate::scalar::ExpressionScope;
 use crate::{ColumnScope, Expr, OperandInput, BindingContext};
 
 #[derive(Clone, Copy)]
@@ -174,10 +175,10 @@ impl<'sql> TailInput<'sql> {
                 return None;
             }
             let operand = |node: &'sql parser::Node| {
-                matches!(
+                (context.catalog_types && scope == TailScope::Select || matches!(
                     node.kind(),
                     NodeKind::Int | NodeKind::Uint | NodeKind::Parameter | NodeKind::Cast
-                )
+                ))
                 // LIMIT/OFFSET use the host's limit expression context, which permits markers.
                 .then(|| OperandInput::read(node, BindingContext { view_definition: false, ..context }))
                 .flatten()
@@ -244,32 +245,13 @@ impl<'sql> TailInput<'sql> {
             };
             order.push(key.bound(expression));
         }
-        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
-            let value = |input: &OperandInput<'sql>| {
-                input
-                    .bind(scope, context, ColumnScope::Order, parameters)
-                    .map(|bound| {
-                        bound.map(|expression| {
-                            let cast_signed = expression
-                                .operand_type()
-                                .is_none_or(|column_type| !column_type.is_signed_integer());
-                            LimitValue {
-                                expression,
-                                cast_signed,
-                            }
-                        })
-                    })
-            };
-            let count = match count {
-                Some(count) => {
-                    let Some(count) = value(count)? else { return Ok(None) };
-                    Some(count)
-                }
-                None => None,
+        let limit = if let Some((count, offset)) = &self.limit {
+            let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else {
+                return Ok(None);
             };
             let offset = match offset {
                 Some(offset) => {
-                    let Some(offset) = value(offset)? else {
+                    let Some(offset) = bind_page_value(offset, "OFFSET", scope, context, parameters)? else {
                         return Ok(None);
                     };
                     Some(offset)
@@ -282,6 +264,51 @@ impl<'sql> TailInput<'sql> {
         };
         Ok(Some(BoundTail { order, limit }))
     }
+}
+
+fn bind_page_value<'sql>(
+    input: &OperandInput<'sql>,
+    clause: &str,
+    scope: &Namespace<'_, 'sql>,
+    context: BindingContext<'_>,
+    parameters: &impl crate::BindingCatalog,
+) -> error::Result<Option<LimitValue>> {
+    let Some(mut expression) = input.bind(scope, context, ColumnScope::Order, parameters)? else {
+        return Ok(None);
+    };
+    if context.catalog_types {
+        use sql_error::{Diagnostic, SqlState};
+        use sql_types::{Oid, postgres::routines::Coercion};
+        if expression.has_window(scope) {
+            return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,
+                format!("window functions are not allowed in {clause}")).into());
+        }
+        if expression.has_aggregate(scope) {
+            return Err(Diagnostic::error(SqlState::GROUPING_ERROR,
+                format!("aggregate functions are not allowed in {clause}")).into());
+        }
+        if input.references_column() {
+            return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                format!("argument of {clause} must not contain variables")).into());
+        }
+        if matches!(&expression, Expr::UnsignedInteger { value, .. } if *value > i64::MAX as u64) {
+            return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                "bigint out of range").into());
+        }
+        // Retain the direct constant and integer marker paths. All other
+        // bounds use PostgreSQL's assignment conversion to bigint.
+        let direct = match &expression {
+            Expr::UnsignedInteger { .. } | Expr::SignedInteger { .. } | Expr::Null => true,
+            Expr::Parameter(_) => expression.try_return_type().is_none_or(|ty| ty.is_signed_integer()),
+            _ => false,
+        };
+        if !direct {
+            let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+            expression = crate::overload::coerce(catalog, expression, Oid::INT8.sql_type(), Coercion::Assignment)?;
+        }
+    }
+    let cast_signed = expression.operand_type().is_none_or(|ty| !ty.is_signed_integer());
+    Ok(Some(LimitValue { expression, cast_signed }))
 }
 
 pub(crate) fn output_column(

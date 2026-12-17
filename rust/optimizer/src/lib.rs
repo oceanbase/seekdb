@@ -159,10 +159,9 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         };
     }
     if let Some(limit) = query.limit {
-        if limit.offset.is_some() || matches!(limit.count.expression, Expr::Parameter(_)) {
+        let Some(count) = constant_count(&limit) else {
             return Ok(LogicalPlan::Page { input: Box::new(root), limit });
-        }
-        let count = limit_count(limit)?;
+        };
         root = LogicalPlan::Limit {
             input: Box::new(root),
             limit: row_limit(limit)?,
@@ -171,12 +170,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     Ok(root)
 }
 
-/// An alias or ordinal names a specific output, even for a volatile call.
-/// Independently written expressions must not share session reads or writes.
-pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
-    match expression {
-        Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
-        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
+fn constant_count(limit: &query::Limit) -> Option<u64> {
+    if limit.offset.is_some() {
+        return None;
+    }
+    match limit.count.expression {
+        Expr::SignedInteger { value, .. } => u64::try_from(value).ok(),
+        Expr::UnsignedInteger { value, .. } => Some(value),
         _ => None,
     }
 }
@@ -326,11 +326,9 @@ fn plan_probes<'sql>(
     std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
         // The set owns its branch projections and duplicate elimination.
-        // A paged array likewise needs the complete child plan so that
-        // parameter binding and OFFSET run before array construction.
-        let paged_array = kind == SubqueryKind::Array && child.limit.as_ref().is_some_and(|limit|
-            limit.offset.is_some() || matches!(limit.count.expression, Expr::Parameter(_)));
-        if child.set.is_some() || paged_array {
+        // Keep a complete child plan when paging needs runtime evaluation.
+        let count = child.limit.as_ref().map_or(Some(u64::MAX), constant_count);
+        if child.set.is_some() || count.is_none() {
             if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
             let independent = independent_probe(&child, 0);
             let input = optimize_block(child, !independent)?;
@@ -348,7 +346,8 @@ fn plan_probes<'sql>(
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
-        let count = child.limit.take().map(limit_count).transpose()?.unwrap_or(u64::MAX);
+        child.limit = None;
+        let count = count.ok_or(Unsupported)?;
         if !simple_subquery(&child) || child.options.distinct_on != 0
             || (kind != SubqueryKind::Set && child.projection.len() != 1) {
             return Err(Unsupported);

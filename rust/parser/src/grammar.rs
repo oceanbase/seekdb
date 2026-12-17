@@ -1322,14 +1322,22 @@ peg::parser! {
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
             / enabled(pl) value:column() { value }
-        rule select_limit() -> Node
-            = limit()
-            / enabled(mode.postgres) start:position!() kw("offset") offset:limit_expr()
-                count:(kw("limit") value:limit_expr() { value })? {
-                    let count = count.unwrap_or_else(|| Node::new(Kind::Uint, vec![])
-                        .value(u64::MAX).text(u64::MAX.to_string()).at(start, start));
+        rule pg_row_count(level: usize) -> Node
+            = start:position!() kw("all") { Node::new(Kind::Null, vec![]).at(start, start+3) }
+            / value:expr(level+1) { value }
+        rule select_limit(level: usize) -> Node
+            = enabled(mode.postgres) kw("limit") count:pg_row_count(level)
+                offset:(kw("offset") value:expr(level+1) { value })? {
+                    let mut fields = vec![count];
+                    fields.extend(offset);
+                    Node::new(Kind::Limit, fields)
+                }
+            / enabled(mode.postgres) start:position!() kw("offset") offset:expr(level+1)
+                count:(kw("limit") value:pg_row_count(level) { value })? {
+                    let count = count.unwrap_or_else(|| Node::new(Kind::Null, vec![]).at(start, start));
                     Node::new(Kind::Limit, vec![count, offset])
                 }
+            / enabled(!mode.postgres) value:limit() { value }
         rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
             match tail {
                 Some((true, count)) => Node::new(Kind::CommaLimit, vec![first, count]),
@@ -1648,8 +1656,8 @@ peg::parser! {
             rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:select_limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
-            trailing:(enabled(limit.is_none() && lock.is_some()) bound:select_limit() { bound })?
+            limit:select_limit(level)? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
+            trailing:(enabled(limit.is_none() && lock.is_some()) bound:select_limit(level) { bound })?
             into:select_into(level)? {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
                 let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock,into,approximate,parameters)?;

@@ -481,20 +481,29 @@ fn generate_block<'sql, C: PlanCatalog>(
         use executor::plan::RowBound;
         use query::{BoundParameter, Expr};
         let (mut plan, origins) = generate_block(*input, catalog, parallel, parents)?;
-        let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, Unsupported> {
+        let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, C::Error> {
             let (slot, ty) = match value.expression {
-                Expr::SignedInteger { value, .. } =>
-                    return Ok(RowBound::Constant(u64::try_from(value).map_err(|_| Unsupported)?)),
+                Expr::SignedInteger { value, .. } if value >= 0 =>
+                    return Ok(RowBound::Constant(value as u64)),
                 Expr::UnsignedInteger { value, .. } => return Ok(RowBound::Constant(value)),
                 Expr::Parameter(BoundParameter::Prepare { index, sql_type }) =>
                     (index, sql_type.unwrap_or_else(|| sql_types::Oid::INT8.sql_type())),
                 Expr::Parameter(BoundParameter::Value { index, parameter_type }) => (index, parameter_type),
-                _ => return Err(Unsupported),
+                expr => {
+                    let mut lower = Lowering::new(&[]);
+                    let bound = lower.expression(&expr)?;
+                    for (index, ty) in lower.parameter_types() {
+                        if plan.parameter_types.insert(index, ty.clone()).is_some_and(|prev| prev != ty) {
+                            return Err(Unsupported.into());
+                        }
+                    }
+                    return Ok(RowBound::Expression(bound));
+                }
             };
             if !ty.is_signed_integer()
                 || plan.parameter_types.insert(slot, ty.clone()).is_some_and(|prev| prev != ty)
             {
-                return Err(Unsupported);
+                return Err(Unsupported.into());
             }
             Ok(RowBound::Parameter(slot))
         };

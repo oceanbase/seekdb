@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE page_rows(id int PRIMARY KEY);
+INSERT INTO page_rows VALUES (1),(2),(3),(4),(5),(6);
+SELECT id FROM page_rows ORDER BY id LIMIT NULLIF(0,0) OFFSET 3-1;
+SELECT id FROM page_rows ORDER BY id DESC OFFSET 4::int-1 LIMIT 2;
+SELECT id FROM page_rows ORDER BY id LIMIT 1+1 OFFSET NULL;
+SELECT id FROM page_rows ORDER BY id OFFSET 4 LIMIT ALL;
+SELECT id FROM page_rows ORDER BY id LIMIT '2';
+SELECT id FROM page_rows ORDER BY id LIMIT 1.5;
+CREATE FUNCTION read_page(int,int) RETURNS int[] LANGUAGE sql STABLE AS 'SELECT ARRAY(SELECT id FROM page_rows ORDER BY id LIMIT NULLIF($2::int,0) OFFSET $1::int-1)';
+SELECT read_page(2,2) AS middle,read_page(4,0) AS tail,read_page(NULL,1) AS first_row;
+SELECT read_page(7,1) AS missing,read_page(5,NULL) AS rest;
+--error 2201X
+SELECT read_page(0,1);
+--error 2201W
+SELECT read_page(1,-1);
+--error 22012
+SELECT id FROM page_rows LIMIT 1/0;
+--error 42P10
+SELECT id FROM page_rows LIMIT id;
+--error 42P10
+SELECT id FROM page_rows OFFSET id-1;
+--error 42804
+SELECT id FROM page_rows LIMIT true;
+--error 42803
+SELECT id FROM page_rows LIMIT count(*);
+--error 42P20
+SELECT id FROM page_rows LIMIT row_number() over();
+--error 22003
+SELECT id FROM page_rows LIMIT 9223372036854775808;
+--error 22P02
+SELECT id FROM page_rows LIMIT 'two';
+SELECT t.id,(SELECT p.id FROM page_rows p WHERE p.id=t.id LIMIT NULLIF(1,0)) AS scalar_item,EXISTS(SELECT p.id FROM page_rows p WHERE p.id=t.id LIMIT 2 OFFSET 2-1) AS next_item FROM page_rows t WHERE t.id<=2 ORDER BY t.id;
+DROP FUNCTION read_page(int,int);
+DROP TABLE page_rows;

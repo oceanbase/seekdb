@@ -334,10 +334,11 @@ pub enum LockPolicy {
     SkipLocked,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum RowBound {
     Constant(u64),
     Parameter(usize),
+    Expression(Arc<PhysicalExpr>),
 }
 
 impl std::fmt::Display for RowBound {
@@ -345,6 +346,7 @@ impl std::fmt::Display for RowBound {
         match self {
             Self::Constant(n) => write!(f, "{n}"),
             Self::Parameter(slot) => write!(f, "${}", slot + 1),
+            Self::Expression(_) => write!(f, "(expression)"),
         }
     }
 }
