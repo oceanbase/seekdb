@@ -279,14 +279,6 @@ impl Session {
                 }
                 if !edits.conversions.is_empty() {
                     self.prepare_conversions(relation.name(), resolver, locked.target, plan, edits.conversions, eval)?;
-                    changed |= !plan.transforms.is_empty();
-                }
-                if plan.needs_rebind() {
-                    plan.rebind = Some(Box::new(move |table, sql, usage| {
-                        let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
-                        let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
-                        self.bind_row_expression(name, resolver, table.metadata(), syntax.root(), usage)
-                    }));
                 }
                 // Partition checks are projected from the parent by DDL.
                 if root {
@@ -294,8 +286,18 @@ impl Session {
                         plan.add_foreign_key(super::foreign_key::bind(resolver, key)?);
                     }
                 }
-                if root || locked.target.ordinary() {
-                    plan.expressions = self.table_expressions(owner, resolver, edits.generated, edits.checks)?;
+                let local = root || locked.target.ordinary();
+                let expressions = if local {
+                    self.table_expressions(owner, resolver, edits.generated, edits.checks)?
+                } else {
+                    ddl::TableExpressions::default()
+                };
+                plan.bind_expressions(expressions, move |table, sql, usage| {
+                    let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
+                    let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
+                    self.bind_row_expression(name, resolver, table.metadata(), syntax.root(), usage)
+                });
+                if local {
                     for command in &actions.commands {
                         match *command {
                             Cmd::Validate(name) => plan.validate_constraint(locked, name)?,

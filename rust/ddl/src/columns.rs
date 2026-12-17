@@ -43,10 +43,10 @@ pub struct Alteration<'a> {
     pub unique: Vec<catalog::InlineIndex>,
     adopted: Vec<(catalog::Oid, catalog::InlineIndex)>,
     removed: BTreeSet<Vec<u8>>,
-    pub rebind: Option<Box<Rebind<'a>>>,
+    rebind: Option<Box<Rebind<'a>>>,
     type_changes: std::collections::BTreeMap<u64, changes::Conversion>,
     pub transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
-    pub expressions: super::TableExpressions<'a>,
+    pub(super) expressions: super::TableExpressions<'a>,
     pub regenerated: BTreeSet<u64>,
     pub identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
     /// Only a column born with IDENTITY assigns values to existing rows.
@@ -69,10 +69,20 @@ pub(super) enum StorageAction {
     Rewrite,
 }
 
-impl Alteration<'_> {
-    pub fn needs_rebind(&self) -> bool {
-        !self.type_changes.is_empty() || !self.regenerated.is_empty()
+impl<'a> Alteration<'a> {
+    /// New expressions bind against the completed layout. Existing catalog
+    /// expressions only need rebinding after a type or generation change.
+    pub fn bind_expressions(
+        &mut self,
+        expressions: super::TableExpressions<'a>,
+        bind: impl Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a,
+    ) {
+        self.expressions = expressions;
+        if !self.type_changes.is_empty() || !self.regenerated.is_empty() {
+            self.rebind = Some(Box::new(bind));
+        }
     }
+
 
     fn new(edit: catalog::ColumnTarget<'_>) -> error::Result<Self> {
         let mut schema = edit.schema().clone();
@@ -465,8 +475,10 @@ impl LockedTable<'_> {
         prepare: &mut impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<bool>,
     ) -> error::Result<Option<Alteration<'bind>>> {
         let mut plan = Alteration::new(self.target)?;
-        let mut columns = prepare(self, &mut plan)?;
-        if plan.type_changes.values().any(|c| *c == changes::Conversion::Pending) {
+        let mut columns = prepare(self, &mut plan)? || !plan.transforms.is_empty();
+        if plan.type_changes.values().any(|c| *c == changes::Conversion::Pending)
+            || ((!plan.type_changes.is_empty() || !plan.regenerated.is_empty()) && plan.rebind.is_none())
+        {
             return Err(catalog::Error::InvalidCatalog.into());
         }
         for key in primary {
