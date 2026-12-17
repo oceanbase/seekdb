@@ -523,6 +523,7 @@ trait Seed: Copy {
                 idx.relisshared = d.shared.into();
                 self.accept(&idx)?;
                 let mut numbers = Vec::with_capacity(index.keys.len());
+                let mut collations = Vec::new();
                 let mut types = Vec::with_capacity(index.keys.len());
                 for (n, key) in index.keys.iter().enumerate() {
                     let pos = visible
@@ -530,6 +531,7 @@ trait Seed: Copy {
                         .position(|c| c.definition.name == key.as_bytes())
                         .ok_or(Error::InvalidCatalog)?;
                     let attr = Attribute::new(idx.oid, n + 1, visible[pos])?;
+                    collations.push(attr.attcollation);
                     types.push(attr.atttypid);
                     self.accept(&attr)?;
                     numbers.push((pos + 1).to_string());
@@ -542,6 +544,7 @@ trait Seed: Copy {
                     indisvalid: 1, indisclustered: 0, indisreplident: 0, indisready: 1, indislive: 1,
                     indnatts: numbers.len() as i64, indnkeyatts: numbers.len() as i64, indimmediate: 1,
                     indnullsnotdistinct: 0, indpred: None,
+                    indcollation: crate::records::argument_vector(&collations),
                     indclass: IndexEntry::btree_classes(types),
                     indoption: vec!["0"; numbers.len()].join(" "),
                     indkey: numbers.join(" "),

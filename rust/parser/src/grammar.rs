@@ -2506,12 +2506,14 @@ peg::parser! {
         rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(&(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
                 / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
                 / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })
+            collation:(enabled(mode.postgres && allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
             class:(enabled(allow_opclass) !(kw("asc") / kw("desc") / kw("nulls")) name:relation_name() {? Node::relation(name) })?
             direction:(start:position!() kind:(kw("asc") { Kind::Asc } / enabled(!fulltext) kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
             nulls:(enabled(mode.postgres && allow_opclass) kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 let direction=Node::optional(direction);
                 let mut parts = vec![value.0, value.1, direction];
                 parts.extend(class);
+                parts.extend(collation);
                 Node::new(Kind::IndexColumn, parts).value(nulls.unwrap_or(0))
             }
         rule index_visibility() -> Node

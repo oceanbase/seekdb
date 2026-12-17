@@ -223,7 +223,23 @@ impl Session {
             ).into());
         }
         let mut gin = None;
+        let mut options = Vec::with_capacity(index.keys.len());
         for key in &index.keys {
+            let mut option = catalog::ColumnKey {
+                order: row_store::KeyOrder { descending: key.descending, nulls_first: key.nulls_first },
+                ..Default::default()
+            };
+            if let Some(clause) = key.collation {
+                if index.method != IndexMethod::Default {
+                    return Err(sql_error::unsupported());
+                }
+                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
+                let mut ty = def.column_type.sql_type.clone();
+                crate::ddl::resolve_collation(access.resolver()?, clause, &mut ty)?;
+                if ty.collation_oid() != def.column_type.sql_type.collation_oid() {
+                    option.collation = Some(ty.collation_oid());
+                }
+            }
             if let Some(class) = &key.class {
                 let ty = if let Some(column_name) = key.plain_name {
                     column(column_name, key.expression)?.column_type.sql_type.builtin()
@@ -248,9 +264,10 @@ impl Session {
                         return Err(sql_error::unsupported());
                     }
                 } else {
-                    super::opclass::check_index_class(access.resolver()?, class, ty)?;
+                    option.text_pattern = super::opclass::text_pattern_class(access.resolver()?, class, ty)?;
                 }
             }
+            options.push(option);
         }
         use parser::IndexMethod;
         let method = match index.method {
@@ -322,7 +339,7 @@ impl Session {
         };
         let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
             || (index.predicate.is_none() && index.keys.len() == 1
-                && !index.keys[0].descending && !index.keys[0].nulls_first
+                && options[0] == catalog::ColumnKey::default()
                 && index.keys[0].plain_name.is_some()
                 && table.codec().index_column(&index.column).is_ok()))
         {
@@ -330,19 +347,15 @@ impl Session {
         } else {
             let mut parts = Vec::new();
             let resolver = access.resolver()?;
-            for key in &index.keys {
-                let order = row_store::KeyOrder {
-                    descending: key.descending,
-                    nulls_first: key.nulls_first,
-                };
+            for (key, option) in index.keys.iter().zip(options) {
                 if let Some(name) = key.plain_name {
                     let def = column(name, key.expression)?;
-                    parts.push(catalog::IndexPart::Column(def.id, order));
+                    parts.push(catalog::IndexPart::Column(def.id, option));
                 } else {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    parts.push(resolver.index_expression(expr, order)?);
+                    parts.push(resolver.index_expression(expr, option.order)?);
                 }
             }
             if matches!(method, catalog::IndexAccess::HashRecord | catalog::IndexAccess::GinRecordArray)

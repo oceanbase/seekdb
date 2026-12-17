@@ -1733,6 +1733,7 @@ pub struct CreateIndexSyntax<'a> {
 }
 
 pub struct IndexColumnSyntax<'a> {
+    pub collation: Option<&'a Node>,
     pub class: Option<TableNameSyntax<'a>>,
     pub expression: &'a Node,
     pub plain_name: Option<&'a [u8]>,
@@ -1746,7 +1747,8 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
     columns.iter().map(|column| {
         let expression = index_column_expression(column);
         IndexColumnSyntax {
-            class: column.children.get(3).map(TableNameSyntax::from_relation),
+            class: column.children.get(3).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
+            collation: column.children.get(3..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
             expression,
             plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
             prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),

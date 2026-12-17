@@ -19,9 +19,18 @@ use query::{codec, Expr};
 use crate::expression::{load_expressions, store_expressions};
 use row_store::{KeyOrder, KeyPart, RowCodec};
 
+/// C, POSIX and the default collation use byte ordering, as does
+/// text_pattern_ops. The catalog still distinguishes them for attachment.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct ColumnKey {
+    pub order: KeyOrder,
+    pub collation: Option<Oid>,
+    pub text_pattern: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
-    Column(u64, KeyOrder),
+    Column(u64, ColumnKey),
     Included(u64),
     Expression(Box<IndexExpression>, KeyOrder),
 }
@@ -71,7 +80,8 @@ impl IndexPart {
 
     fn option(&self) -> Option<String> {
         let order = match self {
-            Self::Column(_, order) | Self::Expression(_, order) => order,
+            Self::Column(_, key) => &key.order,
+            Self::Expression(_, order) => order,
             Self::Included(_) => return None,
         };
         Some((u8::from(order.descending) | (u8::from(order.nulls_first) << 1)).to_string())
@@ -79,7 +89,21 @@ impl IndexPart {
 }
 
 impl crate::IndexAccess {
-    pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute]) -> Result<String> {
+    pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute], parts: &[IndexPart]) -> Result<String> {
+        if self == Self::Btree && parts.iter().any(|part| matches!(part, IndexPart::Column(_, k) if k.text_pattern)) {
+            let mut classes = Vec::with_capacity(keys.len());
+            for (attr, part) in keys.iter().zip(parts) {
+                if matches!(part, IndexPart::Column(_, k) if k.text_pattern) {
+                    if !matches!(attr.atttypid, Oid::TEXT | Oid::VARCHAR) {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                    classes.push(crate::TEXT_PATTERN_OPS.0.to_string());
+                } else {
+                    classes.push(reader.index_classes(self.oid(), std::slice::from_ref(attr))?);
+                }
+            }
+            return Ok(classes.join(" "));
+        }
         let class = match self {
             Self::HashInt4 => OperatorClass::default_oid(self.oid(), Oid::INT4)
                 .ok_or(Error::InvalidCatalog)?,
@@ -103,6 +127,10 @@ impl crate::IndexAccess {
 }
 
 impl IndexEntry {
+    pub(crate) fn collations(keys: &[Attribute]) -> String {
+        crate::records::argument_vector(&keys.iter().map(|key| key.attcollation).collect::<Vec<_>>())
+    }
+
     pub(crate) fn single_class(&self) -> Result<Oid> {
         Ok(Oid(self.indclass.parse().map_err(|_| Error::InvalidCatalog)?))
     }
@@ -145,11 +173,11 @@ pub fn compile_parts(
         .map(|part| match part {
             IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
             IndexPart::Included(_) => Err(Error::InvalidCatalog),
-            IndexPart::Column(id, order) => Ok(KeyPart::Column(
+            IndexPart::Column(id, key) => Ok(KeyPart::Column(
                 ids.iter()
                     .position(|v| v == id)
                     .ok_or(Error::InvalidCatalog)?,
-                *order,
+                key.order,
             )),
             IndexPart::Expression(expr, order) => {
                 let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expr.value, &ids)?;
@@ -282,8 +310,16 @@ impl Reader<'_> {
             return Err(Error::InvalidCatalog);
         }
         let orders = entry.key_orders()?;
+        let mut collations = entry.indcollation.split_whitespace();
+        let mut classes = entry.indclass.split_whitespace();
         for (slot, key) in entry.indkey.split(' ').enumerate() {
             let num = key.parse::<i16>().map_err(|_| Error::InvalidCatalog)?;
+            let options = if slot < key_count {
+                let parse = |s: Option<&str>| s.and_then(|v| v.parse().ok()).map(Oid).ok_or(Error::InvalidCatalog);
+                Some((parse(collations.next())?, parse(classes.next())?))
+            } else {
+                None
+            };
             if num == 0 {
                 parts.push(IndexPart::expression(self, exprs.next().ok_or(Error::InvalidCatalog)?, *orders.get(slot).ok_or(Error::InvalidCatalog)?)?);
             } else {
@@ -293,7 +329,19 @@ impl Reader<'_> {
                 }
                 refs.relations.entry(rel).or_default().insert(num);
                 let id = attr._id.try_into()?;
-                parts.push(if slot < key_count { IndexPart::Column(id, orders[slot]) } else { IndexPart::Included(id) });
+                parts.push(if let Some((collation, class)) = options {
+                    let collation = (collation != attr.attcollation).then_some(collation);
+                    if let Some(oid) = collation {
+                        self.resolver().with_collation(&attr.type_ref(self)?, oid)?;
+                    }
+                    IndexPart::Column(id, ColumnKey {
+                        order: orders[slot],
+                        collation,
+                        text_pattern: class == crate::TEXT_PATTERN_OPS,
+                    })
+                } else {
+                    IndexPart::Included(id)
+                });
             }
         }
         if exprs.next().is_some() || parts.len() != usize::try_from(entry.indnatts)? {
@@ -391,6 +439,12 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                     }
                 }
             };
+            if let IndexPart::Column(_, ColumnKey { collation: Some(oid), .. }) = part {
+                if attr.attcollation == Oid::INVALID || method != crate::opclass::BTREE {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                attr.attcollation = *oid;
+            }
             if method == crate::opclass::HASH && attr.atttypid != Oid::INT4 {
                 return Err(Error::UnsupportedConstraint);
             }
@@ -510,12 +564,13 @@ impl Writer<'_> {
         Ok(())
     }
 
-    pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
+    pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute], parts: &[IndexPart]) -> Result<()> {
         let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let indclass = self.read.index_access(method, entry)?.class_vector(self.read, keys)?;
-        if indclass != entry.indclass {
-            self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
+        let indclass = self.read.index_access(method, entry)?.class_vector(self.read, keys, parts)?;
+        let indcollation = IndexEntry::collations(keys);
+        if indclass != entry.indclass || indcollation != entry.indcollation {
+            self.change(Some(entry), Some(&IndexEntry { indclass, indcollation, ..entry.clone() }))?;
         }
         Ok(())
     }
@@ -549,7 +604,7 @@ impl Writer<'_> {
                 self.change(Some(&key), Some(&updated))?;
             }
         }
-        self.refresh_index_classes(entry, &next)?;
+        self.refresh_index_classes(entry, &next, parts)?;
         for (before, after) in old.iter().zip(&mut next) {
             after.attstattarget = before.attstattarget;
             if before != after {
@@ -643,7 +698,8 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: index.access.class_vector(self.read, &attrs[..key_count])?,
+            indcollation: IndexEntry::collations(&attrs[..key_count]),
+            indclass: index.access.class_vector(self.read, &attrs[..key_count], index.parts)?,
             indoption: index.parts.iter().filter_map(IndexPart::option).collect::<Vec<_>>().join(" "),
             indkey: keys
                 .iter()

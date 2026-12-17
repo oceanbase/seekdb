@@ -175,7 +175,7 @@ impl CatalogEdit<'_> {
                 let new =
                     Attribute::new(idx.indexrelid, 1, column)?.into_index(idx.indexrelid, 1)?;
                 if old != new {
-                    w.refresh_index_classes(&idx, std::slice::from_ref(&new))?;
+                    w.refresh_index_classes(&idx, std::slice::from_ref(&new), &[])?;
                     w.change(Some(&old), Some(&new))?;
                 }
             }

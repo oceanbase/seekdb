@@ -16,6 +16,7 @@
 //! the fixed OIDs for indexed lookups of default classes.
 use super::*;
 
+pub const TEXT_PATTERN_OPS: Oid = Oid(4217);
 pub(crate) const BTREE: Oid = Oid(403);
 pub(crate) const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);

@@ -96,6 +96,7 @@ impl CatalogEdit<'_> {
             Definition::stored(r, &root, &constraints)?.project(r, base.oid, leaf.oid)?;
         if parent.relam != child.relam
             || root.indclass != index.indclass
+            || root.indcollation != index.indcollation
             || root.indisexclusion != index.indisexclusion
             || !definition.matches(r, &index, true)?
         {

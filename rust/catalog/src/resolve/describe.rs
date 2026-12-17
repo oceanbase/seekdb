@@ -567,6 +567,18 @@ impl Resolver<'_, '_> {
                 .and_then(|n| keys.get(n));
             return Ok(Some(key.cloned().unwrap_or_default()));
         }
+        for (key, part) in keys.iter_mut().zip(self.reader.index_parts(&index)?.parts) {
+            if let IndexPart::Column(_, options) = part {
+                if let Some(oid) = options.collation {
+                    key.push_str(" COLLATE ");
+                    key.push_str(&identifier(&self.collation_name(oid)?));
+                }
+                if options.text_pattern {
+                    key.push(' ');
+                    key.push_str(&self.opclass_label(&self.reader.require::<OperatorClass>(crate::TEXT_PATTERN_OPS)?)?);
+                }
+            }
+        }
         for (key, order) in keys.iter_mut().zip(index.key_orders()?) {
             if order.descending {
                 key.push_str(" DESC");

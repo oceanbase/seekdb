@@ -947,7 +947,9 @@ impl Reader<'_> {
             let attributes = self.attributes(id)?;
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
             let access = self.index_access(idx.relam, &entry)?;
-            ensure(entry.indclass == access.class_vector(self, keys)?)?;
+            let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
+            ensure(entry.indclass == access.class_vector(self, keys, &parts)?)?;
+            ensure(entry.indcollation == IndexEntry::collations(keys))?;
             if let crate::IndexAccess::GinTrigram(opclass) = access {
                 ensure(edges.remove(&edge(Address::relation(id), Address::opclass(opclass), DependencyKind::Normal)))?;
             }
@@ -961,7 +963,6 @@ impl Reader<'_> {
             }
             if entry.is_tuple() {
                 ensure((idx.relkind == "I") == (idx.relfilenode.0 == 0))?;
-                let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
                 ensure(
                     idx.relnatts == parts.len() as i64
                         && idx.relnamespace == base.relnamespace
