@@ -23,6 +23,7 @@ impl Oid {
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
             Self::INT8_ARRAY => Self::INT8,
+            Self::TID_ARRAY => Self::TID,
             Self::UUID_ARRAY => Self::UUID,
             Self::INET_ARRAY => Self::INET,
             Self::CIDR_ARRAY => Self::CIDR,
@@ -63,6 +64,7 @@ impl Array {
                         let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
                         a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
                     }
+                    Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
                     Oid::TEXT | Oid::UUID => a.cmp(b),
                     _ => return None,
                 },
@@ -166,6 +168,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::INT2 => s.trim().parse::<i16>().ok()?.to_string(),
         Oid::INT4 => s.trim().parse::<i32>().ok()?.to_string(),
         Oid::INT8 => s.trim().parse::<i64>().ok()?.to_string(),
+        Oid::TID => super::TupleId::parse(s)?.to_string(),
         Oid::UUID => super::parse_uuid(s.as_bytes())?.to_string(),
         Oid::OID => s.trim().parse::<u32>().ok()?.to_string(),
         Oid::CHAR if s.len() > 1 => return None,

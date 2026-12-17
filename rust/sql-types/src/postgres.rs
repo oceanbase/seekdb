@@ -178,10 +178,8 @@ types! {
     UUID_ARRAY = 2951, "_uuid", -1;
     FLOAT4_ARRAY = 1021, "_float4", -1;
     FLOAT8_ARRAY = 1022, "_float8", -1;
-    OID_ARRAY = 1028, "_oid", -1;
-    ACLITEM = 1033, "aclitem", 16;
-    ACLITEM_ARRAY = 1034, "_aclitem", -1;
-    INET_ARRAY = 1041, "_inet", -1;
+    TEXT_ARRAY = 1009, "_text", -1;
+    TID_ARRAY = 1010, "_tid", -1;
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
     DATE = 1082, "date", 4;
@@ -379,6 +377,7 @@ impl Oid {
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INT8_ARRAY => "bigint[]",
+            Self::TID_ARRAY => "tid[]",
             Self::UUID_ARRAY => "uuid[]",
             Self::INET_ARRAY => "inet[]",
             Self::CIDR_ARRAY => "cidr[]",
@@ -513,6 +512,7 @@ operators! {
     NUMERIC, NUMERIC: Eq(1752,1718,numeric_eq), Ne(1753,1719,numeric_ne), Lt(1754,1722,numeric_lt), Le(1755,1723,numeric_le), Gt(1756,1720,numeric_gt), Ge(1757,1721,numeric_ge);
     BOOL, BOOL: Eq(91,60,booleq), Ne(85,84,boolne), Lt(58,56,boollt), Le(1694,1691,boolle), Gt(59,57,boolgt), Ge(1695,1692,boolge);
     JSONB, JSONB: Eq(3240,4043,jsonb_eq), Ne(3241,4038,jsonb_ne);
+    TID, TID: Eq(387,1292,tideq), Ne(402,1265,tidne);
     UUID, UUID: Eq(2972,2956,uuid_eq), Ne(2973,2959,uuid_ne), Lt(2974,2954,uuid_lt), Le(2976,2955,uuid_le), Gt(2975,2958,uuid_gt), Ge(2977,2957,uuid_ge);
     BYTEA, BYTEA: Eq(1955,1948,byteaeq), Ne(1956,1953,byteane), Lt(1957,1949,bytealt), Le(1958,1950,byteale), Gt(1959,1951,byteagt), Ge(1960,1952,byteage);
     CHAR, CHAR: Eq(92,61,chareq), Ne(630,70,charne), Lt(631,1246,charlt), Le(632,72,charle), Gt(633,73,chargt), Ge(634,74,charge);

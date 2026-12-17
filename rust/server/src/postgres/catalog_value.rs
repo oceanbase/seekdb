@@ -315,6 +315,11 @@ impl ToSql for ArrayField {
                 Oid::INT2 => { out.put_i32(2); out.put_i16(value.parse()?); }
                 Oid::INT4 => { out.put_i32(4); out.put_i32(value.parse()?); }
                 Oid::INT8 => { out.put_i32(8); out.put_i64(value.parse()?); }
+                Oid::TID => {
+                    let id = sql_types::postgres::TupleId::parse(value).ok_or("invalid tuple ID")?;
+                    out.put_i32(6);
+                    out.put_slice(&id.packed().to_be_bytes()[2..]);
+                }
                 Oid::UUID => {
                     let id = sql_types::postgres::parse_uuid(value.as_bytes()).ok_or("invalid UUID")?;
                     out.put_i32(16);

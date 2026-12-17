@@ -198,6 +198,7 @@ fn convert(
         | Oid::FLOAT8_ARRAY
         | Oid::INT4_ARRAY
         | Oid::INT8_ARRAY
+        | Oid::TID_ARRAY
         | Oid::UUID_ARRAY
         | Oid::CHAR_ARRAY
         | Oid::INT2_ARRAY

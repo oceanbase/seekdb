@@ -690,11 +690,12 @@ impl<'sql> OperandInput<'sql> {
             Self::ArraySubquery(input) => {
                 let Some(mut expr) = input.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Expr::Subquery { kind, return_type, .. } = &mut expr else { return Err(sql_error::unsupported()) };
-                if !return_type.as_ref().is_some_and(|ty| ty.oid().category() == "S") {
-                    return Err(sql_error::unsupported());
-                }
+                let element = return_type.as_ref().ok_or_else(sql_error::unsupported)?.oid();
+                let array = element.array_type()
+                    .or_else(|| (element.category() == "S").then_some(sql_types::Oid::TEXT_ARRAY))
+                    .ok_or_else(sql_error::unsupported)?;
                 *kind = query::SubqueryKind::Array;
-                *return_type = Some(sql_types::Oid::TEXT_ARRAY.sql_type());
+                *return_type = Some(array.sql_type());
                 return Ok(Some(expr));
             }
             Self::Record(values) => {

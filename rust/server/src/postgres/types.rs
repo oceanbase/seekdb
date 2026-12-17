@@ -72,6 +72,8 @@ fn array_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult<S
             None => None,
             Some(data) => Some(match element {
                 Oid::UUID => sql_types::postgres::Uuid::from_slice(data).map_err(|_| invalid())?.to_string(),
+                Oid::TID => SystemId::decode(&Type::TID, data, true)
+                    .and_then(sql_types::postgres::TupleId::unpack).ok_or_else(invalid)?.to_string(),
                 Oid::INT8 => i64::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
                 Oid::INT4 => i32::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
                 Oid::INT2 => i16::from_be_bytes(data.try_into().map_err(|_| invalid())?).to_string(),
@@ -341,7 +343,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 return Ok(ScalarValue::NULL);
             };
             let value = match pg_type {
-                Type::UUID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
+                Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
                 | Type::OID_ARRAY | Type::TEXT_ARRAY => Some(array_parameter(
                     Oid(pg_type.oid()), portal.parameters[i].as_deref().unwrap(),
                     portal.parameter_format.format_for(i),

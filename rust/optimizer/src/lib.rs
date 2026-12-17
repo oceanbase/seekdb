@@ -58,7 +58,8 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             _ => return Err(Unsupported),
         }
     } else if !query.subqueries.is_empty() && (!query.sources.roots.is_empty()
-        || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))) {
+        || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
+        || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. There is no outer table for a semi-join in that case.
         // The semi-join accepts a single input on each side. An EXISTS
@@ -282,7 +283,7 @@ fn plan_probes<'sql>(
             nested_membership(predicate, true);
         }
         let policy = child.lock.take();
-        if policy.is_some() && (kind != SubqueryKind::Scalar || child.projection.iter().any(|col|
+        if policy.is_some() && (kind == SubqueryKind::Set || child.projection.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_)))) {
             return Err(Unsupported);
         }
