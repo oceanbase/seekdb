@@ -49,6 +49,14 @@ def operand(name, value):
         return f"{value}::int4"
     if name in ("anyarray", "anycompatiblearray"):
         return f"'{{{value}}}'::_int4"
+    if name == "tid":
+        return f"'(0,{value})'::tid"
+    if name == "uuid":
+        return f"'00000000-0000-0000-0000-{value:012x}'::uuid"
+    if name in ("json", "jsonb"):
+        return f"""'{{"2":{value}}}'::{name}"""
+    if name == "_text":
+        return f"'{{{value}}}'::text[]"
     if name == "pg_lsn":
         return f"'0/{value:X}'::pg_lsn"
     if name == "bool":
@@ -237,13 +245,14 @@ def check_seed(native, reference):
             value = f"'pg_class'::{names[source]}"
         dest = '"char"' if names[target] == "char" else names[target]
         compare_expression(native, reference, f"{value}::{dest}")
-    assert executed == 263 and len(operators) - executed == 86
-    compare_expression(native, reference, "date(NULL)")
-    for sql in ("SELECT NULL - 'key'::text", "SELECT interval_um(NULL)",
-                "SELECT jsonb_delete(NULL, 'x'::text)", "SELECT NULL::jsonb"):
-        result = native.exec_(sql.encode())
-        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", (
-            sql, result.error_message)
+    assert executed == 298 and len(operators) - executed == 86
+    assert len(casts) == 127
+    # JSONB now has an input function and executable deletion operators.
+    # Compare their NULL results and descriptors to the reference as well.
+    for expression in ("date(NULL)", "NULL - 'key'::text", "jsonb_delete(NULL, 'x'::text)", "NULL::jsonb"):
+        compare_expression(native, reference, expression)
+    result = native.exec_(b"SELECT interval_um(NULL)")
+    assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", result.error_message
     print(executed, "operator and", len(casts), "cast results and descriptors matched")
 
 
@@ -338,6 +347,9 @@ if __name__ == "__main__":
         assert pg.info.server_version // 10000 == 19, pg.info.server_version
         with server(Path(binary).resolve(), Path(tmp) / "db", "", Path(tmp) / "log") as port:
             with connect(port, "") as db:
+                # Date-to-timestamptz casts depend on both sessions' time zones.
+                pg.execute("SET TIME ZONE 'UTC'")
+                db.execute("SET TIME ZONE 'UTC'")
                 check_array_parameters(db.pgconn, pg.pgconn)
                 check_seed(db.pgconn, pg.pgconn)
                 check_parameters(db.pgconn, pg.pgconn)
