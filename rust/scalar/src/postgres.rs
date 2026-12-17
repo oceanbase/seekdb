@@ -131,6 +131,32 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::boolean(flag))
 }
 
+// An abbreviated clock is HH:MM, or MM:SS.fraction if the
+// second field has a decimal point. pg_interval expects HH:MM:SS.
+fn expand_interval_clock(input: &str) -> Result<String, Error> {
+    let field = input.split_ascii_whitespace().find(|v| v.contains(':')).ok_or(Error::InvalidTemporal)?;
+    let (first, second) = field.split_once(':').ok_or(Error::InvalidTemporal)?;
+    let head = first.strip_prefix(['-', '+']).unwrap_or(first);
+    let sign = &first[..first.len() - head.len()];
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if !digits(head) { return Err(Error::InvalidTemporal); }
+    let clock = if let Some((sec, fraction)) = second.split_once('.') {
+        if !digits(sec) || !digits(fraction) { return Err(Error::InvalidTemporal); }
+        let minutes = head.parse::<u32>().map_err(|_| interval_overflow())?;
+        if minutes >= 60 || sec.parse::<u32>().map_err(|_| interval_overflow())? > 60 {
+            return Err(interval_overflow());
+        }
+        format!("{sign}00:{head}:{second}")
+    } else {
+        if !digits(second) { return Err(Error::InvalidTemporal); }
+        if second.parse::<u32>().map_err(|_| interval_overflow())? >= 60 {
+            return Err(interval_overflow());
+        }
+        format!("{field}:00")
+    };
+    Ok(input.replacen(field, &clock, 1))
+}
+
 fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
     use pg_interval::Interval;
     if input.starts_with('P') {
@@ -140,6 +166,12 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
         return Interval::from_postgres_verbose(input).map_err(|_| Error::InvalidTemporal);
     }
 
+    let expanded = if input.matches(':').count() == 1 {
+        Some(expand_interval_clock(input)?)
+    } else {
+        None
+    };
+    let input = expanded.as_deref().unwrap_or(input);
     if !input.contains(['m', 'M', 'u', 'U']) {
         return crate::interval::parse(input);
     }

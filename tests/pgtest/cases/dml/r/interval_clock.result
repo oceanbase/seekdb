@@ -1,0 +1,4 @@
+short_clock	negative	fractional
+01:30:00	-02:30:00	00:01:02.3
+mixed	full_clock
+1 day 01:30:00	1 day 01:30:00
