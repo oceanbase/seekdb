@@ -278,6 +278,9 @@ impl CatalogEdit<'_> {
                 let owner = writer.read.require::<Class>(trigger.tgrelid)?;
                 self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
+            if address.class_id == Extension::DEF.oid && !roots.contains_key(address) {
+                self.lock_extension(&writer.read.require::<Extension>(address.object_id)?)?;
+            }
             if address.class_id == Proc::DEF.oid && !roots.contains_key(address) {
                 self.lock_procedure(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
@@ -408,7 +411,9 @@ fn deletion_order(
                 && !roots.contains_key(&edge.referenced) {
                 return Err(Error::DependentObjects);
             }
-            if edge.kind != DependencyKind::Internal || edge.dependent != object {
+            if !matches!(edge.kind, DependencyKind::Internal | DependencyKind::Extension)
+                || edge.dependent != object
+            {
                 continue;
             }
             if roots.contains_key(&object) {
@@ -540,7 +545,21 @@ impl DependencyClosure<'_> {
                 tables.push(format!("operator family {}.{} for access method {}",
                     quote(schema.nspname), quote(family.opfname), method.name()));
             }
+            if dropping_schema && object.class_id == Extension::DEF.oid {
+                let module = read.require::<Extension>(object.object_id)?;
+                tables.push(format!("extension {}", quote(module.extname)));
+            }
+            if object.class_id == DefaultExpr::DEF.oid {
+                let value = read.require::<DefaultExpr>(object.object_id)?;
+                if !self.selected.contains(&ObjectAddress::relation(value.adrelid)) {
+                    let label = resolver.default_label(&value)?;
+                    if !tables.contains(&label) { tables.push(label); }
+                }
+            }
             if dropping_schema && object.class_id == Proc::DEF.oid {
+                if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {
+                    continue;
+                }
                 let proc = read.require::<Proc>(object.object_id)?;
                 let args = proc.proargtypes.split_ascii_whitespace().map(|s| {
                     let oid = s.parse().map_err(|_| Error::InvalidCatalog)?;
@@ -924,11 +943,8 @@ impl Writer<'_> {
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
             id if id == AccessOperator::DEF.oid => self.remove(&self.read.require::<AccessOperator>(oid)?)?,
-            id if id == Statistics::DEF.oid => {
-                self.remove_statistics_data(oid)?;
-                self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
-            }
-            id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
+            id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
+            id if id == Publication::DEF.oid => self.remove(&self.read.require::<Publication>(oid)?)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,

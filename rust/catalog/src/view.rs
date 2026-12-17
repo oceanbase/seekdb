@@ -57,6 +57,10 @@ macro_rules! system_views {
 
 // View OID, name, row type OID, namespace OID and column definitions.
 system_views! {
+    AvailableExtensions 12081 "pg_available_extensions" 12082 11 [
+        ("name", Oid::NAME, false), ("default_version", Oid::TEXT, false),
+        ("installed_version", Oid::TEXT, true), ("comment", Oid::TEXT, true),
+    ];
     Locks 12078 "pg_locks" 12080 11 [
         ("locktype", Oid::TEXT, false), ("database", Oid::OID, true), ("relation", Oid::OID, true),
         ("page", Oid::INT4, true), ("tuple", Oid::INT2, true), ("virtualxid", Oid::TEXT, true),

@@ -128,6 +128,7 @@ mod create_as;
 mod checks;
 mod foreign_key;
 mod routine;
+mod extension;
 mod support;
 mod trigger;
 mod block;
@@ -850,15 +851,23 @@ impl Session {
                 self.alter_table(&ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
-            CreateExtension(name) => {
-                // The available-extension catalog is empty. IF NOT EXISTS
-                // only suppresses duplicates, never missing installation files.
-                let mut report = sql_error::Diagnostic::error(
-                    sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    format!(r#"extension "{name}" is not available"#),
-                );
-                report.hint = Some("The extension must first be installed on the system where PostgreSQL is running.".into());
-                return Err(report.into());
+            CreateExtension { name, schema, if_absent } => {
+                let access = self.read_access()?;
+                extension::create(&ddl, access.resolver()?, notices, name, schema, if_absent)?;
+                "CREATE EXTENSION"
+            }
+            DropExtension { name, if_exists, behavior } => {
+                if let Some(objects) = ddl.drop_extension(name, behavior, self.search_path())? {
+                    report_dropped(objects, notices);
+                } else {
+                    if !if_exists {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+                            format!(r#"extension "{name}" does not exist"#)).into());
+                    }
+                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
+                        format!(r#"extension "{name}" does not exist, skipping"#)));
+                }
+                "DROP EXTENSION"
             }
             CreateIndex(index) => {
                 let kind = if index.nulls_not_distinct {

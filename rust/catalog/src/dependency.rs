@@ -86,6 +86,7 @@ pub(crate) enum DependencyKind {
     Normal,
     Auto,
     Internal,
+    Extension,
     PartitionPrimary,
     PartitionSecondary,
 }
@@ -96,6 +97,7 @@ impl DependencyKind {
             Self::Normal => "n",
             Self::Auto => "a",
             Self::Internal => "i",
+            Self::Extension => "e",
             Self::PartitionPrimary => "P",
             Self::PartitionSecondary => "S",
         }
@@ -145,6 +147,7 @@ impl Dependency {
                 "n" => DependencyKind::Normal,
                 "a" => DependencyKind::Auto,
                 "i" => DependencyKind::Internal,
+                "e" => DependencyKind::Extension,
                 "P" => DependencyKind::PartitionPrimary,
                 "S" => DependencyKind::PartitionSecondary,
                 _ => return Err(Error::InvalidCatalog),

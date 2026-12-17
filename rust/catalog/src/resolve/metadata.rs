@@ -244,6 +244,17 @@ impl Resolver<'_, '_> {
         use SystemView::*;
         let reader = self.reader;
         let mut rows = Vec::new();
+        if view == AvailableExtensions {
+            for module in crate::NATIVE_EXTENSIONS {
+                let installed = reader.lookup::<Extension>(Oid(3081), module.name.as_bytes())?;
+                rows.push(vec![
+                    text(module.name), text(module.version),
+                    installed.map_or(ScalarValue::NULL, |row| text(row.extversion)),
+                    text(module.description),
+                ]);
+            }
+            return Ok(rows);
+        }
         if view == Locks {
             return self.lock_rows();
         }

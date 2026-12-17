@@ -1149,7 +1149,8 @@ impl Session {
                     // its result independently, against the same transaction.
                     let parsed = parse(sql, self.compile_settings())?;
                     frame.row_count = match parsed.classify()? {
-                        crate::Statement::Ddl(command @ (super::DdlStatement::CreateExtension(_)
+                        crate::Statement::Ddl(command @ (super::DdlStatement::CreateExtension { .. }
+                            | super::DdlStatement::DropExtension { .. }
                             | super::DdlStatement::CreateIndex(_))) => {
                             if matches!(&command, super::DdlStatement::CreateIndex(index) if index.concurrently) {
                                 return Err(sql_error::Diagnostic::error(

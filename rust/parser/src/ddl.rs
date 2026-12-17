@@ -1550,6 +1550,12 @@ impl Node {
         ))
     }
 
+    pub fn extension_options(&self) -> Option<(bool, Option<&[u8]>)> {
+        matches!(self.kind, Kind::CreateExtension | Kind::DropExtension).then(|| {
+            (self.value & 1 != 0, self.children.first().filter(|n| n.kind != Kind::Missing).map(Node::as_text))
+        })
+    }
+
     pub fn schema_change(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
         matches!(self.kind,Kind::CreateSchema|Kind::RenameSchema)
             .then(|| (self.children[0].as_text(),self.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), self.value & 1 != 0))

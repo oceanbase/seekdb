@@ -320,6 +320,7 @@ pub enum NodeKind {
     Rollback,
     UseDatabase,
     CreateExtension,
+    DropExtension,
     CreateSchema,
     DropSchema,
     RenameSchema,

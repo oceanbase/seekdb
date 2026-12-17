@@ -160,7 +160,8 @@ pub(crate) enum DdlStatement<'sql> {
         relations: Vec<TableReference<'sql>>,
         if_exists: bool,
     },
-    CreateExtension(&'sql str),
+    CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
+    DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
     DropIndex {
         table: TableReference<'sql>,
@@ -637,7 +638,17 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
             }
         }
-        NodeKind::CreateExtension => DdlStatement::CreateExtension(std::str::from_utf8(node.as_text())?),
+        NodeKind::CreateExtension | NodeKind::DropExtension => {
+            let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
+            let name = std::str::from_utf8(node.as_text())?;
+            if node.kind() == NodeKind::CreateExtension {
+                DdlStatement::CreateExtension {
+                    name, schema: schema.map(std::str::from_utf8).transpose()?, if_absent: optional,
+                }
+            } else {
+                DdlStatement::DropExtension { name, if_exists: optional, behavior: drop_behavior(node) }
+            }
+        }
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or_else(sql_error::unsupported)?,
         ),

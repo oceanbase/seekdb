@@ -36,7 +36,11 @@ pub struct FunctionDefinition {
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(), Error> {
+        self.insert_function(name, def).map(|_| ())
+    }
+
+    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<Oid, Error> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
@@ -159,7 +163,10 @@ impl CatalogEdit<'_> {
             // Keep callers bound to the same OID. Only the new body and
             // signature determine which objects the function depends on.
             for dep in w.read.outgoing(ObjectAddress::procedure(oid))? {
-                w.remove(&dep)?;
+                // Replacing a function body does not detach its extension membership.
+                if dep.edge()?.kind != DependencyKind::Extension {
+                    w.remove(&dep)?;
+                }
             }
             self.invalidate_function_users(oid)?;
         } else {
@@ -173,7 +180,7 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok(indexes)
+        Ok(oid)
     }
 
     pub(super) fn lock_procedure(&self, oid: Oid, mode: ObjectLockMode) -> Result<(), Error> {

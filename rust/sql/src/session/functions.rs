@@ -802,8 +802,13 @@ impl Calls<'_> {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
-            // This installation has no extension control files or loader.
-            (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
+            (SessionFunction::AvailableExtensions, []) => {
+                let rows = catalog::NATIVE_EXTENSIONS.iter().map(|ext| vec![
+                    system_view::text(ext.name), system_view::text(ext.version),
+                    system_view::text(ext.description),
+                ]);
+                Ok(Box::new(rows))
+            }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
                 let options = sql_types::postgres::decode_text_array(raw).ok_or(scalar::Error::InvalidText)?;

@@ -401,7 +401,7 @@ impl SessionFunction {
             ],
             Self::PartitionAncestors => &[("relid", Oid::REGCLASS)],
             Self::AvailableExtensions => &[("name", Oid::NAME), ("default_version", Oid::TEXT),
-                ("location", Oid::TEXT), ("comment", Oid::TEXT)],
+                ("comment", Oid::TEXT)],
             _ => &[],
         }
     }

@@ -167,16 +167,7 @@ impl Reader<'_> {
             }
             ensure(edges.insert(edge))?;
         }
-        for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
-            self.require::<TypeDefinition>(cast.castsource)?;
-            self.require::<TypeDefinition>(cast.casttarget)?;
-            ensure(cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
-            for referenced in cast.references() {
-                ensure(edges.remove(&DependencyEdge {
-                    dependent: cast.address(), referenced, kind: DependencyKind::Normal,
-                }))?;
-            }
-        }
+        self.verify_extensions(&mut edges)?;
         self.verify_operator_classes(&mut edges)?;
         self.verify_members(&mut edges)?;
         let edge = |dependent, referenced, kind| DependencyEdge {
