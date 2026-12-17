@@ -1,0 +1,15 @@
+--disable_query_log
+SELECT 'ab' <> ALL(ARRAY['cd','ef']) AS missing, 'ab' != ALL(ARRAY[NULL,'ab']) AS present, 'ab' <> ALL(ARRAY['cd',NULL]) AS unknown;
+SELECT 2147483648::bigint <> ALL(ARRAY[1,2]) AS wide_key, 1 <> ALL('{1}'::bigint[]) AS narrow_key;
+SELECT NULL::int <> ALL('{}'::int[]) AS empty_result, NULL::int <> ALL(ARRAY[1]) AS unknown_left, 1 <> ALL(NULL::int[]) AS unknown_array;
+SELECT '00000000-0000-0000-0000-000000000001'::uuid <> ALL('{00000000-0000-0000-0000-000000000001}'::uuid[]) AS missing_id;
+--error 42883
+SELECT 1 <> ALL(ARRAY['1'::text]);
+--error 42809
+SELECT 1 <> ALL(2);
+CREATE TABLE selections(id int PRIMARY KEY, name text, names text[]);
+INSERT INTO selections VALUES(1,'a',ARRAY['a','b','a','c']),(2,'b','{}'),(3,'c',NULL);
+UPDATE selections SET names=ARRAY(SELECT v FROM unnest(names) AS v WHERE v <> ALL(ARRAY['a','b'])) WHERE id=1;
+SELECT id,names FROM selections ORDER BY id;
+DELETE FROM selections WHERE name <> ALL(ARRAY['a','b']) RETURNING id;
+DROP TABLE selections;

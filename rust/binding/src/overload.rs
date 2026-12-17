@@ -807,7 +807,19 @@ pub(crate) fn array_comparison(
         .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
             "op ANY/ALL (array) requires array on right side"))?;
     // Resolve the scalar operator once, retaining its coercion of the left operand.
-    let probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
+    let mut probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
+    if all && symbol == "<>" {
+        // For strict equality, x <> ALL(a) is NOT (x = ANY(a)), including
+        // empty arrays and unknown results caused by null elements.
+        let mut value = left;
+        comparison(catalog, sql_types::postgres::Comparison::Ne, &mut value, &mut probe)?;
+        if !matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
+            || probe.sql_type().map(|ty| ty.oid()) != Some(element) {
+            return Err(sql_error::unsupported());
+        }
+        let member = call(Function::ArrayMember, vec![array, value], Oid::BOOL.sql_type())?;
+        return Ok(Expr::Predicate(Box::new(query::Predicate::Not(member))));
+    }
     let Expr::Call { function: Function::Procedure(procedure), operands, .. } =
         operator(catalog, symbol, left, probe)? else { return Err(sql_error::unsupported()) };
     let [left, pattern] = <[_; 2]>::try_from(operands.into_vec()).map_err(|_| sql_error::unsupported())?;

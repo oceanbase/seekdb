@@ -1023,6 +1023,9 @@ peg::parser! {
                     "(" _ query:select(level+1) ")" end:position!() _ {?
                         Node::new(kind,vec![query]).expression(start,end).map(|right| Tail::Compare(op.into(),right))
                     }
+                    / enabled(mode.postgres && matches!(op, "<>" | "!=")) kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
+                        Tail::ArrayComparison("<>".into(), true, value, end)
+                    }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
                         Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right))
                     }
