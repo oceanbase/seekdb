@@ -512,6 +512,7 @@ operators! {
     FLOAT8, FLOAT4: Eq(1130,305,float84eq), Ne(1131,306,float84ne), Lt(1132,307,float84lt), Gt(1133,309,float84gt), Le(1134,308,float84le), Ge(1135,310,float84ge);
     NUMERIC, NUMERIC: Eq(1752,1718,numeric_eq), Ne(1753,1719,numeric_ne), Lt(1754,1722,numeric_lt), Le(1755,1723,numeric_le), Gt(1756,1720,numeric_gt), Ge(1757,1721,numeric_ge);
     BOOL, BOOL: Eq(91,60,booleq), Ne(85,84,boolne), Lt(58,56,boollt), Le(1694,1691,boolle), Gt(59,57,boolgt), Ge(1695,1692,boolge);
+    JSONB, JSONB: Eq(3240,4043,jsonb_eq), Ne(3241,4038,jsonb_ne);
     UUID, UUID: Eq(2972,2956,uuid_eq), Ne(2973,2959,uuid_ne), Lt(2974,2954,uuid_lt), Le(2976,2955,uuid_le), Gt(2975,2958,uuid_gt), Ge(2977,2957,uuid_ge);
     BYTEA, BYTEA: Eq(1955,1948,byteaeq), Ne(1956,1953,byteane), Lt(1957,1949,bytealt), Le(1958,1950,byteale), Gt(1959,1951,byteagt), Ge(1960,1952,byteage);
     CHAR, CHAR: Eq(92,61,chareq), Ne(630,70,charne), Lt(631,1246,charlt), Le(632,72,charle), Gt(633,73,chargt), Ge(634,74,charge);

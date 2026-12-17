@@ -1,0 +1,25 @@
+--disable_query_log
+SELECT '{"a":[1.0,2],"b":true}'::jsonb = '{"b":true,"a":[1,2.00]}'::jsonb AS nested,
+       '{"k":1,"k":2}'::jsonb = '{"k":2}'::jsonb AS last_key,
+       'false'::jsonb <> '"false"'::jsonb AS typed;
+SELECT '[1,2]'::jsonb = '[2,1]'::jsonb AS reordered,
+       '[1,2]'::jsonb <> '[1,1,2]'::jsonb AS duplicates,
+       '1e3'::jsonb = '1000.00'::jsonb AS exponent,
+       '-0.00'::jsonb = '0'::jsonb AS zero;
+SELECT NULLIF(jsonb_build_object(), '{}'::jsonb) AS absent,
+       NULLIF(jsonb_build_object('a', true), '{}'::jsonb) AS present,
+       NULL::jsonb = 'null'::jsonb AS unknown,
+       'null'::jsonb = 'null'::jsonb AS literal;
+CREATE TABLE pairs(id int, doc jsonb);
+INSERT INTO pairs VALUES (1, '{"a":1.00}'), (2, '{"a":1}'), (3, NULL), (4, '{}');
+SELECT id FROM pairs WHERE doc = '{"a":1}'::jsonb ORDER BY id;
+SELECT id FROM pairs WHERE doc <> '{"a":1}'::jsonb ORDER BY id;
+SELECT id FROM pairs WHERE doc IS DISTINCT FROM '{"a":1}'::jsonb ORDER BY id;
+DROP TABLE pairs;
+SELECT jsonb_eq('1','1.0') AS scaled, jsonb_ne('true','false') AS different;
+CREATE TABLE lhs(id int, k jsonb);
+CREATE TABLE rhs(id int, k jsonb);
+INSERT INTO lhs VALUES(1,'1'),(2,'[2]'),(3,'{"k":3.00}');
+INSERT INTO rhs VALUES(4,'1.0'),(5,'[2.0]'),(6,'{"k":3}');
+SELECT a.id AS l, b.id AS r FROM lhs a JOIN rhs b ON a.k=b.k ORDER BY a.id;
+DROP TABLE lhs, rhs;

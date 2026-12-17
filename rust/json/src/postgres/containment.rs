@@ -16,6 +16,7 @@
 //! JSON spelling, except that numeric comparison ignores fractional scale.
 use super::{BTreeMap, Error, RawValue};
 
+#[derive(PartialEq)]
 enum Item<'a> {
     Scalar(&'a str),
     Object(BTreeMap<String, Self>),
@@ -66,6 +67,15 @@ impl<'a> Item<'a> {
             _ => false,
         }
     }
+}
+
+/// Compare normalized jsonb values. Unlike containment, array order and
+/// multiplicity matter, including for arrays nested within objects.
+pub fn equal(left: &str, right: &str) -> Result<bool, Error> {
+    if left == right {
+        return Ok(true);
+    }
+    Ok(Item::parse(serde_json::from_str(left)?, 0)? == Item::parse(serde_json::from_str(right)?, 0)?)
 }
 
 pub fn contains(document: &str, query: &str) -> Result<bool, Error> {

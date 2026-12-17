@@ -863,6 +863,14 @@ pub(super) fn encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarV
     Ok(text(output))
 }
 
+pub(super) fn jsonb_bytes(value: ScalarValueView<'_>) -> Option<&[u8]> {
+    match value {
+        ScalarValueView::Text { bytes, declaration, .. } | ScalarValueView::Binary { bytes, declaration, .. }
+            if declaration.oid() == Oid::JSONB => Some(bytes),
+        _ => None,
+    }
+}
+
 fn json_input(value: &ScalarValue) -> Result<&str, Error> {
     std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)

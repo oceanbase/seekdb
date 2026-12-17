@@ -16,7 +16,7 @@
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
 mod containment;
-pub use containment::{contains, path_keys};
+pub use containment::{contains, equal, path_keys};
 
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;

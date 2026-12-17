@@ -480,20 +480,30 @@ pub enum PreparedComparison {
     Native(Comparison, Option<TextCollation>),
 }
 
-impl PreparedComparison {
-    fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
-        match self {
-            Self::Catalog(function) => Ok(function.invoke(&[left.clone(), right], &context.functions)?.truth()?),
-            Self::Native(operation, collation) => {
-                if left.is_null() || right.is_null() {
-                    return Ok(if *operation == Comparison::NullSafeEq {
-                        Truth::from(left.is_null() && right.is_null())
-                    } else {
-                        Truth::Unknown
-                    });
-                }
-                let ordering = compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?;
-                Ok(Truth::from(operation.test(ordering)))
+    fn compare(&self, left: ScalarValueView<'_>, right: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
+        let operator = match *self {
+            Self::Compare(operator) | Self::CompareText(operator, _) => operator,
+            _ => return Err(Error::TypeMismatch),
+        };
+        if left.is_null() || right.is_null() {
+            return Ok(if operator == Comparison::NullSafeEq {
+                Truth::from(left.is_null() && right.is_null()).into()
+            } else {
+                Truth::Unknown.into()
+            });
+        }
+        if matches!(operator, Comparison::Eq | Comparison::Ne | Comparison::NullSafeEq) {
+            if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
+                let equal = json::postgres::equal(
+                    std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
+                    std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
+                ).map_err(|_| Error::InvalidText)?;
+                return Ok(ScalarValue::boolean(if operator == Comparison::Ne { !equal } else { equal }));
+            }
+        }
+        let order = match *self {
+            Self::CompareText(_, collation) => {
+                compare_with_collation(left, right, Some(collation))?
             }
         }
     }
