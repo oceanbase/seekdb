@@ -57,7 +57,7 @@ impl Access<'_> {
                 }
                 VirtualSource::System(SystemView::Activity) => {
                     let waiting = self.instance.engine().lock_waiting_clients();
-                    self.instance.backends.rows(&waiting)
+                    self.instance.backends.rows(&waiting, settings)
                 }
                 VirtualSource::System(SystemView::Settings) => {
                     crate::Session::settings_rows(config, settings, self.owner)

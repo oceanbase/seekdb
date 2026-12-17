@@ -20,7 +20,7 @@ use storage_row::catalog_step;
 mod access;
 mod catalog;
 pub use catalog::CatalogTransaction;
-pub use transaction::{AdvisoryKey, AdvisoryScope, RowLockMode};
+pub use transaction::{AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode};
 pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError,

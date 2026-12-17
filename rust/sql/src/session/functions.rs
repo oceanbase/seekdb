@@ -190,7 +190,14 @@ impl<'a> Calls<'a> {
         let zone = self.session.statement_clock();
         self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
             let generic_plan = self.session.force_generic_plan();
-            run(scalar::EvalContext { functions: Some(self), generic_plan, notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
+            run(scalar::EvalContext {
+                functions: Some(self),
+                generic_plan,
+                notice: Some(&|message| self.session.function_notice(message)),
+                sleeping: self.session.backend_activity.as_ref().map(|activity| &activity.sleeping),
+                time_zone: Some(&zone),
+                ..eval
+            })
         })
     }
 

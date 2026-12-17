@@ -185,7 +185,7 @@ pub struct Session {
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
-    backend_active: Option<Arc<std::sync::atomic::AtomicBool>>,
+    backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     deferred: crate::rows::DeferredChecks,
@@ -228,7 +228,7 @@ impl Session {
             disconnected: Arc::new(disconnected),
             client_id,
             holds_advisory_locks: Default::default(),
-            backend_active: Default::default(),
+            backend_activity: Default::default(),
             config,
             active: None,
             deferred: Default::default(),
@@ -248,13 +248,13 @@ impl Session {
     pub fn register_backend(&mut self, pid: i32) {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
-        self.state.register_backend(pid as u32, "");
-        self.backend_active = Some(Arc::default());
+        self.client_id = pid as u32;
+        self.backend_activity = Some(Arc::default());
         self.publish_backend();
     }
 
     fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_active) {
+        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
                 self.state.client_id() as i32, connection, self.settings.session_user(), active.clone(),
             );
@@ -528,7 +528,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let _activity = self.backend_active.clone().map(QueryActivity::start);
+        let _activity = self.backend_activity.as_ref().map(|activity| activity.start(query));
         self.notices.get_mut().clear();
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries. An implicit read has no tx owner.
@@ -1267,28 +1267,13 @@ impl Session {
     }
 }
 
-struct QueryActivity(Arc<std::sync::atomic::AtomicBool>);
-
-impl QueryActivity {
-    fn start(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        Self(flag)
-    }
-}
-
-impl Drop for QueryActivity {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 impl Drop for Session {
     fn drop(&mut self) {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_active.is_some() {
-            self.instance.backends.remove(self.state.client_id() as i32);
+        if self.backend_activity.is_some() {
+            self.instance.backends.remove(self.client_id as i32);
         }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);

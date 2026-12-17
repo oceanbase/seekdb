@@ -341,7 +341,7 @@ impl StorageEngine {
         self.engine.advisory_unlock_all(client);
     }
 
-    pub fn lock_waiting_clients(&self) -> std::collections::BTreeSet<u32> {
+    pub fn lock_waiting_clients(&self) -> std::collections::BTreeMap<u32, transaction::LockWaitKind> {
         self.engine.lock_waiting_clients()
     }
 

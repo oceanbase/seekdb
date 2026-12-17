@@ -96,6 +96,14 @@ pub(crate) enum Decision {
     Abort,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockWaitKind {
+    Transaction,
+    Relation,
+    Object,
+    Advisory,
+}
+
 /// An active transaction's claim on an object, observed under the state lock.
 #[derive(Clone, Copy, Debug)]
 pub struct LockActivity {

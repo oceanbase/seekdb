@@ -20,15 +20,50 @@ use sql_types::{ColumnDesc, Oid, RowLayout};
 use values::ScalarValue;
 use variables::instance::Configuration;
 
-/// Store connection identity only. Activity flags are updated without taking
-/// the registry lock, and the registry never holds a database admission guard.
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+
+/// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
-pub(crate) struct Backends(std::sync::Mutex<std::collections::BTreeMap<i32, Backend>>);
+struct StatementStatus {
+    active: bool,
+    query: String,
+}
+
+#[derive(Default)]
+pub(crate) struct BackendActivity {
+    status: Mutex<StatementStatus>,
+    pub(crate) sleeping: AtomicBool,
+}
+
+pub(crate) struct QueryActivity(Arc<BackendActivity>);
+
+impl BackendActivity {
+    pub(crate) fn start(self: &Arc<Self>, query: &[u8]) -> QueryActivity {
+        // PostgreSQL reserves one byte of track_activity_query_size for NUL.
+        const LIMIT: usize = 1024 - 1;
+        let prefix = String::from_utf8_lossy(&query[..query.len().min(LIMIT + 3)]);
+        let mut status = self.status.lock().unwrap();
+        status.query.clear();
+        status.query.push_str(&prefix[..prefix.floor_char_boundary(LIMIT)]);
+        status.active = true;
+        QueryActivity(self.clone())
+    }
+}
+
+impl Drop for QueryActivity {
+    fn drop(&mut self) {
+        self.0.status.lock().unwrap().active = false;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
 
 struct Backend {
     database: (sql_types::postgres::Oid, String),
     user: (sql_types::postgres::Oid, String),
-    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    activity: Arc<BackendActivity>,
 }
 
 impl Backends {
@@ -37,13 +72,13 @@ impl Backends {
         pid: i32,
         connection: &catalog::Connection,
         user: &str,
-        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        activity: Arc<BackendActivity>,
     ) {
         // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
             user: (sql_types::postgres::Oid(10), user.to_owned()),
-            active,
+            activity,
         });
     }
 
@@ -51,14 +86,36 @@ impl Backends {
         self.0.lock().unwrap().remove(&pid);
     }
 
-    pub(crate) fn rows(&self, waiting: &std::collections::BTreeSet<u32>) -> Vec<Vec<ScalarValue>> {
+    pub(crate) fn rows(
+        &self,
+        waiting: &BTreeMap<u32, engine::LockWaitKind>,
+        settings: &variables::SessionSettings,
+    ) -> Vec<Vec<ScalarValue>> {
+        use engine::LockWaitKind;
         self.0.lock().unwrap().iter().map(|(&pid, backend)| {
-            let active = backend.active.load(std::sync::atomic::Ordering::Relaxed);
+            let visible = settings.superuser() || settings.current_role() == backend.user.0.0;
+            let status = backend.activity.status.lock().unwrap();
+            let wait = if !visible {
+                None
+            } else if backend.activity.sleeping.load(Ordering::Relaxed) {
+                Some(("Timeout", "PgSleep"))
+            } else {
+                waiting.get(&(pid as u32)).map(|kind| ("Lock", match kind {
+                    LockWaitKind::Transaction => "transactionid",
+                    LockWaitKind::Relation => "relation",
+                    LockWaitKind::Object => "object",
+                    LockWaitKind::Advisory => "advisory",
+                }))
+            };
+            let state = if status.active { "active" } else { "idle" };
             vec![
                 ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
                 ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
-                if waiting.contains(&(pid as u32)) { text("Lock") } else { ScalarValue::NULL },
-                text(if active { "active" } else { "idle" }), text("client backend"),
+                wait.map_or(ScalarValue::NULL, |(kind, _)| text(kind)),
+                wait.map_or(ScalarValue::NULL, |(_, event)| text(event)),
+                if visible { text(state) } else { ScalarValue::NULL },
+                if visible { text(&status.query) } else { text("<insufficient privilege>") },
+                text("client backend"),
             ]
         }).collect()
     }

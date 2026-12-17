@@ -1,0 +1,6 @@
+woke
+t
+state	retained	cleared
+idle	t	t
+hidden	query
+t	<insufficient privilege>

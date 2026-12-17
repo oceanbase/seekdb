@@ -366,18 +366,35 @@ impl super::Snapshot {
 impl Engine {
     /// Take one consistent snapshot of queued lock requests. A release watch
     /// without a waiting transaction is not a lock wait.
-    pub fn lock_waiting_clients(&self) -> BTreeSet<u32> {
+    pub fn lock_waiting_clients(&self) -> BTreeMap<u32, super::LockWaitKind> {
+        use super::LockWaitKind;
         let state = self.reader.state.read().unwrap();
         let waits = &state.live.lock_waits;
-        waits.waits.keys().copied().filter(|&id| waits.waiting_edge(id).is_some())
-            .chain(waits.object_lock_waiters.values().map(|wait| wait.tx))
-            .chain(waits.schema_lock_waiters.iter().copied())
-            .chain(waits.advisory.waiting_transactions())
-            .filter_map(|id| state.transactions.get(&id))
-            .filter(|entry| entry.outcome() == Outcome::Active)
-            .map(|entry| entry.workspace().client_id)
-            .filter(|&client| client != 0)
-            .collect()
+        let mut clients = BTreeMap::new();
+        let mut record = |id: TxId, kind| {
+            if let Some(entry) = state.transactions.get(&id).filter(|e| e.outcome() == Outcome::Active) {
+                let client = entry.workspace().client_id;
+                if client != 0 {
+                    clients.insert(client, kind);
+                }
+            }
+        };
+        for &id in waits.waits.keys() {
+            if waits.waiting_edge(id).is_some() {
+                record(id, LockWaitKind::Transaction);
+            }
+        }
+        for wait in waits.object_lock_waiters.values() {
+            let relation = wait.claims.iter().all(|(obj, _)| obj.kind == ObjectLockKind::Table);
+            record(wait.tx, if relation { LockWaitKind::Relation } else { LockWaitKind::Object });
+        }
+        for &id in &waits.schema_lock_waiters {
+            record(id, LockWaitKind::Object);
+        }
+        for id in waits.advisory.waiting_transactions() {
+            record(id, LockWaitKind::Advisory);
+        }
+        clients
     }
 
     pub fn blocking_clients(&self, client: u32) -> BTreeSet<u32> {

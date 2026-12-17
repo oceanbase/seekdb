@@ -82,6 +82,7 @@ pub struct EvalContext<'a> {
     pub outer: Option<&'a [ScalarValue]>,
     pub statement_timestamp: Option<i64>,
     pub notice: Option<&'a dyn Fn(String)>,
+    pub sleeping: Option<&'a std::sync::atomic::AtomicBool>,
     pub generic_plan: bool,
     pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
@@ -1701,7 +1702,15 @@ impl PhysicalExpr {
                 ScalarValueView::Float64 { value, .. } => {
                     if value > 0.0 {
                         let duration = std::time::Duration::try_from_secs_f64(value).unwrap_or(std::time::Duration::MAX);
-                        context.control.sleep(duration).map_err(Error::Interrupted)?;
+                        let mark_sleeping = |value| {
+                            if let Some(flag) = context.sleeping {
+                                flag.store(value, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        };
+                        mark_sleeping(true);
+                        let result = context.control.sleep(duration);
+                        mark_sleeping(false);
+                        result.map_err(Error::Interrupted)?;
                     }
                     Ok(ScalarValue::binary(Default::default()))
                 }
