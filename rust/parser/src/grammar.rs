@@ -717,16 +717,12 @@ peg::parser! {
                 / kind:(kw("array") { Kind::ArrayLiteral } / kw("map") { Kind::MapLiteral })
                     "(" _ args:expr_list(level) ")" { Node::callable(kind,args) }
                 / kw("array_agg") "(" _ distinct:(distinct_keyword() { true })? value:expr(level)
-                    order:(kw("order") kw("by") keys:(order_item(level) ++ ("," _)) { keys })? ")"
-                    enabled(!mode.postgres || order.is_some()) {
-                    let mut result = if mode.postgres {
-                        Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("array_agg".into()), vec![value])
-                    } else {
-                        Node::callable(Kind::ArrayAgg, vec![value])
-                    };
+                    order:(kw("order") kw("by") keys:(order_item(level) ++ ("," _)) { keys })? ")" _
+                    filter:(kw("filter") "(" _ kw("where") test:expr(level) ")" { test })? {?
+                    let mut result=Node::callable(Kind::ArrayAgg,vec![value]);
                     if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
                     if let Some(keys)=order { result.children.push(Node::new(Kind::Order,keys)); }
-                    result
+                    result.with_aggregate_filter(filter)
                 }
                 / kind:(kw("array_map") { Kind::ArrayMap } / kw("array_filter") { Kind::ArrayFilter }
                     / kw("array_first") { Kind::ArrayFirst } / kw("array_sortby") { Kind::ArraySortBy })

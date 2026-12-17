@@ -153,6 +153,7 @@ impl<'sql> AggregateInput<'sql> {
             let Some(argument) = bind_operand(argument)? else { return Ok(None) };
             arguments.push(argument);
         }
+        let mut filter = None;
         if let Some(test) = self.filter.as_deref() {
             let Some(condition) = bind_operand(test)? else { return Ok(None) };
             let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
@@ -168,19 +169,23 @@ impl<'sql> AggregateInput<'sql> {
                 }
                 condition
             };
-            // These aggregates ignore NULL inputs. A searched CASE keeps
-            // rejected arguments unevaluated, including for COUNT(DISTINCT).
-            let value = match arguments.len() {
-                0 if self.function == AggregateFunction::Count => Expr::Boolean(true),
-                1 => arguments.pop().unwrap(),
-                _ => return Err(sql_error::unsupported()),
-            };
-            let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
-            arguments.push(Expr::Case(Box::new(query::CaseExpr {
-                operand: None, comparison_type: Default::default(),
-                arms: vec![[condition, value]], otherwise: Expr::Null,
-                nullable: true, return_type, display_width: ColumnWidth::Default,
-            })));
+            if self.function == AggregateFunction::ArrayAgg {
+                filter = Some(condition);
+            } else {
+                // These aggregates ignore NULL inputs. A searched CASE keeps
+                // rejected arguments unevaluated, including for COUNT(DISTINCT).
+                let value = match arguments.len() {
+                    0 if self.function == AggregateFunction::Count => Expr::Boolean(true),
+                    1 => arguments.pop().unwrap(),
+                    _ => return Err(sql_error::unsupported()),
+                };
+                let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());
+                arguments.push(Expr::Case(Box::new(query::CaseExpr {
+                    operand: None, comparison_type: Default::default(),
+                    arms: vec![[condition, value]], otherwise: Expr::Null,
+                    nullable: true, return_type, display_width: ColumnWidth::Default,
+                })));
+            }
         }
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
@@ -203,6 +208,7 @@ impl<'sql> AggregateInput<'sql> {
                 let name = self.function.name();
                 let mut value = crate::overload::function(catalog, name, arguments)?;
                 if let Expr::Aggregate(agg) = &mut value {
+                    agg.filter = filter;
                     agg.order = order;
                     agg.distinct = self.distinct;
                 }
@@ -212,6 +218,7 @@ impl<'sql> AggregateInput<'sql> {
         let result = result_type(self.function, arguments.first(), context);
         let (return_type, width) = result.unzip();
         Ok(Some(Expr::Aggregate(Box::new(Aggregate {
+            filter,
             function: self.function,
             distinct: self.distinct,
             arguments,

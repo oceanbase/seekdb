@@ -861,7 +861,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if !a.order.is_empty() {
                     args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
                 }
-                format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" })
+                let mut call = format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" });
+                if let Some(test) = &a.filter {
+                    call.push_str(&format!(" FILTER (WHERE {})", self.expr(test)?));
+                }
+                call
             }
             Expr::Window(w) => {
                 let n = self.resolver.function_label(w.function.oid)?;

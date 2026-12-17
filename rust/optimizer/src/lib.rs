@@ -210,6 +210,7 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
         Expr::Call { operands, .. } | Expr::Coalesce { operands, .. } | Expr::Concat { operands, .. } =>
             operands.iter().for_each(|e| collect_expr(e, kinds)),
         Expr::Aggregate(aggregate) => {
+            if let Some(test) = &aggregate.filter { collect_expr(test, kinds); }
             for argument in &aggregate.arguments { collect_expr(argument, kinds); }
             for key in &aggregate.order { collect_expr(&key.expression, kinds); }
         }

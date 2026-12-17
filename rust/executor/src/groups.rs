@@ -188,7 +188,11 @@ impl Group {
                     }
                     continue;
                 }
-                AggregateExpr::ArrayAgg{slot,element}=>{
+                AggregateExpr::ArrayAgg { slot, element, filter } => {
+                    if let Some(test) = filter {
+                        let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
+                        if accepted != scalar::Truth::True { continue; }
+                    }
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     let item=(!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
                     memory.grow(size_of::<Option<String>>()+item.as_ref().map_or(0,String::capacity))?;

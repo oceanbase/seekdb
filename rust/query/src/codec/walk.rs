@@ -627,7 +627,12 @@ impl<C: Catalog> Context<'_, C> {
             }
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
-                self.call(a.function, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                self.expressions(&mut a.arguments)?;
+                if let Some(test) = &mut a.filter { self.expr(test)?; }
+                for key in &mut a.order {
+                    self.expr(&mut key.expression)?;
+                }
+                Ok(())
             }
             Expr::Window(w) => {
                 self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;

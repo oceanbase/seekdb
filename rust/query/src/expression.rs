@@ -221,7 +221,9 @@ impl AggregateFunction {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
-    pub function: super::ProcedureRef,
+    /// Row predicate for aggregates which retain null inputs.
+    pub filter: Option<Expr>,
+    pub function: AggregateFunction,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
@@ -726,6 +728,7 @@ macro_rules! operands {
                     Self::Aggregate(aggregate) => aggregate
                         .arguments
                         .$iter()
+                        .chain(aggregate.filter.$iter())
                         .chain(aggregate.order.$iter().map(|key| &$($m)? key.expression))
                         .any(test),
                     Self::Window(window) => window.$expressions().any(test),

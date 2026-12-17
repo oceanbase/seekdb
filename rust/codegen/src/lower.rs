@@ -107,8 +107,19 @@ pub(super) fn generate_scalar_subquery<'sql, T, I, E: From<LoweringError>>(
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
-pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
-    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
+// Share the filter result with the aggregate step and skip evaluation of
+// both arguments and ordering expressions for rejected input rows.
+fn filtered_value(
+    condition: &Arc<scalar::PhysicalExpr>,
+    value: Arc<scalar::PhysicalExpr>,
+) -> Result<Arc<scalar::PhysicalExpr>, scalar::Error> {
+    let ty = value.result_type().clone();
+    scalar::PhysicalExpr::try_new(scalar::PhysicalExprKind::Case {
+        selector: None, arms: vec![(condition.clone(), value)], otherwise: None, text_type: None,
+    }, ty)
+}
+
+pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
@@ -188,9 +199,12 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     };
     let target_count = targets.len();
     let mut aggregate_order: &[SortKey] = &[];
+    let mut order_condition = None;
+    let mut filter_count = 0;
     let mut count_distinct = None;
     for (idx,target) in targets.into_iter().enumerate() {
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
+        let mut condition = None;
         let (expression,column) = match target {
             Expr::Window(expression) => {
                 if window.is_some()
@@ -216,13 +230,28 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                     || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
                 }
+                let filter_slot = if let Some(test) = &aggregate.filter {
+                    let slot = scalar::InputSlot(slots.len());
+                    let expr = lowering.expression(test)?;
+                    let predicate = scalar::PhysicalExpr::with_projection_slot(
+                        expr.kind().clone(), expr.result_type().clone(), Some(filter_count),
+                    )?;
+                    filter_count += 1;
+                    condition = Some(predicate.clone());
+                    slots.push(predicate);
+                    columns.push(output_column(test)?);
+                    slot_expressions.push(test);
+                    Some(slot)
+                } else { None };
                 if !aggregate.order.is_empty() {
                     // One input sort can serve aggregates requiring the same
                     // order. Conflicting orders need per-aggregate sorting.
-                    if !aggregate_order.is_empty() && aggregate_order != aggregate.order.as_slice() {
+                    if !aggregate_order.is_empty() && (aggregate_order != aggregate.order.as_slice()
+                        || order_condition.is_some() || condition.is_some()) {
                         return Err(LoweringError::Unsupported);
                     }
                     aggregate_order = &aggregate.order;
+                    order_condition = condition.clone();
                 }
                 let slot = scalar::InputSlot(slots.len());
                 let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
@@ -257,18 +286,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                     (AggregateFunction::ArrayAgg, [argument]) => {
                         let element = argument.sql_type().and_then(|t| t.builtin())
                             .ok_or(LoweringError::Unsupported)?;
-                        if descriptor.sql_type.oid().array_element() != Some(element) {
-                            return Err(LoweringError::Unsupported.into());
-                        }
-                        let mut order = Vec::with_capacity(aggregate.order.len());
-                        for key in &aggregate.order {
-                            let slot = scalar::InputSlot(slots.len());
-                            slots.push(lowering.expression(&key.expression)?);
-                            columns.push(output_column(&key.expression)?);
-                            slot_expressions.push(&key.expression);
-                            order.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
-                        }
-                        aggregates.push(AggregateExpr::ArrayAgg { slot: scalar::InputSlot(slots.len()), element, order });
+                        aggregates.push(AggregateExpr::ArrayAgg { slot, element, filter: filter_slot });
                         argument
                     }
                     (STRING_AGG_TRANSFN, [value, delimiter]) if definition.final_function == STRING_AGG_FINALFN
@@ -305,8 +323,14 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
             }
             expression => (expression, descriptor),
         };
-        slots.push(lowering.expression(expression)?);
-        columns.push(column);
+        let value = lowering.expression(expression)?;
+        if let Some(test) = condition {
+            slots.push(filtered_value(&test, value)?);
+            columns.push(ColumnDesc { nullable: true, ..column });
+        } else {
+            slots.push(value);
+            columns.push(column);
+        }
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != target_count || window.is_some()) {
@@ -393,7 +417,12 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         group_order.push(PhysicalSortKey { slot, descending: false, nulls_first: false });
     }
     for key in aggregate_order {
-        let slot = if let Some(i) = slot_expressions.iter().position(|e| **e == key.expression) {
+        let slot = if let Some(test) = &order_condition {
+            let slot = scalar::InputSlot(slots.len());
+            slots.push(filtered_value(test, lowering.expression(&key.expression)?)?);
+            columns.push(ColumnDesc { nullable: true, ..output_column(&key.expression)? });
+            slot
+        } else if let Some(i) = slot_expressions.iter().position(|e| **e == key.expression) {
             scalar::InputSlot(i)
         } else {
             let slot = scalar::InputSlot(slots.len());
@@ -415,7 +444,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         has_hidden_columns = true;
         (slot, policy)
     });
-    let projection = share_projection(slots, &columns)?;
+    let projection = if filter_count == 0 {
+        share_projection(slots, &columns)?
+    } else {
+        Projection::bind(slots, &columns, filter_count)?
+    };
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,

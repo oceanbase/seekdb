@@ -1233,6 +1233,7 @@ fn apply_signature(
             vec![function(catalog, "to_json", operands)?]
         } else { operands };
         return Ok(Expr::Aggregate(Box::new(query::Aggregate {
+            filter: None,
             function: match proc.implementation {
                 Implementation::StringAgg => query::AggregateFunction::StringAgg,
                 Implementation::JsonbAgg => query::AggregateFunction::JsonbAgg,
