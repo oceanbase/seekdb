@@ -28,21 +28,22 @@ const BYTEA: SqlType = Oid::BYTEA.sql_type();
 #[test]
 fn array_membership_observes_rebound_values_in_nested_evaluations() {
     with_test_context(|context| {
-    let array = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type()).unwrap();
-    let PhysicalExprKind::Call { function, .. } = test_call(procedure::TEXTEQ, [(), ()]) else { unreachable!() };
-    let expression = PhysicalExpr::try_new(PhysicalExprKind::ArrayComparison {
-        function, array, input: PhysicalExpr::input(InputSlot(0), TEXT), all: false,
-    }, BOOLEAN).unwrap();
-    let text = |s: &str| postgres::text(s.to_owned());
-    let eval = |v: ScalarValue, a: ScalarValue| expression.evaluate_with_values(&[v], &[a], context);
-    let first = text("{blue,blue,NULL}");
-    assert_eq!(eval(text("blue"), first.clone()), Ok(ScalarValue::boolean(true)));
-    assert_eq!(eval(text("red"), first.clone()), Ok(ScalarValue::NULL));
-    assert_eq!(eval(text("blue"), text("{red}")), Ok(ScalarValue::boolean(false)));
-    assert_eq!(eval(text("blue"), first), Ok(ScalarValue::boolean(true)));
-    assert_eq!(eval(ScalarValue::NULL, text("{}")), Ok(ScalarValue::boolean(false)));
-    assert_eq!(eval(ScalarValue::NULL, text("{red}")), Ok(ScalarValue::NULL));
-    assert_eq!(eval(text("blue"), ScalarValue::NULL), Ok(ScalarValue::NULL));
+        let array = PhysicalExpr::try_new(
+            PhysicalExprKind::Parameter { slot: 0 }, Oid::TEXT_ARRAY.sql_type(),
+        ).unwrap();
+        let expression = PhysicalExpr::try_new(PhysicalExprKind::ArrayAccess {
+            array, key: PhysicalExpr::input(InputSlot(0), TEXT), ty: Oid::TEXT_ARRAY, membership: true,
+        }, BOOLEAN).unwrap();
+        let text = |s: &str| postgres::text(s.to_owned());
+        let eval = |v: ScalarValue, a: ScalarValue| expression.evaluate_with_values(&[v], &[a], context);
+        let first = text("{blue,blue,NULL}");
+        assert_eq!(eval(text("blue"), first.clone()), Ok(ScalarValue::boolean(true)));
+        assert_eq!(eval(text("red"), first.clone()), Ok(ScalarValue::NULL));
+        assert_eq!(eval(text("blue"), text("{red}")), Ok(ScalarValue::boolean(false)));
+        assert_eq!(eval(text("blue"), first), Ok(ScalarValue::boolean(true)));
+        assert_eq!(eval(ScalarValue::NULL, text("{}")), Ok(ScalarValue::boolean(false)));
+        assert_eq!(eval(ScalarValue::NULL, text("{red}")), Ok(ScalarValue::NULL));
+        assert_eq!(eval(text("blue"), ScalarValue::NULL), Ok(ScalarValue::NULL));
     });
 }
 

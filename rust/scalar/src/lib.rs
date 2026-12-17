@@ -233,7 +233,7 @@ impl From<FunctionError> for Error {
             // The SQL execution service retains its detailed diagnostic.
             FunctionError::Function(diagnostic) => Self::Function(diagnostic),
             FunctionError::RandomSourceUnavailable => Self::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::INTERNAL_ERROR, "random source unavailable"))),
+                sql_error::SqlState::INTERNAL_ERROR, "could not generate random UUID"))),
             FunctionError::Service | FunctionError::InvalidProgram => Self::InvalidProgram,
             FunctionError::ProgramLimit => Self::ProgramLimit,
             FunctionError::MissingInput => Self::MissingInput,
@@ -1299,7 +1299,13 @@ impl PhysicalExpr {
                 Ok(context.functions.services.call(*function, &values)?)
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
-                postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
+                let value = child(array)?;
+                let item = child(key)?;
+                match (*membership, array.kind()) {
+                    (true, PhysicalExprKind::Parameter { slot }) =>
+                        context.state.array_membership.lookup(*slot, *ty, &value, &item),
+                    _ => postgres::array_access(*ty, &value, &item, *membership),
+                }
             }
             PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
