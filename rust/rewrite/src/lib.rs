@@ -14,25 +14,78 @@
 
 //! Normalize bound predicates and expressions before logical planning.
 
-use query::{Expr, Predicate, Query, LogicalOperator, Source};
+use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, Source};
 
 mod generated;
 pub use generated::{expand_virtuals, expand_write};
 
 pub fn query(block: &mut Query<'_>) {
-    if let Some(query::SetInput::Compound(branches)) = block.set.as_deref_mut().map(|set| &mut set.input) {
-        for branch in branches { query(&mut branch.query); }
+    for child in &mut block.subqueries {
+        query(child);
     }
-    for child in &mut block.subqueries { query(child); }
-    for definition in &mut block.common_tables { query(&mut definition.query); }
+    for definition in &mut block.common_tables {
+        query(&mut definition.query);
+    }
     for relation in &mut block.relations {
-        if let query::RangeTableEntry::Derived { query: child, .. }
-        | query::RangeTableEntry::View { query: child, .. } = relation
-        {
-            query(child);
+        match relation {
+            RangeTableEntry::Table(table) => {
+                if let Some(snapshot) = &mut table.snapshot {
+                    expression(snapshot);
+                }
+            }
+            RangeTableEntry::Derived {
+                query: child,
+                snapshot,
+                ..
+            } => {
+                query(child);
+                if let Some(snapshot) = snapshot {
+                    expression(snapshot);
+                }
+            }
+            RangeTableEntry::View {
+                table,
+                query: child,
+            } => {
+                query(child);
+                if let Some(snapshot) = &mut table.snapshot {
+                    expression(snapshot);
+                }
+            }
+            RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(expression),
+            RangeTableEntry::Generator { argument, .. } => expression(argument),
+            RangeTableEntry::JsonTable(table) => expression(&mut table.document),
+            RangeTableEntry::CommonTable { .. } | RangeTableEntry::WorkingTable { .. } => {}
+        }
+    }
+    if let Some(set) = &mut block.set {
+        match &mut set.input {
+            SetInput::Compound(branches) => {
+                for branch in branches {
+                    query(&mut branch.query);
+                }
+            }
+            SetInput::Values { rows, .. } => rows.iter_mut().for_each(expression),
+            SetInput::Recursive(branches) => branches.iter_mut().for_each(query),
+        }
+    }
+    for key in block
+        .order
+        .iter_mut()
+        .chain(block.grouping.iter_mut().flat_map(|g| &mut g.keys))
+    {
+        expression(&mut key.expression);
+    }
+    if let Some(limit) = &mut block.limit {
+        if let Some(count) = &mut limit.count {
+            expression(&mut count.expression);
+        }
+        if let Some(offset) = &mut limit.offset {
+            expression(&mut offset.expression);
         }
     }
     conditions(&mut block.filter);
+    conditions(&mut block.having);
     for (_, source) in &mut block.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {
             conditions(on);
@@ -64,60 +117,39 @@ fn conditions(values: &mut Vec<Predicate>) {
 }
 
 fn expression(expr: &mut Expr) {
-    match expr {
-        Expr::Predicate(expr) => predicate(expr),
-        Expr::Call { operands, .. } => operands.iter_mut().for_each(expression),
-        Expr::Arithmetic(expr) => {
-            expression(&mut expr.left);
-            expression(&mut expr.right);
-        }
-        Expr::Negate(expr) => expression(expr),
-        _ => {}
+    if let Expr::Predicate(test) = expr {
+        predicate(test);
+    } else {
+        expr.for_each_child_mut(expression);
     }
 }
 
 fn predicate(value: &mut Predicate) {
-    match value {
-        Predicate::Compare { left, right, .. } => {
-            expression(left);
-            expression(right);
-        }
-        Predicate::NullTest { operand, .. }
-        | Predicate::Not(operand)
-        | Predicate::Truth(operand) => expression(operand),
-        Predicate::Logical { operands, .. } => operands.iter_mut().for_each(expression),
-        Predicate::Membership { .. } | Predicate::Between { .. } => {
-            let raw = std::mem::replace(value, Predicate::Truth(Expr::Null));
-            *value = match raw {
-                Predicate::Membership {
-                    mut subject,
-                    mut values,
-                    comparison_type,
-                    operator,
-                    negated,
-                } => {
-                    expression(&mut subject);
-                    values.iter_mut().for_each(expression);
-                    Predicate::membership(subject, values, comparison_type, operator, negated)
-                }
-                Predicate::Between {
-                    mut subject,
-                    mut lower,
-                    mut upper,
-                    comparison_types,
-                    operators,
-                    negated,
-                } => {
-                    expression(&mut subject);
-                    expression(&mut lower);
-                    expression(&mut upper);
-                    Predicate::between(subject, lower, upper, comparison_types, operators, negated)
-                }
-                _ => unreachable!(),
-            };
-        }
-        _ => {}
+    value.for_each_child_mut(expression);
+    if !matches!(
+        value,
+        Predicate::Membership { .. } | Predicate::Between { .. }
+    ) {
+        return;
     }
+    *value = match std::mem::replace(value, Predicate::Truth(Expr::Null)) {
+        Predicate::Membership {
+            subject,
+            values,
+            comparison_type,
+            operator,
+            negated,
+        } => Predicate::membership(subject, values, comparison_type, operator, negated),
+        Predicate::Between {
+            subject,
+            lower,
+            upper,
+            comparison_types,
+            operators,
+            negated,
+        } => Predicate::between(subject, lower, upper, comparison_types, operators, negated),
+        _ => unreachable!(),
+    };
 }
 
 /// Expand each range-table entry independently, keeping the outer scope

@@ -316,23 +316,9 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 // A missing parameter constraint alone must never be treated as NULL.
 pub(crate) fn is_null_output(expression: &Expr) -> bool {
     expression.is_null_literal()
-        || matches!(expression, Expr::JsonDocument { .. } | Expr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.is_null()))
         || matches!(
             expression,
-            Expr::IfNull {
-                return_type: None,
-                ..
-            } | Expr::Coalesce {
-                return_type: None,
-                ..
-            } | Expr::Truncate {
-                return_type: None,
-                ..
-            } | Expr::StringLength {
-                kind: parser::expression::StringLengthKind::Characters,
-                return_type: None,
-                ..
-            } | Expr::OutputRef {
+            Expr::OutputRef {
                 return_type: None,
                 ..
             }

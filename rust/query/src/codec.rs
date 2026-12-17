@@ -17,7 +17,7 @@
 
 use crate::*;
 pub use catalog_types::Oid;
-use ::sql_types::SqlType;
+use ::sql_types::{postgres::routines::Routine, SqlType};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -50,10 +50,12 @@ pub trait Catalog {
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
+    fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
+    /// Return the validated signature on the same snapshot as the stored definition.
+    fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
     fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<(), Self::Error>;
-    fn check_procedure(&self, procedure: ProcedureRef) -> Result<(), Self::Error>;
 }
 
 #[derive(Debug)]
@@ -74,8 +76,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q4 stores each declaration as an OID, modifiers and optional type information.
-const FORMAT: &[u8] = b"Q4\n";
+/// Q8 stores all ordinary functions as OID references with their actual arguments.
+const FORMAT: &[u8] = b"Q8\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.

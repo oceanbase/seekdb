@@ -265,8 +265,11 @@ impl Writer<'_> {
             ..self.read
         };
         let constraints = if scope != NameScope::Relation && !generated {
-            let index = if scope == NameScope::Domain { Oid(2666) } else { Oid(2665) };
-            read.children::<Constraint>(index, owner)?
+            if scope == NameScope::Domain {
+                read.children::<Constraint>(Oid(2666), owner)?
+            } else {
+                read.constraints(owner)?
+            }
         } else {
             Vec::new()
         };
@@ -321,6 +324,51 @@ impl CatalogEdit<'_> {
             ..old.clone()
         };
         writer.change(Some(&old), Some(&new))
+    }
+
+    pub fn rename_procedure_for_test(&self, procedure: Oid, name: &str) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Proc>(procedure)?;
+        let renamed = Proc { proname: name.into(), ..old.clone() };
+        writer.change(Some(&old), Some(&renamed))
+    }
+
+    pub fn replace_aggregate_transition_for_test(
+        &self,
+        aggregate: Oid,
+        transition: Oid,
+        initial_value: Option<&str>,
+    ) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Aggregate>(aggregate)?;
+        let changed = Aggregate {
+            aggtransfn: transition,
+            agginitval: initial_value.map(str::to_owned),
+            ..old.clone()
+        };
+        writer.change(Some(&old), Some(&changed))
+    }
+
+    pub fn restrict_cast_for_test(&self, oid: Oid) -> Result<(), Error> {
+        let writer = self.writer();
+        let old = writer.read.require::<Cast>(oid)?;
+        let changed = Cast {
+            castcontext: ::sql_types::postgres::routines::Coercion::Explicit,
+            ..old.clone()
+        };
+        writer.change(Some(&old), Some(&changed))
+    }
+
+    pub fn insert_cast_for_test(&self, source: Oid, target: Oid, function: Oid) -> Result<(), Error> {
+        let writer = self.writer();
+        writer.insert(&Cast {
+            oid: writer.oid()?,
+            castsource: source,
+            casttarget: target,
+            castfunc: function,
+            castcontext: ::sql_types::postgres::routines::Coercion::Explicit,
+            castmethod: CastMethod::Function,
+        })
     }
 }
 

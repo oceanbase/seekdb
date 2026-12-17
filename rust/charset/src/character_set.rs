@@ -64,6 +64,22 @@ impl CharacterSet {
         }
     }
 
+    /// Borrow the input when it already represents Rust text.
+    pub fn decode(self, bytes: &[u8]) -> Result<Cow<'_, str>, EncodingError> {
+        match self {
+            Self::Utf8mb4 => utf8::decode(bytes).map(Cow::Borrowed),
+        }
+    }
+
+    /// Rust strings are valid UTF-8, so the common path needs no conversion.
+    pub fn encode(self, text: &str) -> Result<Cow<'_, [u8]>, EncodingError> {
+        if self == Self::Utf8mb4 {
+            Ok(Cow::Borrowed(text.as_bytes()))
+        } else {
+            Self::Utf8mb4.convert_to(self, text.as_bytes())
+        }
+    }
+
     pub fn char_count(self, bytes: &[u8]) -> Result<usize, EncodingError> {
         match self {
             Self::Utf8mb4 => Ok(utf8::decode(bytes)?.chars().count()),

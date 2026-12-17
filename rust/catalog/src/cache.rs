@@ -155,7 +155,7 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
     let catalog = ClusterCatalog;
     let cache = Cache::default();
     let before = engine.snapshot(None).unwrap();
-    let index = GLOBAL.root(Oid(2671));
+    let index = GLOBAL.root(Database::NAME_INDEX);
     let name = "new_db";
     let key = name.as_bytes();
 
@@ -163,13 +163,13 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
     // before it returns its result to the cache. No scheduling assumptions.
     let old = cache
         .load(&before, index, key, || {
-            let missing = catalog.shared(&before).lookup::<Database>(Oid(2671), key)?;
+            let missing = catalog.shared(&before).database_by_name(name)?;
             let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
             catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(name)?;
             engine.commit(&tx).map_err(error::Error::from)?;
             let current = engine.snapshot(None).map_err(error::Error::from)?;
             let found = cache.load(&current, index, key, || {
-                catalog.shared(&current).lookup::<Database>(Oid(2671), key)
+                catalog.shared(&current).database_by_name(name)
             })?;
             assert!(matches!(found, Some(db) if db.datname == name));
             Ok(missing)
@@ -192,7 +192,7 @@ fn oversized_records_bypass_admission() {
     let store = crate::races::store(tmp.path());
     let cache = Cache::default();
     let snapshot = store.snapshot(None).unwrap();
-    let root = GLOBAL.root(Oid(2671));
+    let root = GLOBAL.root(Database::NAME_INDEX);
     let key = b"large";
     let large = cache
         .load(&snapshot, root, key, || {

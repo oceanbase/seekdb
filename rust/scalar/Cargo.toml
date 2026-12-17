@@ -6,12 +6,16 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
-pg_interval = { version = "0.6", default-features = false }
-fastrand = "2.5"
 regex = "1"
-json = { workspace = true }
 thiserror = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
 values = { workspace = true }
 sql-types = { workspace = true }
+sql-function = { workspace = true }
+
+[dev-dependencies]
+sql-function = { workspace = true, features = ["test-support"] }
+
+[features]
+test-support = ["sql-function/test-support"]

@@ -14,10 +14,11 @@
 
 use std::cell::RefCell;
 
-use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
+use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use sql_types::postgres::routines::{CallName, CastRule, Routine};
+use sql_function::resolve::FunctionCatalog;
+use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
 
 /// A simple query cannot contain placeholders. During Parse, absent
@@ -29,11 +30,9 @@ pub(crate) enum Parameters<'a> {
 }
 
 pub(crate) struct Snapshot<'a, F> {
-    resolver: Option<::catalog::Resolver<'a, 'a>>,
+    resolver: ::catalog::Resolver<'a, 'a>,
     lookup: RefCell<F>,
-    // Set once per unknown parameter during Parse. Later occurrences
-    // bind against the first use, even across projections and predicates.
-    inferred: RefCell<std::collections::BTreeMap<usize, SqlType>>,
+    inference: ParameterInference,
     parameters: Parameters<'a>,
 }
 
@@ -41,125 +40,93 @@ impl<'a, F> Snapshot<'a, F> {
     pub(crate) fn new(
         lookup: F,
         parameters: Parameters<'a>,
-        resolver: Option<::catalog::Resolver<'a, 'a>>,
+        resolver: ::catalog::Resolver<'a, 'a>,
     ) -> Self {
         Self {
             resolver,
             lookup: RefCell::new(lookup),
             parameters,
-            inferred: RefCell::default(),
+            inference: ParameterInference::default(),
         }
     }
 }
 
 impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
-    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
-        if self.inferred.borrow_mut().entry(slot).or_insert_with(|| ty.clone()) != ty {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::AMBIGUOUS_PARAMETER,
-                format!("inconsistent types deduced for parameter ${}", slot + 1),
-            )
-            .into());
-        }
-        Ok(())
+    fn parameter_inference(&self) -> &ParameterInference {
+        &self.inference
     }
 
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
+        Ok(self.resolver.builtin_namespace(schema)?)
     }
 
     fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.current_schema()?)
+        Ok(self.resolver.current_schema()?)
     }
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
+        Ok(self.resolver.collation_oid(None, name)?)
     }
     fn composite_fields(
         &self,
-        oid: sql_types::postgres::Oid,
+        oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
+        Ok(self.resolver
             .composite_fields(oid)?)
     }
-    fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid> {
-        crate::relation_names::input(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?, text)
+    fn regclass_input(&self, text: &str) -> error::Result<Oid> {
+        crate::relation_names::input(self.resolver, text)
     }
 
     fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
-        let resolver = self.resolver.ok_or(::catalog::Error::InvalidCatalog)?;
+        let resolver = self.resolver;
         Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))
     }
 
-    fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.array_type_oid(element)?)
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.array_type_oid(element)?)
     }
 
     fn domain_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.domain_type(oid)?)
+        Ok(self.resolver.domain_type(oid)?)
     }
 
     fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.resolve_type(oid, -1, Oid::INVALID)?)
+        Ok(self.resolver.resolve_type(oid, -1, Oid::INVALID)?)
     }
-    fn is_enum(&self, oid: sql_types::postgres::Oid) -> error::Result<bool> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.is_enum(oid)?)
-    }
-
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+    fn is_enum(&self, oid: Oid) -> error::Result<bool> {
+        Ok(self.resolver.is_enum(oid)?)
     }
 
-    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[sql_types::postgres::Oid])
-        -> error::Result<Option<sql_types::postgres::Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.function_oid(schema, name, args)?)
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.type_oid(schema, name)?)
     }
 
-    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
+        -> error::Result<Option<Oid>> {
+        Ok(self.resolver.function_oid(schema, name, args)?)
+    }
+
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>> {
+        Ok(self.resolver
             .procedure_oids(schema, name)?)
     }
 
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .builtin_type(name)?)
-    }
-
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .cast(from, to)?)
-    }
-
     fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.cast_function(oid)?)
+        Ok(self.resolver.cast_function(oid)?)
     }
 
     fn type_label(&self, oid: Oid) -> error::Result<String> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.format_type(oid, None)?)
-    }
-
-    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .type_preference(ty)?)
+        Ok(self.resolver.format_type(oid, None)?)
     }
 
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
-        left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
+        left: Oid, right: Oid,
     ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.operator_function(schema, symbol, left, right)?)
+        Ok(self.resolver.operator_function(schema, symbol, left, right)?)
     }
 
     fn require_execute(&self, oid: Oid) -> error::Result<()> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.require_execute(oid)?)
+        Ok(self.resolver.require_execute(oid)?)
     }
     fn function_candidates(
         &self,
@@ -167,13 +134,27 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
         name: &str,
         args: &[Option<Oid>],
     ) -> error::Result<Vec<query::Candidate>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.function_candidates(schema, name, args)?)
+        Ok(self.resolver.function_candidates(schema, name, args)?)
     }
+}
+
+impl<F> FunctionCatalog for Snapshot<'_, F> {
+    type Error = error::Error;
+
+    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.builtin_type(name)?)
+    }
+
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
+        Ok(self.resolver.cast(from, to)?)
+    }
+
+    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
+        Ok(self.resolver.type_preference(ty)?)
+    }
+
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .candidates(name, args)?)
+        Ok(self.resolver.candidates(name, args)?)
     }
 }
 
@@ -182,25 +163,11 @@ where
     F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
 {
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
-        if self.resolver.is_some() { left == right } else { left.eq_ignore_ascii_case(right) }
+        left == right
     }
 
     fn builtins(&self) -> Option<&dyn binding::catalog::Builtins> {
-        self.resolver.map(|_| self as _)
-    }
-
-    fn resolve_comparison(
-        &self,
-        operator: ::sql_types::postgres::Comparison,
-        operands: [Oid; 2],
-    ) -> error::Result<::sql_types::postgres::Comparison> {
-        match self.resolver {
-            Some(resolver) => Ok(resolver.comparison(operator, operands)?),
-            #[cfg(test)]
-            None => Ok(operator),
-            #[cfg(not(test))]
-            None => Err(::catalog::Error::InvalidCatalog.into()),
-        }
+        Some(self)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
@@ -218,11 +185,28 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
                     .get(index)
                     .cloned()
                     .flatten()
-                    .or_else(|| self.inferred.borrow().get(&index).cloned()),
+                    .or_else(|| self.inference.get(index)),
             ),
         }
     }
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
         None
+    }
+}
+
+/// Statement-local regproc display names. SQL casts and the wire encoder share
+/// one map, built only for statements that request a procedure name.
+pub(crate) struct ProcedureLabels(std::collections::BTreeMap<Oid, String>);
+
+impl ProcedureLabels {
+    pub(crate) fn load(resolver: ::catalog::Resolver<'_, '_>) -> error::Result<Self> {
+        Ok(Self(resolver.procedure_labels()?))
+    }
+
+    pub(crate) fn label(&self, oid: Oid) -> std::borrow::Cow<'_, str> {
+        if oid == Oid::INVALID {
+            return "-".into();
+        }
+        self.0.get(&oid).map_or_else(|| oid.to_string().into(), |name| name.as_str().into())
     }
 }

@@ -898,6 +898,7 @@ pub(crate) fn resolve_column_type(
     }
     use catalog_types::column_history::ColumnKind;
     if let Some(ty) = sql_types::postgres::Oid::as_builtin(oid) {
+        if !ty.pseudo() && !ty.supports_value() { return Err(sql_error::unsupported()); }
         if ty.pseudo() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TABLE_DEFINITION,

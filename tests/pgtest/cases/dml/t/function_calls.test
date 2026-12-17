@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE names(id int PRIMARY KEY, label varchar(8) NOT NULL, n int DEFAULT 7);
+INSERT INTO names (id,label) VALUES (1,lower('ALPHA')),(2,lower('BRAVO')),(3,lower('CHARLIE'));
+SELECT id,label,n FROM names ORDER BY id;
+BEGIN;
+UPDATE names SET label=lower('NEW') WHERE id=1;
+DELETE FROM names WHERE lower(label)='bravo';
+SELECT id,label,n FROM names ORDER BY id;
+ROLLBACK;
+--error 23502
+INSERT INTO names (id,label) VALUES (4,lower('FOUR')),(5,lower(NULL::text));
+--error 22001
+INSERT INTO names (id,label) VALUES (5,lower('TOO-LONG-TO-ASSIGN'));
+--error 42883
+INSERT INTO names (id,label) VALUES (int4pl(1::bigint,2),lower('missing'));
+INSERT INTO names (id,label) SELECT id+10,lower(label) FROM names;
+INSERT INTO names (id,label) SELECT 42,lower(name) FROM pg_settings WHERE name='port';
+SELECT id,label,n FROM names ORDER BY id;
+DROP TABLE names;

@@ -75,7 +75,7 @@ impl Reader<'_> {
                 let op = self.require::<Operator>(member.amopopr)?;
                 ensure(
                     member.amopmethod == class.opcmethod
-                        && member.amoppurpose == "s"
+                        && member.amoppurpose == OperatorPurpose::Search
                         && member.amopsortfamily == Oid::INVALID
                         && op.oprleft == class.opcintype
                         && op.oprright == class.opcintype
@@ -105,7 +105,7 @@ impl Reader<'_> {
             procedures += 1;
         }
         ensure(
-            self.all::<AccessOperator>()?.len() == operators
+            self.all::<AccessOperator>()?.iter().filter(|member| member.oid >= first).count() == operators
                 && self.all::<AccessProcedure>()?.len() == procedures,
         )
     }

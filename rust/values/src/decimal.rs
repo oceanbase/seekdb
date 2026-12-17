@@ -27,6 +27,7 @@ pub enum DecimalError {
     OutOfRange,
     FloatingSourceOutOfRange,
     DivisionByZero,
+    NegativeSquareRoot,
 }
 
 /// Range handling selected by the caller for the statement being executed.
@@ -306,6 +307,18 @@ impl Decimal {
                 .ok_or(DecimalError::OutOfRange)?,
             result_type,
         )
+    }
+
+    pub fn square_root(&self, result_type: &SqlType) -> Result<Self, DecimalError> {
+        if self.is_negative() {
+            return Err(DecimalError::NegativeSquareRoot);
+        }
+        let (precision, scale) = limits(result_type)?;
+        // Keep the radicand exact and at least one guard digit in its integer
+        // square root. That digit decides rounding to the requested scale.
+        let root_scale = self.scale.div_ceil(2).max(scale + 1);
+        let root = self.coefficient_at(2 * root_scale).sqrt();
+        Self::quantize_at(root, root_scale, precision, scale)
     }
 
     pub fn div(&self, rhs: &Self, result_type: &SqlType) -> Result<Self, DecimalError> {

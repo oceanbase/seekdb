@@ -20,7 +20,16 @@ pub(crate) fn identifier(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | 0x80..=0xff)
 }
 
-pub(crate) fn reserved(word: &str) -> bool {
+pub(crate) fn reserved(word: &str, postgres: bool) -> bool {
+    if postgres && word.eq_ignore_ascii_case("key") {
+        return false;
+    }
+    // These type names are ordinary identifiers in PostgreSQL.
+    if !postgres && ["int2", "int4", "int8", "float4", "float8"]
+        .iter().any(|keyword| word.eq_ignore_ascii_case(keyword))
+    {
+        return true;
+    }
     [
         "select",
         "distinct",
@@ -106,10 +115,10 @@ pub(crate) fn reserved(word: &str) -> bool {
         "databases", "day_hour", "day_microsecond", "day_minute", "day_second", "decimal",
         "declare", "describe", "deterministic", "double", "dual", "each",
         "elseif", "enclosed", "escaped", "exit", "explain", "fetch",
-        "float", "float4", "float8", "fulltext", "generated", "get",
+        "float", "fulltext", "generated", "get",
         "grant", "high_priority", "hour_microsecond", "hour_minute", "hour_second", "if",
-        "infile", "inout", "insensitive", "int", "int1", "int2",
-        "int3", "int4", "int8", "integer", "io_after_gtids", "io_before_gtids",
+        "infile", "inout", "insensitive", "int", "int1", "int3",
+        "integer", "io_after_gtids", "io_before_gtids",
         "iterate", "keys", "kill", "leading", "leave", "linear",
         "lines", "load", "localtime", "localtimestamp", "long", "longblob",
         "longtext", "loop", "low_priority", "master_bind", "master_ssl_verify_server_cert", "match",
@@ -128,6 +137,16 @@ pub(crate) fn reserved(word: &str) -> bool {
     ]
     .iter()
     .any(|keyword| word.eq_ignore_ascii_case(keyword))
+}
+
+/// PostgreSQL display names must round-trip through unquoted identifier
+/// matching. SQL value functions and special function syntax need quoting too.
+pub fn postgres_identifier_requires_quotes(input: &[u8]) -> bool {
+    !input.first().is_some_and(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+        || !input.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+        || std::str::from_utf8(input).is_ok_and(|word| {
+            reserved(word, true) || matches!(word, "current_schema" | "substring" | "trim" | "position")
+        })
 }
 
 pub fn identifier_requires_quotes(input: &[u8]) -> bool {
@@ -164,7 +183,7 @@ pub fn identifier_requires_quotes(input: &[u8]) -> bool {
         || input
             .iter()
             .any(|&byte| !byte.is_ascii() || !identifier(byte))
-        || std::str::from_utf8(input).is_ok_and(reserved)
+        || std::str::from_utf8(input).is_ok_and(|word| reserved(word, false))
         || SHOW_CREATE_KEYWORDS
             .iter()
             .any(|keyword| input.eq_ignore_ascii_case(keyword))

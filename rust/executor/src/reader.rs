@@ -47,6 +47,10 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
+    pub fn with_cancellation_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
+        Self { execution: self.execution.with_cancellation_probe(probe), ..self }
+    }
+
     pub(crate) fn execution(self) -> scalar::ExecControl<'a> {
         self.execution
     }
@@ -71,7 +75,7 @@ impl<'a> ExecContext<'a> {
         self.execution.deadline()
     }
 
-    pub(crate) fn check(self) -> Result<(), ReadInterruption> {
+    pub fn check(self) -> Result<(), ReadInterruption> {
         self.execution.check()
     }
 }

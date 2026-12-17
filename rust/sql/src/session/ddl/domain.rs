@@ -72,7 +72,7 @@ impl Session {
                 let program = codegen::row_assignment(&value, &[], ty.clone())
                     .map_err(|_| sql_error::unsupported())?;
                 if expr.literal().is_some() {
-                    program.evaluate_with_context(&[], Default::default())?;
+                    program.evaluate(&[])?;
                 }
                 Ok::<_, error::Error>(value)
             })

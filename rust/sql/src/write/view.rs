@@ -217,9 +217,8 @@ impl WriteView {
             }
             BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
                 for predicate in &self.mapping.filter {
-                    predicate.any_operand(|expr| {
+                    predicate.for_each_child(|expr| {
                         calls.extend(expr.called_functions());
-                        false
                     });
                 }
                 filter.splice(..0, self.mapping.filter.iter().cloned());

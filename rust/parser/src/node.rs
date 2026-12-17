@@ -861,6 +861,33 @@ impl Node {
                     .is_some_and(|child| child.kind == Kind::Star))
     }
 
+    /// Preserve the written name and syntax. PostgreSQL overload resolution
+    /// determines the kind of the call after its arguments have types.
+    pub(crate) fn named_function(
+        name: Vec<Name>,
+        modifier: Option<Kind>,
+        arguments: Vec<Self>,
+        window: Option<Self>,
+        start: usize,
+        end: usize,
+    ) -> Result<Self, &'static str> {
+        if name.len() > 3 {
+            return Err("qualified function call");
+        }
+        if modifier.is_some() && arguments.is_empty() {
+            return Err("function argument after ALL or DISTINCT");
+        }
+        let mut call = Self::new(Kind::Function, vec![
+            Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
+            Self::new(Kind::CallArguments, arguments),
+        ]);
+        call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
+        match window {
+            Some(window) => Self::new(Kind::WindowFunction, vec![call, window]),
+            None => call,
+        }.expression(start, end)
+    }
+
     pub(crate) fn call(
         mut name: Vec<Name>,
         modifier: Option<Kind>,
@@ -874,18 +901,7 @@ impl Node {
             return Err("function argument after ALL or DISTINCT");
         }
         if name.len() > 1 {
-            if name.len() > 3 {
-                return Err("qualified function call");
-            }
-            let mut call = Self::new(Kind::Function, vec![
-                Self::new(Kind::CallName, name.into_iter().map(Self::name).collect()),
-                Self::new(Kind::CallArguments, arguments),
-            ]);
-            call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
-            return match window {
-                Some(window) => Self::new(Kind::WindowFunction, vec![call, window]),
-                None => call,
-            }.expression(start, end);
+            return Self::named_function(name, modifier, arguments, window, start, end);
         }
         let mut name = name.pop().unwrap();
         let function = if !name.quoted {
@@ -896,7 +912,7 @@ impl Node {
         if matches!(function.as_str(),
             "ascii" | "date" | "day" | "year" | "time" | "month" | "quarter"
                 | "second" | "minute" | "microsecond" | "hour" | "timestamp" | "week"
-                | "dump" | "charset" | "collation" | "version" | "user" | "database"
+                | "dump" | "version" | "user" | "database"
                 | "coalesce" | "repeat" | "row_count" | "reverse" | "right" | "left"
                 | "replace" | "insert" | "truncate" | "format" | "normal" | "password"
                 | "ai" | "model" | "if" | "isnull")
@@ -921,42 +937,7 @@ impl Node {
             "multilinestring" => Kind::MultiLineString,
             "multipolygon" => Kind::MultiPolygon,
             "geometrycollection" | "geomcollection" => Kind::GeometryCollection,
-            "count" => Kind::Count,
-            "sum" => Kind::Sum,
-            "min" => Kind::Min,
-            "max" => Kind::Max,
-            "avg" => Kind::Avg,
             "percentile_cont" => Kind::PercentileCont,
-            "grouping" => Kind::Grouping,
-            "json_arrayagg" => Kind::JsonArrayAgg,
-            "json_objectagg" => Kind::JsonObjectAgg,
-            "std" | "stddev" => Kind::Stddev,
-            "stddev_pop" => Kind::StddevPop,
-            "stddev_samp" => Kind::StddevSamp,
-            "variance" => Kind::Variance,
-            "var_pop" => Kind::VarPop,
-            "var_samp" => Kind::VarSamp,
-            "bit_and" => Kind::BitAnd,
-            "bit_or" => Kind::BitOr,
-            "bit_xor" => Kind::BitXor,
-            "approx_count_distinct" => Kind::ApproxCountDistinct,
-            "approx_count_distinct_synopsis" => Kind::ApproxCountDistinctSynopsis,
-            "approx_count_distinct_synopsis_merge" => Kind::ApproxCountDistinctSynopsisMerge,
-            "sum_opnsize" => Kind::SumOpnsize,
-            "_st_asmvt" => Kind::Mvt,
-            "top_k_fre_hist" => Kind::TopFreHist,
-            "hybrid_hist" => Kind::HybridHist,
-            "row_number" => Kind::RowNumber,
-            "rank" => Kind::Rank,
-            "dense_rank" => Kind::DenseRank,
-            "percent_rank" => Kind::PercentRank,
-            "cume_dist" => Kind::CumeDist,
-            "ntile" => Kind::Ntile,
-            "first_value" => Kind::FirstValue,
-            "last_value" => Kind::LastValue,
-            "nth_value" => Kind::NthValue,
-            "lead" => Kind::Lead,
-            "lag" => Kind::Lag,
             "if" => Kind::If,
             "isnull" => Kind::IsNull,
             "now" | "current_timestamp" | "localtime" | "localtimestamp" => Kind::CurrentTimestamp,
@@ -992,19 +973,12 @@ impl Node {
                 _ => function.as_str(),
             }.into();
         }
+        // MySQL requires OVER for these unqualified, unquoted names. Keep
+        // the syntax check separate from the catalog's function classification.
         let window_required = matches!(
-            kind,
-            Kind::RowNumber
-                | Kind::Rank
-                | Kind::DenseRank
-                | Kind::PercentRank
-                | Kind::CumeDist
-                | Kind::Ntile
-                | Kind::FirstValue
-                | Kind::LastValue
-                | Kind::NthValue
-                | Kind::Lead
-                | Kind::Lag
+            function.as_str(),
+            "row_number" | "rank" | "dense_rank" | "percent_rank" | "cume_dist" | "ntile"
+                | "first_value" | "last_value" | "nth_value" | "lead" | "lag"
         );
         if window.is_none() && (window_required || followed_by_over) {
             return Err("OVER clause");

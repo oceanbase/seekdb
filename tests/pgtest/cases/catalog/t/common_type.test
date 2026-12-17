@@ -23,6 +23,18 @@ SELECT floor(1.5) AS f, ceiling(-1.5) AS c, ceil(1.2) AS c2, sign(-1.5) AS s;
 SELECT round(2.5) AS r, round(CAST(2.5 AS double precision)) AS even_r, trunc(-2.5) AS t;
 SELECT trunc(198.76,-1) AS tens, round(198.76,-1) AS hundreds, trunc(-1.256,2) AS two_places, round(1.2,3) AS padded;
 SELECT pg_typeof(floor(2)) AS preferred_type, pg_typeof(floor(2.1)) AS exact_type;
+SELECT oid, proargtypes, prorettype FROM pg_proc WHERE proname='sqrt' ORDER BY oid;
+SELECT pg_typeof(sqrt(9)) AS integer_result, pg_typeof(sqrt(9::float8)) AS float_result, pg_typeof(sqrt(9::numeric)) AS numeric_result;
+SELECT pg_catalog.sqrt(6.25::float8) AS float_root, sqrt(4.0) AS numeric_root, sqrt(NULL::float8) AS null_float, sqrt(NULL::numeric) AS null_numeric;
+SELECT sqrt(96627521408608.56340355805::numeric) AS lower_root, sqrt(96627521408608.56340355806::numeric) AS upper_root;
+--error 42883
+SELECT sqrt(true);
+--error 22P02
+SELECT sqrt('invalid');
+--error 2201F
+SELECT sqrt('-1'::float8);
+--error 2201F
+SELECT sqrt('-1'::numeric);
 SELECT CASE WHEN true THEN 1.5 ELSE 3 END AS fraction, 1.2::float4::float8 AS widened;
 SELECT floor(-1.5) AS f, ceil(-2.0) AS c, round(NULL::numeric,1) AS empty_value, sign(0.0) AS s;
 SELECT 'integer'::regtype AS int_type, 'pg_catalog.int8'::regtype AS big_type;
@@ -36,3 +48,7 @@ SELECT current_setting(42);
 SELECT current_setting('application_name', 1);
 --error 22P02
 SELECT current_setting('application_name','bogus');
+SELECT CASE 1 WHEN 1 THEN 2 ELSE 3 END AS matched, CASE NULL::int4 WHEN NULL THEN 1 END AS unknown_value;
+SELECT CASE 9007199254740993 WHEN 0::float8 THEN 1 WHEN 9007199254740992 THEN 2 ELSE 3 END AS exact_value;
+--error 22012
+SELECT CASE NULL::int4 WHEN 1/0 THEN 1 ELSE 2 END;

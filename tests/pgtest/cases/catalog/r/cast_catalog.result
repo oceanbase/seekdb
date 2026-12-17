@@ -28,5 +28,13 @@ invalid_type	catalog_char	text_type
 -	"char"	text
 letter	initial	padded
 A	a	a
+same_byte	unsigned_order	signed_byte	round_trip
+t	t	-61	t
+raw_output	text_output	joined	regular_char
+\303	\303	\303	é
+zero_byte	letters	negative_byte
+t	AB	\303
 pseudo_type	pseudo_oid
 "any"	2276
+escaped_byte
+-61

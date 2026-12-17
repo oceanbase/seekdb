@@ -15,16 +15,61 @@
 //! SQL result identity is determined from bound operands and declarations.
 //! A runtime value or its slot layout cannot identify a PostgreSQL type.
 
-use crate::{Expr, LiteralForm, NumericFunction};
+use crate::{Expr, LiteralForm};
 use ::sql_types::{SqlType, Oid};
 
 impl Expr {
+    /// Predicates can compare binary-compatible inputs without materializing
+    /// a cast. The stored definition must permit exactly those same inputs.
+    pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid, stored_pair: bool) -> bool {
+        match (source, target) {
+            (Some(Oid::VARCHAR), Oid::BPCHAR) => stored_pair,
+            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS), Oid::OID) => true,
+            // Empty input for "char" becomes a zero byte. NAME reserves
+            // its last byte for a terminating zero.
+            (None, Oid::CHAR) => matches!(self, Expr::Literal(literal)
+                if literal.form == LiteralForm::Text && literal.bytes.len() == 1),
+            (None, Oid::NAME) => matches!(self, Expr::Literal(literal)
+                if literal.form == LiteralForm::Text
+                    && literal.bytes.len() < target.len_bytes() as usize),
+            // INT4 is binary compatible. INT8 requires the catalog's cast
+            // function even when the literal fits in an OID.
+            (Some(Oid::INT4), Oid::OID) =>
+                matches!(self, Expr::SignedInteger { value, .. } if u32::try_from(*value).is_ok()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn accepts_comparison_type(&self, target: Oid) -> bool {
+        if let Expr::Quantified { query, .. } = self {
+            return query.accepts_comparison_type(target);
+        }
+        let source = self.sql_type().map(|ty| ty.base_type().oid());
+        source == Some(target)
+            || (target == Oid::ANYARRAY && source.is_some_and(|ty| ty.category() == "A"))
+            || matches!(self, Expr::Null)
+            || self.comparison_relabel(source, target, matches!(self, Expr::Column(_)))
+            || (matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text)
+                && self.comparison_relabel(None, target, false))
+    }
+
+    /// Unconstrained literals in an ANY argument retain their unknown input
+    /// identity, even though a string selected on its own defaults to text.
+    pub fn argument_type(&self) -> SqlType {
+        if matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text) {
+            Oid::UNKNOWN.sql_type()
+        } else {
+            self.sql_type().unwrap_or_else(|| Oid::UNKNOWN.sql_type())
+        }
+    }
+
     pub fn sql_type(&self) -> Option<SqlType> {
         match self {
             Self::StatementTimestamp { .. }
             | Self::Call { .. }
             | Self::Column(_)
             | Self::OuterColumn { .. }
+            | Self::DefaultColumn(_)
             | Self::InsertedValue(_)
             | Self::Subquery { .. }
             | Self::OutputRef { .. }
@@ -36,9 +81,10 @@ impl Expr {
             | Self::SignedInteger { .. }
             | Self::UnsignedInteger { .. }
             | Self::Collate { .. }
+            | Self::Coalesce { .. }
+            | Self::Case(_)
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
-            Self::DefaultColumn(expr) => expr.sql_type(),
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Temporal=>literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
@@ -46,29 +92,10 @@ impl Expr {
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),
-            Self::Arithmetic(expr) => common(expr.left.sql_type(), expr.right.sql_type()),
-            Self::Negate(value) if matches!(**value, Self::UnsignedInteger { .. }) => {
-                self.try_return_type().cloned()
-            }
-            Self::Negate(value) => value.sql_type(),
-            Self::Numeric {
-                function: NumericFunction::Abs,
-                operands,
-                ..
-            }
-            | Self::Coalesce { operands, .. } => operands.first()?.sql_type(),
-            Self::Round { .. } => Some(Oid::NUMERIC.sql_type()),
-            Self::StringLength { .. } => Some(Oid::INT4.sql_type()),
-            Self::StringEdit { .. } | Self::Concat { .. } => Some(Oid::TEXT.sql_type()),
-            Self::Case(case) => {
-                let mut result = case.otherwise.sql_type();
-                for [_, value] in &case.arms {
-                    result = common(result, value.sql_type());
-                }
-                result
-            }
+            Self::ConvertCharset { .. } => Some(Oid::TEXT.sql_type()),
             // Leave NULL untyped until a context or output boundary fixes its type.
-            _ => None,
+            Self::Null | Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_)
+            | Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => None,
         }
     }
 }
@@ -127,8 +154,8 @@ mod tests {
             (Expr::Boolean(true), Oid::BOOL),
             (signed(i64::from(i32::MAX)), Oid::INT4),
             (signed(i64::from(i32::MAX) + 1), Oid::INT8),
-            (magnitude.clone(), Oid::NUMERIC),
-            (Expr::Negate(Box::new(magnitude)), Oid::INT8),
+            (magnitude, Oid::NUMERIC),
+            (signed(i64::MIN), Oid::INT8),
         ] {
             assert_eq!(expression.sql_type().unwrap().oid(), expected);
             assert_eq!(

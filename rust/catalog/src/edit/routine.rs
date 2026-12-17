@@ -116,8 +116,8 @@ impl CatalogEdit<'_> {
                 .then(|| sql_types::postgres::encode_text_array(def.names)),
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
-            provolatile: def.volatility.code().into(),
-            prokind: "f".into(),
+            provolatile: def.volatility,
+            prokind: sql_types::postgres::routines::ProcedureKind::Function,
             prosrc, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };

@@ -30,6 +30,8 @@ SELECT id FROM local_class;
 DROP TABLE local_class;
 DROP TABLE rp_key;
 SET search_path TO missing;
+SHOW search_path;
+SELECT current_schema() AS active_schema;
 --error 3F000
 CREATE TABLE no_target(id int);
 SET search_path TO '';

@@ -23,6 +23,27 @@ use std::error::Error;
 use sql_types::postgres::Array;
 
 #[derive(Debug)]
+pub(super) struct InternalChar(pub u8);
+
+impl ToSql for InternalChar {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_u8(self.0);
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::CHAR
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for InternalChar {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        values::write_postgres_char(out, self.0)?;
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct NetworkField(pub sql_types::postgres::Network);
 
 impl ToSql for NetworkField {

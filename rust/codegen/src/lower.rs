@@ -21,12 +21,13 @@ mod set;
 pub(super) use set::{generate_set_values,finish_set};
 
 use executor::plan::{
-    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
+    AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
+use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use query::{
-    AggregateFunction, Expr, SortKey, Predicate, TargetEntry, WindowFunction,
+    Expr, SortKey, Predicate, TargetEntry,
 };
 use super::access::AccessStrategy;
 mod projection;
@@ -45,6 +46,7 @@ pub struct LoweredQuery<'sql, T, I> {
 pub(super) struct ProjectionSpec<'sql> {
     pub projection: Vec<TargetEntry<'sql>>,
     pub filter: Vec<Predicate>,
+    pub final_outputs: Vec<usize>,
     pub group_keys: Vec<SortKey>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
@@ -76,15 +78,16 @@ fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> Ph
     }
 }
 
-pub(super) fn generate_scalar_subquery<'sql, T, I>(
+pub(super) fn generate_scalar_subquery<'sql, T, I, E: From<LoweringError>>(
+    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
     spec: ProjectionSpec<'sql>, limit: optimizer::RowLimit, child: LoweredQuery<'sql, T, I>,
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+) -> Result<LoweredQuery<'sql, T, I>, E> {
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
-        return Err(LoweringError::Unsupported);
+        return Err(LoweringError::Unsupported.into());
     };
     if !matches!(spec.projection.as_slice(), [TargetEntry { expression: Expr::Subquery { .. }, .. }]) {
         let input = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
-        let mut plan = project_query(spec, Lowering::new(&[]).with_scalars(1), input, limit)?;
+        let mut plan = project_query(resolve_aggregate, spec, Lowering::new(&[]).with_scalars(1), input, limit)?;
         plan.parameter_types.extend(child.parameter_types);
         return Ok(plan);
     }
@@ -102,12 +105,13 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
-pub(super) fn project_query<'sql, T, I>(
+pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
+    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
     limit: optimizer::RowLimit,
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+) -> Result<LoweredQuery<'sql, T, I>, E> {
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -153,7 +157,7 @@ pub(super) fn project_query<'sql, T, I>(
                 continue;
             }
             if query.distinct {
-                return Err(LoweringError::Unsupported);
+                return Err(LoweringError::Unsupported.into());
             }
             output.push(output_column(&order.expression)?);
             result_exprs.push(&order.expression);
@@ -177,13 +181,14 @@ pub(super) fn project_query<'sql, T, I>(
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let (expression,column) = match target {
             Expr::Window(expression) => {
-                if window.is_some() || expression.function != WindowFunction::RowNumber
+                if window.is_some()
                     || !expression.arguments.is_empty() || expression.frame_written
-                    || expression.distinct || expression.ignore_nulls
                 {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
-                window = Some((scalar::InputSlot(slots.len()), &expression.specification));
+                let function = sql_function::FunctionManager::prepare_window(expression.function.oid)
+                    .ok_or(LoweringError::Unsupported)?;
+                window = Some((scalar::InputSlot(slots.len()), &expression.specification, function));
                 // The window operator fills this output slot after sorting.
                 slots.push(scalar::PhysicalExpr::constant(
                     values::ScalarValue::NULL,
@@ -194,28 +199,36 @@ pub(super) fn project_query<'sql, T, I>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
-                if aggregate.distinct || (!aggregate.order.is_empty() && aggregate.function != AggregateFunction::ArrayAgg) {
-                    return Err(LoweringError::Unsupported);
+                use sql_types::postgres::builtins::procedure::{
+                    ARRAY_AGG_FINALFN, ARRAY_AGG_TRANSFN, STRING_AGG_FINALFN, STRING_AGG_TRANSFN,
+                };
+                let definition = resolve_aggregate(aggregate)?;
+                if aggregate.distinct || (!aggregate.order.is_empty() && definition.transition != ARRAY_AGG_TRANSFN) {
+                    return Err(LoweringError::Unsupported.into());
                 }
                 let slot = scalar::InputSlot(slots.len());
-                let argument = match (aggregate.function, aggregate.arguments.as_slice()) {
-                    (AggregateFunction::Count, []) => {
-                        aggregates.push(AggregateExpr::CountAll);
-                        continue;
-                    }
-                    (AggregateFunction::Count, [argument]) => {
-                        aggregates.push(AggregateExpr::Count(slot));
-                        argument
-                    }
-                    (AggregateFunction::Min | AggregateFunction::Max, [argument]) => {
+                let extremum = sql_types::postgres::builtins::procedure::extremum(definition.transition);
+                let argument = match (definition.transition, aggregate.arguments.as_slice()) {
+                    (_, [argument]) if extremum.is_some() && definition.transition_strict
+                        && definition.final_function == Oid::INVALID && definition.initial_value.is_none()
+                        && definition.result_type == definition.state_type
+                        && (definition.result_type == descriptor.sql_type.oid()
+                            || (definition.result_type == Oid::ANYENUM
+                                && descriptor.sql_type.is_named_enum()
+                                && argument.try_return_type() == Some(&descriptor.sql_type))) => {
                         aggregates.push(AggregateExpr::Extremum {
-                            slot, maximum: aggregate.function == AggregateFunction::Max,
+                            slot, maximum: extremum.ok_or(LoweringError::Unsupported)?,
                         });
                         argument
                     }
-                    (AggregateFunction::ArrayAgg, [argument]) => {
+                    (ARRAY_AGG_TRANSFN, [argument]) if definition.final_function == ARRAY_AGG_FINALFN
+                        && definition.state_type == Oid::INTERNAL && !definition.transition_strict
+                        && definition.result_type == Oid::ANYARRAY && definition.initial_value.is_none() => {
                         let element = argument.sql_type().and_then(|t| t.builtin())
                             .ok_or(LoweringError::Unsupported)?;
+                        if descriptor.sql_type.oid().array_element() != Some(element) {
+                            return Err(LoweringError::Unsupported.into());
+                        }
                         let mut order = Vec::with_capacity(aggregate.order.len());
                         for key in &aggregate.order {
                             let slot = scalar::InputSlot(slots.len());
@@ -227,25 +240,28 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::ArrayAgg { slot: scalar::InputSlot(slots.len()), element, order });
                         argument
                     }
-                    (AggregateFunction::StringAgg, [value, delimiter]) => {
+                    (STRING_AGG_TRANSFN, [value, delimiter]) if definition.final_function == STRING_AGG_FINALFN
+                        && definition.state_type == Oid::INTERNAL && !definition.transition_strict
+                        && definition.result_type == Oid::TEXT && descriptor.sql_type.oid() == Oid::TEXT
+                        && definition.initial_value.is_none() => {
                         aggregates.push(AggregateExpr::StringAgg { slot, delimiter: scalar::InputSlot(slot.0 + 1) });
                         columns.push(output_column(value)?);
                         slots.push(lowering.expression(value)?);
                         slot_expressions.push(value);
                         delimiter
                     }
-                    (AggregateFunction::Sum, [argument])
-                        if output_column(argument)?.sql_type.is_integer()
-                            && (descriptor.sql_type == Oid::INT8.sql_type()
-                                || descriptor.sql_type.is_decimal()) =>
-                    {
-                        aggregates.push(AggregateExpr::Sum {
-                            slot,
-                            result_type: descriptor.sql_type,
-                        });
+                    (_, [] | [_]) => {
+                        if definition.result_type != descriptor.sql_type.oid() {
+                            return Err(LoweringError::Unsupported.into());
+                        }
+                        let argument = aggregate.arguments.first();
+                        let call = AggregateCall::new(definition, argument.map(|_| slot))
+                            .ok_or(LoweringError::Unsupported)?;
+                        aggregates.push(AggregateExpr::Call(call));
+                        let Some(argument) = argument else { continue };
                         argument
                     }
-                    _ => return Err(LoweringError::Unsupported),
+                    _ => return Err(LoweringError::Unsupported.into()),
                 };
                 (argument, output_column(argument)?)
             }
@@ -263,21 +279,25 @@ pub(super) fn project_query<'sql, T, I>(
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != target_count || window.is_some()) {
-        return Err(LoweringError::Unsupported);
+        return Err(LoweringError::Unsupported.into());
     }
     let mut has_hidden_columns = output.len() > visible_width;
     if !query.order.is_empty() || query.distinct {
         let mut keys = Vec::new();
         for order in &query.order {
-            let projected = match &order.expression {
-                Expr::OutputRef { index, .. } if index.0 < visible_width => Some(index.0),
-                expression => result_exprs.iter().position(|item| *item == expression),
+            let projected = if has_aggregate || !group_keys.is_empty() {
+                match &order.expression {
+                    Expr::OutputRef { index, .. } if index.0 < visible_width => Some(index.0),
+                    expression => result_exprs.iter().position(|item| *item == expression),
+                }
+            } else {
+                optimizer::key_output(&query.projection, &order.expression)
             };
             let slot = if let Some(slot) = projected {
                 slot
             } else {
                 if query.distinct || !aggregates.is_empty() {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 let slot = slots.len();
                 let expression = &order.expression;
@@ -299,13 +319,13 @@ pub(super) fn project_query<'sql, T, I>(
         }
         ordering = Some(keys);
     }
-    let window_plan = if let Some((output, spec)) = window {
+    let window_plan = if let Some((output, spec, function)) = window {
         if !group_keys.is_empty() {
-            return Err(LoweringError::Unsupported);
+            return Err(LoweringError::Unsupported.into());
         }
         let columns_before = slots.len();
         let mut compile_key = |expression: &Expr, descending, nulls_first| {
-            let slot = if let Some(slot) = slot_expressions.iter().position(|candidate| *candidate == expression) {
+            let slot = if let Some(slot) = optimizer::key_output(&query.projection, expression) {
                 slot
             } else {
                 let slot = slots.len();
@@ -322,7 +342,7 @@ pub(super) fn project_query<'sql, T, I>(
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
         has_hidden_columns |= slots.len() != columns_before;
-        Some((output, partition, keys))
+        Some((output, partition, keys, function))
     } else {
         None
     };
@@ -330,7 +350,13 @@ pub(super) fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots, &columns)?;
+    let final_projection = if !query.final_outputs.is_empty() {
+        Some(projection::defer_outputs(&mut slots, &mut columns, &output, query.final_outputs)
+            .map_err(LoweringError::from)?)
+    } else {
+        has_hidden_columns.then_some(Projection::Prefix(visible_width))
+    };
+    let projection = share_projection(slots, &columns).map_err(LoweringError::from)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
@@ -354,14 +380,15 @@ pub(super) fn project_query<'sql, T, I>(
                 expressions: aggregates,
             };
             if let Some((_,expressions))=post_group {
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns())?};
+                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?};
             }
         }
-        if let Some((output, partition, keys)) = window_plan {
+        if let Some((output, partition, keys, function)) = window_plan {
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             root = PhysicalNode::RowNumber {
+                function,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 partition,
@@ -378,14 +405,11 @@ pub(super) fn project_query<'sql, T, I>(
         }
     }
     root = apply_limit(root, limit);
-    if has_hidden_columns {
-        if output.columns().len() > visible_width {
-            output = RowLayout::new(output.columns()[..visible_width].to_vec());
-        }
-        root = PhysicalNode::Projection {
-            input: Box::new(root),
-            expressions: Projection::Prefix(visible_width),
-        };
+    if output.columns().len() > visible_width {
+        output = RowLayout::new(output.columns()[..visible_width].to_vec());
+    }
+    if let Some(expressions) = final_projection {
+        root = PhysicalNode::Projection { input: Box::new(root), expressions };
     }
     Ok(LoweredQuery {
         plan: PhysicalPlan { root, output },
@@ -447,42 +471,98 @@ mod tests {
     use charset::TextCollation;
 
     #[test]
-    fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
-        use query::{BoundParameter, Function};
-        use sql_types::SqlType;
-        use values::decimal::{Decimal, DecimalError};
+    fn postgres_substring_uses_character_positions_and_strict_arguments() {
+        scalar::with_test_context(|context| {
+            use query::BoundParameter;
+            use sql_types::postgres::{builtins::procedure, routines::routine};
 
-        let parameter = Oid::NUMERIC.sql_type();
-        let cast = |return_type| Expr::Call {
-            sql: None,
-            function: Function::Cast,
-            operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
-                index: 0,
-                sql_type: Some(parameter.clone()),
-            })]),
-            return_type,
-            nullable: true,
-        };
-        let mut compiler = Lowering::new(&[]);
-        let source = ScalarValue::decimal(Decimal::from_sql_text(b"1.235").unwrap()).unwrap();
-        for (scale, expected) in [(2, "1.24"), (3, "1.235")] {
-            let target = SqlType::numeric(9, scale).unwrap();
-            let expr = compiler.expression(&cast(target.clone())).unwrap();
-            let eval = |value| expr.evaluate_without_row(&[value], Default::default());
-            let result = eval(source.clone()).unwrap();
-            assert_eq!(expr.result_type(), &target);
-            assert_eq!(
-                result.as_decimal().unwrap().unwrap().to_sql_text(),
-                expected
-            );
-            assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::NULL));
-            let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
-            assert_eq!(
-                eval(ScalarValue::decimal(overflow).unwrap()),
-                Err(scalar::Error::Decimal(DecimalError::OutOfRange))
-            );
-        }
-        assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
+            let compile = |oid| {
+                let procedure = routine(oid).unwrap();
+                let operands = procedure.args.iter().enumerate().map(|(index, ty)| {
+                    Expr::Parameter(BoundParameter::Prepare {
+                        index,
+                        sql_type: Some(ty.sql_type()),
+                    })
+                }).collect();
+                Lowering::new(&[]).expression(&Expr::Call {
+                    sql: None,
+                    function: procedure.into(),
+                    operands,
+                    return_type: procedure.result.sql_type(),
+                    nullable: true,
+                }).unwrap()
+            };
+            let text = |value: &str| ScalarValue::text(value.as_bytes().into(), TextCollation::C).unwrap();
+            let int = ScalarValue::integer;
+            let null = ScalarValue::NULL;
+            let input = "Aé😀Z";
+            for oid in [procedure::SUBSTR_TEXT_INT4, procedure::SUBSTRING_TEXT_INT4] {
+                let program = compile(oid);
+                let eval = |start| program.evaluate_without_row(&[text(input), int(start)], context);
+                assert_eq!(program.result_type(), &Oid::TEXT.sql_type());
+                assert_eq!(eval(i32::MIN), Ok(text(input)));
+                assert_eq!(eval(0), Ok(text(input)));
+                assert_eq!(eval(2), Ok(text("é😀Z")));
+            }
+            for oid in [procedure::SUBSTR_TEXT_INT4_INT4, procedure::SUBSTRING_TEXT_INT4_INT4] {
+                let program = compile(oid);
+                let eval = |value, start, length| program.evaluate_without_row(&[value, start, length], context);
+                for (start, length, expected) in [
+                    (i32::MIN, 3, ""), (-1, 3, "A"), (0, 3, "Aé"), (2, 2, "é😀"),
+                    (2, 0, ""), (2, i32::MAX, "é😀Z"), (i32::MAX, 2, ""),
+                ] {
+                    assert_eq!(eval(text(input), int(start), int(length)), Ok(text(expected)));
+                }
+                assert_eq!(eval(null.clone(), int(1), int(-1)), Ok(null.clone()));
+                assert_eq!(eval(text(input), null.clone(), int(-1)), Ok(null.clone()));
+                assert_eq!(eval(text(input), int(1), null.clone()), Ok(null.clone()));
+                let error: error::Error = eval(text(input), int(99), int(-1)).unwrap_err().into();
+                let diagnostic = error.downcast_ref::<sql_error::Diagnostic>().unwrap();
+                assert_eq!(diagnostic.state.code(), "22011");
+                assert_eq!(diagnostic.message, "negative substring length not allowed");
+            }
+        })
+    }
+
+    #[test]
+    fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
+        scalar::with_test_context(|context| {
+            use query::{BoundParameter, Function};
+            use sql_types::SqlType;
+            use values::decimal::{Decimal, DecimalError};
+
+            let parameter = Oid::NUMERIC.sql_type();
+            let cast = |return_type| Expr::Call {
+                sql: None,
+                function: Function::Cast,
+                operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
+                    index: 0,
+                    sql_type: Some(parameter.clone()),
+                })]),
+                return_type,
+                nullable: true,
+            };
+            let mut compiler = Lowering::new(&[]);
+            let source = ScalarValue::decimal(Decimal::from_sql_text(b"1.235").unwrap()).unwrap();
+            for (scale, expected) in [(2, "1.24"), (3, "1.235")] {
+                let target = SqlType::numeric(9, scale).unwrap();
+                let expr = compiler.expression(&cast(target.clone())).unwrap();
+                let eval = |value| expr.evaluate_without_row(&[value], context);
+                let result = eval(source.clone()).unwrap();
+                assert_eq!(expr.result_type(), &target);
+                assert_eq!(
+                    result.as_decimal().unwrap().unwrap().to_sql_text(),
+                    expected
+                );
+                assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::NULL));
+                let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
+                assert_eq!(
+                    eval(ScalarValue::decimal(overflow).unwrap()),
+                    Err(scalar::Error::Decimal(DecimalError::OutOfRange))
+                );
+            }
+            assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
+        })
     }
 
     fn target(expression: Expr, ty: sql_types::SqlType) -> query::TargetEntry<'static> {
@@ -520,7 +600,7 @@ mod tests {
             ..Default::default()
         };
         let lowered =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit { count: Some(0), offset: 0 }).unwrap();
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit { count: Some(0), offset: 0 }).unwrap();
         for (index, expected) in targets.iter().enumerate() {
             let column = lowered.plan.output.column(index).unwrap();
             assert_eq!(&column.sql_type, expected);
@@ -530,42 +610,105 @@ mod tests {
 
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
-        let eval = |expr| {
-            let compiled = Lowering::new(&[]).expression(&expr).unwrap();
-            assert_eq!(compiled.result_type(), expr.return_type());
-            compiled.evaluate(&[]).unwrap()
-        };
-        let signed = |value| Expr::SignedInteger {
-            value,
-            length: 10,
-            precision: 10,
-        };
-        let unsigned = |value| Expr::UnsignedInteger {
-            value,
-            length: 19,
-            precision: 19,
-        };
-        let negate = |operand| Expr::Negate(Box::new(operand));
-        assert_eq!(
-            eval(signed(i32::MAX.into())),
-            ScalarValue::integer(i32::MAX)
-        );
-        assert_eq!(eval(signed(i64::MAX)), ScalarValue::bigint(i64::MAX));
-        let boundary = i64::MIN.unsigned_abs();
-        assert_eq!(
-            eval(negate(unsigned(boundary))),
-            ScalarValue::bigint(i64::MIN)
-        );
-        for (expr, expected) in [
-            (unsigned(boundary), "9223372036854775808"),
-            (negate(unsigned(boundary + 1)), "-9223372036854775809"),
-        ] {
-            let result = eval(expr);
+        scalar::with_test_context(|context| {
+            let eval = |expr| {
+                let compiled = Lowering::new(&[]).expression(&expr).unwrap();
+                assert_eq!(compiled.result_type(), expr.return_type());
+                compiled.evaluate_with_context(&[], context).unwrap()
+            };
+            let signed = |value| Expr::SignedInteger {
+                value,
+                length: 10,
+                precision: 10,
+            };
+            let unsigned = |value| Expr::UnsignedInteger {
+                value,
+                length: 19,
+                precision: 19,
+            };
+            // The binder folds a leading minus into the integer or decimal literal.
+            let below_bigint = Expr::Literal(Box::new(query::Literal {
+                bytes: Box::from(b"-9223372036854775809".as_slice()),
+                form: query::LiteralForm::Decimal,
+                return_type: sql_types::SqlType::decimal(19, 0).unwrap(),
+            }));
             assert_eq!(
-                result.as_decimal().unwrap().unwrap().to_sql_text(),
-                expected
+                eval(signed(i32::MAX.into())),
+                ScalarValue::integer(i32::MAX)
             );
-        }
+            assert_eq!(eval(signed(i64::MAX)), ScalarValue::bigint(i64::MAX));
+            let boundary = i64::MIN.unsigned_abs();
+            assert_eq!(
+                eval(signed(i64::MIN)),
+                ScalarValue::bigint(i64::MIN)
+            );
+            for (expr, expected) in [
+                (unsigned(boundary), "9223372036854775808"),
+                (below_bigint, "-9223372036854775809"),
+            ] {
+                let result = eval(expr);
+                assert_eq!(
+                    result.as_decimal().unwrap().unwrap().to_sql_text(),
+                    expected
+                );
+            }
+        })
+    }
+
+    #[test]
+    fn narrow_arithmetic_overflow_is_checked_before_the_outer_call() {
+        scalar::with_test_context(|context| {
+            use query::BoundParameter;
+            use sql_types::postgres::{builtins::procedure, routines::routine};
+
+            let parameter = |index| Expr::Parameter(BoundParameter::Prepare {
+                index,
+                sql_type: Some(Oid::INT4.sql_type()),
+            });
+            let call = |oid, left, right| Expr::Call {
+                sql: None,
+                function: routine(oid).unwrap().into(),
+                operands: Box::new([left, right]),
+                return_type: Oid::INT4.sql_type(),
+                nullable: true,
+            };
+            let sum = call(procedure::INT4PL, parameter(0), parameter(1));
+            let difference = call(procedure::INT4MI, sum, parameter(1));
+            let expression = Lowering::new(&[]).expression(&difference).unwrap();
+            let evaluate = |value| {
+                let values = [ScalarValue::integer(value), ScalarValue::integer(1)];
+                expression.evaluate_without_row(&values, context)
+            };
+            assert_eq!(evaluate(42), Ok(ScalarValue::integer(42)));
+            assert_eq!(evaluate(i32::MAX), Err(scalar::Error::SignedOutOfRange {
+                width: sql_types::IntegerWidth::I32,
+                value: i128::from(i32::MAX) + 1,
+            }));
+        })
+    }
+
+    #[test]
+    fn convert_using_preserves_target_type_and_input_bytes() {
+        scalar::with_test_context(|context| {
+            use query::BoundParameter;
+            use sql_types::SqlType;
+
+            let bytes = "水".as_bytes();
+            let target = SqlType::varchar(3, TextCollation::C);
+            let expression = Expr::ConvertCharset {
+                value: Box::new(Expr::Parameter(BoundParameter::Prepare {
+                    index: 0,
+                    sql_type: Some(Oid::BYTEA.sql_type()),
+                })),
+                return_type: target.clone(),
+            };
+            let compiled = Lowering::new(&[]).expression(&expression).unwrap();
+            let evaluate = |value| compiled.evaluate_without_row(&[value], context);
+            let expected = ScalarValue::text(bytes.into(), TextCollation::C).unwrap();
+            assert_eq!(compiled.result_type(), &target);
+            assert_eq!(evaluate(ScalarValue::binary(bytes.into())), Ok(expected));
+            assert_eq!(evaluate(ScalarValue::NULL), Ok(ScalarValue::NULL));
+        })
     }
 
     #[test]
@@ -588,7 +731,7 @@ mod tests {
             ..Default::default()
         };
         let plan =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit::default())
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit::default())
                 .unwrap()
                 .plan;
         let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {
@@ -639,33 +782,35 @@ mod tests {
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
-        let rule = TextCollation::C;
-        let text = |id| {
-            Expr::Column(ColumnRef::Column(Var {
-                relation: RelationIndex(0),
-                identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(
-                    id,
-                )),
-                generated: false,
-                column_type: sql_types::ColumnDesc::new(
-                    ::sql_types::postgres::Oid::VARCHAR.declared(20).unwrap(),
-                    true,
-                ),
-                width: catalog_types::ColumnWidth::Default,
-            }))
-        };
-        let text_type = rule;
-        let mut compiler = Lowering::new(&[19, 21, 16]);
-        let equivalent = compiler.predicate(&Predicate::Compare {
-            comparison_type: query::ComparisonType::Text(rule),
-            operator: Comparison::Eq, left: text(16), right: text(21),
-        }).unwrap();
-        let projection = compiler.expression(&text(16)).unwrap();
-        let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type).unwrap(),
-            ScalarValue::text("É ".as_bytes().into(), text_type).unwrap()];
-        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::False));
-        row[1] = row[2].clone();
-        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::True));
-        assert_eq!(projection.evaluate(&row).unwrap(), row[2]);
+        scalar::with_test_context(|context| {
+            let rule = TextCollation::C;
+            let text = |id| {
+                Expr::Column(ColumnRef::Column(Var {
+                    relation: RelationIndex(0),
+                    identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(
+                        id,
+                    )),
+                    generated: false,
+                    column_type: sql_types::ColumnDesc::new(
+                        ::sql_types::postgres::Oid::VARCHAR.declared(20).unwrap(),
+                        true,
+                    ),
+                    width: catalog_types::ColumnWidth::Default,
+                }))
+            };
+            let text_type = rule;
+            let mut compiler = Lowering::new(&[19, 21, 16]);
+            let equivalent = compiler.predicate(&Predicate::Compare {
+                comparison_type: query::ComparisonType::Text(rule),
+                operator: query::ComparisonOperator::Native(Comparison::Eq), left: text(16), right: text(21),
+            }).unwrap();
+            let projection = compiler.expression(&text(16)).unwrap();
+            let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type).unwrap(),
+                ScalarValue::text("É ".as_bytes().into(), text_type).unwrap()];
+            assert_eq!(equivalent.evaluate_with_context(&row, context).unwrap().truth(), Ok(values::Truth::False));
+            row[1] = row[2].clone();
+            assert_eq!(equivalent.evaluate_with_context(&row, context).unwrap().truth(), Ok(values::Truth::True));
+            assert_eq!(projection.evaluate_with_context(&row, context).unwrap(), row[2]);
+        })
     }
 }

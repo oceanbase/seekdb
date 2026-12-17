@@ -13,10 +13,13 @@
 // limitations under the License.
 
 //! The catalog selects the procedure. A stored call retains the selected
-//! OIDs, while code generation uses an already resolved implementation.
+//! OIDs. Plan construction resolves the kernel once, outside the row loop.
 
+use crate::{CollationCoercibility, Expr};
+use ::sql_types::SqlType;
 use ::sql_types::postgres::{
-    routines::{routine, Implementation, Routine},
+    builtins::procedure,
+    routines::{routine, Cast, Implementation, NullBehavior, Routine, Volatility},
     Comparison, Oid,
 };
 
@@ -43,8 +46,10 @@ pub enum Function {
     /// relation. A numeric cast with the same result is just a value.
     RegclassLiteral,
     RegprocLiteral,
-    NullIf(Comparison),
-    TypeOf(Oid),
+    /// Retain the pg_cast identity for both written and assignment casts.
+    /// Only the latter may be omitted from a stored SQL definition.
+    CatalogCast { cast: Cast, assignment: bool },
+    NullIf(ComparisonOperator),
     MinMax { greatest: bool },
     ArrayConstructor,
     ArrayComparison { procedure: ProcedureRef, all: bool },
@@ -139,19 +144,15 @@ impl Candidate {
     /// Builtin categories are used for scoring after exact composite OID matching.
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
-            Self::Builtin(p) => p.argument(i),
+            Self::Builtin(p) => p.argument_type(i),
             Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
         }
     }
 }
 
 impl From<Routine> for Function {
-    fn from(proc: Routine) -> Self {
-        Self::Procedure(ProcedureRef {
-            oid: proc.oid,
-            operator: proc.operator,
-            implementation: proc.implementation,
-        })
+    fn from(routine: Routine) -> Self {
+        Self::Procedure(routine.into())
     }
 }
 
@@ -169,7 +170,7 @@ impl crate::Expr {
     }
 
     pub fn contains_set_returning_call(&self) -> bool {
-        self.returns_set() || self.any_operand(Self::contains_set_returning_call)
+        self.returns_set() || self.any_child(Self::contains_set_returning_call)
     }
 
     pub fn returns_set(&self) -> bool {
@@ -181,27 +182,91 @@ impl crate::Expr {
 
 impl Function {
     pub fn implementation(self) -> Option<Implementation> {
+        use sql_types::postgres::routines::SessionFunction;
         Some(match self {
-            Self::MinMax { .. } | Self::ArrayConstructor | Self::ArrayComparison { .. }
-            | Self::ArrayElement | Self::ArrayMember | Self::Sql { .. } | Self::Record | Self::RecordLiteral | Self::WholeRow(_) | Self::Field(_) => return None,
-            Self::Procedure(p) => p.implementation,
-            Self::RecordInput(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::RecordInput(oid)),
-            Self::DomainCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::DomainInput(oid)),
-            Self::EnumCast(oid) => Implementation::Session(sql_types::postgres::routines::SessionFunction::EnumInput(oid)),
-            Self::Cast | Self::AssignmentCast | Self::RegclassLiteral | Self::RegprocLiteral => Implementation::Convert,
-            Self::NullIf(op) => Implementation::NullIf(op),
-            Self::TypeOf(oid) => Implementation::TypeOfValue(oid),
+            Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
+            Self::DomainCast(oid) => Implementation::Session(SessionFunction::DomainInput(oid)),
+            Self::EnumCast(oid) => Implementation::Session(SessionFunction::EnumInput(oid)),
+            _ => return None,
         })
+    }
+
+    /// Call-local volatility. SQL bodies are checked on the expression,
+    /// which also carries their snapshot-scoped definitions.
+    pub(crate) fn volatility(self) -> Volatility {
+        match self {
+            Self::Procedure(function) | Self::ArrayComparison { procedure: function, .. }
+            | Self::NullIf(ComparisonOperator::Catalog(function)) => function.volatility,
+            Self::CatalogCast { cast, .. } if cast.function != Oid::INVALID => {
+                procedure::signature(cast.function)
+                    .map_or(Volatility::Volatile, |signature| signature.volatility)
+            }
+            Self::RecordInput(_) | Self::DomainCast(_) | Self::EnumCast(_) => Volatility::Stable,
+            Self::Sql { .. } => Volatility::Volatile,
+            _ => Volatility::Immutable,
+        }
+    }
+
+    pub fn is_immutable(self) -> bool {
+        self.volatility() == Volatility::Immutable
     }
 }
 
-/// Only OIDs are stored. Resolve the implementation once on load.
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+/// An operator and a direct call can refer to the same function. Keep both
+/// identities but never persist a Rust implementation tag as catalog data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "(Oid, Option<Oid>)", try_from = "(Oid, Option<Oid>)")]
 pub struct ProcedureRef {
     pub oid: Oid,
     pub operator: Option<Oid>,
-    implementation: Implementation,
+    pub null_behavior: NullBehavior,
+    pub volatility: Volatility,
+}
+
+impl ProcedureRef {
+    /// Called on the validated tree, before replacing expressions with slots.
+    /// ANY needs the actual input identity, including an unresolved literal.
+    pub fn argument_types(self, operands: &[Expr]) -> Box<[SqlType]> {
+        let declared = routine(self.oid).filter(|signature| signature.accepts_arity(operands.len()));
+        operands.iter().enumerate().map(|(index, operand)| {
+            match declared.map(|signature| signature.argument_type(index)) {
+                Some(Oid::ANY) | None => operand.argument_type(),
+                Some(target) => operand.sql_type().unwrap_or_else(|| target.sql_type()),
+            }
+        }).collect()
+    }
+}
+
+/// Binder has already rejected incompatible explicit collations. Prefer an
+/// explicit choice, then non-default column collation, then database default.
+pub fn input_collation(operands: &[Expr]) -> Option<Oid> {
+    let mut selected = None;
+    for operand in operands {
+        let Some(input) = operand.sql_type() else { continue };
+        let collation = input.collation_oid();
+        if collation == Oid::INVALID {
+            continue;
+        }
+        if operand.collation_coercibility() == CollationCoercibility::Explicit {
+            return Some(collation);
+        }
+        if selected.is_none() || selected == Some(Oid::DEFAULT_COLLATION) {
+            selected = Some(collation);
+        }
+    }
+    selected
+}
+
+impl From<Routine> for ProcedureRef {
+    fn from(routine: Routine) -> Self {
+        Self {
+            oid: routine.oid,
+            operator: routine.operator,
+            null_behavior: routine.null_behavior,
+            volatility: routine.volatility,
+        }
+    }
 }
 
 impl From<ProcedureRef> for (Oid, Option<Oid>) {
@@ -214,11 +279,59 @@ impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
     type Error = &'static str;
 
     fn try_from((oid, operator): (Oid, Option<Oid>)) -> Result<Self, Self::Error> {
-        let proc = routine(oid).ok_or("unknown procedure OID")?;
-        Ok(Self {
-            oid,
-            operator,
-            implementation: proc.implementation,
-        })
+        // Only identities are serialized. The codec additionally validates
+        // the declaration and operator link against the caller's snapshot.
+        let function = routine(oid)
+            .filter(|function| function.executable)
+            .ok_or("unknown or unsupported procedure OID")?;
+        Ok(Self { operator, ..function.into() })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ComparisonOperator {
+    Catalog(ProcedureRef),
+    /// Row programs can contain null-safe tests and composite equality
+    /// without a pg_operator entry. The codec restricts this representation.
+    Native(Comparison),
+}
+
+/// A range or simple CASE evaluates its subject once. Each comparison can
+/// require an independent implicit conversion of that original value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SubjectComparison {
+    pub operator: ComparisonOperator,
+    pub cast: Option<Cast>,
+}
+
+impl From<ComparisonOperator> for SubjectComparison {
+    fn from(operator: ComparisonOperator) -> Self {
+        Self { operator, cast: None }
+    }
+}
+
+impl SubjectComparison {
+    pub fn is_immutable(self) -> bool {
+        self.operator.is_immutable()
+            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, assignment: false }.is_immutable())
+    }
+}
+
+impl ComparisonOperator {
+    pub fn operation(self) -> Option<Comparison> {
+        match self {
+            Self::Catalog(procedure) => {
+                procedure.operator?;
+                procedure::signature(procedure.oid)?.comparison
+            }
+            Self::Native(operation) => Some(operation),
+        }
+    }
+
+    pub fn is_immutable(self) -> bool {
+        match self {
+            Self::Catalog(function) => function.volatility == Volatility::Immutable,
+            Self::Native(_) => true,
+        }
     }
 }

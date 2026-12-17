@@ -16,8 +16,8 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 
+use query::Expr;
 use values::ScalarValueView;
-use sql_types::Oid;
 
 use super::{compile_read, parse, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -39,6 +39,7 @@ impl Entry {
         self.prefix == prefix
             && self.suffix == suffix
             && self.settings == settings
+            && self.plan.parameter_type(0) == Some(Expr::signed_integer_type(point.value()))
     }
 
     fn bind(&self, point: PointRead<'_>) -> error::Result<ReadExecution> {
@@ -50,7 +51,10 @@ impl Entry {
 }
 
 #[derive(Default)]
-pub(super) struct PointReads(VecDeque<Entry>);
+pub(super) struct PointReads {
+    generation: u64,
+    entries: VecDeque<Entry>,
+}
 
 impl PointReads {
     pub(super) fn contains(
@@ -58,7 +62,7 @@ impl PointReads {
         point: PointRead<'_>,
         settings: CompileSettings,
     ) -> bool {
-        self.0
+        self.entries
             .iter()
             .any(|entry| entry.matches(point, settings))
     }
@@ -70,12 +74,21 @@ impl PointReads {
         query: Option<QuerySource<'_>>,
         settings: CompileSettings,
     ) -> error::Result<ReadExecution> {
+        // A relation revision alone cannot guard pg_operator and pg_proc.
+        // Neither import nor publish templates for private or older catalogs.
+        let Some(generation) = access.snapshot.catalog_generation() else {
+            return compile_literal(access, point, query, settings);
+        };
+        if generation != self.generation {
+            self.entries.clear();
+            self.generation = generation;
+        }
         if let Some(index) = self
-            .0
+            .entries
             .iter()
             .position(|entry| entry.matches(point, settings))
         {
-            let entry = &self.0[index];
+            let entry = &self.entries[index];
             let current = access.cached_table(catalog::TableName {
                 schema: "", table: &entry.table_name,
             })?;
@@ -88,15 +101,15 @@ impl PointReads {
                 }
                 return compile_literal(access, point, query, settings);
             }
-            self.0.remove(index);
+            self.entries.remove(index);
         }
 
         if let Some(entry) = compile_template(access, point, settings) {
             let execution = entry.bind(point)?;
-            if self.0.len() == MAX_PLANS {
-                self.0.pop_front();
+            if self.entries.len() == MAX_PLANS {
+                self.entries.pop_front();
             }
-            self.0.push_back(entry);
+            self.entries.push_back(entry);
             return Ok(execution);
         }
 
@@ -118,20 +131,20 @@ fn compile_template(
     else {
         return None;
     };
-    let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&[])).ok()?;
+    // Inferring the parameter from a BIGINT key would turn int84eq into int8eq.
+    let literal = Expr::signed_integer_type(point.value());
+    let parameters = [Some(literal.clone())];
+    let plan = compile_read(access, query, crate::catalog::Parameters::Prepared(&parameters)).ok()?;
     // The relation version covers a direct column read. A computed value
     // such as current_schema also depends on namespaces with no such table.
     if !matches!(plan.columns(), [column] if !column.computed) {
         return None;
     }
     let table = access.resolve(plan.primary_point_table()?).ok()?;
-    let key = plan.parameter_type(0)?;
-    if !matches!(key.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
+    if plan.parameter_type(0)? != literal {
         return None;
     }
-    let max_key = u64::try_from(key.integer_bounds()?.1)
-        .ok()?
-        .min(table.codec().max_primary_key()?);
+    let max_key = table.codec().max_primary_key()?;
     if point.value() as u64 > max_key {
         return None;
     }
@@ -280,7 +293,8 @@ mod tests {
         else {
             panic!("expected a new plan for the replacement table")
         };
-        assert_eq!(parameter, ScalarValue::bigint(2));
+        assert_eq!(parameter, ScalarValue::integer(2));
+        assert_eq!(third.parameter_type(0), Some(&sql_types::Oid::INT4.sql_type()));
         assert!(!Arc::ptr_eq(&first, &third));
         let (replacement, new_tablet) = current();
         assert_eq!(third.primary_point_table().unwrap().version, replacement);

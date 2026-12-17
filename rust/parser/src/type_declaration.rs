@@ -15,7 +15,7 @@
 //! Decode type names and arguments into inputs for the shared SQL type rules.
 
 use crate::{
-    expression::{integer_literal_value, type_syntax},
+    expression::integer_literal_value,
     saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError, Node,
     NodeKind, TypeName, TypeSyntax,
 };
@@ -196,19 +196,12 @@ impl Node {
         let (target, charset) = syntax.scalar_cast_declaration()?;
         Some((operand, target, charset))
     }
-
-    pub fn scalar_cast_target_declaration(&self) -> Option<(CastDeclaration, &[u8])> {
-        if self.kind() != NodeKind::CastType {
-            return None;
-        }
-        type_syntax(self).scalar_cast_declaration()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{
+        expression::type_syntax,
         parse,
         routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,

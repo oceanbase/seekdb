@@ -143,7 +143,7 @@ fn execution_parameters<'a>(
 fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
     -> error::Result<ReadPlan>
 {
-    crate::prepare_select(Some(access.resolver()?), b"", query, parameters, || Ok(access))
+    crate::prepare_select(access.resolver()?, b"", query, parameters, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
@@ -168,7 +168,7 @@ impl Notice {
 pub struct Session {
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
-    client_id: u32,
+    state: sql_session::SessionState,
     backend_active: Option<Arc<std::sync::atomic::AtomicBool>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
@@ -210,7 +210,7 @@ impl Session {
         Self {
             instance,
             disconnected: Arc::new(disconnected),
-            client_id,
+            state: sql_session::SessionState::new(client_id),
             backend_active: Default::default(),
             config,
             active: None,
@@ -231,7 +231,7 @@ impl Session {
     pub fn register_backend(&mut self, pid: i32) {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
-        self.client_id = pid as u32;
+        self.state.register_backend(pid as u32, "");
         self.backend_active = Some(Arc::default());
         self.publish_backend();
     }
@@ -239,7 +239,7 @@ impl Session {
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_active) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.state.client_id() as i32, connection, self.settings.session_user(), active.clone(),
             );
         }
     }
@@ -705,9 +705,8 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none() && self.autocommit();
-        let control = self.timeout(Key::QueryTimeout)
-            .and_then(|duration| Instant::now().checked_add(duration))
-            .map(|deadline| executor::ExecContext::new(deadline, None)).unwrap_or_default();
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe);
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -717,7 +716,8 @@ impl Session {
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
-                        emit(columns, batch, ObjectNames(Some(access)))?;
+                        let output = functions.output_columns(columns, &batch)?;
+                        emit(&output, batch, ObjectNames(Some(access)))?;
                     }
                     Ok(())
                 })
@@ -747,7 +747,7 @@ impl Session {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
                 emit(&columns, Vec::new(), ObjectNames(None))?;
-                self.publish_settings(changes);
+                self.publish_read(changes, control)?;
                 return Ok(Reply::Rows);
             }
         }
@@ -758,7 +758,7 @@ impl Session {
             self.deferred.append(checks.into_inner());
         }
         emit(&columns, Vec::new(), ObjectNames(None))?;
-        self.publish_settings(changes);
+        self.publish_read(changes, control)?;
         Ok(Reply::Rows)
     }
 
@@ -782,12 +782,19 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
             };
-            let execution = compile(&access, &mut self.point_reads)?;
+            let mut execution = compile(&access, &mut self.point_reads);
             if temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted) {
                 let owner = if temporary { None } else { access.owner };
-                access.snapshot = self.instance.engine().snapshot(owner)?;
+                let latest = self.instance.engine().snapshot(owner)?;
+                // Waiting for a relation lock may invalidate a routine or a negative lookup.
+                let rebind = latest.version() != access.snapshot.version() && access.needs_rebind(&execution)?;
+                access.snapshot = latest;
+                if rebind {
+                    access.bindings.get_mut().clear();
+                    execution = compile(&access, &mut self.point_reads);
+                }
             }
-            run(self, &access, execution)
+            run(self, &access, execution?)
         })();
         if temporary {
             let command = if result.is_ok() {
@@ -1004,7 +1011,7 @@ impl Session {
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let mut tx = self.instance.engine().begin_client_transaction(
-            isolation, read_only, deadline, self.client_id, explicit,
+            isolation, read_only, deadline, self.state.client_id(), explicit,
         )?;
         tx.set_cancellation(self.disconnected.clone());
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
@@ -1104,7 +1111,7 @@ impl Drop for QueryActivity {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.backend_active.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
+            self.instance.backends.remove(self.state.client_id() as i32);
         }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);

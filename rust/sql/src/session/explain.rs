@@ -30,7 +30,7 @@ pub(super) fn describe(
 ) -> error::Result<QueryRows> {
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(
-        Some(resolver),
+        resolver,
         b"",
         query,
         select::SelectPurpose::Execute(types),
@@ -45,7 +45,7 @@ pub(super) fn describe(
         _ => None,
     };
     let mut output = None;
-    let plan = select::plan_observing_rewrite(analyzed, |expanded| {
+    let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded| {
         if verbose {
             output = describe_output(resolver, expanded)?;
         }
@@ -247,7 +247,7 @@ fn filter(
             if matches!(right, Expr::Literal(_)) && left.sql_type().and_then(|t| t.builtin()) == Some(Oid::NAME) {
                 rhs.push_str("::name");
             }
-            Ok(format!("({} {} {rhs})", expression(left)?, operator.symbol()))
+            Ok(format!("({} {} {rhs})", expression(left)?, operator.operation().ok_or_else(sql_error::unsupported)?.symbol()))
         }
         other => expression(&Expr::Predicate(Box::new(other.clone()))),
     }

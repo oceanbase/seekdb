@@ -242,8 +242,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     pub fn operator_oid(self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid) -> Result<Option<Oid>> {
         self.find_in_path(schema, |ns| {
-            let key = operator_key(symbol, left, right, ns);
-            Ok(self.reader.lookup::<Operator>(Oid(2689), &key)?.map(|row| row.oid))
+            Ok(self.reader.operator_by_signature(symbol, left, right, ns)?.map(|row| row.oid))
         })
     }
 
@@ -280,20 +279,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((oid, row.accepts(ty))))
     }
 
-    pub fn collation_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
-        self.find_in_path(schema, |ns| {
-            // Prefer the database encoding (UTF8) over encoding-independent entries.
-            for encoding in [6, -1] {
-                let key = collation_key(name, encoding, ns);
-                if let Some(row) = self.reader.lookup::<Collation>(Oid(3164), &key)? {
-                    row.validate()?;
-                    return Ok(Some(row.oid));
-                }
-            }
-            Ok(None)
-        })
-    }
-
     pub fn multirange_owner(self, oid: Oid) -> Result<Option<Oid>> {
         let key = i64::from(oid).to_be_bytes();
         Ok(self.reader.lookup::<RangeDefinition>(Oid(2228), &key)?.map(|r| r.rngtypid))
@@ -310,7 +295,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
         self.find_in_namespaces(self.path.relations(schema.unwrap_or_default()), schema.is_some(), |ns| {
-            Ok(self.reader.lookup::<TypeDefinition>(Oid(2704), &qualified(name, ns))?.map(|row| row.oid))
+            self.named_type(ns, name)
         })
     }
 
@@ -592,7 +577,23 @@ impl<'n> ResolvedRelation<'_, 'n> {
             .find(|d| d.oid == self.class.oid)
             .ok_or(Error::InvalidCatalog)?;
         let tablet = d.tablet(reader.db);
-        let schema = (d.schema)();
+        // Keep the bootstrap storage layout. Visible declarations must
+        // resolve through this snapshot's pg_attribute and pg_type rows.
+        let mut schema = (d.schema)();
+        let mut attributes = reader.attributes(self.class.oid)?.into_iter();
+        for column in schema.columns.iter_mut().filter(|c| c.definition.visible) {
+            let attribute = attributes.next().ok_or(Error::InvalidCatalog)?;
+            if attribute._id != column.definition.id
+                || attribute.attname.as_bytes() != column.definition.name
+                || attribute.attisdropped != 0
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            column.definition.sql_type = Some(attribute.type_ref(reader)?);
+        }
+        if attributes.next().is_some() {
+            return Err(Error::InvalidCatalog);
+        }
         let mut indexes = Vec::new();
         for index in d.indexes.iter().filter(|i| !i.primary || i.keys.len() > 1) {
             let key = index.keys.first().ok_or(Error::InvalidCatalog)?;

@@ -135,7 +135,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         Err(error) => error,
     };
     if let Some(reason) = error.downcast_ref::<scalar::ExecutionInterruption>() {
-        return Ok(reason.diagnostic());
+        return Ok(scalar::interruption_diagnostic(*reason));
     }
     if let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() {
         return Ok(assignment.diagnostic());

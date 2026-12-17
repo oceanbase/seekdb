@@ -513,6 +513,7 @@ pub struct DatabaseCatalog<'a> {
 }
 
 pub const DEFAULT_DATABASE: &str = "test";
+const PG_CATALOG: Oid = Oid(11);
 
 pub use catalog_types::change::TableName;
 
@@ -580,10 +581,7 @@ impl ClusterCatalog {
     }
     pub fn database_exists(&self, snapshot: &dyn View, name: &str) -> Result<bool> {
         check_name(name)?;
-        Ok(self
-            .shared(snapshot)
-            .lookup::<Database>(Oid(2671), name.as_bytes())?
-            .is_some())
+        Ok(self.shared(snapshot).database_by_name(name)?.is_some())
     }
 }
 

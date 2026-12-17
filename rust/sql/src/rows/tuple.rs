@@ -41,9 +41,13 @@ pub(super) fn choose(
                     operands: values,
                     ..
                 },
-            operator: op @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge),
+            operator,
             ..
-        }] if fields.len() == values.len() => Some((fields, values, *op)),
+        }] if fields.len() == values.len() => match codegen::key_comparison(*operator) {
+            Some(operation @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge)) =>
+                Some((fields, values, operation)),
+            _ => None,
+        },
         _ => None,
     };
     if row.is_none()
@@ -51,10 +55,8 @@ pub(super) fn choose(
             || !filter.iter().all(|p| {
                 matches!(
                     p,
-                    Predicate::Compare {
-                        operator: Comparison::Eq,
-                        ..
-                    }
+                    Predicate::Compare { operator, .. }
+                        if codegen::key_comparison(*operator) == Some(Comparison::Eq)
                 )
             }))
     {

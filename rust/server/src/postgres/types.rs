@@ -25,7 +25,7 @@ use values::{ScalarValue, ScalarValueView};
 
 const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
-use super::catalog_value::{ArrayField, SystemId};
+use super::catalog_value::{ArrayField, InternalChar, Object, SystemId};
 use super::errors::error;
 use super::numeric::{Float, Numeric};
 use super::Prepared;
@@ -35,7 +35,7 @@ use super::Prepared;
 pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
     for &oid in oids {
         if oid != 0
-            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(Oid::pseudo))
+            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(|ty| ty.pseudo() || !ty.sql_type().supports_value()))
         {
             return Err(error(
                 SqlState::FEATURE_NOT_SUPPORTED,
@@ -128,6 +128,16 @@ pub(super) fn encode(
         return Err(sql_error::invalid_row());
     }
     for (slot, (column, value)) in columns.iter().zip(values).enumerate() {
+        if column.descriptor.sql_type.oid() == Oid::REGPROC
+            && format.format_for(slot) == FieldFormat::Text
+            && !value.is_null()
+        {
+            let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(sql_error::invalid_row)?;
+            let label = column.procedure_label(Oid(id))?;
+            encoder.encode_field(&Object(id, label.into_owned())).map_err(|_| sql_error::invalid_row())?;
+            continue;
+        }
         encode_value(
             encoder,
             &column.descriptor.sql_type,
@@ -156,7 +166,7 @@ fn encode_value(
         ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR)=>{
             let id=u32::try_from(value).map_err(|_|sql_error::invalid_row())?;
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
-            encoder.encode_field(&super::catalog_value::Object(id,label))
+            encoder.encode_field(&Object(id,label))
         }
         ScalarValueView::Signed{value,..} if oid==Oid::MONEY=>encoder.encode_field(&super::catalog_value::MoneyField(value)),
         ScalarValueView::Signed{value:days,..} if oid==Oid::DATE=>{
@@ -183,6 +193,10 @@ fn encode_value(
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
             encoder.encode_field(&Numeric(value.to_sql_text()))
+        }
+        ScalarValueView::Text { bytes, .. } if oid == Oid::CHAR => {
+            let [byte] = bytes else { return Err(sql_error::invalid_row()) };
+            encoder.encode_field(&InternalChar(*byte))
         }
         ScalarValueView::Text {
             bytes, collation, ..
@@ -282,12 +296,11 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
         .map(|(i, ty)| {
             let pg_type = parameter_type(ty.as_ref())?;
             let ty = ty.as_ref().unwrap_or(&text_type);
-            if portal.parameters[i].is_none() {
+            let Some(bytes) = portal.parameters[i].as_deref() else {
                 return Ok(ScalarValue::NULL);
-            }
+            };
             let value = match pg_type {
                 Type::POINT => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
                     let point = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         let ([x, y], []) = bytes.as_chunks::<8>() else {
                             return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for point".to_owned()));
@@ -300,7 +313,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     Some(ScalarValue::binary(point.to_string().into_bytes().into()))
                 }
                 Type::MONEY => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
                     let cents = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         i64::from_be_bytes(bytes.try_into().map_err(|_| error(
                             SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for money".to_owned()))?)
@@ -313,7 +325,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     Some(ScalarValue::bigint(cents))
                 }
                 Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
                     let binary = portal.parameter_format.format_for(i) == FieldFormat::Binary;
                     let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {
                         let state = if binary {
@@ -327,7 +338,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                 }
                 Type::REGCLASS_ARRAY | Type::OID_ARRAY | Type::INT2_ARRAY | Type::INT4_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::TEXT_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
                     let kind = ty.oid();
                     let array = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         kind.array_element().and_then(|element| ArrayField::decode_binary(bytes, element))
@@ -342,7 +352,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     Some(ScalarValue::binary(array.to_string().into_bytes().into()))
                 }
                 Type::REGCLASS => {
-                    let bytes = portal.parameters[i].as_deref().unwrap();
                     if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         let raw = bytes.try_into().map_err(|_| error(
                             SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for regclass".to_owned()))?;
@@ -375,6 +384,26 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                 Type::BYTEA => portal
                     .parameter::<Vec<u8>>(i, &pg_type)?
                     .map(|bytes| ScalarValue::binary(bytes.into())),
+                Type::CHAR => {
+                    let byte = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
+                        let [byte] = bytes else {
+                            return Err(error(
+                                SqlState::INVALID_BINARY_REPRESENTATION,
+                                "expected one byte for binary \"char\" parameter",
+                            ));
+                        };
+                        *byte
+                    } else {
+                        if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+                            return Err(error(
+                                SqlState::INVALID_TEXT_REPRESENTATION,
+                                "invalid text parameter",
+                            ));
+                        }
+                        values::parse_postgres_char(bytes)
+                    };
+                    Some(ScalarValue::binary([byte].into()))
+                }
                 Type::NAME | Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = ty.text_collation().ok_or_else(|| {
                         error(SqlState::DATATYPE_MISMATCH, "expected a text parameter type")
@@ -407,7 +436,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
 }))
                 }
                 Type::NUMERIC => {
-                    let bytes = portal.parameters[i].as_ref().unwrap();
                     let text;
                     let bytes = if portal.parameter_format.format_for(i) == FieldFormat::Binary {
                         text = Numeric::decode(bytes).ok_or_else(|| {
@@ -418,7 +446,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                         })?;
                         text.as_bytes()
                     } else {
-                        bytes.as_ref()
+                        bytes
                     };
                     Some(
                         ScalarValue::decimal(values::Decimal::from_sql_text(bytes).map_err(
@@ -462,6 +490,67 @@ mod tests {
     use super::*;
     use pgwire::api::stmt::StoredStatement;
     use pgwire::messages::extendedquery::Bind;
+
+    #[test]
+    fn internal_char_round_trips_binary_bytes_and_text_escapes() {
+        let declaration = Oid::CHAR.sql_type();
+        let (wire, size) = output_type(&declaration).unwrap();
+        assert_eq!((&wire, size), (&Type::CHAR, 1));
+        let prepared = std::sync::Arc::new(sql::PreparedStatement {
+            sql: "SELECT $1".into(),
+            metadata: sql::PreparedMetadata {
+                parameters: vec![Some(declaration.clone())],
+                columns: Vec::new(),
+            },
+        });
+        let statement = std::sync::Arc::new(StoredStatement::new(
+            String::new(),
+            prepared,
+            vec![Some(wire)],
+        ));
+        let decode = |format: FieldFormat, bytes: &[u8]| {
+            let bind = Bind::new(
+                None,
+                None,
+                vec![format.value()],
+                vec![Some(bytes.to_vec().into())],
+                vec![],
+            );
+            parameters(&Portal::try_new(&bind, statement.clone()).unwrap())
+        };
+        for (byte, text) in [
+            (0, b"".as_slice()),
+            (b'A', b"A"),
+            (0x7f, b"\x7f"),
+            (0x80, b"\\200"),
+            (0xc3, b"\\303"),
+            (0xff, b"\\377"),
+        ] {
+            let binary = [byte];
+            for (format, payload) in [(FieldFormat::Text, text), (FieldFormat::Binary, &binary)] {
+                let values = decode(format, payload).unwrap();
+                assert_eq!(values[0].as_bytes().unwrap(), Some(binary.as_slice()));
+                let field = FieldInfo::new("c".into(), None, None, Type::CHAR, format);
+                let mut encoder = DataRowEncoder::new(vec![field].into());
+                encode_value(&mut encoder, &declaration, &values[0], None, chrono_tz::UTC, format).unwrap();
+                let expected = [&(payload.len() as i32).to_be_bytes(), payload].concat();
+                assert_eq!(encoder.take_row().data.as_ref(), expected);
+            }
+        }
+        assert_eq!(
+            decode(FieldFormat::Text, "é".as_bytes()).unwrap(),
+            decode(FieldFormat::Binary, &[0xc3]).unwrap()
+        );
+        for malformed in [b"\\30".as_slice(), b"\\308", b"\\303x"] {
+            assert_eq!(
+                decode(FieldFormat::Text, malformed).unwrap(),
+                decode(FieldFormat::Binary, b"\\").unwrap()
+            );
+        }
+        assert!(decode(FieldFormat::Binary, b"").is_err());
+        assert!(decode(FieldFormat::Binary, b"ab").is_err());
+        assert!(decode(FieldFormat::Text, &[0xc3]).is_err());
+    }
 
     #[test]
     fn named_enum_uses_its_catalog_oid_and_binary_label() {

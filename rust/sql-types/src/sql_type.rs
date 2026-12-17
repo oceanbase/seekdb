@@ -49,7 +49,7 @@ impl SqlType {
     /// Check whether scalar execution supports this declaration.
     pub fn supports_value(&self) -> bool {
         self.is_null()
-            || self.builtin().is_some_and(|oid| oid != Oid::RECORD)
+            || self.builtin().is_some_and(Oid::supports_value)
             || self.is_named_enum()
             || self.is_composite()
             || self.record_element().is_some()

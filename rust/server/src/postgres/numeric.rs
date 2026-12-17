@@ -46,7 +46,7 @@ impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSql
         out: &mut BytesMut,
         _: &FormatOptions,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        write!(out, "{}", sql_types::postgres::FloatText(self.0))?;
+        values::write_postgres_float(out, self.0)?;
         Ok(IsNull::No)
     }
 }

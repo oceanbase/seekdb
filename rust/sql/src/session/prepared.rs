@@ -106,7 +106,7 @@ impl Session {
         let catalog = crate::catalog::Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             crate::catalog::Parameters::Simple,
-            Some(resolver),
+            resolver,
         );
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());

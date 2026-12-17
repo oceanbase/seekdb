@@ -103,9 +103,7 @@ impl CatalogEdit<'_> {
                 && old.definition.storage.has_current_default
                 && !new.definition.storage.has_current_default
             {
-                let default = read
-                    .lookup::<DefaultExpr>(Oid(2656), &pair(oid, num))?
-                    .ok_or(Error::InvalidCatalog)?;
+                let default = read.attribute_default(oid, num)?;
                 impact.deletions.push((
                     ObjectAddress::default_expr(default.oid),
                     DropBehavior::Restrict,
@@ -381,19 +379,11 @@ impl CatalogEdit<'_> {
         // generation expression. A regular DROP follows dependency edges.
         let removed = old.is_some_and(|o| !o.attgenerated.is_empty() && a.attgenerated.is_empty());
         if removed {
-            let owner = writer
-                .read
-                .lookup::<DefaultExpr>(Oid(2656), &pair(a.attrelid, a.attnum))?
-                .ok_or(Error::InvalidCatalog)?;
+            let owner = writer.read.attribute_default(a.attrelid, a.attnum)?;
             writer.remove_object(ObjectAddress::default_expr(owner.oid))?;
         }
         let default = if !removed && a.atthasdef != 0 && old.is_some_and(|a| a.atthasdef != 0) {
-            Some(
-                writer
-                    .read
-                    .lookup::<DefaultExpr>(Oid(2656), &pair(a.attrelid, a.attnum))?
-                    .ok_or(Error::InvalidCatalog)?,
-            )
+            Some(writer.read.attribute_default(a.attrelid, a.attnum)?)
         } else {
             None
         };

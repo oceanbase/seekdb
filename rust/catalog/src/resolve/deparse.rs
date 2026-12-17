@@ -14,15 +14,12 @@
 
 //! Render stored definitions with names from the very snapshot that restored
 //! their OIDs and column identities. Never rebind an original SQL spelling.
-use super::{Class, Error, Oid, Resolver, Result};
+use super::{Class, Error, Oid, Operator, Proc, Resolver, Result};
 use query::{
     ColumnIdentity, ColumnRef, Expr, Function, JoinKind, LiteralForm, LogicalOperator, Predicate, Query,
     RangeTableEntry, SetInput, SortKey, Source, SourceId,
 };
-use sql_types::{
-    postgres::routines::{operators, routine},
-    query::SetOperator,
-};
+use sql_types::{postgres::builtins::procedure, query::SetOperator};
 use std::collections::BTreeMap;
 
 impl<'s> Resolver<'s, '_> {
@@ -293,7 +290,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
                 let mut text = self.expr(&target.expression)?;
-                if self.pretty && (matches!(&target.expression, Expr::Arithmetic(_) | Expr::Collate { .. })
+                if self.pretty && (matches!(&target.expression, Expr::Collate { .. })
                     || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
                 {
                     if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
@@ -607,6 +604,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(text)
     }
 
+    fn comparison_symbol(&self, operator: query::ComparisonOperator) -> Result<String> {
+        match operator {
+            query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
+            query::ComparisonOperator::Catalog(procedure) => {
+                let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
+                Ok(self.resolver.reader.require::<Operator>(oid)?.oprname)
+            }
+        }
+    }
+
     fn predicate(&mut self, p: &'a Predicate) -> Result<String> {
         use Predicate::*;
         let not = |negated: bool| if negated { "NOT " } else { "" };
@@ -616,7 +623,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Compare { left, right, operator, .. } => {
                 let lhs = self.comparison_arg(left, right)?;
                 let rhs = self.comparison_arg(right, left)?;
-                format!("({lhs} {} {rhs})", operator.symbol())
+                format!("({lhs} {} {rhs})", self.comparison_symbol(*operator)?)
             }
             NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
@@ -643,8 +650,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             Between { subject, lower, upper, negated, operators, .. } => {
                 let subject = self.expr(subject)?;
-                let low = format!("{subject} {} {}", operators[0].symbol(), self.expr(lower)?);
-                let high = format!("{subject} {} {}", operators[1].symbol(), self.expr(upper)?);
+                let low = format!("{subject} {} {}", self.comparison_symbol(operators[0].operator)?, self.expr(lower)?);
+                let high = format!("{subject} {} {}", self.comparison_symbol(operators[1].operator)?, self.expr(upper)?);
                 let bounds = if self.pretty { format!("({low} AND {high})") }
                     else { format!("(({low}) AND ({high}))") };
                 format!("{}{bounds}", not(*negated))
@@ -695,7 +702,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::OuterColumn { value, levels } => self.column(value, *levels)?,
             Expr::OutputRef { index, .. } => (index.0 + 1).to_string(),
             Expr::Predicate(p) => self.predicate(p)?,
-            Expr::Collate { value, target: query::CollationTarget::Known(target) } => {
+            Expr::Collate { value, target } => {
                 let collation = self.resolver.collation_name(target.collation_oid())?;
                 let mut input = self.expr(value)?;
                 if matches!(value.as_ref(), Expr::Literal(l) if l.form == LiteralForm::Text) {
@@ -703,7 +710,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 format!("({input} COLLATE {})", super::identifier::quote(collation))
             }
-            Expr::Negate(arg) => format!("(-{})", self.expr(arg)?),
             Expr::Row(values) => format!("({})", self.args(values)?),
             Expr::Subquery { index, kind, .. } => {
                 let q = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidCatalog)?;
@@ -732,8 +738,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let (_, op, _) = operators().find(|(id, _, _)| Some(*id) == procedure.operator)
-                        .ok_or(Error::InvalidCatalog)?;
+                    let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
+                    let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
                     let quantifier = if *all { "ALL" } else { "ANY" };
                     format!("({} {op} {quantifier} ({}))", self.expr(value)?, self.expr(array)?)
                 }
@@ -792,10 +798,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let name = self.resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
                     format!("'{}'::regclass", name.replace('\'', "''"))
                 }
-                Function::AssignmentCast => {
+                Function::AssignmentCast | Function::CatalogCast { assignment: true, .. } => {
                     self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
                 }
-                Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast => {
+                Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
                             if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {
@@ -820,19 +826,18 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("{name}({})", self.args(operands)?)
                 }
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
-                Function::TypeOf(_) => format!("pg_catalog.pg_typeof({})", self.args(operands)?),
                 Function::Procedure(p) => {
                     if let Some(oid) = p.operator {
-                        let (_, op, _) = operators().find(|(id, _, _)| *id == oid).ok_or(Error::InvalidCatalog)?;
+                        let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
                         match operands.as_ref() {
                             [a] => format!("({op}{})", self.expr(a)?),
                             [a, b] => format!("({} {op} {})", self.expr(a)?, self.expr(b)?),
                             _ => return Err(Error::InvalidCatalog),
                         }
                     } else {
-                        let proc = routine(p.oid).ok_or(Error::InvalidCatalog)?;
-                        match proc.name {
-                            "current_user" | "session_user" => proc.name.into(),
+                        let proc = self.resolver.reader.require::<Proc>(p.oid)?;
+                        match proc.proname.as_str() {
+                            "current_user" | "session_user" => proc.proname,
                             "substring" => match operands.as_ref() {
                                 [s, start] => format!("SUBSTRING({} FROM {})", self.expr(s)?, self.expr(start)?),
                                 [s, start, len] => format!("SUBSTRING({} FROM {} FOR {})", self.expr(s)?, self.expr(start)?, self.expr(len)?),
@@ -847,20 +852,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                 }
             },
-            Expr::Arithmetic(a) => {
-                use query::ArithmeticOperator::*;
-                let op = match a.operator {
-                    Add => "+",
-                    Subtract => "-",
-                    Multiply => "*",
-                    Divide => "/",
-                    Modulo => "%",
-                    IntegerDivide => return Err(Error::UnsupportedView),
-                };
-                format!("({} {op} {})", self.expr(&a.left)?, self.expr(&a.right)?)
-            }
             Expr::Aggregate(a) => {
-                let n = a.function.name();
+                let n = self.resolver.function_label(a.function.oid)?;
                 let mut args = if a.arguments.is_empty() { "*".into() } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {
                     args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
@@ -868,21 +861,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" })
             }
             Expr::Window(w) => {
-                use query::WindowFunction::*;
-                let n = match w.function {
-                    RowNumber => "row_number",
-                    Rank => "rank",
-                    DenseRank => "dense_rank",
-                    PercentRank => "percent_rank",
-                    CumeDist => "cume_dist",
-                    Ntile => "ntile",
-                    FirstValue => "first_value",
-                    LastValue => "last_value",
-                    NthValue => "nth_value",
-                    Lead => "lead",
-                    Lag => "lag",
-                    Aggregate(a) => a.name(),
-                };
+                let n = self.resolver.function_label(w.function.oid)?;
                 let mut parts = Vec::new();
                 if !w.specification.partition.is_empty() {
                     parts.push(format!("PARTITION BY {}", self.args(&w.specification.partition)?));
@@ -919,7 +898,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     ));
                 }
                 let args = if w.arguments.is_empty()
-                    && matches!(w.function, Aggregate(query::AggregateFunction::Count))
+                    && w.function.oid == procedure::COUNT_STAR
                 {
                     "*".into()
                 } else {
@@ -927,39 +906,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 };
                 format!("{n}({args}) OVER ({})", parts.join(" "))
             }
-            Expr::Coalesce { operands, .. } | Expr::IfNull { operands, .. } => {
+            Expr::Coalesce { operands, .. } => {
                 format!("COALESCE({})", self.args(operands)?)
             }
-            Expr::NullIf { operands, .. } => format!("NULLIF({})", self.args(operands)?),
-            Expr::Concat { syntax, operands, .. } => match syntax {
-                query::ConcatSyntax::Function(_) => format!("concat({})", self.args(operands)?),
-                query::ConcatSyntax::WithSeparator(_) => format!("concat_ws({})", self.args(operands)?),
-                query::ConcatSyntax::Operator => format!("({})", self.list(operands, " || ")?),
-            },
-            Expr::Truncate { operands, .. } => format!("trunc({})", self.args(operands)?),
-            Expr::Bitwise { operator, operands, .. } => {
-                use query::BitwiseOperator::*;
-                let symbol = match operator {
-                    And => " & ",
-                    Or => " | ",
-                    Xor => " # ",
-                    ShiftLeft => " << ",
-                    ShiftRight => " >> ",
-                    Not => "~",
-                };
-                if *operator == Not {
-                    format!("(~{})", self.args(operands)?)
-                } else {
-                    format!("({})", self.list(operands, symbol)?)
-                }
-            }
-            Expr::Numeric { name, operands, .. }
-            | Expr::Round { name, operands, .. }
-            | Expr::Power { name, operands, .. }
-            | Expr::Logarithm { name, operands, .. }
-            | Expr::StringLength { name, operands, .. }
-            | Expr::CaseConversion { name, operands, .. }
-            | Expr::StringEdit { name, operands, .. } => format!("{}({})", utf8(name)?, self.args(operands)?),
             _ => return Err(Error::UnsupportedView),
         })
     }

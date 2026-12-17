@@ -18,6 +18,18 @@ use sql_types::SqlType;
 use std::sync::Arc;
 
 impl Proc {
+    pub(super) fn unqualified_label(&self) -> String {
+        // Additional overloads may exist outside the local seed. Apply that
+        // information only to a builtin still bearing its original name.
+        if self.pronamespace == PG_CATALOG
+            && sql_types::postgres::builtins::procedure::signature(self.oid)
+                .is_some_and(|entry| entry.name == self.proname)
+        {
+            return sql_types::postgres::routines::procedure_label(self.oid).into_owned();
+        }
+        identifier::quote(self.proname.clone())
+    }
+
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = Oid(14534);
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
@@ -85,7 +97,7 @@ impl Resolver<'_, '_> {
     /// Keep signature dependencies separate from analyzed expressions until
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
-        if !p.user_defined() || p.prokind != "f" || p.prosrc.is_empty() != p.prosqlbody.is_some()
+        if !p.user_defined() || p.prokind != ProcedureKind::Function || p.prosrc.is_empty() != p.prosqlbody.is_some()
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
@@ -112,24 +124,17 @@ impl Resolver<'_, '_> {
                 _ => Error::InvalidCatalog,
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != "v" || !notices.is_empty()))
+                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {
             return Err(Error::InvalidCatalog);
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
-        use sql_types::postgres::routines::Volatility;
-        let volatility = match p.provolatile.as_str() {
-            "i" => Volatility::Immutable,
-            "s" => Volatility::Stable,
-            "v" => Volatility::Volatile,
-            _ => return Err(Error::InvalidCatalog),
-        };
         Ok((Arc::new(SqlFunction {
             notices, defaults, atomic,
             strict: p.proisstrict != 0,
-            volatility,
+            volatility: p.provolatile,
             oid: p.oid,
             args,
             result,
@@ -142,7 +147,7 @@ impl Resolver<'_, '_> {
         self.find_in_path(schema, |ns| {
             Ok(self
                 .reader
-                .lookup::<Proc>(Oid(2691), &procedure_key(name, args, ns))?
+                .lookup::<Proc>(Proc::SIGNATURE_INDEX, &procedure_key(name, args, ns))?
                 .map(|p| p.oid))
         })
     }
@@ -207,7 +212,7 @@ impl Resolver<'_, '_> {
             if p.oid == Proc::PLPGSQL_HANDLER || p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
                 return Err(Error::WrongObjectType);
             }
-            Ok(Candidate::Builtin(function_row(p)?))
+            Ok(Candidate::Builtin(self.validate_procedure(p)?))
         }
     }
 
@@ -224,6 +229,8 @@ impl Resolver<'_, '_> {
             .map(|v| argument_vector(&v));
         self.matching_procedures(schema, name, Some(args.len()), known.as_deref())?
             .into_iter()
+            .filter(|p| sql_types::postgres::builtins::procedure::signature(p.oid)
+                .is_none_or(|entry| !entry.support_only))
             .map(|p| self.candidate(p))
             .collect()
     }
@@ -236,7 +243,7 @@ impl Resolver<'_, '_> {
             namespaces.insert(ns);
         }
         Ok(self.reader.all::<Proc>()?.into_iter()
-            .filter(|p| p.prokind != "p" && namespaces.contains(&p.pronamespace))
+            .filter(|p| p.prokind != ProcedureKind::Procedure && namespaces.contains(&p.pronamespace))
             .map(|p| p.oid)
             .collect())
     }
@@ -255,14 +262,7 @@ impl Resolver<'_, '_> {
         };
         let visible = self.procedure_oids(None, &p.proname)?;
         if visible == [oid] {
-            // PostgreSQL also qualifies builtin overloads not yet present
-            // in our seed. Preserve that information after resolving local
-            // shadowing and overloads against the statement snapshot.
-            return Ok(if p.pronamespace == PG_CATALOG && sql_types::postgres::routines::routine(oid).is_some() {
-                sql_types::postgres::routines::procedure_label(oid).into_owned()
-            } else {
-                identifier::quote(p.proname)
-            });
+            return Ok(p.unqualified_label());
         }
         let name = identifier::quote(p.proname);
         let ns = self.reader.require::<Namespace>(p.pronamespace)?;
@@ -290,7 +290,7 @@ impl Resolver<'_, '_> {
             if path.is_empty() && ns == PG_CATALOG {
                 if let Some(signature) = known {
                     let key = procedure_key(name, signature, ns);
-                    if let Some(row) = self.reader.lookup::<Proc>(Oid(2691), &key)? {
+                    if let Some(row) = self.reader.lookup::<Proc>(Proc::SIGNATURE_INDEX, &key)? {
                         if !row.user_defined() {
                             return Ok(vec![row]);
                         }
@@ -301,7 +301,7 @@ impl Resolver<'_, '_> {
         }
         // The first schema providing a given signature hides only that
         // signature. Other overloads stay eligible for implicit coercion.
-        let mut rows = self.reader.named::<Proc>(Oid(2691), name)?;
+        let mut rows = self.reader.procedures_named(name)?;
         rows.retain(|p| {
             arity.is_none_or(|n| {
                 let count = n as i64;

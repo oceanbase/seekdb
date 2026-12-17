@@ -182,10 +182,10 @@ impl Resolver<'_, '_> {
         let lang = self.reader.require::<Language>(p.prolang)?;
         let args = self.function_arguments(oid)?.ok_or(Error::InvalidCatalog)?;
         let result = self.function_result(oid)?.ok_or(Error::InvalidCatalog)?;
-        let volatility = match p.provolatile.as_str() {
-            "i" => " IMMUTABLE",
-            "s" => " STABLE",
-            _ => "",
+        let volatility = match p.provolatile {
+            Volatility::Immutable => " IMMUTABLE",
+            Volatility::Stable => " STABLE",
+            Volatility::Volatile => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
         let body = if p.prosqlbody.is_some() {
@@ -486,7 +486,7 @@ impl Resolver<'_, '_> {
         let operator = matches!(expr, query::Expr::Call {
             function: query::Function::Procedure(proc), ..
         } if proc.operator.is_some());
-        if pretty && (operator || matches!(expr, query::Expr::Predicate(_) | query::Expr::Arithmetic(_))) {
+        if pretty && (operator || matches!(expr, query::Expr::Predicate(_))) {
             if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                 return Ok(body.to_owned());
             }

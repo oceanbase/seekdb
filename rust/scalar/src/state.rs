@@ -1,0 +1,212 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A site's arguments live only during one invocation. Take the empty buffer
+//! out before descending so a nested call can borrow its own slots freely.
+
+use crate::{Error, EvalContext, PhysicalExpr, ScalarValue};
+use sql_function::FunctionInfo;
+use std::{cell::RefCell, sync::Arc};
+
+#[derive(Default)]
+pub struct ExpressionState {
+    arguments: RefCell<Vec<Vec<ScalarValue>>>,
+}
+
+impl ExpressionState {
+    pub(super) fn invoke<'a>(
+        &self,
+        site: usize,
+        function: &FunctionInfo,
+        arguments: &'a [Arc<PhysicalExpr>],
+        evaluate: impl Fn(&'a Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
+        context: EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        let mut values = {
+            let mut slots = self.arguments.borrow_mut();
+            if slots.len() <= site {
+                slots.resize_with(site + 1, Vec::new);
+            }
+            std::mem::take(&mut slots[site])
+        };
+        let result = (|| {
+            values.reserve(arguments.len());
+            for (index, argument) in arguments.iter().enumerate() {
+                context.check_iteration(index)?;
+                values.push(evaluate(argument)?);
+            }
+            Ok(function.invoke(&values, &context.functions)?)
+        })();
+        // Drop owned strings and decimals on both success and failure.
+        values.clear();
+        self.arguments.borrow_mut()[site] = values;
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{test_call, with_test_context, InputSlot, PhysicalExprKind};
+    use sql_function::test_support::{counts, reset_counts, Counts};
+    use sql_types::{postgres::builtins::procedure, Oid};
+
+    fn call<const N: usize>(
+        site: usize,
+        oid: Oid,
+        arguments: [Arc<PhysicalExpr>; N],
+    ) -> Arc<PhysicalExpr> {
+        let mut node = test_call(oid, arguments);
+        let PhysicalExprKind::Call {
+            site: index,
+            function,
+            ..
+        } = &mut node
+        else {
+            unreachable!()
+        };
+        *index = site;
+        let result = function.description().return_type.clone();
+        PhysicalExpr::try_new(node, result).unwrap()
+    }
+
+    fn buffers(state: &ExpressionState) -> Vec<(*const ScalarValue, usize)> {
+        state
+            .arguments
+            .borrow()
+            .iter()
+            .map(|arguments| {
+                assert!(arguments.is_empty());
+                (arguments.as_ptr(), arguments.capacity())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scans_prepare_once_and_reuse_argument_storage() {
+        reset_counts();
+        let text = Oid::TEXT.sql_type();
+        let integer = Oid::INT4.sql_type();
+        let lower = call(
+            0,
+            procedure::LOWER,
+            [PhysicalExpr::input(InputSlot(0), text.clone())],
+        );
+        let plus = call(
+            1,
+            procedure::INT4PL,
+            [
+                PhysicalExpr::input(InputSlot(1), integer.clone()),
+                PhysicalExpr::constant(ScalarValue::integer(1), integer),
+            ],
+        );
+        assert_eq!(
+            counts(),
+            Counts {
+                prepare: 2,
+                lookup: 2,
+                invoke: 0
+            }
+        );
+        with_test_context(|context| {
+            let mut row = [
+                ScalarValue::from_bytes(&text, b"NAME").unwrap(),
+                ScalarValue::integer(1),
+            ];
+            let evaluate = |row: &[ScalarValue]| {
+                assert_eq!(
+                    lower
+                        .evaluate_with_context(row, context)
+                        .unwrap()
+                        .as_bytes()
+                        .unwrap(),
+                    Some(&b"name"[..])
+                );
+                assert_eq!(
+                    plus.evaluate_with_context(row, context)
+                        .unwrap()
+                        .as_i64()
+                        .unwrap(),
+                    Some(2)
+                );
+            };
+            evaluate(&row);
+            let first = buffers(context.state);
+            assert_eq!(first.len(), 2);
+            assert_eq!(counts().invoke, 2);
+            for _ in 1..1024 {
+                evaluate(&row);
+            }
+            row[0] = ScalarValue::NULL;
+            assert_eq!(
+                lower.evaluate_with_context(&row, context),
+                Ok(ScalarValue::NULL)
+            );
+            assert_eq!(buffers(context.state), first);
+            assert_eq!(
+                counts(),
+                Counts {
+                    prepare: 2,
+                    lookup: 2,
+                    invoke: 2048
+                }
+            );
+        });
+    }
+
+    #[test]
+    fn nested_calls_release_arguments_after_errors_and_isolate_executions() {
+        let text = Oid::TEXT.sql_type();
+        let integer = Oid::INT4.sql_type();
+        let start = PhysicalExpr::constant(ScalarValue::integer(2), integer.clone());
+        let substring = call(
+            0,
+            procedure::SUBSTR_TEXT_INT4_INT4,
+            [
+                PhysicalExpr::input(InputSlot(0), text.clone()),
+                start,
+                PhysicalExpr::input(InputSlot(1), integer),
+            ],
+        );
+        let lower = call(1, procedure::LOWER, [substring]);
+        let short = ScalarValue::from_bytes(&text, b"ABCD").unwrap();
+        let long = ScalarValue::from_bytes(&text, &vec![b'X'; 4096]).unwrap();
+        with_test_context(|first| {
+            with_test_context(|second| {
+                let evaluate = |context, input, length| {
+                    lower.evaluate_with_context(&[input, ScalarValue::integer(length)], context)
+                };
+                assert_eq!(
+                    evaluate(first, short.clone(), -1),
+                    Err(Error::NegativeSubstringLength)
+                );
+                let first_buffers = buffers(first.state);
+                assert_eq!(
+                    evaluate(second, long, 4095)
+                        .unwrap()
+                        .as_bytes()
+                        .unwrap()
+                        .unwrap(),
+                    vec![b'x'; 4095]
+                );
+                assert_ne!(first_buffers, buffers(second.state));
+                assert_eq!(
+                    evaluate(first, short, 2).unwrap().as_bytes().unwrap(),
+                    Some(&b"bc"[..])
+                );
+                assert_eq!(buffers(first.state), first_buffers);
+            })
+        });
+    }
+}

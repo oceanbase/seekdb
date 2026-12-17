@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{
-    BindingCatalog, RangeTableEntry, RelationRef, ColumnScope, ConcatSyntax, Expr, BindingContext, RelationIndex,
-    ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
-};
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckKind {
     Expression,
@@ -59,118 +54,6 @@ pub(crate) fn plan_check(
         0
     };
     CheckPlan::Bind { optimizer_flags }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoredExpression {
-    Check,
-    GeneratedInteger,
-    GeneratedText,
-    DefaultInteger,
-    DefaultText,
-}
-
-pub(crate) fn bind_stored_expression(
-    node: &parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: BindingContext<'_>,
-    catalog: &impl BindingCatalog,
-) -> Option<Expr> {
-    let table = table.map(|mut table| {
-        table.columns.retain(|column| {
-            column.visibility != ColumnVisibility::Hidden && !column.auto_increment
-                && (kind == StoredExpression::Check || !column.generated)
-        });
-        ScopedTable {
-            id: RelationIndex(relation),
-            relation: RangeTableEntry::Table(RelationRef {
-                only: false,
-                id: table.id, version: table.version, schema: Vec::new(), name: Vec::new(), alias: None,
-                schema_explicit: false, index_hints: None, sampling: None, snapshot: None, partitions: None,
-            }),
-            columns: table.columns,
-            has_triggers: table.has_triggers,
-            null_extended: false,
-        }
-    });
-    let scope = Namespace::from_tables(table.as_slice());
-    let input = OperandInput::read(node, context)?;
-    let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
-    let supported = match kind {
-        StoredExpression::Check => matches!(bound,
-            Expr::Predicate(_) | Expr::Boolean(_) | Expr::SignedInteger { .. })
-            && supported_operand(&bound),
-        StoredExpression::GeneratedInteger | StoredExpression::DefaultInteger => matches!(bound, Expr::Arithmetic(_))
-            && is_integer_expression(&bound),
-        StoredExpression::GeneratedText | StoredExpression::DefaultText => matches!(bound,
-            Expr::CaseConversion { .. } | Expr::Concat { .. } | Expr::StringEdit { .. })
-            && is_text(&bound) && is_text_expression(&bound),
-    };
-    supported.then_some(bound)
-}
-
-fn is_text_expression(expression: &Expr) -> bool {
-    use parser::expression::StringEditFunction::{Left, Right, Substring};
-
-    match expression {
-        Expr::Null => true,
-        Expr::Column(_) | Expr::Literal(_) => is_text(expression),
-        Expr::CaseConversion { operands, .. }
-        | Expr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
-            operands.iter().all(is_text_expression)
-        }
-        Expr::StringEdit { function: Left | Right | Substring, operands, .. } => {
-            operands.split_first().is_some_and(|(value, positions)| {
-                is_text_expression(value) && positions.iter().all(is_integer_expression)
-            })
-        }
-        _ => false,
-    }
-}
-
-fn is_integer_expression(expression: &Expr) -> bool {
-    match expression {
-        Expr::Null | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => {
-            true
-        }
-        Expr::Column(_) => expression
-            .operand_type()
-            .is_some_and(|column_type| column_type.is_integer()),
-        Expr::Arithmetic(arithmetic) => {
-            is_integer_expression(&arithmetic.left) && is_integer_expression(&arithmetic.right)
-        }
-        _ => false,
-    }
-}
-
-fn supported_operand(expression: &Expr) -> bool {
-    match expression {
-        Expr::Null
-        | Expr::Boolean(_)
-        | Expr::SignedInteger { .. }
-        | Expr::UnsignedInteger { .. } => true,
-        Expr::Column(_) => {
-            expression
-                .operand_type()
-                .is_some_and(|column| column.is_integer())
-                || is_text(expression)
-        }
-        Expr::Literal(_) => is_text(expression),
-        Expr::StringLength { operands, .. } => operands
-            .iter()
-            .all(|operand| matches!(operand, Expr::Null) || is_text(operand)),
-        Expr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right]
-            .into_iter()
-            .all(|operand| !is_text(operand) && supported_operand(operand)),
-        Expr::Predicate(predicate) => {
-            !predicate.any_operand(|operand| !supported_operand(operand))
-        }
-        _ => false,
-    }
-}
-
-fn is_text(expression: &Expr) -> bool {
-    expression
-        .operand_type()
-        .is_some_and(|column_type| column_type.is_text() || column_type.is_varbinary())
 }
 
 #[cfg(test)]

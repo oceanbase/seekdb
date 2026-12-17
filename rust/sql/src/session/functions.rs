@@ -12,6 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::{catalog::ProcedureLabels, SelectColumn};
+use executor::ExecContext;
+use scalar::{EvalContext, ExecControl, ExpressionState};
+use sql_function::{ExecutionServices, FunctionContext, FunctionError};
+use sql_types::Oid;
+use std::borrow::Cow;
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+use std::time::Instant;
 use super::{system_view, Access, Key, Session, SessionSettings};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::routines::SessionFunction;
@@ -121,6 +129,19 @@ fn size_pretty(bytes: i64) -> String {
 pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
+    statement: sql_session::StatementSession<'a>,
+    clock: crate::temporal::StatementClock,
+    names: crate::RelationNames<'a>,
+    counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
+    control: ExecControl<'a>,
+    expressions: ExpressionState,
+    namespace: OnceCell<Option<String>>,
+    labels: OnceCell<Arc<ProcedureLabels>>,
+    service_error: RefCell<Option<error::Error>>,
+    #[cfg(test)]
+    namespace_loads: std::cell::Cell<usize>,
+    #[cfg(test)]
+    label_loads: std::cell::Cell<usize>,
     pending: RefCell<Option<Box<SessionSettings>>>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
@@ -135,6 +156,19 @@ impl<'a> Calls<'a> {
         Self {
             session,
             access,
+            statement: session.state.begin_statement(),
+            clock: crate::temporal::StatementClock::new(session.time_zone()),
+            names: crate::RelationNames::new(access),
+            counters: RefCell::default(),
+            control: ExecControl::default(),
+            expressions: ExpressionState::default(),
+            namespace: OnceCell::new(),
+            labels: OnceCell::new(),
+            service_error: RefCell::new(None),
+            #[cfg(test)]
+            namespace_loads: Default::default(),
+            #[cfg(test)]
+            label_loads: Default::default(),
             pending: RefCell::default(),
             checks: None,
             schema: RefCell::default(),
@@ -153,10 +187,62 @@ impl<'a> Calls<'a> {
         &self,
         run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let zone = crate::temporal::StatementClock::new(self.session.time_zone());
-        self.access.evaluate(self.session.transaction_timestamp, &self.session.sequences, |_, eval| {
-            run(scalar::EvalContext { functions: Some(self), notice: Some(&|message| self.session.function_notice(message)), time_zone: Some(&zone), ..eval })
-        })
+        let notice = |message| self.session.function_notice(message);
+        run(EvalContext { notice: Some(&notice), ..self.context() })
+            .map_err(|error| self.execution_error(error))
+    }
+
+    fn context(&self) -> EvalContext<'_> {
+        let functions = FunctionContext {
+            session: &self.statement,
+            services: self,
+            control: &self.control,
+        };
+        EvalContext {
+            statement_timestamp: Some(self.session.transaction_timestamp),
+            ..EvalContext::new(functions, &self.expressions, self.control)
+        }
+    }
+
+    // sql-function cannot depend on catalog or error. Recover the original
+    // diagnostic at the boundary of the execution attempt.
+    fn service_failure(&self, error: error::Error) -> FunctionError {
+        self.service_error.borrow_mut().get_or_insert(error);
+        FunctionError::Service
+    }
+
+    pub(super) fn execution_error(&self, error: error::Error) -> error::Error {
+        self.service_error.take().unwrap_or(error)
+    }
+
+    fn procedure_labels(&self) -> error::Result<&Arc<ProcedureLabels>> {
+        if let Some(labels) = self.labels.get() {
+            return Ok(labels);
+        }
+        #[cfg(test)]
+        self.label_loads.set(self.label_loads.get() + 1);
+        let labels = ProcedureLabels::load(self.access.resolver()?)?;
+        Ok(self.labels.get_or_init(|| Arc::new(labels)))
+    }
+
+    /// Only a non-null regproc value sent in this batch needs display names.
+    /// The prepared metadata and reusable plan columns never retain the map.
+    pub(crate) fn output_columns<'columns>(
+        &self,
+        columns: &'columns [SelectColumn],
+        batch: &[Vec<ScalarValue>],
+    ) -> error::Result<Cow<'columns, [SelectColumn]>> {
+        let mut output = Cow::Borrowed(columns);
+        for (index, column) in columns.iter().enumerate() {
+            if column.descriptor.sql_type.oid() == Oid::REGPROC
+                && batch
+                    .iter()
+                    .any(|row| row.get(index).is_some_and(|value| !value.is_null()))
+            {
+                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.clone());
+            }
+        }
+        Ok(output)
     }
 
     pub(super) fn changes(self) -> Option<Box<SessionSettings>> {
@@ -446,6 +532,8 @@ Ok(self.access.resolver()?.constraint_definition(
                 if let Some(schema) = self.schema.borrow().as_ref() {
                     return Ok(schema.clone());
                 }
+                #[cfg(test)]
+                self.namespace_loads.set(self.namespace_loads.get() + 1);
                 let pending = self.pending.borrow();
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
                 let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
@@ -510,7 +598,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(tx.id() as i64))
             }
-            (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
+            (BackendPid, []) => Ok(ScalarValue::bigint(self.session.state.client_id() as i32 as i64)),
             (IsBlocked, [pid, ids]) =>{let pid=pid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let ids=ids.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let owners =
@@ -598,8 +686,8 @@ Ok(self.access.resolver()?.constraint_definition(
     }
 }
 
-impl scalar::SessionFunctions for Calls<'_> {
-    fn call_set(
+impl Calls<'_> {
+    fn invoke_set(
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
@@ -668,12 +756,72 @@ Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))
         }
     }
 
-    fn call(
-        &self,
-        function: SessionFunction,
-        arguments: &[ScalarValue],
-    ) -> Result<ScalarValue, scalar::Error> {
-        self.invoke(function, arguments).map_err(function_error)
+}
+
+impl ExecutionServices for Calls<'_> {
+    fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {
+        Some(self.call(function, arguments))
+    }
+
+    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        self.invoke(function, arguments).map_err(|error| self.service_failure(error))
+    }
+
+    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
+        -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
+        self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
+    }
+
+    fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
+        Some(&self.clock)
+    }
+
+    fn next_value(&self, oid: Oid) -> Result<i64, FunctionError> {
+        self.access.next_sequence_value(oid, &self.counters, &self.session.sequences)
+            .map_err(|error| self.service_failure(error))
+    }
+
+    fn serial_sequence(&self, name: &str, column: &str) -> Result<ScalarValue, FunctionError> {
+        self.access.serial_sequence(name, column).map_err(|error| self.service_failure(error))
+    }
+
+    fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
+        self.names.convert(value).map_err(|error| self.service_failure(error.into()))
+    }
+
+    fn view_definition(&self, value: &ScalarValue, pretty: bool) -> Result<ScalarValue, FunctionError> {
+        system_view::definition(self.access, value, pretty).map_err(|error| self.service_failure(error.into()))
+    }
+
+    fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
+        if let Some(namespace) = self.namespace.get() {
+            return Ok(namespace.as_deref());
+        }
+        #[cfg(test)]
+        self.namespace_loads.set(self.namespace_loads.get() + 1);
+        let namespace = self
+            .access
+            .resolver()
+            .and_then(|resolver| Ok(resolver.current_schema()?))
+            .map_err(|error| self.service_failure(error))?;
+        Ok(self
+            .namespace
+            .get_or_init(|| namespace.map(str::to_owned))
+            .as_deref())
+    }
+
+    fn client_is_blocked_by(&self, client_id: u32, owners: &[u32]) -> Result<bool, FunctionError> {
+        Ok(self
+            .access
+            .instance
+            .engine()
+            .client_is_blocked_by(client_id, owners))
+    }
+
+    fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError> {
+        self.procedure_labels()
+            .map(|labels| labels.label(function_oid))
+            .map_err(|error| self.service_failure(error))
     }
 }
 
@@ -685,6 +833,64 @@ fn function_error(error: error::Error) -> scalar::Error {
 }
 
 impl Session {
+    /// The frontend probe can touch a socket and take a lock. Share the same
+    /// clock sample as deadline checks and throttle polling across workers.
+    pub(super) fn cancellation_probe(&self) -> impl Fn(Instant) -> bool + Sync + use<> {
+        const POLL_INTERVAL_MS: u64 = 10;
+        let check = self.disconnected.clone();
+        let started = Instant::now();
+        let next_poll = AtomicU64::new(0);
+        move |now| {
+            let elapsed = now.saturating_duration_since(started).as_millis() as u64;
+            let next = next_poll.load(Ordering::Relaxed);
+            elapsed >= next
+                && next_poll
+                    .compare_exchange(
+                        next,
+                        elapsed + POLL_INTERVAL_MS,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                && check()
+        }
+    }
+
+    pub(super) fn read_control<'a>(
+        &self,
+        probe: &'a (dyn Fn(Instant) -> bool + Sync),
+    ) -> ExecContext<'a> {
+        let statement = self
+            .timeout(variables::Key::QueryTimeout)
+            .and_then(|timeout| Instant::now().checked_add(timeout));
+        let transaction = self.active.as_ref().and_then(engine::Transaction::deadline);
+        let control = match (statement, transaction) {
+            (Some(end), Some(transaction)) if transaction <= end => {
+                ExecContext::transaction_deadline(transaction, None)
+            }
+            (Some(end), _) => ExecContext::new(end, None),
+            (None, Some(transaction)) => ExecContext::transaction_deadline(transaction, None),
+            (None, None) => ExecContext::default(),
+        };
+        control.with_cancellation_probe(probe)
+    }
+
+    pub(super) fn publish_read(
+        &mut self,
+        changes: Option<Box<SessionSettings>>,
+        control: ExecContext<'_>,
+    ) -> error::Result<()> {
+        if changes.is_some() {
+            control.check()?;
+            // A short query can finish inside one polling interval.
+            if (self.disconnected)() {
+                return Err(executor::ReadInterruption::Cancelled.into());
+            }
+            self.publish_settings(changes);
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) {
         if let Some(mut settings) = changes {
             if self.active.is_none() {
@@ -692,5 +898,93 @@ impl Session {
             }
             self.settings = *settings;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{compile_read, parse, tests::Instance};
+    use crate::{catalog::Parameters, system_view::text, Statement};
+    use std::num::NonZeroUsize;
+    use variables::instance::Config;
+
+    #[test]
+    fn snapshot_services_load_only_for_evaluated_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = Instance::open(directory.path()).unwrap();
+        let config =
+            Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+        let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+        session.start(None).unwrap();
+        let access = session.read_access().unwrap();
+
+        let run = |source: &[u8], functions: &Calls<'_>| {
+            let parsed = parse(source, session.compile_settings()).unwrap();
+            let Statement::Select { query, .. } = parsed.classify().unwrap() else {
+                panic!()
+            };
+            let plan = compile_read(&access, query, Parameters::Simple).unwrap();
+            let mut rows = Vec::new();
+            plan.execute(
+                &[],
+                &access,
+                Default::default(),
+                functions.context(),
+                |mut batches| {
+                    while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                        let columns = functions.output_columns(plan.columns(), &batch)?;
+                        if columns[0].descriptor.sql_type.oid() == Oid::REGPROC
+                            && !batch[0][0].is_null()
+                        {
+                            let labels = columns[0].procedure_labels.as_ref().unwrap();
+                            assert!(Arc::ptr_eq(labels, functions.labels.get().unwrap()));
+                            assert!(plan.columns()[0].procedure_labels.is_none());
+                        }
+                        rows.extend(batch);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            rows
+        };
+        let ordinary = Calls::new(&session, &access);
+        assert_eq!(run(b"SELECT lower('ABC')", &ordinary), [vec![text("abc")]]);
+        assert_eq!(ordinary.namespace_loads.get(), 0);
+        assert_eq!(ordinary.label_loads.get(), 0);
+        assert!(ordinary.changes().is_none());
+
+        let skipped = Calls::new(&session, &access);
+        let rows = run(
+            b"SELECT CASE WHEN false THEN current_schema() ELSE NULL END,
+            CASE WHEN false THEN concat(65::regproc) ELSE 'ok' END, NULL::regproc",
+            &skipped,
+        );
+        assert_eq!(
+            rows,
+            [vec![ScalarValue::NULL, text("ok"), ScalarValue::NULL]]
+        );
+        assert_eq!(skipped.namespace_loads.get(), 0);
+        assert_eq!(skipped.label_loads.get(), 0);
+
+        let reached = Calls::new(&session, &access);
+        let rows = run(
+            b"SELECT 65::regproc, (65::regproc)::text, concat(65::regproc),
+            current_schema(), current_schema() FROM pg_proc LIMIT 100",
+            &reached,
+        );
+        assert_eq!(rows.len(), 100);
+        assert_eq!(
+            &rows[0][1..],
+            &[
+                text("int4eq"),
+                text("int4eq"),
+                text("public"),
+                text("public")
+            ]
+        );
+        assert_eq!(reached.namespace_loads.get(), 1);
+        assert_eq!(reached.label_loads.get(), 1);
     }
 }

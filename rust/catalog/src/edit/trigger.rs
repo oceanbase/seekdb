@@ -56,8 +56,8 @@ impl CatalogEdit<'_> {
             proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
             proisstrict: 0,
             proretset: 0,
-            provolatile: "v".into(),
-            prokind: "f".into(),
+            provolatile: sql_types::postgres::routines::Volatility::Volatile,
+            prokind: sql_types::postgres::routines::ProcedureKind::Function,
             prosrc: source,
             _body: serde_json::to_vec(commands).map_err(|_| Error::InvalidCatalog)?,
         };

@@ -18,6 +18,7 @@ use catalog_types::{
     native_table::VersionedColumns,
 };
 use sql_types::IntegerWidth;
+use sql_types::postgres::routines::{Coercion, ProcedureKind, Volatility};
 use storage_row::{Encoder, Fields, Layout};
 
 pub(crate) struct IndexDefinition {
@@ -259,6 +260,7 @@ macro_rules! stored {
     (CHAR_ARRAY) => { String };
     (OID_ARRAY) => { String };
     (PG_NODE_TREE) => { String };
+    (CHAR($domain:ident)) => { $domain };
     (CHAR) => { String };
     (INT2_VECTOR) => { String };
     (INT2_ARRAY) => { String };
@@ -321,16 +323,64 @@ macro_rules! key_parts {
     }};
 }
 
+mod codes;
+pub(crate) use codes::*;
+
+// The DDL model uses an empty string for an unset flag. Its PostgreSQL
+// "char" representation is one zero byte, including during SQL heap scans.
+fn encode_flag(flag: &str) -> Result<Vec<u8>> {
+    match flag.as_bytes() {
+        [] => Ok(vec![0]),
+        [byte] if byte.is_ascii() && *byte != 0 => Ok(vec![*byte]),
+        _ => Err(Error::InvalidCatalog),
+    }
+}
+
+fn decode_flag(bytes: Option<&[u8]>) -> Option<String> {
+    match bytes? {
+        [0] => Some(String::new()),
+        [byte] if byte.is_ascii() => Some(char::from(*byte).to_string()),
+        _ => None,
+    }
+}
+
+#[test]
+fn catalog_flags_store_exactly_one_byte() {
+    for (flag, byte) in [("", 0), ("a", b'a')] {
+        let stored = encode_flag(flag).unwrap();
+        assert_eq!(stored, [byte]);
+        assert_eq!(decode_flag(Some(&stored)).as_deref(), Some(flag));
+    }
+    assert!(encode_flag("ab").is_err());
+    assert!(encode_flag("\0").is_err());
+    assert_eq!(decode_flag(Some(&[])), None);
+    assert_eq!(decode_flag(Some(b"ab")), None);
+    assert_eq!(decode_flag(None), None);
+}
+
+macro_rules! field_codec {
+    (encode $value:expr, CHAR) => { Some(encode_flag(&$value)?) };
+    (decode $value:expr, CHAR) => { decode_flag($value) };
+    (encode $value:expr, $ty:ident $(($domain:ident))?) => { $value.field_bytes() };
+    (decode $value:expr, $ty:ident $(($domain:ident))?) => {
+        <stored!($ty $(($domain))?)>::parse($value)
+    };
+}
+
 macro_rules! relations {
     ($(table $row:ident $name:ident $oid:literal $shared:literal {
-        $key:ident: $key_ty:ident, $($field:ident: $ty:ident,)+
+        $key:ident: $key_ty:ident, $($field:ident: $ty:ident $(($domain:ident))?,)+
     }
     $(primary $pk:literal $pkname:ident ($($pkfield:ident),+);)?
-    $(index $id:literal $index:ident ($($part:ident),+) $unique:literal;)*
+    $(index $id:literal $index:ident ($($part:ident),+) $unique:literal $(as $access:ident)?;)*
     )+) => {
         $(
         #[derive(Clone, Debug, PartialEq, Eq)]
-        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty),)+ }
+        pub struct $row { pub $key:stored!($key_ty), $(pub $field:stored!($ty $(($domain))?),)+ }
+        // A lookup refers to the index declared on its row type.
+        impl $row {
+            $($(pub(crate) const $access: Oid = Oid($id);)?)*
+        }
         impl Record for $row {
             const DEF: Definition = Definition {
                 oid:Oid($oid), name:stringify!($name), shared:$shared,
@@ -346,8 +396,8 @@ macro_rules! relations {
                 ],
                 validate: super::storage::validate_records::<$row>,
                 schema: || {
-                    let mut columns = vec![column::<i64>(stringify!($key), 0, field_type!($key_ty))];
-                    $(columns.push(column::<stored!($ty)>(stringify!($field), columns.len(), field_type!($ty)));)+
+                    let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
+                    $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
                     VersionedColumns::initial(columns)
                 }
             };
@@ -368,7 +418,7 @@ macro_rules! relations {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
-                encoder.push(id, self.$field.field_bytes().as_deref()).ok_or(Error::InvalidCatalog)?;)+
+                encoder.push(id, field_codec!(encode self.$field, $ty $(($domain))?).as_deref()).ok_or(Error::InvalidCatalog)?;)+
                 encoder.finish_image(0).ok_or(Error::InvalidCatalog)
             }
             fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
@@ -378,8 +428,10 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
-                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..]))) || fields.next_encoded_field() != Some(None) {
+                let $field = field_codec!(decode raw, $ty $(($domain))?).ok_or_else(bad)?;)+
+                if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
+                    || fields.next_encoded_field() != Some(None)
+                {
                     return Err(bad());
                 }
                 Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })
@@ -462,7 +514,7 @@ relations! {
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
     }
     primary 2672 pg_database_oid_index (oid);
-    index 2671 pg_database_datname_index (datname) true;
+    index 2671 pg_database_datname_index (datname) true as NAME_INDEX;
 
     table Tablespace pg_tablespace 1213 true {
         oid: OID, spcname: NAME, spcowner: OID, spcacl: Acl, spcoptions: OptionalArray,
@@ -519,17 +571,17 @@ relations! {
         oid: OID, nspname: NAME, nspowner: OID, nspacl: Acl,
     }
     primary 2685 pg_namespace_oid_index (oid);
-    index 2684 pg_namespace_nspname_index (nspname) true;
+    index 2684 pg_namespace_nspname_index (nspname) true as NAME_INDEX;
 
     table AccessMethod pg_am 2601 false {
-        oid: OID, amname: NAME, amtype: CHAR, amhandler: REGPROC,
+        oid: OID, amname: NAME, amtype: CHAR(AccessMethodKind), amhandler: REGPROC,
     }
     primary 2652 pg_am_oid_index (oid);
     index 2651 pg_am_name_index (amname) true;
 
     table AccessOperator pg_amop 2602 false {
         oid: OID, amopfamily: OID, amoplefttype: OID, amoprighttype: OID, amopstrategy: INT2,
-        amoppurpose: CHAR, amopopr: OID, amopmethod: OID, amopsortfamily: OID,
+        amoppurpose: CHAR(OperatorPurpose), amopopr: OID, amopmethod: OID, amopsortfamily: OID,
     }
     primary 2756 pg_amop_oid_index (oid);
     index 2653 pg_amop_fam_strat_index (amopfamily, amoplefttype, amoprighttype, amopstrategy) true;
@@ -561,7 +613,7 @@ relations! {
         collcollate: OptionalText, collctype: OptionalText, colllocale: OptionalText, collicurules: OptionalText,
     }
     primary 3085 pg_collation_oid_index (oid);
-    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true;
+    index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true as NAME_INDEX;
 
     table DefaultAcl pg_default_acl 826 false {
         oid: OID, defaclrole: OID, defaclnamespace: OID, defaclobjtype: CHAR, defaclacl: Acl,
@@ -674,7 +726,7 @@ relations! {
         _generation: HiddenInt,
     }
     primary 2662 pg_class_oid_index (oid);
-    index 2663 pg_class_relname_nsp_index (relname, relnamespace) true;
+    index 2663 pg_class_relname_nsp_index (relname, relnamespace) true as NAME_INDEX;
     index 3455 pg_class_tblspc_relfilenode_index (reltablespace, relfilenode) false;
 
     table Attribute pg_attribute 1249 false {
@@ -695,7 +747,7 @@ relations! {
         typowner: OID, typdefault: OptionalText, typdefaultbin: OptionalNode, typacl: Acl,
     }
     primary 2703 pg_type_oid_index (oid);
-    index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
+    index 2704 pg_type_typname_nsp_index (typname, typnamespace) true as NAME_INDEX;
 
     table RangeDefinition pg_range 3541 false {
         rngtypid: OID, rngsubtype: OID, rngmultitypid: OID, rngcollation: OID, rngsubopc: OID,
@@ -711,7 +763,7 @@ relations! {
     }
     primary 3502 pg_enum_oid_index (oid);
     index 3503 pg_enum_typid_label_index (enumtypid, enumlabel) true;
-    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true;
+    index 3534 pg_enum_typid_sortorder_index (enumtypid, enumsortorder) true as ORDER_INDEX;
 
     table IndexEntry pg_index 2610 false {
         indexrelid: OID, indrelid: OID, indisunique: BOOL, indisprimary: BOOL, indisexclusion: BOOL,
@@ -720,7 +772,7 @@ relations! {
         indclass: OID_VECTOR, indoption: INT2_VECTOR, indpred: OptionalNode, indexprs: OptionalNode, _column: HiddenInt,
     }
     primary 2679 pg_index_indexrelid_index (indexrelid);
-    index 2678 pg_index_indrelid_index (indrelid) false;
+    index 2678 pg_index_indrelid_index (indrelid) false as RELATION_INDEX;
 
     table Constraint pg_constraint 2606 false {
         oid: OID, conname: NAME, connamespace: OID, contype: CHAR, conrelid: OID,
@@ -732,7 +784,7 @@ relations! {
     }
     primary 2667 pg_constraint_oid_index (oid);
     index 2664 pg_constraint_conname_nsp_index (conname, connamespace) false;
-    index 2665 pg_constraint_conrelid_contypid_conname_index (conrelid) false;
+    index 2665 pg_constraint_conrelid_contypid_conname_index (conrelid) false as RELATION_INDEX;
     index 2666 pg_constraint_contypid_index (contypid) false;
     index 5003 pg_constraint_confrelid_index (confrelid) false;
 
@@ -746,7 +798,7 @@ relations! {
         oid: OID, adrelid: OID, adnum: INT2, adbin: PG_NODE_TREE,
     }
     primary 2657 pg_attrdef_oid_index (oid);
-    index 2656 pg_attrdef_adrelid_adnum_index (adrelid, adnum) true;
+    index 2656 pg_attrdef_adrelid_adnum_index (adrelid, adnum) true as ATTRIBUTE_INDEX;
 
     table Partitioned pg_partitioned_table 3350 false {
         partrelid: OID, partstrat: CHAR, partnatts: INT2, partdefid: OID, partattrs: INT2_VECTOR,
@@ -776,31 +828,43 @@ relations! {
         is_instead: BOOL, ev_qual: PG_NODE_TREE, ev_action: PG_NODE_TREE,
     }
     primary 2692 pg_rewrite_oid_index (oid);
-    index 2693 pg_rewrite_rel_rulename_index (ev_class, rulename) true;
+    index 2693 pg_rewrite_rel_rulename_index (ev_class, rulename) true as RELATION_NAME_INDEX;
 
     table Dependency pg_depend 2608 false {
         _key: HiddenInt, classid: OID, objid: OID, objsubid: INT4, refclassid: OID,
         refobjid: OID, refobjsubid: INT4, deptype: CHAR,
     }
-    index 2674 pg_depend_reference_index (refclassid, refobjid, refobjsubid) false;
-    index 2673 pg_depend_depender_index (classid, objid, objsubid) false;
+    index 2674 pg_depend_reference_index (refclassid, refobjid, refobjsubid) false as REFERENCE_INDEX;
+    index 2673 pg_depend_depender_index (classid, objid, objsubid) false as DEPENDER_INDEX;
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR, prokind: CHAR,
+        proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR(Volatility), prokind: CHAR(ProcedureKind),
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, proargnames: OptionalArray, pronargdefaults: INT2,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
-    index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
+    index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;
+
+    table Aggregate pg_aggregate 2600 false {
+        aggfnoid: REGPROC, aggkind: CHAR(AggregateKind), aggnumdirectargs: INT2,
+        aggtransfn: REGPROC, aggfinalfn: REGPROC, aggcombinefn: REGPROC,
+        aggserialfn: REGPROC, aggdeserialfn: REGPROC, aggmtransfn: REGPROC,
+        aggminvtransfn: REGPROC, aggmfinalfn: REGPROC, aggfinalextra: BOOL,
+        aggmfinalextra: BOOL, aggfinalmodify: CHAR(AggregateFinalModify), aggmfinalmodify: CHAR(AggregateFinalModify),
+        aggsortop: OID, aggtranstype: OID, aggtransspace: INT4,
+        aggmtranstype: OID, aggmtransspace: INT4, agginitval: OptionalText,
+        aggminitval: OptionalText,
+    }
+    primary 2650 pg_aggregate_fnoid_index (aggfnoid);
 
     table Cast pg_cast 2605 false {
         oid: OID, castsource: OID, casttarget: OID, castfunc: OID,
-        castcontext: CHAR, castmethod: CHAR,
+        castcontext: CHAR(Coercion), castmethod: CHAR(CastMethod),
     }
     primary 2660 pg_cast_oid_index (oid);
-    index 2661 pg_cast_source_target_index (castsource, casttarget) true;
+    index 2661 pg_cast_source_target_index (castsource, casttarget) true as SOURCE_TARGET_INDEX;
 
     table Conversion pg_conversion 2607 false {
         oid: OID, conname: NAME, connamespace: OID, conowner: OID, conforencoding: INT4,
@@ -841,7 +905,7 @@ relations! {
         oprresult: OID, oprcode: REGPROC, oprkind: CHAR,
     }
     primary 2688 pg_operator_oid_index (oid);
-    index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true;
+    index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;
 
 }
 
@@ -886,8 +950,4 @@ impl Inheritance {
             inhdetachpending: 0,
         }
     }
-}
-
-impl EnumMember {
-    pub(crate) const ORDER_INDEX: Oid = Oid(3534);
 }

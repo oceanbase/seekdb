@@ -36,5 +36,3 @@ pub struct BoundWriteFrom<'sql> {
 pub use query::{Query, ValuesColumn, RangeTableEntry, RelationRef};
 
 pub use query::TargetEntry;
-
-pub use query::ConcatSyntax;

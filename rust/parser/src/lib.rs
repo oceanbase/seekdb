@@ -52,7 +52,7 @@ pub use ast::{
     FrameUnit, FulltextMode, GeometryType, IndexHintKind, IndexParserProperty, IndexParserPropertyKind,
     InsertSource, IntoKind, JoinCondition, JoinKind, JsonColumnKind, JsonOptions, JsonResponse, JsonScalars,
     JsonStorageDefinition, JsonWrapper, Literal, LiteralKind, LiteralReference, LoadDuplicate,
-    LoadFormatKind, LoadLocation, MembershipSource, NodeKind, NthOrigin, NullTreatment, NumericSignMode,
+    LoadFormatKind, LoadLocation, MembershipSource, NodeKind, NumericSignMode,
     NumericSignResult, ParallelPolicy, ParameterError, ParseDiagnostic, ParseErrorKind, ParseMode,
     PartitionKind, PlPrefix, Privilege, PrivilegeObject, PrivilegeScope, PrivilegeTarget, ReadConsistency,
     RestoreParameter, RestoredParameter, RestoredSql, RoleSelection, RoutineDataAccess, SampleMethod,
@@ -103,7 +103,7 @@ pub use inspect::{
     GeneratedColumnMetadata, GeneratedColumnReferences, GeneratedColumnRole,
 };
 pub use lex::{
-    decode_binary_literal, identifier_requires_quotes, integer_literal_is_nonnegative, normalize_numeric_sign,
+    decode_binary_literal, identifier_requires_quotes, postgres_identifier_requires_quotes, integer_literal_is_nonnegative, normalize_numeric_sign,
 };
 pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError};
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};

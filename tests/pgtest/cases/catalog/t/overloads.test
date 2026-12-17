@@ -9,6 +9,9 @@ SELECT 4::int2 + 2.5 AS exact_sum, 1.25::numeric(4,1) AS rounded, 6::float8/4::f
 SELECT 1::int4 + '2' AS l, '4' + 2::bigint AS r, 3::float4 > 2::float8 AS gt, 2::float4+3::float8 AS f;
 SELECT 1 = '1' AS eq, '123'::text::int2 AS small_value, 12::bytea::int4 AS binary_value;
 SELECT current_setting('missing.test', true) AS absent;
+SELECT pg_catalog.int4(1::int8) AS exact_call, pg_catalog.int4('4') AS literal_cast, pg_catalog.int4('5'::text) AS text_cast, sqrt(9) AS root;
+--error 42725
+SELECT pg_catalog.int4(DISTINCT '4');
 --error 22P02
 SELECT 'abc'::int4;
 --error 22003
@@ -42,3 +45,10 @@ ROLLBACK;
 --start
 SELECT n,v FROM overloads WHERE i='2';
 DROP TABLE overloads;
+CREATE TABLE window_inputs (id integer primary key);
+INSERT INTO window_inputs VALUES (1), (2);
+SELECT id, row_number() OVER w AS rn FROM window_inputs WINDOW w AS (ORDER BY abs(id - 4)) ORDER BY id;
+SELECT id, row_number() OVER w AS rn FROM window_inputs WINDOW w AS (ORDER BY id DESC) ORDER BY id;
+SELECT coalesce(NULL::bool, abs(id) IN (2)) AS selected FROM window_inputs ORDER BY id;
+SELECT id FROM window_inputs WHERE coalesce(id BETWEEN 1 AND 1, false);
+DROP TABLE window_inputs;

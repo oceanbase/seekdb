@@ -82,7 +82,7 @@ pub fn prepare_write<T>(
         } else {
             catalog_types::RelationLookup::Missing
         })
-    }, parameters, Some(resolver));
+    }, parameters, resolver);
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound)?;
@@ -174,9 +174,8 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
         query::BoundWrite::Delete { filter } => filter,
     };
     for predicate in filter {
-        predicate.any_operand(|expr| {
+        predicate.for_each_child(|expr| {
             expr.read_columns(&mut reads);
-            false
         });
     }
     for id in reads {

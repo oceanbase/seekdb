@@ -100,15 +100,16 @@ impl SortKey {
     }
 }
 
+mod aggregate;
+pub use aggregate::AggregateCall;
+
 #[derive(Debug)]
 pub enum AggregateExpr {
     GroupKey(InputSlot),
-    CountAll,
+    Call(AggregateCall),
     Extremum { slot: InputSlot, maximum: bool },
     ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey> },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
-    Count(InputSlot),
-    Sum { slot: InputSlot, result_type: SqlType },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -340,6 +341,7 @@ pub enum PhysicalNode<T, I> {
         expressions: Vec<AggregateExpr>,
     },
     RowNumber {
+        function: sql_function::WindowInfo,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,

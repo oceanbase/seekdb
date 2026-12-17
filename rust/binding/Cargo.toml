@@ -9,8 +9,8 @@ charset = { workspace = true }
 query = { workspace = true }
 thiserror = { workspace = true }
 sql-error = { workspace = true }
+sql-function = { workspace = true }
 error = { workspace = true }
 catalog-types = { workspace = true }
-json = { workspace = true }
 parser = { workspace = true }
 sql-types = { workspace = true }

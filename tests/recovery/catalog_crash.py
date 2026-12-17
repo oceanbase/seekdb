@@ -121,7 +121,7 @@ def snapshot(client):
     for table in ("pg_database", "pg_shdepend", "pg_namespace", "pg_class", "pg_type",
                   "pg_attribute", "pg_index", "pg_constraint", "pg_depend", "pg_attrdef",
                   "pg_rewrite", "pg_trigger", "pg_inherits", "pg_partitioned_table", "pg_sequence",
-                  "pg_authid", "pg_auth_members", "pg_proc", "pg_operator", "pg_cast",
+                  "pg_authid", "pg_auth_members", "pg_proc", "pg_aggregate", "pg_operator", "pg_cast",
                   "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc", "pg_description"):
         result[table] = sorted(client.execute(f"SELECT * FROM pg_catalog.{table}").fetchall(),
                                key=repr)
@@ -251,7 +251,8 @@ def check_actions(binary, root):
                       "ALTER v SET NOT NULL, ADD CONSTRAINT bounded CHECK(v<100)")
     validate_batch = ("ALTER TABLE events VALIDATE CONSTRAINT positive, ALTER v SET NOT NULL, "
                       "ADD CONSTRAINT bounded CHECK(v<100)")
-    view = "CREATE VIEW readings AS SELECT id, v+1 AS amount FROM events WHERE v>0"
+    view_fields = "current_schema() AS visible_schema, pg_typeof(v) AS value_type"
+    view = f"CREATE VIEW readings AS SELECT id, v+1 AS amount, {view_fields} FROM events WHERE v>0"
     view_cases = [
         (base, view),
         (base, serial),
@@ -270,7 +271,7 @@ def check_actions(binary, root):
           "ALTER TABLE events ADD ref regclass DEFAULT 'source_obj'",
           "CREATE VIEW refview AS SELECT 'source_obj'::regclass AS target"),
          "DROP TABLE source_obj CASCADE"),
-        ((*base, view), "CREATE OR REPLACE VIEW readings AS SELECT id, v+2 AS amount FROM events"),
+        ((*base, view), f"CREATE OR REPLACE VIEW readings AS SELECT id, v+2 AS amount, {view_fields} FROM events"),
         ((*base, view), "DROP VIEW readings"),
         ((*base, view), "ALTER TABLE events DROP COLUMN v CASCADE"),
         ((*base, view), "DROP TABLE events CASCADE"),

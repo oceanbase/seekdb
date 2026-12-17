@@ -217,7 +217,14 @@ impl Session {
     ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
-        let plan = WritePlan::compile(access, write, types)?;
+        let plan = WritePlan::compile(access, write, types);
+        // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
+        if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
+            && access.needs_rebind(&plan)?
+        {
+            return Err(TxFailure::StaleWrite.into());
+        }
+        let plan = plan?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
@@ -324,13 +331,14 @@ impl Session {
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
         let result = (|| loop {
+            let probe = self.cancellation_probe();
             let control = match self.check_write(&deadlines)? {
                 Some((deadline, WriteTimeout::Transaction)) => {
                     ExecContext::transaction_deadline(deadline, None)
                 }
                 Some((deadline, _)) => ExecContext::new(deadline, None),
                 None => ExecContext::default(),
-            };
+            }.with_cancellation_probe(&probe);
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
             let attempt = (|| {
@@ -360,7 +368,9 @@ impl Session {
                     resolver: access.resolver()?,
                     authorized_functions: Default::default(),
                 };
-                operation(self, &access, &mut writer, control, &mut pending)
+                let value = operation(self, &access, &mut writer, control, &mut pending)?;
+                control.check()?;
+                Ok::<_, error::Error>(value)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
@@ -464,6 +474,9 @@ impl Session {
                     self.active = Some(txn);
                 }
                 return Err(error.into());
+            }
+            if !implicit {
+                self.settings.finish(false);
             }
         } else {
             self.active = Some(txn);

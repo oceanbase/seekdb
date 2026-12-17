@@ -69,7 +69,7 @@ impl Calls<'_> {
             let snapshot = crate::catalog::Snapshot::new(
                 (),
                 crate::catalog::Parameters::Simple,
-                Some(resolver),
+                resolver,
             );
             let raw = text_arg(relation)?;
             if kind == catalog::AclKind::Function {

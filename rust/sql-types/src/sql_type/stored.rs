@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Q4 stores the catalog identity and use-site modifiers directly. Payloads
+//! The query codec stores the catalog identity and use-site modifiers directly. Payloads
 //! are borrowed during encoding. Decoding validates the combination before
 //! allocating a shared definition. Inline bits and pointers never cross this boundary.
 

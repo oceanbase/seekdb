@@ -22,18 +22,17 @@ impl Expr {
     /// A procedure mentioned as a regproc constant is a dependency, not a
     /// call. Only invoked procedures need EXECUTE from the statement's role.
     pub fn called_function(&self) -> Option<Oid> {
-        let Self::Call {
-            function,
-            operands,
-            return_type,
-            ..
-        } = self
-        else {
-            return None;
+        let (function, operands, return_type) = match self {
+            Self::Aggregate(aggregate) => return Some(aggregate.function.oid),
+            Self::Window(window) => return Some(window.function.oid),
+            Self::Call { function, operands, return_type, .. } => (function, operands, return_type),
+            _ => return None,
         };
         match *function {
             Function::Procedure(p) | Function::ArrayComparison { procedure: p, .. } => Some(p.oid),
             Function::Sql { oid, .. } => Some(oid),
+            Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),
+            Function::NullIf(crate::ComparisonOperator::Catalog(p)) => Some(p.oid),
             Function::Cast | Function::AssignmentCast => {
                 let from = operands.first()?.try_return_type()?.base_type().builtin()?;
                 let to = return_type.base_type().builtin()?;
@@ -58,7 +57,7 @@ impl Expr {
                 body.collect_functions(calls);
             }
         }
-        self.any_operand(|expr| {
+        self.any_child(|expr| {
             expr.collect_functions(calls);
             false
         });
@@ -70,10 +69,9 @@ impl Expr {
             Self::OuterColumn { value, levels } => visit(value, *levels),
             Self::MatchAgainst { columns, .. } => columns.iter().any(|col| visit(col, 0)),
             Self::ElasticMatch { columns, .. } => columns.iter().any(|(col, _)| visit(col, 0)),
-            Self::DefaultColumn(value) => value.any_column(visit),
             _ => false,
         };
-        used || self.any_operand(|expr| expr.any_column(visit))
+        used || self.any_child(|expr| expr.any_column(visit))
     }
 
     /// Write expressions read the old values in a single target relation.
@@ -98,7 +96,7 @@ impl Expr {
                     sql_types::postgres::routines::SessionFunction::SequenceData |
                     sql_types::postgres::routines::SessionFunction::SequenceLastValue |
                     sql_types::postgres::routines::SessionFunction::LastValue))))
-            || self.any_operand(Self::requires_transaction)
+            || self.any_child(Self::requires_transaction)
     }
 }
 
@@ -194,10 +192,10 @@ impl<'sql> Query<'sql> {
         self.projection
             .iter()
             .any(|col| test(&col.expression))
-            || self.filter.iter().chain(&self.having).any(|p| p.any_operand(&mut *test))
+            || self.filter.iter().chain(&self.having).any(|p| p.any_child(&mut *test))
             || self.sources.nodes.iter().any(|(_, source)| {
                 matches!(source,
-                Source::Join { conditions, .. } if conditions.iter().any(|p| p.any_operand(&mut *test)))
+                Source::Join { conditions, .. } if conditions.iter().any(|p| p.any_child(&mut *test)))
             })
             || self
                 .order

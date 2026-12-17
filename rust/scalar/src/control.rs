@@ -15,13 +15,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("execution interrupted: {self:?}")]
-pub enum ExecutionInterruption {
-    Cancelled,
-    Disconnected,
-    TimedOut,
-    TransactionTimedOut,
+use sql_function::{ExecutionControl, ExecutionInterruption, FunctionError};
+
+impl ExecutionControl for ExecControl<'_> {
+    fn check(&self) -> Result<(), FunctionError> {
+        (*self).check().map_err(FunctionError::Interrupted)
+    }
 }
 
 /// The earliest deadline and the signals that can stop this execution.
@@ -30,16 +29,39 @@ pub struct ExecControl<'a> {
     deadline: Option<(Instant, ExecutionInterruption)>,
     cancelled: Option<&'a AtomicBool>,
     disconnected: Option<&'a AtomicBool>,
+    probe: Option<&'a (dyn Fn(Instant) -> bool + Sync)>,
 }
 
 impl<'a> ExecControl<'a> {
-    pub fn new(deadline: Instant, transaction_deadline: bool, cancelled: Option<&'a AtomicBool>) -> Self {
-        let reason = if transaction_deadline { ExecutionInterruption::TransactionTimedOut } else { ExecutionInterruption::TimedOut };
-        Self { deadline: Some((deadline, reason)), cancelled, disconnected: None }
+    pub fn new(
+        deadline: Instant,
+        transaction_deadline: bool,
+        cancelled: Option<&'a AtomicBool>,
+    ) -> Self {
+        let reason = if transaction_deadline {
+            ExecutionInterruption::TransactionTimedOut
+        } else {
+            ExecutionInterruption::TimedOut
+        };
+        Self {
+            deadline: Some((deadline, reason)),
+            cancelled,
+            ..Self::default()
+        }
     }
 
     pub fn with_disconnect(self, disconnected: Option<&'a AtomicBool>) -> Self {
-        Self { disconnected, ..self }
+        Self {
+            disconnected,
+            ..self
+        }
+    }
+
+    pub fn with_cancellation_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
+        Self {
+            probe: Some(probe),
+            ..self
+        }
     }
 
     pub fn deadline(self) -> Option<Instant> {
@@ -47,14 +69,27 @@ impl<'a> ExecControl<'a> {
     }
 
     pub fn check(self) -> Result<(), ExecutionInterruption> {
-        if self.disconnected.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            Err(ExecutionInterruption::Disconnected)
-        } else if self.cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            Err(ExecutionInterruption::Cancelled)
-        } else if let Some((_, reason)) = self.deadline.filter(|(deadline, _)| Instant::now() >= *deadline) {
-            Err(reason)
-        } else {
-            Ok(())
+        if self
+            .disconnected
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(ExecutionInterruption::Disconnected);
         }
+        if self
+            .cancelled
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(ExecutionInterruption::Cancelled);
+        }
+        if self.probe.is_some() || self.deadline.is_some() {
+            let now = Instant::now();
+            if self.probe.is_some_and(|probe| probe(now)) {
+                return Err(ExecutionInterruption::Cancelled);
+            }
+            if let Some((_, reason)) = self.deadline.filter(|(deadline, _)| now >= *deadline) {
+                return Err(reason);
+            }
+        }
+        Ok(())
     }
 }

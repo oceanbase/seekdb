@@ -14,7 +14,8 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::sql_types::postgres::{Oid, routines::{CallName, CastRule, Routine}};
+use ::sql_types::postgres::Oid;
+use sql_function::resolve::FunctionCatalog;
 
 /// Parse external array syntax before resolving each non-null element
 /// through the same search path and snapshot as a scalar regclass.
@@ -33,36 +34,33 @@ pub fn regclass_array_input(
 }
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
-pub trait Builtins {
-    fn infer_parameter(&self, slot: usize, ty: &sql_types::SqlType) -> error::Result<()>;
+pub trait Builtins: FunctionCatalog<Error = error::Error> {
+    fn parameter_inference(&self) -> &crate::ParameterInference;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool>;
     fn composite_fields(
         &self,
-        oid: sql_types::postgres::Oid,
+        oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
-    fn regclass_input(&self, text: &str) -> error::Result<sql_types::postgres::Oid>;
+    fn regclass_input(&self, text: &str) -> error::Result<Oid>;
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
-    fn array_type_oid(&self, element: sql_types::postgres::Oid) -> error::Result<Option<sql_types::postgres::Oid>>;
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
     fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(None)
     }
     fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
         Err(sql_error::unsupported())
     }
-    fn is_enum(&self, _oid: sql_types::postgres::Oid) -> error::Result<bool> { Ok(false) }
-    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<sql_types::postgres::Oid>>;
-    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[sql_types::postgres::Oid])
-        -> error::Result<Option<sql_types::postgres::Oid>>;
-    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<sql_types::postgres::Oid>>;
-    fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>>;
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>>;
+    fn is_enum(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
+    fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
+        -> error::Result<Option<Oid>>;
+    fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
     fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
     fn type_label(&self, oid: Oid) -> error::Result<String>;
-    fn preference(&self, ty: Oid) -> error::Result<(u8, bool)>;
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
-        left: sql_types::postgres::Oid, right: sql_types::postgres::Oid,
+        left: Oid, right: Oid,
     ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>>;
     fn require_execute(&self, oid: Oid) -> error::Result<()>;
     fn function_candidates(
@@ -71,18 +69,10 @@ pub trait Builtins {
         name: &str,
         args: &[Option<Oid>],
     ) -> error::Result<Vec<query::Candidate>>;
-    fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>>;
 }
 
 pub trait CatalogSnapshot {
     fn builtins(&self) -> Option<&dyn Builtins> { None }
-
-    /// Return the operation selected by the implementing procedure.
-    fn resolve_comparison(
-        &self,
-        operator: crate::Comparison,
-        operands: [Oid; 2],
-    ) -> error::Result<crate::Comparison>;
 
     /// Returns one lookup in source order for each name.
     /// Every batch in the binding request uses the same snapshot.

@@ -170,7 +170,6 @@ impl Reader<'_> {
         for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
             self.require::<TypeDefinition>(cast.castsource)?;
             self.require::<TypeDefinition>(cast.casttarget)?;
-            cast.context()?;
             ensure(cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
             for referenced in cast.references() {
                 ensure(edges.remove(&DependencyEdge {
@@ -523,10 +522,7 @@ impl Reader<'_> {
             ensure(
                 key_count <= 1
                     && c.relhasindex
-                        == i64::from(
-                            key_count == 1
-                                || !self.children::<IndexEntry>(Oid(2678), c.oid)?.is_empty(),
-                        ),
+                        == i64::from(key_count == 1 || !self.index_entries(c.oid)?.is_empty()),
             )?;
         }
         ensure(

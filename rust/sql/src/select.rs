@@ -130,6 +130,7 @@ impl<M> ReadTable<M> {
 
 #[derive(Clone)]
 pub struct SelectColumn {
+    pub(crate) procedure_labels: Option<std::sync::Arc<crate::catalog::ProcedureLabels>>,
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,
     pub computed: bool,
@@ -139,6 +140,12 @@ pub struct SelectColumn {
     pub original_table: Vec<u8>,
     pub name: Vec<u8>,
     pub original_name: Vec<u8>,
+}
+
+impl SelectColumn {
+    pub fn procedure_label(&self, oid: sql_types::Oid) -> error::Result<std::borrow::Cow<'_, str>> {
+        Ok(self.procedure_labels.as_ref().ok_or_else(sql_error::invalid_row)?.label(oid))
+    }
 }
 
 pub(crate) struct CompiledQuery<T, I> {
@@ -365,7 +372,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 
 /// Resolve and authorize one SELECT. A view stores this tree before rewrite.
 pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
-    resolver: Option<::catalog::Resolver<'_, '_>>,
+    resolver: ::catalog::Resolver<'_, '_>,
     schema: &'sql [u8],
     query: QuerySource<'sql>,
     purpose: SelectPurpose<'_>,
@@ -439,23 +446,24 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
 /// Admit the SQL clauses implemented by the native read pipeline.
 /// Compile a SELECT against catalog metadata and the caller's SELECT privileges.
 pub fn prepare_select<C: ReadCatalog>(
-    resolver: Option<::catalog::Resolver<'_, '_>>,
+    resolver: ::catalog::Resolver<'_, '_>,
     schema: &[u8],
     query: QuerySource<'_>,
     parameters: crate::catalog::Parameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    plan_select(analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?)
+    analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?.plan(resolver)
 }
 
-pub(crate) fn plan_select<C: ReadCatalog>(
-    analyzed: AnalyzedSelect<'_, C>,
-) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    plan_observing_rewrite(analyzed, |_| Ok(()))
+impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
+    pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+        plan_observing_rewrite(resolver, self, |_| Ok(()))
+    }
 }
 
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'_, C>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
@@ -511,7 +519,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let logical = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { catalog: &mut catalog, tables };
+    let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
@@ -522,6 +530,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
+    resolver: ::catalog::Resolver<'a, 'a>,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
 }
@@ -530,6 +539,16 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Table = C::Table;
     type Index = C::Index;
     type Error = error::Error;
+
+    fn aggregate(
+        &self,
+        call: &query::Aggregate,
+    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+        if call.function.operator.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(self.resolver.aggregate(call.function.oid)?)
+    }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
@@ -585,6 +604,7 @@ fn make_plan<T, I>(
         let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
         let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
         Ok(SelectColumn {
+            procedure_labels: None,
             descriptor: descriptor.clone(),
             display_length,
             computed,

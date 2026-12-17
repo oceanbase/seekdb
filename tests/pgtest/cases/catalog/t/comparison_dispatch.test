@@ -22,3 +22,30 @@ SELECT id FROM cmp WHERE n>30 ORDER BY id;
 ROLLBACK;
 SELECT id FROM cmp WHERE n<=20 ORDER BY id;
 DROP TABLE cmp;
+SELECT 9007199254740993 BETWEEN 0::float8 AND 9007199254740992 AS inside_range,
+       9007199254740993 NOT BETWEEN 0::float8 AND 9007199254740992 AS outside_range;
+SELECT 1 BETWEEN 1 AND 2.5 AS mixed_bounds, 1 NOT BETWEEN 1 AND NULL AS unknown_result,
+       3 NOT BETWEEN NULL AND 2 AS known_result;
+CREATE VIEW mixed_bounds AS SELECT 1 BETWEEN 1 AND 2.5 AS val;
+DROP VIEW mixed_bounds;
+SELECT pg_typeof(1) IN ('int4','int8') AS found,
+       pg_typeof(1) NOT IN ('int8','int4') AS excluded,
+       pg_typeof(1) IN ('text',NULL) AS unknown_result;
+CREATE VIEW regtype_membership AS SELECT 'int4'::regtype NOT IN ('int8','text') AS absent;
+SELECT 'int4'::regtype NOT IN ('int8','text') AS absent;
+DROP VIEW regtype_membership;
+SELECT 2147483648 = 2147483648::oid AS same_oid, 3::oid = 2147483648 AS different_oid;
+--error 22003
+SELECT 4294967296 = 0::oid;
+BEGIN;
+SELECT set_config('application_name','a',false) AS initial;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) BETWEEN '' AND 'zz' AS inside;
+SELECT current_setting('application_name') AS after_between;
+SELECT set_config('application_name',current_setting('application_name') || 'x',false) NOT BETWEEN '' AND 'zz' AS outside;
+SELECT current_setting('application_name') AS after_not_between;
+SELECT length(set_config('application_name',current_setting('application_name') || 'x',false)) BETWEEN 0::float8 AND 4 AS mixed;
+SELECT current_setting('application_name') AS after_mixed;
+SELECT current_setting('application_name') BETWEEN 'z' AND set_config('application_name','skip',false) AS skip_upper;
+SELECT current_setting('application_name') NOT BETWEEN 'z' AND set_config('application_name','skip',false) AS skip_upper;
+SELECT current_setting('application_name') AS after_short_circuit;
+ROLLBACK;

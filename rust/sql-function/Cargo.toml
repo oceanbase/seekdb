@@ -1,0 +1,21 @@
+[package]
+name = "sql-function"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+pg_interval = { version = "0.6", default-features = false }
+fastrand = "2.5"
+regex = "1"
+json = { workspace = true }
+charset = { workspace = true }
+sql-session = { workspace = true }
+sql-types = { workspace = true }
+values = { workspace = true }
+
+[features]
+test-support = []
+
+[lints.clippy]
+disallowed_methods = "deny"

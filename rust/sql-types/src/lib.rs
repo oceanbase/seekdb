@@ -17,7 +17,6 @@
 pub mod cast;
 mod ddl_history;
 pub mod declaration;
-pub mod expression;
 mod sql_type;
 pub mod postgres;
 pub mod query;

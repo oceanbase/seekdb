@@ -304,7 +304,7 @@ impl Attribute {
 
 impl Reader<'_> {
     pub(crate) fn select_rule(self, class: &Class) -> Result<Rewrite> {
-        self.lookup::<Rewrite>(Oid(2693), &relation_name_key(class.oid, RETURN))?
+        self.rewrite_rule(class.oid, RETURN)?
             .ok_or(Error::InvalidCatalog)
     }
 

@@ -22,6 +22,7 @@ impl Oid {
         Some(match self {
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
+            Self::INT8_ARRAY => Self::INT8,
             Self::INET_ARRAY => Self::INET,
             Self::CIDR_ARRAY => Self::CIDR,
             Self::FLOAT4_ARRAY => Self::FLOAT4,
@@ -55,7 +56,7 @@ impl Array {
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
                 (Some(a), Some(b)) => match element {
-                    Oid::INT2 | Oid::INT4 | Oid::OID | Oid::REGCLASS =>
+                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS =>
                         a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?),
                     Oid::FLOAT4 | Oid::FLOAT8 => {
                         let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
@@ -163,6 +164,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),
         Oid::INT2 => s.trim().parse::<i16>().ok()?.to_string(),
         Oid::INT4 => s.trim().parse::<i32>().ok()?.to_string(),
+        Oid::INT8 => s.trim().parse::<i64>().ok()?.to_string(),
         Oid::OID | Oid::REGCLASS => s.trim().parse::<u32>().ok()?.to_string(),
         Oid::CHAR if s.len() > 1 => return None,
         _ => s.to_owned(),

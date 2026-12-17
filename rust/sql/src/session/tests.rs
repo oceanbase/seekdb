@@ -17,12 +17,14 @@ use super::{RowStore, Session};
 use engine::{Error, StorageDirectory};
 use kv_api::Store;
 use kv::KVStore;
+use ::sql_types::postgres::builtins::procedure;
 use sql_types::{SqlType, Oid};
 use values::ScalarValue;
 use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod simple_case;
 mod stored_query;
 
 pub(super) struct Instance {
@@ -240,7 +242,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         ),
         (
             "SELECT oid FROM pg_proc WHERE proname='int4eq'",
-            65,
+            i64::from(procedure::INT4EQ),
             Oid::OID,
         ),
     ] {
@@ -248,7 +250,8 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let crate::Statement::Select { query: source, .. } =
             parsed.classify().ok().unwrap() else { panic!("expected select") };
         let access = session.read_access().unwrap();
-        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple).unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
         assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
         assert_eq!(query(&mut session, sql).unwrap(),
@@ -353,6 +356,40 @@ fn only_the_selected_index_must_be_readable() {
 }
 
 #[test]
+fn point_access_requires_the_original_operator_and_procedure_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES (1),(2)").unwrap();
+    let sql = "SELECT id FROM t WHERE id=2";
+    let check = |session: &mut Session, point: bool, expected: i64| {
+        let parsed = super::parse(sql.as_bytes(), session.compile_settings()).unwrap();
+        let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap()
+            else { panic!("expected SELECT") };
+        let access = session.read_access().unwrap();
+        let plan = super::compile_read(&access, source, crate::catalog::Parameters::Simple)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        assert_eq!(plan.primary_point_table().is_some(), point);
+        drop(access);
+        assert_eq!(query(session, sql).unwrap(), [vec![ScalarValue::bigint(expected)]]);
+    };
+    check(&mut session, true, 2);
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let snapshot = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    // int8 = int4 now invokes int84lt. A point probe for 2 would miss 1.
+    database(engine).edit(&transaction, &snapshot)
+        .replace_operator_procedure_for_test(Oid(416), procedure::INT84LT).unwrap();
+    check(&mut session, false, 1);
+    query(&mut session, "ROLLBACK").unwrap();
+    check(&mut session, true, 2);
+}
+
+#[test]
 fn comparison_procedure_controls_index_selection_and_execution() {
     use catalog::Oid;
     let dir = tempfile::tempdir().unwrap();
@@ -362,6 +399,13 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     query(&mut session, "CREATE TABLE t (id INT PRIMARY KEY, v INT)").unwrap();
     query(&mut session, "CREATE INDEX t_v ON t(v)").unwrap();
     query(&mut session, "INSERT INTO t VALUES (1,1),(2,2),(3,3)").unwrap();
+    // A warm point plan must not hide an operator change private to this transaction.
+    let point = "SELECT id FROM t WHERE id=3";
+    assert_eq!(query(&mut session, point).unwrap(), [vec![ScalarValue::integer(3)]]);
+    assert!(session.point_reads.contains(
+        crate::PointRead::recognize(point.as_bytes()).unwrap(),
+        session.compile_settings(),
+    ));
     query(&mut session, "BEGIN").unwrap();
     let engine = instance.main.engine();
     let tx = session.active.as_ref().unwrap();
@@ -369,19 +413,19 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &view);
     // int4pl and int4mi have identical signatures. The catalog selects the operation.
-    edit.replace_operator_procedure_for_test(Oid(551), Oid(181)).unwrap();
+    edit.replace_operator_procedure_for_test(Oid(551), procedure::INT4MI).unwrap();
     // Keep the operator keys unchanged. Make int4 '=' run int4lt and
     // '>=' run int4gt. An equality index probe would lose the matching rows.
-    edit.replace_operator_procedure_for_test(Oid(96), Oid(66))
+    edit.replace_operator_procedure_for_test(Oid(96), procedure::INT4LT)
         .unwrap();
-    edit.replace_operator_procedure_for_test(Oid(525), Oid(147))
+    edit.replace_operator_procedure_for_test(Oid(525), procedure::INT4GT)
         .unwrap();
     // Swap only int4 < int8 for int4 > int8. A binder widening both
     // operands to int8 would incorrectly keep the ordinary less-than result.
-    edit.replace_operator_procedure_for_test(Oid(37), Oid(855))
+    edit.replace_operator_procedure_for_test(Oid(37), procedure::INT48GT)
         .unwrap();
     // NOT IN combines the resolved <> procedure with ALL.
-    edit.replace_operator_procedure_for_test(Oid(518), Oid(147))
+    edit.replace_operator_procedure_for_test(Oid(518), procedure::INT4GT)
         .unwrap();
     let mut check = |sql: &str, expected: &[i32]| {
         let rows = query(&mut session, sql).unwrap_or_else(|_| panic!("{sql} failed"));
@@ -396,7 +440,7 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     };
     check("SELECT id+1 FROM t ORDER BY id", &[0, 1, 2]);
     check("SELECT id FROM t WHERE id<2147483648 ORDER BY id", &[]);
-    check("SELECT id FROM t WHERE id=3", &[1, 2]);
+    check(point, &[1, 2]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE v=3 ORDER BY id", &[1, 2]);
     check("SELECT id FROM t WHERE id IN (3) ORDER BY id", &[1, 2]);
@@ -411,8 +455,37 @@ fn comparison_procedure_controls_index_selection_and_execution() {
     check("UPDATE t SET v=9 WHERE id=2", &[]);
     check("SELECT v FROM t ORDER BY id", &[9, 2, 3]);
     check("ROLLBACK", &[]);
+    check(point, &[3]);
     check("SELECT id+1 FROM t ORDER BY id", &[2, 3, 4]);
     check("SELECT id FROM t WHERE id=3 ORDER BY id", &[3]);
+}
+
+#[test]
+fn point_templates_follow_committed_operator_changes_and_integer_literal_types() {
+    use catalog::Oid;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main.clone(), config, || false, 1);
+    query(&mut session, "CREATE TABLE t (id BIGINT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO t VALUES (1),(2),(2147483648)").unwrap();
+    let small = "SELECT id FROM t WHERE id=2";
+    let large = "SELECT id FROM t WHERE id=2147483648";
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(2)]]);
+
+    // Only int8 = int4 changes to int84lt. Both literals have the same SQL
+    // shape, but int8 = int8 must keep using its own operator and procedure.
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let view = engine.catalog_snapshot(tx).unwrap();
+    let transaction = engine.catalog_transaction(tx);
+    database(engine).edit(&transaction, &view)
+        .replace_operator_procedure_for_test(Oid(416), procedure::INT84LT).unwrap();
+    query(&mut session, "COMMIT").unwrap();
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(1)]]);
+    assert_eq!(query(&mut session, large).unwrap(), [vec![ScalarValue::bigint(2147483648)]]);
+    assert_eq!(query(&mut session, small).unwrap(), [vec![ScalarValue::bigint(1)]]);
 }
 
 #[test]
@@ -733,4 +806,282 @@ fn sql_functions_execute_while_unsupported_procedures_only_parse() {
         let invalid = query(&mut session, source).unwrap_err();
         assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::SYNTAX_ERROR);
     }
+}
+
+#[test]
+fn regproc_text_and_wire_labels_follow_the_execution_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let sql = format!("SELECT oid::regproc, oid::regproc::text, concat(oid::regproc) FROM pg_proc WHERE oid={}", procedure::INT4EQ);
+    let sql = sql.as_bytes();
+    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    let check = |session: &mut Session, name: &str| {
+        let mut count = 0;
+        session.query(sql, Some((&prepared, &[])), false, |columns, rows, _| {
+            for row in rows {
+                assert_eq!(row[0].as_i64().unwrap(), Some(procedure::INT4EQ.into()));
+                assert_eq!(columns[0].procedure_label(procedure::INT4EQ)?, name);
+                assert_eq!(row[1], crate::system_view::text(name));
+                assert_eq!(row[2], row[1]);
+                count += 1;
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(count, 1);
+    };
+    check(&mut session, "int4eq");
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(tx), &engine.catalog_snapshot(tx).unwrap())
+        .rename_procedure_for_test(procedure::INT4EQ, "renamed_eq").unwrap();
+    check(&mut session, "renamed_eq");
+    assert_eq!(query(&mut session, "SELECT 'renamed_eq'::regproc::text").unwrap(),
+        [vec![crate::system_view::text("renamed_eq")]]);
+    for (name, label) in [
+        ("abs", "pg_catalog.abs"),
+        ("select", "\"select\""),
+        ("MiXeD\"Name", "\"MiXeD\"\"Name\""),
+    ] {
+        let transaction = session.active.as_ref().unwrap();
+        database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+            .rename_procedure_for_test(procedure::INT4EQ, name).unwrap();
+        check(&mut session, label);
+    }
+    query(&mut session, "ROLLBACK").unwrap();
+    check(&mut session, "int4eq");
+}
+
+#[test]
+fn session_calls_use_catalog_expressions_and_publish_only_after_success() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    let current = "SELECT current_setting('application_name')";
+    let expected = [vec![crate::system_view::text("ok")]];
+    let sql = b"SELECT set_config('application_name',lower($1) || $2,$3)";
+    let prepared = session.describe_prepared(sql, &[]).unwrap();
+    assert_eq!(prepared.parameters, [Oid::TEXT, Oid::TEXT, Oid::BOOL].map(|oid| Some(oid.sql_type())));
+    assert_eq!(query(&mut session, current).unwrap(), [vec![crate::system_view::text("")]]);
+    let values = [crate::system_view::text("O"), crate::system_view::text("k"), ScalarValue::boolean(false)];
+    session.query(sql, Some((&prepared, &values)), false, |_, _, _| Ok(())).unwrap();
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+    assert!(query(&mut session, "SELECT set_config('application_name','bad',false), 1/0").is_err());
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+
+    query(&mut session, "BEGIN").unwrap();
+    let engine = instance.main.engine();
+    let tx = session.active.as_ref().unwrap();
+    let db = database(engine);
+    let transaction = engine.catalog_transaction(tx);
+    db.edit(&transaction, &engine.catalog_snapshot(tx).unwrap())
+        .rename_procedure_for_test(procedure::CURRENT_SETTING, "renamed_setting").unwrap();
+    assert_eq!(query(&mut session, "SELECT upper(renamed_setting('application_name'))").unwrap(),
+        [vec![crate::system_view::text("OK")]]);
+    let tx = session.active.as_ref().unwrap();
+    db.edit(&engine.catalog_transaction(tx), &engine.catalog_snapshot(tx).unwrap())
+        .replace_operator_procedure_for_test(Oid(654), procedure::INT4EQ).unwrap();
+    let sql = "SELECT set_config('application_name',renamed_setting('application_name') || 'bad',false)";
+    assert!(query(&mut session, sql).is_err());
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, current).unwrap(), expected);
+}
+
+#[test]
+fn connection_settings_survive_only_successful_delivery_and_writes() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut first = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut second = Session::new(instance.main, config, || false, 2);
+    first.register_backend(21);
+    first.startup_parameter("application_name", "first").unwrap();
+    second.register_backend(34);
+    second.startup_parameter("application_name", "second").unwrap();
+    let sql = b"SELECT pg_backend_pid(), current_setting('application_name')";
+    let prepared = first.describe_prepared(sql, &[]).unwrap();
+    for (session, client, name) in [(&mut first, 21, "first"), (&mut second, 34, "second")] {
+        let mut rows = Vec::new();
+        session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        assert_eq!(rows, [vec![ScalarValue::integer(client), text(name)]]);
+    }
+
+    let current = "SELECT current_setting('application_name')";
+    let write = b"SELECT set_config('application_name', 'dropped', false)";
+    let error = first.query(write, None, false, |_, batch, _| {
+        if batch.is_empty() { Err(sql_error::invalid_row()) } else { Ok(()) }
+    });
+    assert!(error.is_err());
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("first")]]);
+    let system_view = "SELECT set_config('application_name','system',false), current_setting('application_name')
+        FROM pg_settings WHERE name='port'";
+    assert_eq!(query(&mut first, system_view).unwrap(), [vec![text("system"), text("system")]]);
+    query(&mut first, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
+    let insert = b"INSERT INTO apps VALUES (1, set_config('application_name', $1 || concat(65::regproc), false))";
+    let description = first.describe_prepared(insert, &[]).unwrap();
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("system")]]);
+    let insert = |session: &mut Session, value: &str| {
+        session.query(insert, Some((&description, &[text(value)])), false, |_, _, _| Ok(()))
+    };
+    insert(&mut first, "ok-").unwrap();
+    assert!(insert(&mut first, "duplicate-").is_err());
+    assert_eq!(query(&mut first, "SELECT application FROM apps").unwrap(), [vec![text("ok-int4eq")]]);
+    assert_eq!(query(&mut first, current).unwrap(), [vec![text("ok-int4eq")]]);
+    assert_eq!(query(&mut second, current).unwrap(), [vec![text("second")]]);
+
+    let write = b"INSERT INTO apps SELECT $1::int4, lower($2::text)";
+    let prepared = first.describe_prepared(write, &[]).unwrap();
+    let values = [ScalarValue::integer(2), text("NEXT")];
+    first.query(write, Some((&prepared, &values)), false, |_, _, _| Ok(())).unwrap();
+    assert_eq!(query(&mut first, "SELECT application FROM apps WHERE id=2").unwrap(), [vec![text("next")]]);
+}
+
+#[test]
+fn session_functions_follow_the_current_search_path() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let select = "SELECT current_schema(), concat(65::regproc)";
+    let instance = Instance::open(directory.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE SCHEMA reporting").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![text("public"), text("int4eq")]]);
+    query(&mut session, "SET search_path TO missing, reporting, public").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![text("reporting"), text("int4eq")]]);
+    query(&mut session, "SET search_path TO missing").unwrap();
+    assert_eq!(query(&mut session, select).unwrap(), [vec![ScalarValue::NULL, text("int4eq")]]);
+}
+
+#[test]
+fn write_conflict_retries_without_observing_unpublished_settings() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE apps(id int PRIMARY KEY, application text)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "INSERT INTO apps VALUES (2, 'held')").unwrap();
+
+    // The first row stages a change. The second row conflicts, so the
+    // enclosing statement retries both writes from the published environment.
+    let task = std::thread::spawn(move || {
+        let insert = b"INSERT INTO apps VALUES
+            (1, set_config('application_name', current_setting('application_name') || $1, false)),
+            (2, current_setting('application_name'))";
+        let metadata = waiter.describe_prepared(insert, &[]).unwrap();
+        waiter.query(insert, Some((&metadata, &[text("x")])), false, |_, _, _| Ok(())).unwrap();
+        query(&mut waiter, "SELECT current_setting('application_name')").unwrap()
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "ROLLBACK").unwrap();
+    assert_eq!(task.join().unwrap(), [vec![text("x")]]);
+    assert!(blocked);
+    assert_eq!(query(&mut owner, "SELECT application FROM apps ORDER BY id").unwrap(),
+        [vec![text("x")], vec![text("x")]]);
+}
+
+#[test]
+fn cancellation_and_timeouts_discard_staged_settings() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use variables::{Key, Value};
+
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let signal = Arc::new(AtomicBool::new(false));
+    let cancelled = signal.clone();
+    let mut session = Session::new(instance.main, config, move || cancelled.load(Ordering::Acquire), 1);
+    session.register_backend(1);
+    session.startup_parameter("application_name", "reader").unwrap();
+    let select = "SELECT set_config('application_name','cancelled',false)";
+    let result = session.query(select.as_bytes(), None, false, |_, rows, _| {
+        if !rows.is_empty() {
+            signal.store(true, Ordering::Release);
+        }
+        Ok(())
+    });
+    let error = result.err().expect("cancel after the first output");
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::Cancelled));
+    let system_view = "SELECT set_config('application_name','system', false) FROM pg_settings WHERE name='port'";
+    let error = query(&mut session, system_view).unwrap_err();
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::Cancelled));
+    signal.store(false, Ordering::Release);
+    session.settings.assign(Key::QueryTimeout, Some(Value::Integer(1)), false, false);
+    let error = query(&mut session, select).unwrap_err();
+    assert_eq!(error.downcast_ref::<executor::ReadInterruption>(), Some(&executor::ReadInterruption::TimedOut));
+    session.settings.assign(Key::QueryTimeout, Some(Value::Integer(10_000_000)), false, false);
+    assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(),
+        [vec![crate::system_view::text("reader")]]);
+}
+
+fn wait_for_conflict<T>(instance: &Instance, task: &std::thread::JoinHandle<T>) -> bool {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !task.is_finished() && Instant::now() < deadline {
+        if instance.main.engine().client_is_blocked_by(2, &[1]) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn waiting_select_rebinds_functions_before_staging_settings() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE apps(id int PRIMARY KEY)").unwrap();
+    query(&mut owner, "INSERT INTO apps VALUES (1)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "LOCK TABLE apps IN ACCESS EXCLUSIVE MODE").unwrap();
+    let engine = instance.main.engine();
+    let transaction = owner.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+        .rename_procedure_for_test(procedure::LOWER, "visible_after_wait").unwrap();
+    let task = std::thread::spawn(move || {
+        query(&mut waiter, "SELECT set_config('application_name',
+            current_setting('application_name') || visible_after_wait('X'), false) FROM apps")
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "COMMIT").unwrap();
+    assert!(blocked);
+    assert_eq!(task.join().unwrap().unwrap(), [vec![text("x")]]);
+}
+
+#[test]
+fn insert_values_rebinds_after_a_target_lock_wait() {
+    use crate::system_view::text;
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Arc::new(Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut owner = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut owner, "CREATE TABLE dst(id int PRIMARY KEY, label text)").unwrap();
+    query(&mut owner, "BEGIN").unwrap();
+    query(&mut owner, "LOCK TABLE dst IN ACCESS EXCLUSIVE MODE").unwrap();
+    let engine = instance.main.engine();
+    let transaction = owner.active.as_ref().unwrap();
+    database(engine).edit(&engine.catalog_transaction(transaction), &engine.catalog_snapshot(transaction).unwrap())
+        .rename_procedure_for_test(procedure::LOWER, "visible_after_wait").unwrap();
+    let task = std::thread::spawn(move || {
+        query(&mut waiter, "INSERT INTO dst VALUES (1, visible_after_wait('X'))")
+    });
+    let blocked = wait_for_conflict(&instance, &task);
+    query(&mut owner, "COMMIT").unwrap();
+    assert!(blocked);
+    task.join().unwrap().unwrap();
+    assert_eq!(query(&mut owner, "SELECT label FROM dst").unwrap(), [vec![text("x")]]);
 }

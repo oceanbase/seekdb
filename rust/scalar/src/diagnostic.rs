@@ -27,15 +27,14 @@ impl From<Eval> for error::Error {
     }
 }
 
-impl ExecutionInterruption {
-    pub fn diagnostic(self) -> Diagnostic {
-        let message = match self {
-            Self::TransactionTimedOut => "transaction timeout",
-            Self::TimedOut => "statement timeout",
-            Self::Cancelled | Self::Disconnected => "query canceled",
-        };
-        Diagnostic::error(SqlState::QUERY_CANCELED, message)
-    }
+pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
+    use ExecutionInterruption::*;
+    let message = match reason {
+        TransactionTimedOut => "transaction timeout",
+        TimedOut => "statement timeout",
+        Cancelled | Disconnected => "query canceled",
+    };
+    Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
 
 impl AssignmentDiagnostic {
@@ -64,12 +63,18 @@ fn diagnostic(error: Eval) -> Diagnostic {
         ),
         Eval::UndefinedRelation => (SqlState::UNDEFINED_TABLE, "relation does not exist"),
         Eval::InvalidText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
+        Eval::UnknownSetting => (SqlState::UNDEFINED_OBJECT, "unknown configuration parameter"),
         Eval::InvalidIntegerLiteral(target, input) => {
             let name = integer_name(target);
             return Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
                 format!(r#"invalid input syntax for type {name}: "{input}""#));
         }
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
+        Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
+        Eval::NegativeSquareRoot | Eval::Decimal(DecimalError::NegativeSquareRoot) => (
+            SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
+            "cannot take square root of a negative number",
+        ),
         Eval::DivisionByZero | Eval::Decimal(DecimalError::DivisionByZero) => {
             (SqlState::DIVISION_BY_ZERO, "division by zero")
         }
@@ -117,7 +122,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
             "query resource limit exceeded",
         ),
         Eval::Function(report) => return *report,
-        Eval::Interrupted(reason) => return reason.diagnostic(),
+        Eval::Interrupted(reason) => return interruption_diagnostic(reason),
         Eval::InvalidProgram
         | Eval::MissingInput
         | Eval::InvalidRow

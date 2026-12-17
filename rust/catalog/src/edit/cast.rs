@@ -33,15 +33,6 @@ impl Cast {
         refs
     }
 
-    pub(crate) fn context(&self) -> Result<Coercion, Error> {
-        match self.castcontext.as_str() {
-            "i" => Ok(Coercion::Implicit),
-            "a" => Ok(Coercion::Assignment),
-            "e" => Ok(Coercion::Explicit),
-            _ => Err(Error::InvalidCatalog),
-        }
-    }
-
     pub(crate) fn validate_function(&self, p: &Proc) -> Result<(), Error> {
         use Error::InvalidCast;
         if !(1..=3).contains(&p.pronargs) {
@@ -76,16 +67,10 @@ impl Cast {
                 "source data type and target data type are the same",
             ));
         }
-        if !p.user_defined() || self.castmethod != "f" || args.next().is_some() {
+        if !p.user_defined() || self.castmethod != CastMethod::Function || args.next().is_some() {
             return Err(Error::UnsupportedConstraint);
         }
         Ok(())
-    }
-}
-
-impl Reader<'_> {
-    pub(crate) fn cast_row(self, source: Oid, target: Oid) -> Result<Option<Cast>, Error> {
-        self.lookup::<Cast>(Oid(2661), &pair(source, target.into()))
     }
 }
 
@@ -115,7 +100,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         self.require_cast_owner(source, target)?;
         self.lock_column_types(None, [source, target].into_iter().collect())?;
-        if w.read.cast_row(source, target)?.is_some() {
+        if w.read.cast_by_types(source, target)?.is_some() {
             let resolver = w.read.resolver().with_search_path(self.path);
             return Err(Error::CastExists(
                 resolver.format_type(source, None)?,
@@ -130,8 +115,8 @@ impl CatalogEdit<'_> {
             castsource: source,
             casttarget: target,
             castfunc: function,
-            castcontext: context.code().into(),
-            castmethod: "f".into(),
+            castcontext: context,
+            castmethod: CastMethod::Function,
         };
         cast.validate_function(&w.read.require::<Proc>(function)?)?;
         w.insert(&cast)?;

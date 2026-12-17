@@ -3,6 +3,8 @@
 --let $before = $all_catalog_state
 CREATE TABLE source_t(k int, v int);
 CREATE VIEW nums AS SELECT k FROM source_t UNION ALL SELECT v FROM source_t;
+CREATE VIEW call_names AS SELECT pg_catalog.count(*), (sum(v))::numeric, count(k) AS "Present",
+    upper('a') COLLATE "C", 'b'::varchar COLLATE "C", pg_typeof(1), 1 + 2 FROM source_t;
 CREATE VIEW converted AS SELECT v::bigint FROM source_t;
 CREATE VIEW aliasless AS SELECT v::int FROM source_t;
 CREATE VIEW subt AS WITH x AS (SELECT v FROM source_t) SELECT v FROM x;

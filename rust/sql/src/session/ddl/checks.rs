@@ -137,7 +137,7 @@ impl Session {
         let lookup = Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
-            Some(resolver),
+            resolver,
         );
         let context = self
             .compile_settings()

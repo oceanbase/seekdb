@@ -222,9 +222,11 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            # Unsupported types fail during binding, even for NULL or valid input.
-            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'", "TIME '24:00:00'",
-                            "CAST(NULL AS DATETIME(3))", "CAST('2026-02-28' AS DATE)"):
+            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'"):
+                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
+            cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
+            assert cursor.fetchone() == (False,)
+            for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
                 expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
             for text in ("not-a-date", "2000-01-01", None):
                 try:
@@ -254,6 +256,12 @@ def run_error_fields(binary, work):
             cursor.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)")
             expect_error(cursor, "SELECT missing FROM items", "42703", 'column "missing" does not exist')
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
+            # A hash must never consume the WHERE clause as a line comment.
+            query = "UPDATE items SET amount = 8 # 3 WHERE false"
+            diag = expect_error(cursor, query, "42601")
+            assert diag.statement_position == str(query.index("#") + 1)
+            cursor.execute("SELECT amount FROM items ORDER BY id")
+            assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
             assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
             cursor.execute("UPDATE items SET amount=20 WHERE id=2")
@@ -362,7 +370,9 @@ def check_type_metadata(client):
         result = pg.exec_params(query, [], result_format=result_format)
         assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
         assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
-    assert client.execute("SELECT oid FROM pg_type WHERE oid=2249").fetchone() is None
+    # A record-returning routine can have a catalog signature even when
+    # projecting an anonymous ROW is unsupported by the wire encoder.
+    assert client.execute("SELECT typname,typtype FROM pg_type WHERE oid=2249").fetchone() == ("record", "p")
 
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")
     assert prepared.status == psycopg.pq.ExecStatus.COMMAND_OK, prepared.error_message
@@ -520,11 +530,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v26"
-    marker.write_bytes(b"pg-catalog-v12")
+    assert version == b"pg-catalog-v29"
+    marker.write_bytes(b"pg-catalog-v28")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v12"
+    assert marker.read_bytes() == b"pg-catalog-v28"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.

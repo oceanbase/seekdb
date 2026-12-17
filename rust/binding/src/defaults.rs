@@ -142,18 +142,10 @@ pub(super) fn bind_expression(
             SqlState::FEATURE_NOT_SUPPORTED, format!("cannot use subquery in {singular}"),
         ).at_offset(node.span().start).into());
     }
-    if crate::aggregate::AggregateInput::read(source, context, 0).is_some() {
-        // PostgreSQL reports illegal argument references before the aggregate.
-        for argument in source.aggregate_call().1 {
-            if argument.kind() != parser::NodeKind::Star {
-                bind_expression(argument, context, catalog, usage)?;
-            }
-        }
-        return Err(fail(SqlState::GROUPING_ERROR,
-            format!("aggregate functions are not allowed in {plural}")));
-    }
     let value = crate::bind_schema_expression(source, &[], context, catalog).map_err(|error| {
-        if error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(
+        if error.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::GROUPING_ERROR) {
+            fail(SqlState::GROUPING_ERROR, format!("aggregate functions are not allowed in {plural}"))
+        } else if error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(
             d.state, SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_TABLE
         )) {
             fail(SqlState::FEATURE_NOT_SUPPORTED,

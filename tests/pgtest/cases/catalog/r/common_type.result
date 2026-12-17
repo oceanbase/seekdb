@@ -28,6 +28,15 @@ tens	hundreds	two_places	padded
 190	200	-1.25	1.200
 preferred_type	exact_type
 double precision	numeric
+oid	proargtypes	prorettype
+1344	701	701
+1730	1700	1700
+integer_result	float_result	numeric_result
+double precision	double precision	numeric
+float_root	numeric_root	null_float	null_numeric
+2.5	2.000000000000000	NULL	NULL
+lower_root	upper_root
+9829929.87811248648	9829929.87811248649
 fraction	widened
 1.5	1.2000000476837158
 f	c	empty_value	s
@@ -38,3 +47,7 @@ no_setting
 NULL
 missing_setting
 NULL
+matched	unknown_value
+2	NULL
+exact_value
+3

@@ -14,6 +14,7 @@
 
 //! Restore analyzed references by OID in the caller's database snapshot.
 use super::*;
+use ::sql_types::postgres::routines::Cast as ResolvedCast;
 use query::{codec, CatalogColumnId, ProcedureRef};
 use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroU64};
@@ -31,7 +32,7 @@ impl codec::Catalog for Resolver<'_, '_> {
         let (Some(source), Some(target)) = (from.builtin(), to.builtin()) else {
             return Ok(false);
         };
-        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c.sql_function.is_none() && c.context <= Coercion::Assignment))
+        Ok(source == target || self.cast(source, target)?.is_some_and(|c| c.sql_function().is_none() && c.context <= Coercion::Assignment))
     }
 
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>> {
@@ -119,15 +120,25 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(())
     }
 
-    fn check_procedure(&self, procedure: ProcedureRef) -> Result<()> {
-        function_row(self.reader.require::<Proc>(procedure.oid)?)?;
-        if let Some(op) = procedure.operator {
-            let routine = operator_row(self.reader.require::<Operator>(op)?)?;
-            if routine.oid != procedure.oid {
-                return Err(Error::InvalidCatalog);
-            }
+    fn check_cast(&self, cast: ResolvedCast) -> Result<()> {
+        if self.cast(cast.source, cast.target)? != Some(cast) {
+            return Err(Error::InvalidCatalog);
         }
         Ok(())
+    }
+
+    fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine> {
+        let function = match procedure.operator {
+            Some(operator) => self.operator_by_oid(operator)?,
+            None => self.procedure_by_oid(procedure.oid)?,
+        };
+        if ProcedureRef::from(function) != procedure || !function.executable {
+            return Err(Error::InvalidCatalog);
+        }
+        if function.kind == ProcedureKind::Aggregate {
+            self.aggregate_definition(function)?;
+        }
+        Ok(function)
     }
 }
 

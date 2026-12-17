@@ -1,0 +1,89 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{FunctionCall, FunctionError};
+use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
+use std::hash::{Hash, Hasher};
+use values::ScalarValue;
+
+/// A bound and catalog-validated call site. Argument types are the actual
+/// declarations at this site, including expanded variadics and type modifiers.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct CallDescription {
+    pub function_oid: Oid,
+    pub operator_oid: Option<Oid>,
+    pub argument_types: Box<[SqlType]>,
+    pub return_type: SqlType,
+    pub input_collation: Option<Oid>,
+    pub null_behavior: NullBehavior,
+}
+
+pub(crate) type ScalarFunction =
+    for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
+
+/// The implementation address is process-local and has no SQL identity.
+/// Only the catalog-derived description participates in equality and hashing.
+#[derive(Clone)]
+pub struct FunctionInfo {
+    pub(crate) description: CallDescription,
+    pub(crate) entry: ScalarFunction,
+    pub(crate) implementation: sql_types::postgres::routines::Implementation,
+    pub(crate) pattern: std::sync::OnceLock<regex::Regex>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FunctionInfo {
+    pub fn description(&self) -> &CallDescription {
+        &self.description
+    }
+}
+
+impl std::fmt::Debug for FunctionInfo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.description.fmt(formatter)
+    }
+}
+
+impl PartialEq for FunctionInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.description == other.description
+    }
+}
+
+impl Eq for FunctionInfo {}
+
+impl Hash for FunctionInfo {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.description.hash(state)
+    }
+}
+
+impl FunctionInfo {
+    /// Set-returning and OUT-parameter routines use the executor's row protocol.
+    pub fn row_function(&self) -> Option<sql_types::postgres::routines::SessionFunction> {
+        use sql_types::postgres::routines::{Implementation, SessionFunction};
+        let Implementation::Session(function) = self.implementation else {
+            return None;
+        };
+        if !function.returns_set() && function.output_fields().is_empty() {
+            return None;
+        }
+        Some(match function {
+            SessionFunction::Unnest(_) => {
+                SessionFunction::Unnest(self.description.argument_types.first()?.base_type().oid())
+            }
+            _ => function,
+        })
+    }
+}

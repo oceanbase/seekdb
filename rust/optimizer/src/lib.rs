@@ -22,12 +22,13 @@ use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, Rel
 use sql_types::query::SetOperator;
 
 pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    // Named window columns track dependencies. Each bound window call
+    // already carries the resolved partition, ordering and frame.
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.lock.is_some()
         || query.output_target.is_some()
         || !query.having.is_empty()
-        || !query.named_window_columns.is_empty()
         || query
             .grouping
             .as_ref()
@@ -96,13 +97,13 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
             columns,
         }
-    } else if columns
-        .iter()
-        .any(|c| matches!(c.expression, Expr::Window(_)))
-    {
-        LogicalPlan::Window { input, columns }
     } else {
-        LogicalPlan::Project { input, columns }
+        let final_outputs = final_outputs(&columns, &query.order, distinct);
+        if columns.iter().any(|column| matches!(column.expression, Expr::Window(_))) {
+            LogicalPlan::Window { input, columns, final_outputs }
+        } else {
+            LogicalPlan::Project { input, columns, final_outputs }
+        }
     };
     if distinct {
         root = LogicalPlan::Distinct {
@@ -122,6 +123,58 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         };
     }
     Ok(root)
+}
+
+/// An alias or ordinal names a specific output, even for a volatile call.
+/// Independently written expressions must not share session reads or writes.
+pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
+    match expression {
+        Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
+        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
+        _ => None,
+    }
+}
+
+/// Mark whole expression trees for the final projection. Unordered LIMIT is
+/// already demand driven. Group and DISTINCT inputs stay before their consumer.
+fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
+    if distinct {
+        return Vec::new();
+    }
+    let mut required = vec![false; columns.len()];
+    let mut blocking = !order.is_empty();
+    let mut require = |key: &Expr| {
+        if let Some(index) = key_output(columns, key) {
+            required[index] = true;
+        }
+    };
+    for key in order {
+        require(&key.expression);
+    }
+    for column in columns {
+        if let Expr::Window(window) = &column.expression {
+            blocking = true;
+            for key in &window.specification.partition {
+                require(key);
+            }
+            for key in &window.specification.order {
+                require(&key.expression);
+            }
+        }
+    }
+    if !blocking {
+        return Vec::new();
+    }
+    // A scalar probe belongs to this input row. Materializing it in a
+    // sort key slot bypasses the short circuit in CASE and COALESCE.
+    fn contains_probe(value: &Expr) -> bool {
+        matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
+    }
+    columns.iter().enumerate().filter_map(|(index, column)| {
+        (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
+            && !contains_probe(&column.expression))
+            .then_some(index)
+    }).collect()
 }
 
 fn row_limit(limit: query::Limit) -> Result<RowLimit, Unsupported> {
@@ -151,35 +204,20 @@ fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
 }
 
 fn collect_predicate(predicate: &Predicate, kinds: &mut [Option<SubqueryKind>]) {
-    use Predicate::*;
-    match predicate {
-        Truth(e) | Not(e) | NullTest { operand: e, .. } | Exists { query: e, .. } => collect_expr(e, kinds),
-        Logical { operands, .. } => operands.iter().for_each(|e| collect_expr(e, kinds)),
-        Compare { left, right, .. } => {
-            collect_expr(left, kinds);
-            collect_expr(right, kinds);
-        }
-        _ => {}
-    }
+    predicate.for_each_child(|expr| collect_expr(expr, kinds));
 }
 
 fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
-    match expr {
-        Expr::Subquery { index, width: 1, kind, .. } => {
-            if let Some(slot) = kinds.get_mut(*index) { *slot = Some(*kind); }
+    // Quantified predicates consume a set and require a subquery filter.
+    if matches!(expr, Expr::Quantified { .. }) {
+        return;
+    }
+    if let Expr::Subquery { index, width: 1, kind, .. } = expr {
+        if let Some(slot) = kinds.get_mut(*index) {
+            *slot = Some(*kind);
         }
-        Expr::Predicate(p) => collect_predicate(p, kinds),
-        Expr::Call { operands, .. } | Expr::Coalesce { operands, .. } | Expr::Concat { operands, .. } =>
-            operands.iter().for_each(|e| collect_expr(e, kinds)),
-        Expr::Case(case) => {
-            if let Some(selector) = &case.operand { collect_expr(selector, kinds); }
-            for [test, value] in &case.arms {
-                collect_expr(test, kinds);
-                collect_expr(value, kinds);
-            }
-            collect_expr(&case.otherwise, kinds);
-        }
-        _ => {}
+    } else {
+        expr.for_each_child(|child| collect_expr(child, kinds));
     }
 }
 
@@ -210,10 +248,10 @@ fn plan_probes<'sql>(
         let independent = children.is_empty()
             && !target.expression.references_outer()
             && !order.iter().any(|key| key.expression.references_outer())
-            && !child.filter.iter().any(|p| p.any_operand(Expr::references_outer))
+            && !child.filter.iter().any(|p| p.any_child(Expr::references_outer))
             && child.sources.nodes.iter().all(|(_, source)| match source {
                 Source::Table(_) => true,
-                Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_operand(Expr::references_outer)),
+                Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(Expr::references_outer)),
             })
             && child.relations.iter().all(|relation| match relation {
                 RangeTableEntry::Table(_) => true,
@@ -255,16 +293,16 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
                 SubqueryTest::Exists { negated }
             }
             Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } => {
-                // Apply the comparison's implicit cast to each projected value,
-                // preserving the type chosen by operator resolution.
+                // Substitute the projected value, preserving any implicit cast
+                // selected for the right operand of ANY or ALL.
                 let mut right = *query;
-                let input = match &mut right {
-                    Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. } => {
-                        let [input] = operands.as_mut() else { return Err(Unsupported) };
-                        input
-                    }
-                    input => input,
-                };
+                let mut input = &mut right;
+                while let Expr::Call {
+                    function: query::Function::CatalogCast { .. } | query::Function::Cast | query::Function::AssignmentCast, operands, ..
+                } = input {
+                    let [operand] = operands.as_mut() else { return Err(Unsupported) };
+                    input = operand;
+                }
                 if !matches!(input, Expr::Subquery { index: 0, width: 1, .. }) {
                     return Err(Unsupported);
                 }
@@ -351,9 +389,8 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                                     }
                                     target.expression = Expr::Coalesce {
                                         operands: Box::new([Expr::Column(key.left.clone()), Expr::Column(key.right.clone())]),
-                                        return_type: Some(ty.clone()),
+                                        return_type: ty.clone(),
                                         nullable: key.column_type.nullable,
-                                        display_width: key.width,
                                     };
                                 }
                             }

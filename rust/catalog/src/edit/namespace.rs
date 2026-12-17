@@ -54,7 +54,7 @@ impl CatalogEdit<'_> {
         exclusive: bool,
     ) -> Result<Namespace, Error> {
         let ns = r
-            .lookup::<Namespace>(Oid(2684), name.as_bytes())?
+            .namespace_by_name(name)?
             .ok_or(Error::SchemaNotFound)?;
         if ns.oid < Oid(FIRST) {
             if exclusive || ns.oid != Oid(2200) {

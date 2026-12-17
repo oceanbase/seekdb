@@ -38,12 +38,9 @@ impl ClusterEdit<'_> {
         if name == DEFAULT_DATABASE {
             return Err(Error::InvalidCatalog);
         }
-        let db = self
-            .shared()
-            .read
-            .lookup::<Database>(Oid(2671), name.as_bytes())?
-            .ok_or(Error::DatabaseNotFound)?;
-        let reader = self.shared().read.database(name)?;
+        let shared = self.shared().read;
+        let db = shared.database_by_name(name)?.ok_or(Error::DatabaseNotFound)?;
+        let reader = shared.open_database(&db)?;
         let mut tablets = bootstrap::roots(reader.db);
         for class in reader
             .all::<Class>()?

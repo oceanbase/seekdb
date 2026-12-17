@@ -14,12 +14,12 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use super::{BoundParameter, Comparison, ComparisonType, Expr, LogicalOperator, Predicate};
+use super::{BoundParameter, ComparisonOperator, ComparisonType, Expr, LogicalOperator, Predicate};
 use ::sql_types::{SqlType, Oid};
 
 impl Predicate {
     pub fn membership(
-        subject: Expr, mut values: Vec<Expr>, comparison_type: ComparisonType, operator: Comparison, negated: bool,
+        subject: Expr, mut values: Vec<Expr>, comparison_type: ComparisonType, operator: ComparisonOperator, negated: bool,
     ) -> Self {
         if values.len() == 1 {
             Self::Compare {
@@ -44,10 +44,15 @@ impl Predicate {
         lower: Expr,
         upper: Expr,
         comparison_types: [ComparisonType; 2],
-        operators: [Comparison; 2],
+        operators: [crate::SubjectComparison; 2],
         negated: bool,
     ) -> Self {
-        if matching_constant_types(&lower, &upper) {
+        // Splitting static ranges can expose two indexable comparisons.
+        // Keep computed subjects single-use and retain bound-local casts.
+        if matches!(subject, Expr::Column(_))
+            && operators.iter().all(|comparison| comparison.cast.is_none())
+            && matching_constant_types(&lower, &upper)
+        {
             let comparison = |operator, comparison_type, left, right| {
                 Expr::Predicate(Box::new(Predicate::Compare {
                     operator,
@@ -56,17 +61,12 @@ impl Predicate {
                     right,
                 }))
             };
-            let bounds = Predicate::Logical {
-                operator: LogicalOperator::And,
+            Predicate::Logical {
+                operator: if negated { LogicalOperator::Or } else { LogicalOperator::And },
                 operands: vec![
-                    comparison(operators[0], comparison_types[0], subject.clone(), lower),
-                    comparison(operators[1], comparison_types[1], subject, upper),
+                    comparison(operators[0].operator, comparison_types[0], subject.clone(), lower),
+                    comparison(operators[1].operator, comparison_types[1], subject, upper),
                 ],
-            };
-            if negated {
-                Predicate::Not(Expr::Predicate(Box::new(bounds)))
-            } else {
-                bounds
             }
         } else {
             Predicate::Between {
@@ -82,17 +82,7 @@ impl Predicate {
 }
 
 fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
-    fn folded_literal(value: &Expr) -> &Expr {
-        if let Expr::Negate(operand) = value {
-            if matches!(operand.as_ref(), Expr::Literal(literal)
-                if matches!(literal.form, super::LiteralForm::Decimal | super::LiteralForm::Double))
-            {
-                return operand;
-            }
-        }
-        value
-    }
-    match (folded_literal(left), folded_literal(right)) {
+    match (left, right) {
         (Expr::Null, Expr::Null)
         | (
             Expr::Parameter(BoundParameter::Prepare { .. }),

@@ -1,0 +1,521 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::conversion::convert_value;
+use crate::test_support::with_context;
+use sql_types::{
+    postgres::{
+        builtins::{procedure, CASTS, PROCEDURES},
+        routines::{AggregateDefinition, NullBehavior, ProcedureKind},
+    },
+    Oid, SqlType,
+};
+use values::ScalarValue;
+
+mod numeric;
+mod resolve;
+mod system;
+
+fn description(oid: Oid) -> CallDescription {
+    let signature = procedure::signature(oid).unwrap();
+    CallDescription {
+        function_oid: oid,
+        operator_oid: None,
+        argument_types: signature.args.iter().map(|oid| oid.sql_type()).collect(),
+        return_type: signature.result.sql_type(),
+        input_collation: None,
+        null_behavior: signature.null_behavior,
+    }
+}
+
+fn prepare(oid: Oid) -> FunctionInfo {
+    FunctionManager::prepare(description(oid)).unwrap()
+}
+
+fn invoke(oid: Oid, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+    let info = prepare(oid);
+    with_context(|context| info.invoke(arguments, &context))
+}
+
+fn text(value: &str) -> ScalarValue {
+    ScalarValue::from_bytes(&Oid::TEXT.sql_type(), value.as_bytes()).unwrap()
+}
+
+#[test]
+fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
+    for signature in PROCEDURES {
+        let expected = signature.kind == ProcedureKind::Function
+            && signature.executable
+            && !signature.support_only;
+        let actual = FunctionManager::prepare(description(signature.oid));
+        assert_eq!(actual.is_ok(), expected, "{signature:?} -> {actual:?}");
+    }
+    let mut call = description(procedure::LOWER);
+    call.function_oid = Oid::INVALID;
+    assert_eq!(
+        FunctionManager::prepare(call),
+        Err(PrepareError::NoScalarEntry(Oid::INVALID))
+    );
+}
+
+#[test]
+fn window_call_uses_the_position_supplied_by_each_partition() {
+    let row_number = FunctionManager::prepare_window(procedure::ROW_NUMBER).unwrap();
+    for position in [1, 2, 1] {
+        assert_eq!(
+            row_number.invoke(position),
+            Ok(ScalarValue::bigint(position))
+        );
+    }
+    for oid in [procedure::COUNT_STAR, procedure::INT8INC, procedure::LOWER, procedure::RANK] {
+        assert!(FunctionManager::prepare_window(oid).is_none());
+    }
+}
+
+#[test]
+fn aggregate_support_requires_the_correct_calling_convention() {
+    let count = |transition, final_function| AggregateDefinition {
+        transition,
+        transition_strict: true,
+        state_type: Oid::INT8,
+        final_function,
+        result_type: Oid::INT8,
+        initial_value: Some("0".into()),
+    };
+    // These procedures all have signature (int8) -> int8.
+    let rows = count(procedure::INT8INC, Oid::INVALID);
+    let aggregate = FunctionManager::prepare_aggregate(rows, false).unwrap();
+    let state = aggregate.advance(aggregate.initial, None).unwrap();
+    assert_eq!(aggregate.finish(state), Ok(ScalarValue::bigint(1)));
+
+    for invalid in ["{0,0}", "9223372036854775808"] {
+        let mut rows = count(procedure::INT8INC, Oid::INVALID);
+        rows.initial_value = Some(invalid.into());
+        assert!(FunctionManager::prepare_aggregate(rows, false).is_none());
+    }
+    let scalar_transition = count(procedure::ABS_INT8, Oid::INVALID);
+    assert!(FunctionManager::prepare_aggregate(scalar_transition, false).is_none());
+    let transition_as_final = count(procedure::INT8INC, procedure::INT8DEC);
+    assert!(FunctionManager::prepare_aggregate(transition_as_final, false).is_none());
+}
+
+#[test]
+fn layout_validation_never_reselects_an_overload_or_inserts_a_cast() {
+    let mut call = description(procedure::INT4PL);
+    call.argument_types[0] = Oid::INT8.sql_type();
+    assert_eq!(
+        FunctionManager::prepare(call),
+        Err(PrepareError::ArgumentType(0))
+    );
+
+    let mut call = description(procedure::SUBSTR_TEXT_INT4_INT4);
+    call.argument_types = description(procedure::SUBSTR_TEXT_INT4).argument_types;
+    assert_eq!(
+        FunctionManager::prepare(call),
+        Err(PrepareError::ArgumentCount)
+    );
+
+    let mut call = description(procedure::CONCAT);
+    call.argument_types = Box::new([]);
+    assert_eq!(
+        FunctionManager::prepare(call),
+        Err(PrepareError::ArgumentCount)
+    );
+    with_context(|context| {
+        let lower = prepare(procedure::LOWER);
+        assert_eq!(
+            lower.invoke(&[], &context),
+            Err(FunctionError::InvalidProgram)
+        );
+        assert_eq!(
+            lower.invoke(&[ScalarValue::integer(3)], &context),
+            Err(FunctionError::TypeMismatch)
+        );
+    });
+}
+
+#[test]
+fn shared_cast_procedures_accept_only_approved_source_result_pairs() {
+    for cast in CASTS.iter().filter(|cast| cast.function != Oid::INVALID) {
+        let mut call = description(cast.function);
+        call.argument_types[0] = cast.source.sql_type();
+        call.return_type = cast.target.sql_type();
+        FunctionManager::prepare(call).unwrap();
+    }
+    let mut call = description(procedure::INT4_FROM_INT2);
+    call.return_type = Oid::REGPROC.sql_type();
+    let cast = FunctionManager::prepare(call.clone()).unwrap();
+    with_context(|context| {
+        assert_eq!(
+            cast.invoke(&[ScalarValue::smallint(-1)], &context),
+            Ok(ScalarValue::bigint(u32::MAX.into()))
+        )
+    });
+    call.argument_types[0] = Oid::INT8.sql_type();
+    assert!(FunctionManager::prepare(call).is_err());
+    let mut call = description(procedure::BPCHAR_TYPMOD);
+    call.argument_types[2] = Oid::INT4.sql_type();
+    assert_eq!(
+        FunctionManager::prepare(call),
+        Err(PrepareError::ArgumentType(2))
+    );
+}
+
+#[test]
+fn prepare_once_and_apply_catalog_null_policy_after_argument_evaluation() {
+    test_support::reset_counts();
+    let lower = prepare(procedure::LOWER);
+    with_context(|context| {
+        for _ in 0..100 {
+            assert_eq!(lower.invoke(&[text("ABC")], &context), Ok(text("abc")));
+            assert_eq!(
+                lower.invoke(&[ScalarValue::NULL], &context),
+                Ok(ScalarValue::NULL)
+            );
+        }
+    });
+    assert_eq!(
+        test_support::counts(),
+        test_support::Counts {
+            prepare: 1,
+            lookup: 1,
+            invoke: 100
+        }
+    );
+
+    let mut call = description(procedure::CONCAT);
+    call.argument_types = Box::new([
+        Oid::TEXT.sql_type(),
+        Oid::INT4.sql_type(),
+        Oid::BOOL.sql_type(),
+    ]);
+    let arguments = [text("abc"), ScalarValue::NULL, ScalarValue::boolean(true)];
+    with_context(|context| {
+        let concat = FunctionManager::prepare(call.clone()).unwrap();
+        assert_eq!(concat.invoke(&arguments, &context), Ok(text("abct")));
+
+        // The resolved catalog attribute, not the implementation or OID,
+        // determines whether the very same body receives NULL.
+        call.null_behavior = NullBehavior::Strict;
+        let strict = FunctionManager::prepare(call).unwrap();
+        assert_eq!(strict.invoke(&arguments, &context), Ok(ScalarValue::NULL));
+        assert_eq!(test_support::counts().invoke, 101);
+    });
+}
+
+#[test]
+fn substring_overloads_count_characters_and_clip_the_original_interval() {
+    let start = ScalarValue::integer(2);
+    assert_eq!(
+        invoke(procedure::SUBSTR_TEXT_INT4, &[text("海星a"), start.clone()]),
+        Ok(text("星a"))
+    );
+    assert_eq!(
+        invoke(
+            procedure::SUBSTR_TEXT_INT4_INT4,
+            &[text("海星a"), start, ScalarValue::integer(1)]
+        ),
+        Ok(text("星"))
+    );
+    assert_eq!(
+        invoke(
+            procedure::SUBSTRING_TEXT_INT4_INT4,
+            &[
+                text("海星a"),
+                ScalarValue::integer(0),
+                ScalarValue::integer(2)
+            ]
+        ),
+        Ok(text("海"))
+    );
+    assert_eq!(
+        invoke(
+            procedure::SUBSTRING_TEXT_INT4_INT4,
+            &[text("a"), ScalarValue::integer(1), ScalarValue::integer(-1)]
+        ),
+        Err(FunctionError::NegativeSubstringLength)
+    );
+}
+
+#[test]
+fn character_width_octets_and_textcat_use_their_own_semantics() {
+    assert_eq!(
+        invoke(procedure::TEXTCAT, &[text("首"), text("-42")]),
+        Ok(text("首-42"))
+    );
+    assert_eq!(
+        invoke(procedure::TEXTCAT, &[ScalarValue::NULL, text("a")]),
+        Ok(ScalarValue::NULL)
+    );
+    assert_eq!(
+        invoke(procedure::LENGTH_TEXT, &[text("首-42")]),
+        Ok(ScalarValue::integer(4))
+    );
+    assert_eq!(
+        invoke(procedure::OCTET_LENGTH_TEXT, &[text("首-42")]),
+        Ok(ScalarValue::integer(6))
+    );
+    assert_eq!(
+        invoke(procedure::LENGTH_BPCHAR, &[text("首-42  ")]),
+        Ok(ScalarValue::integer(4))
+    );
+    let bytes = ScalarValue::binary([0, 255].into());
+    assert_eq!(
+        invoke(procedure::LENGTH_BYTEA, &[bytes]),
+        Ok(ScalarValue::integer(2))
+    );
+
+    for (oid, width, expected) in [(Oid::VARCHAR, 2, "海星"), (Oid::BPCHAR, 4, "海星a ")] {
+        let target = oid.declared(width).unwrap();
+        with_context(|context| {
+            assert_eq!(
+                convert_value(&context, text("海星a"), &Oid::TEXT.sql_type(), &target),
+                Ok(text(expected))
+            );
+        });
+        let function = if oid == Oid::VARCHAR {
+            procedure::VARCHAR_TYPMOD
+        } else {
+            procedure::BPCHAR_TYPMOD
+        };
+        let arguments = [
+            text("海星a"),
+            ScalarValue::integer(target.typmod()),
+            ScalarValue::boolean(true),
+        ];
+        assert_eq!(invoke(function, &arguments), Ok(text(expected)));
+    }
+}
+
+#[test]
+fn text_decoding_rejects_invalid_input_and_keeps_binary_output_intact() {
+    let invalid = ScalarValue::binary([0xff].into());
+    assert_eq!(
+        invoke(procedure::LOWER, &[invalid]),
+        Err(FunctionError::InvalidText)
+    );
+
+    with_context(|context| {
+        let bytea = |input| {
+            convert_value(
+                &context,
+                text(input),
+                &Oid::TEXT.sql_type(),
+                &Oid::BYTEA.sql_type(),
+            )
+        };
+        assert_eq!(bytea(r"\x00Ff"), Ok(ScalarValue::binary([0, 255].into())));
+        assert_eq!(bytea(r"\xF"), Err(FunctionError::InvalidText));
+        assert_eq!(bytea(r"\x中"), Err(FunctionError::InvalidText));
+    });
+}
+
+#[test]
+fn implicit_character_coercion_only_discards_trailing_spaces() {
+    for function in [procedure::VARCHAR_TYPMOD, procedure::BPCHAR_TYPMOD] {
+        let target = procedure::signature(function)
+            .unwrap()
+            .result
+            .declared(1)
+            .unwrap();
+        let coerce = |input: &str, explicit| {
+            invoke(
+                function,
+                &[
+                    text(input),
+                    ScalarValue::integer(target.typmod()),
+                    ScalarValue::boolean(explicit),
+                ],
+            )
+        };
+        assert_eq!(coerce("海星", false), Err(FunctionError::StringTooLong));
+        assert_eq!(coerce("海 ", false), Ok(text("海")));
+        assert_eq!(coerce("海星", true), Ok(text("海")));
+    }
+}
+
+#[test]
+fn comparisons_keep_integer_precision_bytes_and_fixed_character_padding() {
+    let maximum = ScalarValue::bigint(i64::MAX);
+    assert_eq!(
+        invoke(
+            procedure::INT8LT,
+            &[ScalarValue::bigint(i64::MAX - 1), maximum.clone()]
+        ),
+        Ok(ScalarValue::boolean(true))
+    );
+    assert_eq!(
+        invoke(procedure::INT8EQ, &[maximum.clone(), maximum]),
+        Ok(ScalarValue::boolean(true))
+    );
+    assert_eq!(
+        invoke(
+            procedure::BYTEALT,
+            &[
+                ScalarValue::binary([0, 255].into()),
+                ScalarValue::binary([1, 0].into())
+            ]
+        ),
+        Ok(ScalarValue::boolean(true))
+    );
+    with_context(|context| {
+        let mut description = description(procedure::BPCHAREQ);
+        description.input_collation = Some(Oid::C_COLLATION);
+        let compare = FunctionManager::prepare(description.clone()).unwrap();
+        let arguments = [text("a"), text("a  ")];
+        assert_eq!(
+            compare.invoke(&arguments, &context),
+            Ok(ScalarValue::boolean(true))
+        );
+        description.argument_types[1] = Oid::VARCHAR.sql_type();
+        let compare = FunctionManager::prepare(description).unwrap();
+        assert_eq!(
+            compare.invoke(&arguments, &context),
+            Ok(ScalarValue::boolean(false))
+        );
+    });
+}
+
+#[test]
+fn character_count_checks_cancellation_between_chunks() {
+    use std::cell::Cell;
+    struct Control(Cell<usize>);
+    impl ExecutionControl for Control {
+        fn check(&self) -> Result<(), FunctionError> {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() > 1 {
+                Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let argument = [text(&format!("a{}", "😀".repeat(4096)))];
+    let length = prepare(procedure::LENGTH_TEXT);
+    with_context(|context| {
+        assert_eq!(
+            length.invoke(&argument, &context),
+            Ok(ScalarValue::integer(4097))
+        );
+        let control = Control(Cell::new(0));
+        let cancelled = FunctionContext {
+            control: &control,
+            ..context
+        };
+        assert_eq!(
+            length.invoke(&argument, &cancelled),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        );
+    });
+}
+
+#[test]
+fn new_functions_use_the_same_interface_regardless_of_session_access() {
+    let prepare_fixture = |oid| {
+        let signature = test_support::fixture(oid).unwrap().signature;
+        assert!(procedure::signature(oid).is_none());
+        FunctionManager::prepare(CallDescription {
+            function_oid: signature.oid,
+            operator_oid: None,
+            argument_types: signature
+                .args
+                .iter()
+                .map(|argument| argument.sql_type())
+                .collect(),
+            return_type: signature.result.sql_type(),
+            input_collation: None,
+            null_behavior: signature.null_behavior,
+        })
+        .unwrap()
+    };
+    with_context(|context| {
+        context
+            .session
+            .stage_setting(
+                "application_name",
+                "runtime",
+                sql_session::SettingScope::Session,
+            )
+            .unwrap();
+        let increment = prepare_fixture(test_support::PURE_INCREMENT);
+        let read = prepare_fixture(test_support::READ_SETTING);
+        let conditional = prepare_fixture(test_support::MAYBE_SETTING);
+        assert_eq!(
+            increment.invoke(&[ScalarValue::integer(1)], &context),
+            Ok(ScalarValue::integer(2))
+        );
+        assert_eq!(read.invoke(&[], &context), Ok(text("runtime")));
+        for (flag, expected) in [(false, "fallback"), (true, "runtime")] {
+            assert_eq!(
+                conditional.invoke(&[ScalarValue::boolean(flag), text("fallback")], &context),
+                Ok(text(expected))
+            );
+        }
+        test_support::reset_counts();
+        let first = prepare_fixture(test_support::VOLATILE_TICK);
+        let second = prepare_fixture(test_support::VOLATILE_TICK);
+        assert_eq!(first.invoke(&[], &context), Ok(ScalarValue::integer(1)));
+        assert_eq!(second.invoke(&[], &context), Ok(ScalarValue::integer(2)));
+        assert_eq!(test_support::ticks(), 2);
+    });
+}
+
+#[test]
+fn catalog_comparisons_accept_only_the_bound_literal_layouts() {
+    for (procedure_oid, width, valid) in [
+        (procedure::NAMEEQ, 6, true),
+        (procedure::NAMEEQ, 64, false),
+        (procedure::CHAREQ, 1, true),
+        (procedure::CHAREQ, 2, false),
+    ] {
+        let mut call = description(procedure_oid);
+        call.argument_types[1] = SqlType::varchar(width, charset::TextCollation::C);
+        assert_eq!(FunctionManager::prepare(call).is_ok(), valid);
+    }
+    for (source, valid) in [
+        (Oid::INT4, true),
+        (Oid::REGPROC, true),
+        (Oid::REGPROCEDURE, true),
+        (Oid::REGOPERATOR, true),
+        (Oid::REGCLASS, true),
+        (Oid::INT8, false),
+        (Oid::BOOL, false),
+    ] {
+        let mut call = description(procedure::OIDEQ);
+        call.argument_types[1] = source.sql_type();
+        assert_eq!(FunctionManager::prepare(call).is_ok(), valid);
+    }
+}
+
+#[test]
+fn array_calls_preserve_bounds_and_remove_null_elements() {
+    let mut remove = description(procedure::ARRAY_REMOVE);
+    remove.argument_types = Box::new([Oid::INT4_ARRAY.sql_type(), Oid::INT4.sql_type()]);
+    remove.return_type = Oid::INT4_ARRAY.sql_type();
+    let remove = FunctionManager::prepare(remove).unwrap();
+    let mut upper = description(procedure::ARRAY_UPPER);
+    upper.argument_types[0] = Oid::INT4_ARRAY.sql_type();
+    let upper = FunctionManager::prepare(upper).unwrap();
+    with_context(|context| {
+        let result = remove
+            .invoke(&[text("[3:5]={1,NULL,2}"), ScalarValue::NULL], &context)
+            .unwrap();
+        assert_eq!(result, text("[3:4]={1,2}"));
+        assert_eq!(
+            upper.invoke(&[result, ScalarValue::integer(1)], &context),
+            Ok(ScalarValue::integer(4))
+        );
+    });
+}

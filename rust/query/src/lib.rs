@@ -189,16 +189,13 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use ::sql_types::expression::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
-    StringLengthKind, TrimFunction,
-};
-pub use function::{Candidate, Function, FunctionBody, FunctionNotice, ProcedureRef, SqlFunction};
+pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, FunctionBody, FunctionNotice, SqlFunction};
 
 mod generated;
 pub use generated::{VirtualColumns, VirtualDependency};
 
 mod expression;
+mod traversal;
 pub use expression::*;
 
 pub use ::sql_types::query::FulltextMode;

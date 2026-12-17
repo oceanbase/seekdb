@@ -1,3 +1,21 @@
+proname	proisstrict	provolatile
+lower	t	i
+current_schema	t	s
+pg_typeof	f	s
+set_config	f	v
+concat	f	s
+lower_text	upper_text	lower_name	bool_name
+abc	ABC	pg_catalog.lower	pg_catalog.bool
+strict_call	pieces	strict_operator
+t	ab	t
+nested	suffix	addition	direct
+bcd	BC	2	2
+folded	joined	pieces	chars	octets
+é中	É中	é中	2	5
+null_type	text_type	promoted
+integer	text	double precision
+explicit_cast
+3
 attname	typname
 k	int2
 n	int8
@@ -7,6 +25,8 @@ k
 1
 proname
 int4eq
+encoding	sort_order
+utf8mb4	C
 k	n
 1	10
 2	25
@@ -14,6 +34,8 @@ setting
 inside
 nested
 inside/local
+encoding	sort_order
+utf8mb4	C
 operator_oid	function_oid	proname	proargtypes	prorettype
 96	65	int4eq	23 23	16
 k	n

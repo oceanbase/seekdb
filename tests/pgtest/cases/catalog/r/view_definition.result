@@ -13,10 +13,16 @@ src	3	n
 stats	0	i
 rulename
 rulename
-_RETURN
+bound_schema	bound_type	label	regproc_name
+reporting	integer	bc	int4eq
+bound_schema	bound_type	label	regproc_name
+public	integer	bc	int4eq
 attname	atttypid
-current_schema	19
+bound_schema	19
 current_setting	25
+bound_type	2206
+label	25
+regproc_name	25
 relname	attname	attnum
 stats	k	1
 stats	next_value	2

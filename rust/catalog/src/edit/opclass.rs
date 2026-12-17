@@ -201,7 +201,7 @@ impl CatalogEdit<'_> {
                 amoplefttype: input,
                 amoprighttype: input,
                 amopstrategy: index as i64 + 1,
-                amoppurpose: "s".into(),
+                amoppurpose: OperatorPurpose::Search,
                 amopopr: op,
                 amopmethod: method,
                 amopsortfamily: Oid::INVALID,

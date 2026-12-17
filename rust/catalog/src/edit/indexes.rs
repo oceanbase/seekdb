@@ -59,7 +59,7 @@ impl CatalogEdit<'_> {
         let reader = self.writer().read;
         let rel = edit.oid();
         let owner = reader
-            .children::<Constraint>(Oid(2665), rel)?
+            .constraints(rel)?
             .into_iter()
             .find(|c| c.conname.as_bytes() == name)
             .ok_or(Error::ConstraintNotFound)?;

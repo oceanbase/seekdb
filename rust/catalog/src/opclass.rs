@@ -57,7 +57,10 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (424, BTREE, "bool_ops"),
     (426, BTREE, "bpchar_ops"),
     (427, HASH, "bpchar_ops"),
+    (428, BTREE, "bytea_ops"),
+    (429, BTREE, "char_ops"),
     (434, BTREE, "datetime_ops"),
+    (1970, BTREE, "float_ops"),
     (435, HASH, "date_ops"),
     (627, HASH, "array_ops"),
     (1974, BTREE, "network_ops"),
@@ -115,6 +118,10 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (10003, BTREE, "bool_ops", 424, Oid::BOOL, true),
     (10004, BTREE, "bpchar_ops", 426, Oid::BPCHAR, true),
     (10005, HASH, "bpchar_ops", 427, Oid::BPCHAR, true),
+    (10006, BTREE, "bytea_ops", 428, Oid::BYTEA, true),
+    (10007, BTREE, "char_ops", 429, Oid::CHAR, true),
+    (10012, BTREE, "float4_ops", 1970, Oid::FLOAT4, true),
+    (3123, BTREE, "float8_ops", 1970, Oid::FLOAT8, true),
     (10011, HASH, "date_ops", 435, Oid::DATE, true),
     (10019, HASH, "int2_ops", 1977, Oid::INT2, true),
     (10020, HASH, "int4_ops", 1977, Oid::INT4, true),
@@ -171,6 +178,12 @@ pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,
     }
+}
+
+pub(crate) fn btree_family(input: Oid) -> Option<Oid> {
+    CLASSES.iter().find_map(|&(_, method, _, family, ty, default)| {
+        (method == BTREE && default && ty == input).then_some(Oid(family))
+    })
 }
 
 pub(crate) fn classes() -> impl Iterator<Item = OperatorClass> {

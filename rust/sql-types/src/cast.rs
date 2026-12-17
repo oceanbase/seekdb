@@ -12,24 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// CAST options that cannot be recovered from the result declaration.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CastTarget {
-    Standard,
-    DecimalZeroPrecision,
-    String {
-        kind: StringCastKind,
-        length: CastLength,
-    },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CastLength {
-    Omitted,
-    Zero,
-    Explicit,
-}
-
 /// Validated syntax, retained only while the input or its context is unknown.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastSyntax {
@@ -115,25 +97,5 @@ impl CastDeclaration {
             }
         };
         Some(target)
-    }
-}
-
-impl CastSyntax {
-    pub fn target(self) -> CastTarget {
-        match self {
-            Self::Decimal {
-                zero_precision: true,
-                ..
-            } => CastTarget::DecimalZeroPrecision,
-            Self::String { kind, length } => CastTarget::String {
-                kind,
-                length: match length {
-                    ..=-1 => CastLength::Omitted,
-                    0 => CastLength::Zero,
-                    _ => CastLength::Explicit,
-                },
-            },
-            _ => CastTarget::Standard,
-        }
     }
 }

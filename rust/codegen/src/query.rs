@@ -60,6 +60,10 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn aggregate(
+        &self,
+        call: &query::Aggregate,
+    ) -> Result<sql_types::postgres::routines::AggregateDefinition, Self::Error>;
     fn take_table(
         &mut self,
         source: &RelationRef<'_>,
@@ -315,7 +319,7 @@ fn lower_probes<C: PlanCatalog>(
             projection: vec![probe.target], filter: probe.predicates, order: probe.order,
             ..Default::default()
         };
-        let plan = lower::project_query(projection, child, root, probe.limit)?;
+        let plan = lower::project_query(|call| catalog.aggregate(call), projection, child, root, probe.limit)?;
         parameters.extend(plan.parameter_types);
         let kind = match probe.kind {
             query::SubqueryKind::Scalar => ProbeKind::Scalar,
@@ -370,7 +374,8 @@ fn generate_block<'sql, C: PlanCatalog>(
             spec.projection = columns;
             node = *input;
         }
-        LogicalPlan::Project { input, columns } | LogicalPlan::Window { input, columns } => {
+        LogicalPlan::Project { input, columns, final_outputs } | LogicalPlan::Window { input, columns, final_outputs } => {
+            spec.final_outputs = final_outputs;
             spec.projection = columns;
             node = *input;
         }
@@ -390,7 +395,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             parent.iter().chain(&slots).map(Vec::as_slice).collect(), parent.len(),
         );
         let root = PhysicalNode::BindOuter { input: Box::new(source) };
-        let mut plan = lower::project_query(spec, lowering, root, limit)?;
+        let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
         plan.parameter_types.extend(parameters);
         return Ok((plan, ColumnOrigins::Relations(origins)));
     }
@@ -417,7 +422,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 access: lower::scan_access(access),
             };
             Ok((
-                lower::project_query(spec, lowering, root, limit)?,
+                lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -435,7 +440,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
-            let mut plan = lower::project_query(spec, lower, root, limit)?;
+            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lower, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
@@ -449,7 +454,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 outer: Box::new(outer_node(outer.source)),
                 inner: inner.source, predicates, test,
             };
-            let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::SingleTable(outer.origin)))
         }
@@ -458,7 +463,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut parameters = Default::default();
             let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
@@ -499,7 +504,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
+            lower::project_query(|call| catalog.aggregate(call), spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
@@ -509,14 +514,14 @@ fn generate_block<'sql, C: PlanCatalog>(
         LogicalPlan::Inline { .. } => {
             let mut parameters = Default::default();
             let child = input(node, &[], &[], catalog, &mut parameters)?;
-            let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
+            let mut plan = lower::project_query(|call| catalog.aggregate(call), spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(vec![child.origin])))
         }
         LogicalPlan::ScalarSubquery { input } => {
             let (child, _) = generate(*input, catalog, false)?;
             Ok((
-                lower::generate_scalar_subquery(spec, limit, child)?,
+                lower::generate_scalar_subquery(|call| catalog.aggregate(call), spec, limit, child)?,
                 ColumnOrigins::Relations(vec![]),
             ))
         }
@@ -580,10 +585,11 @@ fn scan<C: PlanCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
+    let keys = access::search_keys(&spec.filter);
     Ok(
-        match access::read_access(&spec.filter, input.origin.primary_key, policy, |primary| {
+        match access::read_access(&keys, input.origin.primary_key, policy, |primary| {
             catalog.index(&input.handle, primary, allowed, |id, use_range| {
-                access::index_search_key(&spec.filter, id, use_range)
+                access::index_search_key(&keys, id, use_range)
             })
         })?
         .ok_or(Unsupported)?

@@ -13,13 +13,14 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
-use sql_types::{Oid, RowLayout};
+use sql_types::RowLayout;
+use sql_function::{AggregateState, WindowInfo};
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::MemoryLimit;
 use values::{NullOrder, ScalarValue};
-use scalar::{Decimal, Error, InputSlot};
+use scalar::{Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
@@ -80,6 +81,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     output: InputSlot,
+    function: WindowInfo,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
@@ -107,7 +109,8 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? = ScalarValue::bigint(number);
+            *row.get_mut(output.0).ok_or(Error::MissingInput)? =
+                function.invoke(number).map_err(Error::from)?;
         }
         Ok(Some(rows))
     })
@@ -119,7 +122,7 @@ mod array;
 enum State {
     #[default]
     Empty,
-    Number(i128),
+    Call(AggregateState),
     Extremum(ScalarValue),
     Array(array::ArrayState),
     Text(Vec<u8>),
@@ -135,7 +138,10 @@ impl Group {
         let key = group_keys(row, keys)?;
         Ok(Self {
             key,
-            states: std::iter::repeat_with(State::default).take(expressions.len()).collect(),
+            states: expressions.iter().map(|expr| match expr {
+                AggregateExpr::Call(call) => State::Call(call.initial()),
+                _ => State::Empty,
+            }).collect(),
         })
     }
 
@@ -155,7 +161,7 @@ impl Group {
         memory: &mut crate::memory::Reservation<'_>,
     ) -> Result<(), E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
-            let value = match expr {
+            match expr {
                 AggregateExpr::Extremum{slot,maximum}=>{
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
@@ -191,22 +197,11 @@ impl Group {
                     }continue;
                 }
                 AggregateExpr::GroupKey(_) => continue,
-                AggregateExpr::CountAll => 1,
-                AggregateExpr::Count(slot) => {
-                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
-                        continue;
-                    }
-                    1
+                AggregateExpr::Call(call) => {
+                    let State::Call(current) = state else { return Err(Error::InvalidProgram.into()) };
+                    *current = call.advance(*current, row)?;
                 }
-                AggregateExpr::Sum { slot, .. } => {
-                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? else {
-                        continue;
-                    };
-                    i128::from(value)
-                }
-            };
-            let sum=match *state {State::Empty=>0,State::Number(n)=>n,_=>return Err(Error::InvalidProgram.into())};
-            *state=State::Number(sum.checked_add(value).ok_or(Error::IntegerDomainOutOfRange)?);
+            }
         }
         Ok(())
     }
@@ -230,7 +225,7 @@ impl Group {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
             let state=match state {
-                State::Number(n)=>Some(n),State::Empty=>None,
+                State::Call(current)=>Some(current),State::Empty=>None,
                 State::Extremum(value)=>{row.push(value);continue;},
                 State::Array(array) => { row.push(scalar::text_array(array.items)); continue; }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
@@ -245,20 +240,7 @@ impl Group {
                         .ok_or(Error::InvalidRow)?;
                     self.key[index].clone()
                 }
-                AggregateExpr::CountAll | AggregateExpr::Count(_) => ScalarValue::bigint(
-                    i64::try_from(state.unwrap_or_default())
-                        .map_err(|_| Error::IntegerDomainOutOfRange)?,
-                ),
-                AggregateExpr::Sum { result_type, .. } => match state {
-                    Some(n) if result_type == &Oid::INT8.sql_type() => ScalarValue::bigint(
-                        i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
-                    ),
-                    Some(n) => {
-                        let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
-                        ScalarValue::decimal_with_type(result_type, value)?
-                    }
-                    None => ScalarValue::NULL,
-                },
+                AggregateExpr::Call(call) => call.finish(state.ok_or(Error::InvalidProgram)?)?,
             };
             row.push(value);
         }
@@ -294,10 +276,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 }
                 end = true;
                 if group.is_none() && keys.is_empty() {
-                    group = Some(Group {
-                        key: Vec::new(),
-                        states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                    });
+                    group = Some(Group::new(&[], keys, exprs)?);
                 }
                 if let Some(last) = group.take() {
                     out.push(last.finish(keys, exprs, layout, check)?);
@@ -330,24 +309,31 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
         vec![ScalarValue::integer(2), ScalarValue::bigint(i64::MAX)],
         vec![ScalarValue::integer(3), ScalarValue::bigint(1)],
     ];
+    use crate::plan::AggregateCall;
+    use sql_types::Oid;
     let numeric = Oid::NUMERIC.sql_type();
+    let call = |slot, transition| {
+        AggregateExpr::Call(AggregateCall::fixture(transition, Some(InputSlot(slot)), None).unwrap())
+    };
     let expressions = [
-        AggregateExpr::Sum {
-            slot: InputSlot(0),
-            result_type: Oid::INT8.sql_type(),
-        },
-        AggregateExpr::Sum {
-            slot: InputSlot(1),
-            result_type: numeric.clone(),
-        },
+        call(0, sql_types::postgres::builtins::procedure::INT4_SUM),
+        call(1, sql_types::postgres::builtins::procedure::INT8_AVG_ACCUM),
     ];
-    let mut group = Group::new(&input[0], &[], &expressions).unwrap();
     let layout = RowLayout::new(vec![
         sql_types::ColumnDesc::new(Oid::INT4.sql_type(), false),
         sql_types::ColumnDesc::new(Oid::INT8.sql_type(), false),
     ]);
     let budget = MemoryBudget::new(usize::MAX, None);
     let mut memory = budget.reserve();
+    let mut all_null = Group::new(&[], &[], &expressions).unwrap();
+    all_null
+        .accumulate::<error::Error>(&[ScalarValue::NULL, ScalarValue::NULL], &expressions, &layout, &mut memory)
+        .unwrap();
+    assert_eq!(
+        all_null.emit(&[], &expressions).unwrap(),
+        [ScalarValue::NULL, ScalarValue::NULL]
+    );
+    let mut group = Group::new(&input[0], &[], &expressions).unwrap();
     for row in &input {
         group.accumulate::<error::Error>(row, &expressions, &layout, &mut memory).unwrap();
     }
@@ -358,6 +344,41 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     assert_eq!(
         sum.as_decimal().unwrap().unwrap().to_sql_text(),
         "9223372036854775808"
+    );
+}
+
+#[test]
+fn each_group_applies_its_own_seed_and_skips_null_inputs() {
+    use crate::plan::AggregateCall;
+    use sql_types::postgres::builtins::procedure::*;
+
+    let slot = Some(InputSlot(0));
+    let call = |transition, input| {
+        AggregateExpr::Call(AggregateCall::fixture(transition, input, Some(10)).unwrap())
+    };
+    let expressions = [
+        call(INT8INC, None),
+        call(INT8INC_ANY, slot),
+        call(INT8DEC, None),
+        call(INT8DEC_ANY, slot),
+        call(INT4_SUM, slot),
+    ];
+    let mut group = Group::new(&[], &[], &expressions).unwrap();
+    let layout = RowLayout::new(vec![sql_types::ColumnDesc::new(sql_types::Oid::INT4.sql_type(), true)]);
+    let budget = MemoryBudget::new(usize::MAX, None);
+    let mut memory = budget.reserve();
+    group.accumulate::<error::Error>(&[ScalarValue::NULL], &expressions, &layout, &mut memory).unwrap();
+    group
+        .accumulate::<error::Error>(&[ScalarValue::integer(3)], &expressions, &layout, &mut memory)
+        .unwrap();
+    assert_eq!(
+        group.emit(&[], &expressions).unwrap(),
+        [12, 11, 8, 9, 13].map(ScalarValue::bigint)
+    );
+    let empty = Group::new(&[], &[], &expressions).unwrap();
+    assert_eq!(
+        empty.emit(&[], &expressions).unwrap(),
+        vec![ScalarValue::bigint(10); 5]
     );
 }
 

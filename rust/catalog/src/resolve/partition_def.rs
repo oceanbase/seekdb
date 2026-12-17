@@ -82,10 +82,7 @@ impl Resolver<'_, '_> {
                                 function: query::Function::Procedure(p),
                                 ..
                             } => p.operator.is_some(),
-                            query::Expr::Call { function: query::Function::Sql { .. }, .. }
-                            | query::Expr::StringEdit { .. }
-                            | query::Expr::StringLength { .. }
-                            | query::Expr::CaseConversion { .. } => false,
+                            query::Expr::Call { function: query::Function::Sql { .. }, .. } => false,
                             _ => true,
                         };
                         let sql = self

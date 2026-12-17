@@ -38,3 +38,33 @@ id
 id
 1
 2
+inside_range	outside_range
+f	t
+mixed_bounds	unknown_result	known_result
+t	NULL	t
+found	excluded	unknown_result
+t	f	NULL
+absent
+t
+same_oid	different_oid
+t	f
+initial
+a
+inside
+t
+after_between
+ax
+outside
+f
+after_not_between
+axx
+mixed
+t
+after_mixed
+axxx
+skip_upper
+f
+skip_upper
+t
+after_short_circuit
+axxx

@@ -18,13 +18,14 @@ use storage_row::TabletId;
 use row_store::key;
 use std::num::NonZeroU64;
 
+mod lookup;
 mod records;
 pub(crate) use records::Records;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DatabaseId(pub u32);
 pub(crate) const GLOBAL: DatabaseId = DatabaseId(0);
-pub(crate) const FIRST: u32 = 16384;
+pub(crate) const FIRST: u32 = Oid::FIRST_USER.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocalTabletId(pub u32);
@@ -157,8 +158,6 @@ impl<'a> Reader<'a> {
             .range(&[], None, |k, v| T::decode(primary(k)?, v))
     }
 
-    /// A tuple descriptor uses positive attnums only, including dropped
-    /// slots. The high bit of the packed int2 distinguishes system columns.
     pub(crate) fn inheritance_links(self, rel: Oid) -> Result<Vec<Inheritance>> {
         let base = Inheritance::key(rel, 0);
         self.records(Inheritance::DEF.tablet(self.db)).range(
@@ -170,23 +169,6 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn partition_link(self, rel: Oid) -> Result<Inheritance> {
         self.require::<Inheritance>(Inheritance::key(rel, 1))
-    }
-
-    pub fn attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
-        self.attribute_range(rel, 1 << 15)
-    }
-
-    pub fn all_attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
-        self.attribute_range(rel, 1 << 16)
-    }
-
-    fn attribute_range(self, rel: Oid, end: i64) -> Result<Vec<Attribute>> {
-        let base = i64::from(rel) << 16;
-        self.records(Attribute::DEF.tablet(self.db)).range(
-            &key(base),
-            Some(&key(base + end)),
-            |k, v| Attribute::decode(primary(k)?, v),
-        )
     }
 
     /// The first component of both signature indexes is NUL terminated.
@@ -202,7 +184,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Fixed-width numeric prefixes use an exclusive successor boundary.
-    pub(crate) fn dependency_rows(
+    fn dependency_rows(
         self,
         index: Oid,
         address: crate::ObjectAddress,
@@ -245,31 +227,6 @@ impl<'a> Reader<'a> {
         }
         Ok(found)
     }
-
-    pub fn database(self, name: &str) -> Result<Reader<'a>> {
-        let db = self
-            .lookup::<Database>(Oid(2671), name.as_bytes())?
-            .ok_or(Error::DatabaseNotFound)?;
-        if db.oid == Oid::INVALID || db.datallowconn != 1 {
-            return Err(Error::InvalidCatalog);
-        }
-        Ok(Reader {
-            db: DatabaseId(db.oid.0),
-            ..self
-        })
-    }
-
-    pub fn namespace(self, name: &str) -> Result<Option<Oid>> {
-        if name == "public" {
-            return Ok(Some(Oid(2200)));
-        }
-        Ok(self
-            .lookup::<Namespace>(Oid(2684), name.as_bytes())?
-            .map(|n| n.oid))
-    }
-    pub fn class(self, name: &str, namespace: Oid) -> Result<Option<Class>> {
-        self.lookup(Oid(2663), &qualified(name, namespace))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -286,7 +243,6 @@ impl Writer<'_> {
         self.tx.invalidate(&[slot])?;
         Ok(())
     }
-
 
     pub fn ids(self, count: usize) -> Result<std::ops::Range<u64>> {
         let root = if self.read.db == GLOBAL {

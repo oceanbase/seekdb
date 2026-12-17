@@ -144,7 +144,7 @@ impl CatalogEdit<'_> {
         let mut existing = Vec::new();
         let mut primary = false;
         let declared = table.schema.primary_key().is_some();
-        for idx in w.read.children::<IndexEntry>(Oid(2678), class.oid)? {
+        for idx in w.read.index_entries(class.oid)? {
             // Deletions have already been staged by the dependency plan.
             let secondary = table.indexes.iter().find(|i| i.oid == idx.indexrelid);
             let old = w.read.require::<Class>(idx.indexrelid)?;

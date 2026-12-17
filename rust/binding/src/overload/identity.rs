@@ -91,6 +91,10 @@ pub fn type_input(catalog: &dyn Builtins, raw: &str) -> error::Result<Oid> {
         "real" => (Some("pg_catalog"), "float4"),
         "character varying" => (Some("pg_catalog"), "varchar"),
         "char" | "character" => (Some("pg_catalog"), "bpchar"),
+        "time without time zone" => (Some("pg_catalog"), "time"),
+        "time with time zone" => (Some("pg_catalog"), "timetz"),
+        "timestamp without time zone" => (Some("pg_catalog"), "timestamp"),
+        "timestamp with time zone" => (Some("pg_catalog"), "timestamptz"),
         _ => {
             object = parser::postgres_object_name(base).ok_or_else(sql_error::syntax)?;
             (object.0.as_deref(), object.1.as_str())

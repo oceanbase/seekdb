@@ -154,10 +154,6 @@ impl Dependency {
 }
 
 impl Reader<'_> {
-    pub(crate) fn outgoing(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
-        self.dependency_rows(Oid(2673), object)
-    }
-
     /// An element and its automatically generated array share a lock.
     /// An array column references only the array OID in pg_depend.
     pub(crate) fn type_references(self, oid: Oid) -> Result<Vec<Dependency>> {
@@ -169,9 +165,6 @@ impl Reader<'_> {
         Ok(uses)
     }
 
-    pub(crate) fn incoming(self, object: ObjectAddress) -> Result<Vec<Dependency>> {
-        self.dependency_rows(Oid(2674), object)
-    }
 }
 
 impl Writer<'_> {

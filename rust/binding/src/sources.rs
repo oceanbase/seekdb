@@ -16,7 +16,6 @@ use sql_types::Oid;
 use crate::namespace::LookupError;
 use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
-use crate::arithmetic::BindArithmeticOperator;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -553,7 +552,7 @@ impl<'sql> SourceInput<'sql> {
                         }
                         if let Some(snapshot) = snapshot {
                             frame.deferred_child_checks.set(true);
-                            let Some(snapshot) = bind_snapshot(snapshot, context, catalog, 0)? else {
+                            let Some(snapshot) = bind_snapshot(snapshot, context, catalog)? else {
                                 return Ok(None);
                             };
                             match &mut scope[relation.0].relation {
@@ -775,7 +774,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     defer_host_group_checks(&query, frame.deferred_child_checks);
     let snapshot = if let Some(snapshot) = table.snapshot {
         frame.deferred_child_checks.set(true);
-        let Some(snapshot) = bind_snapshot(snapshot, context, catalog, 0)? else {
+        let Some(snapshot) = bind_snapshot(snapshot, context, catalog)? else {
             return Ok(None);
         };
         Some(Box::new(snapshot))
@@ -881,33 +880,12 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     syntax: &Node,
     context: BindingContext<'_>,
     catalog: &C,
-    depth: usize,
 ) -> error::Result<Option<Expr>> {
-    use crate::{Arithmetic, ArithmeticOperator, OperandInput};
+    use crate::OperandInput;
 
-    if depth >= crate::scalar::MAX_EXPRESSION_DEPTH {
-        return Ok(None);
-    }
     if let Some(name) = syntax.user_variable_reference() {
         return Ok((context.creating_view.is_none() && !context.view_definition)
             .then(|| Expr::UserVariable(name.to_vec())));
-    }
-    if let Some((operator, left, right)) = syntax.binary_expression() {
-        if let Some(operator) = ArithmeticOperator::from_syntax(operator) {
-            if let (Some(left), Some(right)) = (
-                bind_snapshot(left, context, catalog, depth + 1)?,
-                bind_snapshot(right, context, catalog, depth + 1)?,
-            ) {
-                return Ok(Some(Expr::Arithmetic(Box::new(Arithmetic {
-                    operator,
-                    left,
-                    right,
-                    return_type: None,
-                    nullable: true,
-                    precision: -1,
-                }))));
-            }
-        }
     }
     if let Some(input) = OperandInput::read(syntax, context).filter(OperandInput::is_constant) {
         return input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog);

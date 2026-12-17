@@ -27,7 +27,9 @@ fn compile_row_expression(
     let program = codegen::row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
     Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice| {
-        Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..Default::default() })?)
+        scalar::with_standalone_context(|context| {
+            Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..context })?)
+        })
     }))
 }
 

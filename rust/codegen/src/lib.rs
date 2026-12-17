@@ -18,6 +18,7 @@ mod access;
 mod lower;
 mod query;
 
+pub use access::key_comparison;
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 
@@ -45,7 +46,8 @@ pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredW
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            access::primary_access(filter, columns.iter().find(|column| column.primary).map(|column| column.id))
+            let keys = access::search_keys(filter);
+            access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))
         }
     };
     lower::generate_write(write, columns, selection)

@@ -14,22 +14,24 @@
 
 use super::*;
 use crate::catalog::Builtins;
+use sql_function::resolve::FunctionCatalog;
 use ::sql_types::postgres::{
-    routines::{CallName, CastRule, Routine, ARITHMETIC, CASTS, FUNCTIONS},
+    builtins::{procedure, CASTS, OPERATORS, PROCEDURES},
+    routines::{routine, CallName, Cast, ProcedureKind, Routine},
     Oid,
 };
 use ::sql_types::SqlType;
-use std::cell::OnceCell;
 
 #[derive(Default)]
-struct Catalog {
-    parameter: OnceCell<SqlType>,
+pub(super) struct Catalog {
+    inference: ParameterInference,
+    executable_operators_only: bool,
+    cast_lookups: std::cell::RefCell<Vec<(Oid, Oid)>>,
 }
 
 impl ParameterFacts for Catalog {
     fn parameter(&self, index: usize) -> ParameterLookup {
-        assert_eq!(index, 0);
-        ParameterLookup::Prepare(self.parameter.get().cloned())
+        ParameterLookup::Prepare(self.inference.get(index))
     }
 
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
@@ -42,10 +44,6 @@ impl CatalogSnapshot for Catalog {
         Some(self)
     }
 
-    fn resolve_comparison(&self, op: Comparison, _: [Oid; 2]) -> error::Result<Comparison> {
-        Ok(op)
-    }
-
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
         TestCatalog.read_tables(names)
     }
@@ -53,18 +51,16 @@ impl CatalogSnapshot for Catalog {
 
 impl Builtins for Catalog {
     fn require_execute(&self, _: Oid) -> error::Result<()> { Ok(()) }
-    fn infer_parameter(&self, slot: usize, ty: &SqlType) -> error::Result<()> {
-        assert_eq!(slot, 0);
-        if self.parameter.get_or_init(|| ty.clone()) != ty {
-            return Err(
-                Diagnostic::error(SqlState::AMBIGUOUS_PARAMETER, "conflicting types").into(),
-            );
-        }
-        Ok(())
+    fn current_schema(&self) -> error::Result<Option<&str>> { Ok(Some("public")) }
+    fn cast_function(&self, _: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
+        Err(sql_error::unsupported())
+    }
+    fn type_label(&self, oid: Oid) -> error::Result<String> {
+        Ok(oid.display_name().into())
     }
 
-    fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(Some("public"))
+    fn parameter_inference(&self) -> &ParameterInference {
+        &self.inference
     }
 
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
@@ -125,30 +121,27 @@ impl Builtins for Catalog {
         if !self.builtin_namespace(schema)? {
             return Ok(None);
         }
-        Ok(FUNCTIONS.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
+        Ok(PROCEDURES.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
     }
 
     fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
         Ok(Vec::new())
     }
+}
+
+impl FunctionCatalog for Catalog {
+    type Error = error::Error;
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(Oid::BUILTINS.iter().copied().find(|ty| ty.name() == name))
     }
 
-    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<CastRule>> {
+    fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
+        self.cast_lookups.borrow_mut().push((from, to));
         Ok(CASTS
             .iter()
             .find(|c| c.source == from && c.target == to)
-            .map(|c| CastRule { context: c.context, sql_function: None }))
-    }
-
-    fn cast_function(&self, _: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>> {
-        Err(sql_error::unsupported())
-    }
-
-    fn type_label(&self, oid: Oid) -> error::Result<String> {
-        Ok(oid.display_name().into())
+            .copied())
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
@@ -157,43 +150,52 @@ impl Builtins for Catalog {
 
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
         Ok(match name {
+            CallName::Function("test_procedure") => vec![Routine {
+                kind: ProcedureKind::Procedure,
+                ..routine(procedure::UPPER).unwrap()
+            }],
             CallName::Function("invalid_arg") => vec![Routine {
                 args: &[Oid(13070)],
-                ..FUNCTIONS
-                    .iter()
-                    .find(|p| p.name == "int4")
-                    .copied()
-                    .unwrap()
+                ..routine(procedure::INT4_FROM_INT8).unwrap()
             }],
             CallName::Function("invalid_result") => vec![Routine {
                 result: Oid(13070),
-                ..FUNCTIONS
-                    .iter()
-                    .find(|p| p.name == "int4")
-                    .copied()
-                    .unwrap()
+                ..routine(procedure::INT4_FROM_INT8).unwrap()
             }],
-            CallName::Function(name) => FUNCTIONS
+            CallName::Function(name) => PROCEDURES
                 .iter()
-                .copied()
-                .filter(|proc| proc.name == name && proc.args.len() == args.len())
+                .filter(|entry| entry.name == name)
+                .filter_map(|entry| routine(entry.oid))
+                .filter(|proc| proc.accepts_arity(args.len()))
                 .collect(),
-            CallName::Operator("=") => vec![::sql_types::postgres::routines::routine(Oid(67)).unwrap()],
-            CallName::Operator(symbol) => ARITHMETIC
-                .iter()
-                .filter(|(_, op, _)| op.symbol() == symbol)
-                .map(|(_, _, proc)| *proc)
-                .collect(),
+            CallName::Operator(symbol) => {
+                let candidates: Vec<_> = OPERATORS
+                    .iter()
+                    .filter(|entry| entry.name.symbol() == symbol && entry.procedure.args.len() == args.len())
+                    .map(|entry| Routine {
+                        operator: Some(entry.oid),
+                        ..routine(entry.procedure.oid).unwrap()
+                    })
+                    .filter(|proc| !self.executable_operators_only || proc.executable)
+                    .collect();
+                // Match the catalog's exact lookup for a single unknown operand.
+                if let [Some(known), None] | [None, Some(known)] = args {
+                    if let Some(exact) = candidates.iter().find(|p| p.args == [*known, *known]) {
+                        return Ok(vec![*exact]);
+                    }
+                }
+                candidates
+            }
         })
     }
 }
 
-fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
-    let input = sql.as_bytes();
-    let parsed = parse(
-        input,
+fn parse_postgres(sql: &str) -> Parsed {
+    parse(
+        sql.as_bytes(),
         SqlMode {
             postgres: true,
+            ansi_quotes: true,
             ..Default::default()
         },
         ParseMode::Sql,
@@ -202,19 +204,30 @@ fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
             high: usize::MAX,
         },
     )
-    .unwrap_or_else(|_| panic!("failed to parse {sql}"));
+    .unwrap_or_else(|_| panic!("failed to parse {sql}"))
+}
+
+fn inspect_query<T>(sql: &str, inspect: impl FnOnce(Query<'_>) -> T) -> error::Result<T> {
+    let parsed = parse_postgres(sql);
     let bound = bind_native_read(
         parsed.root(),
-        input,
+        sql.as_bytes(),
         BindingContext::default(),
         &Catalog::default(),
     )?
     .unwrap_or_else(|| panic!("failed to bind {sql}"));
-    Ok(bound
-        .projection
-        .into_iter()
-        .map(|column| column.sql_type.expect("typed projection"))
-        .collect())
+    Ok(inspect(bound))
+}
+
+fn projection<T>(
+    sql: &str,
+    output: impl Fn(query::TargetEntry<'_>) -> T,
+) -> error::Result<Vec<T>> {
+    inspect_query(sql, |query| query.projection.into_iter().map(output).collect())
+}
+
+fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
+    projection(sql, |column| column.sql_type.expect("typed projection"))
 }
 
 #[test]
@@ -241,6 +254,42 @@ fn a_bare_output_conflicts_with_later_inference_but_can_reuse_an_earlier_type() 
         let result = declarations(&sql).unwrap();
         assert_eq!(result[0].without_typmod(), result[1]);
     }
+}
+
+#[test]
+fn unconstrained_parameter_uses_must_match_the_final_parameter_type() {
+    for expression in ["concat($1)", "count($1)", "pg_typeof($1)"] {
+        let sql = format!("SELECT {expression}");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::INDETERMINATE_DATATYPE, "{sql}");
+    }
+    for expression in [
+        "concat($1, $1::int4)",
+        "concat($1, $2, $2::int4)",
+        "upper(concat($1)), $1::text",
+        "pg_typeof($1), $1::int4",
+    ] {
+        let sql = format!("SELECT {expression}");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_PARAMETER, "{sql}");
+    }
+    assert_eq!(
+        declarations("SELECT concat($1::int4, $1), pg_typeof($1)").unwrap(),
+        [Oid::TEXT.sql_type(), Oid::REGTYPE.sql_type()]
+    );
+}
+
+#[test]
+fn write_filters_check_unconstrained_parameters_after_binding() {
+    let sql = "DELETE FROM db.tab WHERE concat($1) = 'x'";
+    let parsed = parse_postgres(sql);
+    let target = write_target(parsed.root()).unwrap();
+    let context = StatementContext { query: BindingContext::default(), safe_updates: false };
+    let error = target
+        .bind(parsed.root(), sql.as_bytes(), context, &Catalog::default())
+        .err()
+        .expect("unresolved parameter");
+    assert_eq!(diagnostic(&error).state, SqlState::INDETERMINATE_DATATYPE);
 }
 
 #[test]
@@ -314,6 +363,7 @@ fn unknown_names_and_unsupported_implementations_have_distinct_errors() {
             SqlState::FEATURE_NOT_SUPPORTED,
         ),
         ("SELECT 'queued'::missing_state", SqlState::UNDEFINED_OBJECT),
+        ("SELECT test_procedure('a')", SqlState::WRONG_OBJECT_TYPE),
         ("SELECT invalid_arg('a')", SqlState::FEATURE_NOT_SUPPORTED),
         (
             "SELECT invalid_result('a')",
@@ -379,4 +429,434 @@ fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
             Oid::NUMERIC.sql_type()
         ]
     );
+}
+
+#[test]
+fn an_exact_procedure_precedes_a_type_name_cast_only_for_a_matching_signature() {
+    let sql = "SELECT pg_catalog.int4(1::int8), pg_catalog.int4('4'), pg_catalog.int4('5'::text)";
+    inspect_query(sql, |query| {
+        let function = |index: usize| match &query.projection[index].expression {
+            Expr::Call { function, .. } => function,
+            _ => panic!("expected a bound call"),
+        };
+        assert!(matches!(function(0), query::Function::Procedure(reference)
+            if reference.oid == procedure::INT4_FROM_INT8));
+        assert!(matches!(function(1), query::Function::Cast));
+        assert!(matches!(function(2), query::Function::Cast));
+    }).unwrap();
+    let error = declarations("SELECT pg_catalog.int4(DISTINCT '4')").unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION);
+}
+
+#[test]
+fn materializing_the_winning_overload_does_not_probe_casts_again() {
+    let catalog = Catalog::default();
+    let sql = "SELECT sqrt(9)";
+    let parsed = parse_postgres(sql);
+    let bound = bind_native_read(
+        parsed.root(),
+        sql.as_bytes(),
+        BindingContext::default(),
+        &catalog,
+    ).unwrap().unwrap();
+    // Both numeric candidates are viable. Only float8's conversion survives.
+    let mut lookups = catalog.cast_lookups.take();
+    lookups.sort_unstable();
+    assert_eq!(lookups, [(Oid::INT4, Oid::FLOAT8), (Oid::INT4, Oid::NUMERIC)]);
+    let Expr::Call { function: query::Function::Procedure(reference), operands, .. } =
+        &bound.projection[0].expression else { panic!("expected procedure") };
+    assert_eq!(reference.oid, procedure::SQRT_FLOAT8);
+    let [Expr::Call { function: query::Function::CatalogCast { cast, .. }, operands, .. }] =
+        &**operands else { panic!("expected one conversion") };
+    assert_eq!(cast.function, procedure::FLOAT8_FROM_INT4);
+    assert!(matches!(&**operands, [Expr::SignedInteger { value: 9, .. }]));
+}
+
+#[test]
+fn ordinary_calls_retain_actual_types_and_catalog_properties() {
+    use ::sql_types::postgres::routines::{NullBehavior, Volatility};
+    let sql = "SELECT current_schema, current_schema(), pg_typeof(NULL::int4), pg_typeof('x'),
+                      lower(NULL), concat(NULL, 'x'::varchar(4), 7), current_setting('missing',true)";
+    let calls = projection(sql, |target| {
+        let Expr::Call { function: query::Function::Procedure(reference), operands, nullable, .. } =
+            target.expression else { panic!("expected ordinary procedure") };
+        (reference, reference.argument_types(&operands), nullable)
+    }).unwrap();
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].0.oid, procedure::CURRENT_SCHEMA);
+    assert_eq!(calls[0].0.volatility, Volatility::Stable);
+    assert!(calls[0].1.is_empty() && calls[0].2);
+    assert_eq!(calls[2].0.oid, procedure::PG_TYPEOF);
+    assert_eq!(calls[2].0.null_behavior, NullBehavior::CalledOnNullInput);
+    assert_eq!(calls[2].1.as_ref(), [Oid::INT4.sql_type()]);
+    assert!(!calls[2].2);
+    assert_eq!(calls[3].1.as_ref(), [Oid::UNKNOWN.sql_type()]);
+    assert_eq!(calls[4].0.null_behavior, NullBehavior::Strict);
+    assert_eq!(calls[4].1.as_ref(), [Oid::TEXT.sql_type()]);
+    assert!(calls[4].2);
+    assert_eq!(calls[5].1.as_ref(), [
+        Oid::UNKNOWN.sql_type(), Oid::VARCHAR.declared(4).unwrap(), Oid::INT4.sql_type(),
+    ]);
+    assert!(!calls[5].2);
+    assert_eq!(calls[6].0.oid, procedure::CURRENT_SETTING_MISSING_OK);
+    assert!(calls[6].2);
+}
+
+#[test]
+fn volatility_and_collation_follow_arguments_through_nested_calls() {
+    let sql = r#"SELECT lower('x' COLLATE "C"), current_schema(),
+        upper(set_config('application_name', 'abc', false)),
+        CASE WHEN true THEN 'x' ELSE current_setting('application_name') END,
+        (65::regproc)::text, charset('x' COLLATE "C")"#;
+    let expressions = projection(sql, |target| target.expression).unwrap();
+    assert!(expressions[0].is_immutable());
+    assert!(expressions[1..5].iter().all(|value| !value.is_immutable()));
+    for index in [0, 5] {
+        let Expr::Call { operands, .. } = &expressions[index] else { panic!("expected call") };
+        assert_eq!(query::input_collation(operands), Some(Oid::C_COLLATION));
+    }
+    assert_eq!(expressions[0].return_type().collation_oid(), Oid::C_COLLATION);
+    assert_eq!(expressions[5].return_type().collation_oid(), Oid::DEFAULT_COLLATION);
+}
+
+#[test]
+fn square_root_binds_the_selected_procedure_without_an_operator() {
+    let procedures = projection(
+        "SELECT sqrt(9), pg_catalog.sqrt(9::numeric(6,2)), sqrt($1)",
+        |column| {
+            let Expr::Call { function: query::Function::Procedure(reference), .. } = column.expression else {
+                panic!("expected a bound function call");
+            };
+            assert_eq!(reference.operator, None);
+            reference.oid
+        },
+    )
+    .unwrap();
+    assert_eq!(procedures, [procedure::SQRT_FLOAT8, procedure::SQRT_NUMERIC, procedure::SQRT_FLOAT8]);
+}
+
+#[test]
+fn unary_operators_preserve_order_and_both_catalog_identities() {
+    let result = projection("SELECT -(+1)", |column| column.expression).unwrap();
+    let mut expression = &result[0];
+    for (operator, procedure) in [(558, procedure::INT4UM), (1918, procedure::INT4UP)] {
+        let Expr::Call { function: query::Function::Procedure(reference), operands, .. } = expression else {
+            panic!("expected a bound unary operator");
+        };
+        assert_eq!(reference.operator, Some(Oid(operator)));
+        assert_eq!(reference.oid, procedure);
+        let [operand] = &**operands else { panic!("expected one operand") };
+        expression = operand;
+    }
+    assert!(matches!(expression, Expr::SignedInteger { value: 1, .. }));
+    assert_eq!(declarations("SELECT +'1', +NULL").unwrap(), vec![Oid::FLOAT8.sql_type(); 2]);
+    for (sql, state) in [
+        ("SELECT +true", SqlState::UNDEFINED_FUNCTION),
+        ("SELECT +'1'::text", SqlState::UNDEFINED_FUNCTION),
+        ("SELECT -'1'", SqlState::AMBIGUOUS_FUNCTION),
+        ("SELECT -NULL", SqlState::AMBIGUOUS_FUNCTION),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, state, "{sql}");
+    }
+}
+
+#[test]
+fn unknown_operands_use_the_visible_overloads_before_checking_execution_support() {
+    for expression in [
+        "NULL + NULL", "'1' - '2'", "NULL - NULL", "NULL * NULL", "NULL / NULL", "-NULL",
+    ] {
+        let sql = format!("SELECT {expression}");
+        assert_eq!(
+            diagnostic(&declarations(&sql).unwrap_err()).state,
+            SqlState::AMBIGUOUS_FUNCTION,
+            "{sql}",
+        );
+    }
+    for (sql, expected) in [
+        ("SELECT NULL - 'key'::text", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT interval_um(NULL)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT jsonb_delete(NULL, 'key'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");
+    }
+    assert_eq!(declarations("SELECT +NULL, 1 + NULL, NULL * 1").unwrap(),
+        [Oid::FLOAT8, Oid::INT4, Oid::INT4].map(Oid::sql_type));
+}
+
+#[test]
+fn unknown_arithmetic_follows_the_visible_operator_set() {
+    // With only numeric overloads the preferred type wins. Restoring the
+    // other categories makes the very same calls ambiguous.
+    let numeric = Catalog { executable_operators_only: true, ..Catalog::default() };
+    let full = Catalog::default();
+    for symbol in ["+", "-", "*", "/"] {
+        let bind = |catalog: &Catalog| crate::overload::operator(catalog, symbol, Expr::Null, Expr::Null);
+        assert_eq!(bind(&numeric).unwrap().sql_type(), Some(Oid::FLOAT8.sql_type()));
+        let error = bind(&full).err().expect("ambiguous binary operator");
+        assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION, "{symbol}");
+    }
+    let negate = |catalog: &Catalog| crate::overload::unary_operator(catalog, "-", Expr::Null);
+    assert_eq!(negate(&numeric).unwrap().sql_type(), Some(Oid::FLOAT8.sql_type()));
+    let error = negate(&full).err().expect("ambiguous unary operator");
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION);
+}
+
+#[test]
+fn minus_folds_only_into_numeric_literals_before_integer_sizing() {
+    let types = declarations(
+        "SELECT -2147483648, + -2147483648, - +2147483648,
+                -9223372036854775808, -(9223372036854775808), -(-9223372036854775808),
+                -9223372036854775809, -1.25",
+    ).unwrap();
+    assert_eq!(types, [
+        Oid::INT4, Oid::INT4, Oid::INT8, Oid::INT8, Oid::INT8,
+        Oid::NUMERIC, Oid::NUMERIC, Oid::NUMERIC,
+    ].map(Oid::sql_type));
+}
+
+#[test]
+fn window_calls_bind_partition_and_order_in_the_input_scope() {
+    let sql = r#"SELECT pg_catalog.row_number() OVER (PARTITION BY secret ORDER BY "Id" DESC)
+                 FROM db.tab"#;
+    inspect_query(sql, |query| {
+        let Expr::Window(window) = &query.projection[0].expression else {
+            panic!("expected a window call");
+        };
+        assert_eq!(window.function, routine(procedure::ROW_NUMBER).unwrap().into());
+        assert_eq!(window.return_type, Some(Oid::INT8.sql_type()));
+        assert!(!window.nullable);
+        assert!(matches!(
+            window.specification.partition.as_slice(),
+            [Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))]
+        ));
+        assert!(matches!(
+            window.specification.order.as_slice(),
+            [SortKey {
+                expression: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                descending: true,
+                ..
+            }]
+        ));
+    })
+    .unwrap();
+
+    let error = declarations("SELECT row_number() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab")
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::WINDOWING_ERROR);
+}
+
+#[test]
+fn derived_outputs_use_declared_window_and_aggregate_results() {
+    for (sql, expected, nullable) in [
+        (r#"SELECT n FROM (SELECT row_number() OVER (ORDER BY "Id") AS n FROM db.tab) d"#,
+         Oid::INT8, false),
+        (r#"SELECT n FROM (SELECT sum("Id") AS n FROM db.tab) d"#, Oid::INT8, true),
+        ("SELECT n FROM (SELECT sum(secret) AS n FROM db.tab) d", Oid::NUMERIC, true),
+    ] {
+        let result = projection(sql, |target| (target.sql_type, target.expression.nullable())).unwrap();
+        assert_eq!(result, [(Some(expected.sql_type()), nullable)], "{sql}");
+    }
+}
+
+#[test]
+fn resolves_named_window_inheritance_before_applying_its_keys() {
+    let sql = r#"SELECT row_number() OVER w1 FROM db.tab
+                 WINDOW w1 AS (w2 ORDER BY "Id"), w2 AS (PARTITION BY secret)"#;
+    inspect_query(sql, |query| {
+        let Expr::Window(window) = &query.projection[0].expression else {
+            panic!("expected a window call");
+        };
+        assert!(matches!(
+            query.named_window_columns.first(),
+            Some(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))
+        ));
+        assert!(matches!(
+            window.specification.partition.as_slice(),
+            [Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))]
+        ));
+        assert!(matches!(
+            window.specification.order.as_slice(),
+            [SortKey {
+                expression: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                descending: false,
+                ..
+            }]
+        ));
+    })
+    .unwrap();
+    let error = declarations(
+        "SELECT row_number() OVER w FROM db.tab
+         WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)",
+    )
+    .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+}
+
+#[test]
+fn aggregate_and_window_names_need_a_visible_signature() {
+    for expression in [
+        "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
+        "var_pop(secret)", "stddev_samp(secret) OVER ()", "dense_rank() OVER ()",
+        "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{sql}");
+    }
+    // Bind arguments before deciding whether a call is an aggregate.
+    for expression in [
+        "stddev(DISTINCT absent)", "variance(DISTINCT absent) OVER ()",
+        "bit_xor(DISTINCT absent) OVER ()",
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN, "{sql}");
+    }
+}
+
+#[test]
+fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
+    for (sql, result) in [
+        ("SELECT current_schema()", Oid::NAME),
+        ("SELECT count(*)", Oid::INT8),
+        ("SELECT row_number(*) OVER ()", Oid::INT8),
+        ("SELECT sum(1) OVER ()", Oid::INT8),
+        ("SELECT rank() OVER ()", Oid::INT8),
+    ] {
+        assert_eq!(declarations(sql).unwrap(), [result.sql_type()], "{sql}");
+    }
+    for (sql, state) in [
+        ("SELECT current_schema(*)", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT count()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT row_number()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT abs(1) OVER ()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT sum(sum(1))", SqlState::GROUPING_ERROR),
+        ("SELECT sum(row_number() OVER ())", SqlState::GROUPING_ERROR),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, state, "{sql}");
+    }
+}
+
+#[test]
+fn binds_group_conflicts_and_having_in_clause_order() {
+    let sql = r#"SELECT secret AS "Id", count(*) AS n FROM db.tab
+                 GROUP BY "Id" HAVING "Id" > 0 AND n >= $1"#;
+    inspect_query(sql, |query| {
+        let grouping = query.grouping.unwrap();
+        assert!(matches!(
+            grouping.keys[0].expression,
+            Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+            }))
+        ));
+        assert!(matches!(
+            &query.having[0],
+            Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &query.having[1],
+            Predicate::Compare {
+                left: Expr::OutputRef { index: OutputOrdinal(1), .. },
+                right: Expr::Parameter(BoundParameter::Prepare { sql_type: Some(ty), index: 0 }),
+                ..
+            } if ty.oid() == Oid::INT8
+        ));
+        assert_eq!(query.warnings.len(), 2);
+        assert_eq!(query.warnings[0].location, ColumnScope::Group);
+        assert_eq!(query.warnings[1].location, ColumnScope::Having);
+        assert_eq!(query.warnings[0].column, b"Id");
+        let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
+            panic!("expected an aggregate call");
+        };
+        assert_eq!(aggregate.function, routine(procedure::COUNT_STAR).unwrap().into());
+        assert!(aggregate.arguments.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn having_uses_the_resolved_aggregate_and_comparison() {
+    let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
+                 GROUP BY bucket HAVING total > 1"#;
+    inspect_query(sql, |query| {
+        let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
+            panic!("expected an aggregate call");
+        };
+        assert_eq!(aggregate.function, routine(procedure::SUM_INT8).unwrap().into());
+        let Predicate::Compare { operator, left, .. } = &query.having[0] else {
+            panic!("expected a comparison");
+        };
+        assert!(matches!(operator, query::ComparisonOperator::Catalog(_)));
+        assert_eq!(operator.operation(), Some(Comparison::Gt));
+        assert!(matches!(left, Expr::OutputRef { index: OutputOrdinal(1), nullable: true, .. }));
+        assert_eq!(left.sql_type(), Some(Oid::NUMERIC.sql_type()));
+    })
+    .unwrap();
+    let error = declarations(r#"SELECT count(*) FROM db.tab GROUP BY "Id" HAVING secret > 0"#)
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+}
+
+#[test]
+fn named_window_collects_columns_nested_in_calls_and_casts() {
+    let sql = r#"SELECT row_number() OVER w FROM db.tab
+                 WINDOW w AS (PARTITION BY abs(secret) ORDER BY ("Id" + 1)::bigint)"#;
+    inspect_query(sql, |query| {
+        let columns: Vec<_> = query.named_window_columns.iter().map(|column| {
+            let ColumnRef::Column(column) = column else { panic!("expected an input column") };
+            column.catalog_id().unwrap().0
+        }).collect();
+        assert_eq!(columns, [20, 19]);
+    }).unwrap();
+}
+
+#[test]
+fn numeric_calls_use_catalog_signatures_and_report_missing_functions() {
+    let result = declarations("SELECT round(1::numeric/(1+2),8), round(1e0::float8)").unwrap();
+    assert_eq!(result, [Oid::NUMERIC.sql_type(), Oid::FLOAT8.sql_type()]);
+    for expression in ["power(2,3)", "round(1::float8,2)", "json_extract('{}', '$')"] {
+        let error = declarations(&format!("SELECT {expression}")).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{expression}");
+    }
+}
+
+#[test]
+fn repeated_aliases_compare_the_bound_parameter_positions() {
+    let error = declarations("SELECT abs($1::int4) AS x, abs($2::int4) AS x ORDER BY x")
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_COLUMN);
+    declarations("SELECT abs($1::int4) AS x, abs($1::int4) AS x ORDER BY x").unwrap();
+}
+
+#[test]
+fn ordered_array_aggregate_uses_the_element_type_and_preserves_sort_direction() {
+    inspect_query("SELECT array_agg(1 ORDER BY 2 DESC NULLS LAST)", |query| {
+        let Expr::Aggregate(aggregate) = &query.projection[0].expression else {
+            panic!("expected a bound aggregate")
+        };
+        assert_eq!(aggregate.function.oid, procedure::ARRAY_AGG);
+        assert_eq!(aggregate.return_type, Some(Oid::INT4_ARRAY.sql_type()));
+        let [key] = aggregate.order.as_slice() else {
+            panic!("expected a single ordering key")
+        };
+        assert!(key.descending && !key.nulls_first);
+        assert!(matches!(key.expression, Expr::SignedInteger { value: 2, .. }));
+    }).unwrap();
 }

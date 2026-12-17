@@ -1,0 +1,111 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Install aggregate support functions once when building the execution plan.
+//! Each group owns an independent copy of the initial transition state.
+
+use scalar::{Error, InputSlot};
+use sql_function::{AggregateInfo, AggregateState, FunctionManager};
+use sql_types::postgres::routines::AggregateDefinition;
+use values::ScalarValue;
+
+#[derive(Debug)]
+pub struct AggregateCall {
+    input: Option<InputSlot>,
+    function: AggregateInfo,
+}
+
+impl AggregateCall {
+    pub fn new(definition: AggregateDefinition, input: Option<InputSlot>) -> Option<Self> {
+        Some(Self {
+            input,
+            function: FunctionManager::prepare_aggregate(definition, input.is_some())?,
+        })
+    }
+
+    pub(crate) fn initial(&self) -> AggregateState {
+        self.function.initial
+    }
+
+    pub(crate) fn advance(
+        &self,
+        state: AggregateState,
+        row: &[ScalarValue],
+    ) -> Result<AggregateState, Error> {
+        let input = self
+            .input
+            .map(|slot| row.get(slot.0).ok_or(Error::MissingInput))
+            .transpose()?;
+        Ok(self.function.advance(state, input)?)
+    }
+
+    pub(crate) fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
+        Ok(self.function.finish(state)?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        transition: sql_types::Oid,
+        input: Option<InputSlot>,
+        initial_value: Option<i64>,
+    ) -> Option<Self> {
+        use sql_types::{postgres::builtins::procedure, Oid};
+        let signature = procedure::signature(transition)?;
+        let internal = signature.result == Oid::INTERNAL;
+        Self::new(
+            AggregateDefinition {
+                transition,
+                transition_strict: signature.null_behavior.is_strict(),
+                state_type: signature.result,
+                final_function: if internal {
+                    procedure::NUMERIC_POLY_SUM
+                } else {
+                    Oid::INVALID
+                },
+                result_type: if internal { Oid::NUMERIC } else { Oid::INT8 },
+                initial_value: initial_value.map(|seed| seed.to_string()),
+            },
+            input,
+        )
+    }
+}
+
+#[test]
+fn aggregate_call_requires_compatible_input_and_seed() {
+    use sql_types::postgres::builtins::procedure::*;
+    let slot = Some(InputSlot(0));
+    for rows in [INT8INC, INT8DEC] {
+        assert!(AggregateCall::fixture(rows, slot, Some(0)).is_none());
+        assert!(AggregateCall::fixture(rows, None, None).is_none());
+    }
+    for values in [INT8INC_ANY, INT8DEC_ANY] {
+        assert!(AggregateCall::fixture(values, None, Some(0)).is_none());
+        assert!(AggregateCall::fixture(values, slot, None).is_none());
+    }
+    assert!(AggregateCall::fixture(INT4_SUM, None, None).is_none());
+    assert!(AggregateCall::fixture(INT8_AVG_ACCUM, None, None).is_none());
+    assert!(AggregateCall::fixture(INT8_AVG_ACCUM, slot, Some(0)).is_none());
+}
+
+#[test]
+fn count_checks_overflow_on_each_row() {
+    use sql_types::postgres::builtins::procedure::{INT8DEC, INT8INC};
+    for (transition, seed) in [(INT8INC, i64::MAX), (INT8DEC, i64::MIN)] {
+        let call = AggregateCall::fixture(transition, None, Some(seed)).unwrap();
+        assert!(matches!(
+            call.advance(call.initial(), &[]),
+            Err(Error::IntegerDomainOutOfRange)
+        ));
+    }
+}

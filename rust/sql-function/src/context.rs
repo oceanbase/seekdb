@@ -1,0 +1,110 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! All services are borrowed for one execution attempt. A prepared call never
+//! captures a session, catalog snapshot or cancellation token.
+
+use crate::FunctionError;
+use sql_types::{postgres::routines::SessionFunction, Oid};
+use std::borrow::Cow;
+use values::ScalarValue;
+
+#[derive(Clone, Copy)]
+pub struct FunctionContext<'execution> {
+    pub session: &'execution sql_session::StatementSession<'execution>,
+    pub services: &'execution dyn ExecutionServices,
+    pub control: &'execution dyn ExecutionControl,
+}
+
+pub trait ExecutionServices {
+    /// A SQL session may own settings in the server variable store.
+    fn session_value(
+        &self,
+        _function: SessionFunction,
+        _arguments: &[ScalarValue],
+    ) -> Option<Result<ScalarValue, FunctionError>> {
+        None
+    }
+    fn call(
+        &self,
+        _function: SessionFunction,
+        _arguments: &[ScalarValue],
+    ) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn call_set(
+        &self,
+        _function: SessionFunction,
+        _arguments: &[ScalarValue],
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn next_value(&self, _oid: Oid) -> Result<i64, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn relation_reference(&self, _value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn view_definition(
+        &self,
+        _value: &ScalarValue,
+        _pretty: bool,
+    ) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
+        None
+    }
+    fn creation_namespace(&self) -> Result<Option<&str>, FunctionError>;
+    fn client_is_blocked_by(&self, client_id: u32, owners: &[u32]) -> Result<bool, FunctionError>;
+    fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError>;
+}
+
+pub trait ExecutionControl {
+    fn check(&self) -> Result<(), FunctionError>;
+}
+
+struct Standalone;
+
+impl ExecutionServices for Standalone {
+    fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn client_is_blocked_by(&self, _: u32, _: &[u32]) -> Result<bool, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
+    fn procedure_label(&self, oid: Oid) -> Result<Cow<'_, str>, FunctionError> {
+        Ok(sql_types::postgres::routines::procedure_label(oid))
+    }
+}
+
+impl ExecutionControl for Standalone {
+    fn check(&self) -> Result<(), FunctionError> {
+        Ok(())
+    }
+}
+
+/// Session-independent expressions, such as stored row checks.
+pub fn with_standalone_context<T>(run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
+    let state = sql_session::SessionState::new(0);
+    let session = state.begin_statement();
+    run(FunctionContext {
+        session: &session,
+        services: &Standalone,
+        control: &Standalone,
+    })
+}

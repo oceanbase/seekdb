@@ -1,4 +1,19 @@
 --disable_query_log
+SELECT proname,proisstrict,provolatile FROM pg_proc WHERE oid IN (870,1402,1619,2078,3058) ORDER BY oid;
+SELECT lower('ABC') AS lower_text,upper('abc') AS upper_text,870::regproc AS lower_name,2557::regproc AS bool_name;
+--error 42725
+SELECT 'lower'::regproc;
+SELECT lower(NULL::text) IS NULL AS strict_call,concat('a',NULL,'b') AS pieces,'a'||NULL::text IS NULL AS strict_operator;
+SELECT lower(substr('ABCDE',2,3)) AS nested,substr('ABC',2) AS suffix,1+1 AS addition,int4pl(1,1) AS direct;
+SELECT lower('É中') AS folded, upper('é') || '中' AS joined, concat('é',NULL,'中') AS pieces, length('é中') AS chars, octet_length('é中') AS octets;
+SELECT pg_typeof(NULL::int4) AS null_type,pg_typeof('x'::text) AS text_type,pg_typeof(sqrt(9)) AS promoted;
+--error 22012
+SELECT pg_typeof(1/0);
+--error 22012
+SELECT int4pl(NULL::int4,1/0);
+--error 42883
+SELECT int4pl(1::int8,2);
+SELECT int4pl((1::int8)::int4,2) AS explicit_cast;
 CREATE TABLE typed (k pg_catalog.int2 PRIMARY KEY, n int4, v pg_catalog.varchar(8));
 ALTER TABLE typed ADD COLUMN note pg_catalog.text;
 ALTER TABLE typed ALTER COLUMN n TYPE pg_catalog.int8;
@@ -6,6 +21,15 @@ SELECT a.attname,t.typname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.o
 INSERT INTO typed VALUES(1,10,'a','one'),(2,20,'b','two'),(3,30,'c','three');
 SELECT k FROM typed WHERE k>=1 AND n<30 AND v<>'b' ORDER BY k;
 SELECT p.proname FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
+SELECT pg_catalog.charset(v) AS encoding, "collation"(v) AS sort_order FROM typed WHERE k=1;
+--error 42883
+SELECT charset();
+--error 42809
+SELECT collation(v) OVER () FROM typed;
+--error 22012
+SELECT charset(1/0);
+CREATE VIEW labels AS SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+--let $saved = query_digest("SELECT * FROM pg_rewrite")
 BEGIN;
 UPDATE typed SET n=25 WHERE k=2;
 DELETE FROM typed WHERE n>25;
@@ -15,6 +39,11 @@ SELECT pg_catalog.set_config('application_name',pg_catalog.current_setting('appl
 ROLLBACK;
 --kill
 --start
+if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
+  --die stored function call changed on restart
+}
+SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+DROP VIEW labels;
 SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
 SELECT k,n FROM typed WHERE n>=20 ORDER BY k;
 DROP TABLE typed;

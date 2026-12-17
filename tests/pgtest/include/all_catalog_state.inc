@@ -1,6 +1,7 @@
 -- Extend the local DDL catalogs to the full bootstrap inventory.
 --source include/catalog_state.inc
 --let $procedures = query_digest("SELECT * FROM pg_proc")
+--let $aggregates = query_digest("SELECT * FROM pg_aggregate")
 --let $operators = query_digest("SELECT * FROM pg_operator")
 --let $opclass = query_digest("SELECT * FROM pg_opclass")
 --let $opfamily = query_digest("SELECT * FROM pg_opfamily")
@@ -20,4 +21,4 @@
 --let $parsers = query_digest("SELECT * FROM pg_ts_parser")
 --let $templates = query_digest("SELECT * FROM pg_ts_template")
 --let $support_state = $conversions$configs$dictionaries$parsers$templates
---let $all_catalog_state = $support_state$catalog_state$procedures$operators$opclass$opfamily$amop$amproc$description$enum_labels$casts$shared_state
+--let $all_catalog_state = $support_state$catalog_state$procedures$aggregates$operators$opclass$opfamily$amop$amproc$description$enum_labels$casts$shared_state

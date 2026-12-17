@@ -139,7 +139,9 @@ impl Writer<'_> {
                 }
             }
             let value = scalar::record::construct(fields, &types)?;
-            plan.execute(&mut action.writer, &action.target, &[value], Default::default(), Default::default())?;
+            scalar::with_standalone_context(|context| {
+                plan.execute(&mut action.writer, &action.target, &[value], context, Default::default())
+            })?;
         }
         Ok(())
     }
@@ -182,8 +184,7 @@ impl Writer<'_> {
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     writer: &'w mut Writer<'a>,
-    checks: &'w [crate::write::ViewCheck],
-    eval: scalar::EvalContext<'w>,
+    view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
 
 impl<'a> Writer<'a> {
@@ -192,22 +193,20 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, checks, eval }
+        StatementRows { writer: self, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        self.statement(&[], Default::default())
+        StatementRows { writer: self, view: None }
     }
 }
 
 impl StatementRows<'_, '_> {
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        if self.checks.is_empty() {
-            return Ok(());
-        }
+        let Some((checks, context)) = self.view else { return Ok(()) };
         let parent = leaf.parent_values(row)?;
-        for check in self.checks {
-            if !check.accepts(&parent, self.eval)? {
+        for check in checks {
+            if !check.accepts(&parent, context)? {
                 let mut error = sql_error::Diagnostic::error(
                     sql_error::SqlState::WITH_CHECK_OPTION_VIOLATION,
                     format!(r#"new row violates check option for view "{}""#, check.name),

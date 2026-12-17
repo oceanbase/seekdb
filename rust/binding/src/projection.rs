@@ -80,8 +80,8 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if let Some(name) = input.column_path().and_then(|path| path.last()) {
         return name.as_text();
     }
-    if let Some((_, name, _)) = input.function_call() {
-        return name.as_bytes();
+    if let Some(call) = input.function_syntax() {
+        return call.name.as_bytes();
     }
     if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. }) {
         if let Some(name) = cast_name { return name.as_bytes(); }
@@ -91,8 +91,11 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
 
 /// Anonymous SELECT expressions need stable attribute names. Never turn
 /// source SQL (including whitespace or quoting) into a catalog identifier.
-fn implicit_name(expr: &query::Expr) -> &'static str {
+fn implicit_name(mut expr: &query::Expr) -> &'static str {
     use query::{Expr, Function};
+    while let Expr::Collate { value, .. } = expr {
+        expr = value;
+    }
     match expr {
         Expr::Call {
             function: Function::Procedure(p),
@@ -101,7 +104,7 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
             ::sql_types::postgres::routines::routine(p.oid).map_or("?column?", |r| r.name)
         }
         Expr::Call {
-            function: Function::Cast | Function::RegclassLiteral | Function::RegprocLiteral,
+            function: Function::Cast | Function::CatalogCast { .. } | Function::RegclassLiteral | Function::RegprocLiteral,
             return_type,
             ..
         } => return_type.builtin().map_or("?column?", |ty| ty.name()),
@@ -111,31 +114,9 @@ fn implicit_name(expr: &query::Expr) -> &'static str {
         Expr::Call {
             function: Function::NullIf(_),
             ..
-        }
-        | Expr::NullIf { .. } => "nullif",
-        Expr::Call {
-            function: Function::TypeOf(_),
-            ..
-        } => "pg_typeof",
+        } => "nullif",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
-        Expr::Aggregate(agg) => match agg.function {
-            query::AggregateFunction::ArrayAgg=>"array_agg",query::AggregateFunction::StringAgg=>"string_agg",
-            query::AggregateFunction::Count => "count",
-            query::AggregateFunction::Sum => "sum",
-            query::AggregateFunction::Avg => "avg",
-            query::AggregateFunction::Min => "min",
-            query::AggregateFunction::Max => "max",
-            query::AggregateFunction::Stddev => "stddev",
-            query::AggregateFunction::StddevPop => "stddev_pop",
-            query::AggregateFunction::StddevSamp => "stddev_samp",
-            query::AggregateFunction::Variance => "variance",
-            query::AggregateFunction::VarPop => "var_pop",
-            query::AggregateFunction::VarSamp => "var_samp",
-            query::AggregateFunction::BitAnd => "bit_and",
-            query::AggregateFunction::BitOr => "bit_or",
-            query::AggregateFunction::BitXor => "bit_xor",
-        },
         _ => "?column?",
     }
 }

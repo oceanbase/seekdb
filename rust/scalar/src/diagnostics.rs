@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, FloatingOperation};
+use crate::Error;
+use sql_types::postgres::routines::Arithmetic;
 
 fn scientific_operand(value: f64) -> String {
     let text = format!("{value:.6e}");
@@ -31,7 +32,11 @@ pub fn overflow_details(error: Error) -> Option<(&'static str, String)> {
             left,
             right,
         } => {
-            let operator = operation.sql_operator();
+            let operator = match operation {
+                Arithmetic::Divide => "div",
+                Arithmetic::Modulo => "mod",
+                _ => operation.symbol(),
+            };
             ("BIGINT", format!("{left} {operator} {right}"))
         }
         Error::FloatingOverflow {
@@ -42,14 +47,14 @@ pub fn overflow_details(error: Error) -> Option<(&'static str, String)> {
         } => {
             let float_type_name = match (single_precision, operation) {
                 (false, _) => "DOUBLE",
-                (true, FloatingOperation::Div) => "BINARY_FLOAT",
+                (true, Arithmetic::Divide) => "BINARY_FLOAT",
                 (true, _) => "FLOAT",
             };
             let left = scientific_operand(f64::from_bits(left_bits));
             let right = scientific_operand(f64::from_bits(right_bits));
             (
                 float_type_name,
-                format!("{left} {} {right}", operation.sql_operator()),
+                format!("{left} {} {right}", operation.symbol()),
             )
         }
         _ => return None,

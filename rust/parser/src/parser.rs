@@ -144,6 +144,213 @@ mod tests {
     }
 
     #[test]
+    fn postgres_rejects_mysql_infix_operators_without_changing_function_calls() {
+        use crate::BinaryOperator::{BitXor, IntegerDivide, LogicalXor, Modulo};
+        let expression = |sql: &str, postgres| parse(
+            sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
+            ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
+        );
+        for (sql, expected) in [
+            ("2 ^ 3", BitXor),
+            ("5 DIV 2", IntegerDivide),
+            ("5 mod 2", Modulo),
+            ("true XoR false", LogicalXor),
+        ] {
+            let error = expression(sql, true).err().expect(sql);
+            assert_eq!(error.kind, ParseErrorKind::Syntax, "{sql}");
+            assert_eq!(error.diagnostic.span.start, sql.find(' ').unwrap() + 1, "{sql}");
+            let parsed = expression(sql, false).unwrap();
+            assert_eq!(parsed.root().binary_expression().unwrap().0, expected, "{sql}");
+        }
+        let modulo = expression("MOD(5, 2)", true).unwrap();
+        let call = modulo.root().function_syntax().unwrap();
+        assert_eq!(call.name, "mod");
+        assert_eq!(call.arguments.len(), 2);
+        let remainder = expression("5 % 2", true).unwrap();
+        assert_eq!(remainder.root().binary_expression().unwrap().0, Modulo);
+    }
+
+    #[test]
+    fn postgres_does_not_treat_hash_as_a_comment() {
+        let sql = b"UPDATE t SET n = 1 # 2 WHERE id = 3";
+        let postgres = SqlMode { postgres: true, ..SqlMode::default() };
+        let statement = |sql: &[u8], mode| {
+            parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+        };
+        let error = statement(sql, postgres).err().expect("WHERE must not be discarded");
+        assert_eq!(error.kind, ParseErrorKind::Syntax);
+        assert_eq!(sql[error.diagnostic.span.start], b'#');
+        assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
+        let prefix = b"# comment\nSELECT 1";
+        assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
+        assert_eq!(classify_statement(prefix, SqlMode::default()).kind, crate::StatementClass::Select);
+        for mode in [postgres, SqlMode::default()] {
+            assert!(statement(b"SELECT '# ^ DIV MOD XOR' /* # */ -- #", mode).is_ok());
+        }
+        let scan = crate::scan_sql(sql, crate::ScanOptions {
+            mode: postgres, parameterize: true, filter_hints: false, format: false,
+            batch_statement: false, preserve_case: true,
+        });
+        assert!(scan.error.is_empty());
+        assert_eq!(scan.sql, b"UPDATE t SET n = ? # ? WHERE id = ?");
+    }
+
+    #[test]
+    fn convert_using_is_distinct_from_ordinary_calls_and_casts() {
+        let expression = |sql: &str| parse(
+            sql.as_bytes(), SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
+            ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
+        );
+        for sql in ["CONVERT('abc' USING utf8)", "convert('abc' USING 'utf8')"] {
+            let parsed = expression(sql).unwrap();
+            let (value, charset) = parsed.root().convert_charset().unwrap();
+            assert_eq!(value.literal().unwrap().text, b"abc");
+            assert_eq!(charset, b"utf8");
+        }
+        for sql in [r#""convert"('abc', 'utf8')"#, "s.convert('abc', 'utf8')", "convert('abc', char)"] {
+            let parsed = expression(sql).unwrap();
+            assert!(parsed.root().convert_charset().is_none(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn load_assignments_keep_file_variable_references_and_expression_order() {
+        use crate::BinaryOperator::{Add, LogicalAnd};
+        let source = b"LOAD DATA INFILE 'in.csv' INTO TABLE t (@field) SET \
+                       a = CAST(@field AS CHAR(1)), \
+                       b = CASE WHEN @field IN (10, NULL) AND NOT @skip THEN @field + 1 END, \
+                       c = @field NOT BETWEEN 10 AND @limit";
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let mut assignments = parsed.root().load_data_assignments().unwrap();
+        assert_eq!(assignments.len(), 3);
+        let (_, cast) = assignments.next().unwrap();
+        assert_eq!(cast.cast_parts().unwrap().0.user_variable_reference().unwrap(), b"field");
+        let (_, case) = assignments.next().unwrap();
+        let case = case.case_expression().unwrap();
+        assert!(case.otherwise().is_none());
+        let (condition, value) = case.arms().next().unwrap();
+        let (operator, left, right) = condition.binary_expression().unwrap();
+        assert_eq!(operator, LogicalAnd);
+        let (subject, values, negated) = left.membership_list().unwrap();
+        assert!(!negated);
+        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
+        assert_eq!(values[0].literal().unwrap().integer, 10);
+        assert_eq!(values[1].kind(), Kind::Null);
+        assert_eq!(right.logical_negation().unwrap().user_variable_reference().unwrap(), b"skip");
+        let (operator, left, _) = value.binary_expression().unwrap();
+        assert_eq!(operator, Add);
+        assert_eq!(left.user_variable_reference().unwrap(), b"field");
+        let (_, range) = assignments.next().unwrap();
+        let (subject, low, high, negated) = range.between_expression().unwrap();
+        assert!(negated);
+        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
+        assert_eq!(low.literal().unwrap().integer, 10);
+        assert_eq!(high.user_variable_reference().unwrap(), b"limit");
+    }
+
+    #[test]
+    fn substr_is_an_ordinary_postgres_function() {
+        let parse_expression = |sql: &str, postgres| {
+            parse(
+                sql.as_bytes(),
+                SqlMode { postgres, ansi_quotes: postgres, ..SqlMode::default() },
+                ParseMode::Expression,
+                StackBounds { low: 0, high: usize::MAX },
+            )
+        };
+        let call = parse_expression("SUBSTR('abc', 2) OVER ()", true).unwrap();
+        let syntax = call.root().function_syntax().unwrap();
+        assert_eq!(syntax.name, "substr");
+        assert!(syntax.window.is_some());
+
+        for name in ["substr", "substring"] {
+            let sql = format!("{name}('abc' FROM 2 FOR 1)");
+            let legacy = parse_expression(&sql, false).unwrap();
+            assert_eq!(legacy.root().function_syntax().unwrap().name, "substr");
+        }
+        for sql in ["substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)"] {
+            let error = parse_expression(sql, true).err().expect("unexpected SUBSTR syntax");
+            assert_eq!(error.kind, ParseErrorKind::Syntax);
+        }
+    }
+
+    #[test]
+    fn postgres_statement_time_accepts_explicit_precision() {
+        for (sql, local, precision) in [
+            ("now()", false, 6),
+            ("current_timestamp(0)", false, 0),
+            ("localtimestamp(3)", true, 3),
+        ] {
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode { postgres: true, ..SqlMode::default() },
+                ParseMode::Expression,
+                StackBounds { low: 0, high: usize::MAX },
+            ).unwrap();
+            let value = parsed.root();
+            assert_eq!(value.timestamp_with_default_precision(6), Some((false, precision)));
+            assert_eq!(value.is_local_timestamp(), local);
+        }
+    }
+
+    #[test]
+    fn routine_calls_retain_arguments_and_window_syntax_for_binding() {
+        use crate::AggregateQuantifier::{All, Default, Distinct};
+
+        let parse_call = |sql: &str, postgres| {
+            parse(
+                sql.as_bytes(),
+                SqlMode { postgres, ..SqlMode::default() },
+                ParseMode::Expression,
+                StackBounds { low: 0, high: usize::MAX },
+            )
+        };
+        for postgres in [true, false] {
+            for (sql, name, quantifier, arity, window) in [
+                ("count(*)", "count", Default, 1, false),
+                ("sum(DISTINCT amount)", "sum", Distinct, 1, false),
+                ("avg(ALL amount)", "avg", All, 1, false),
+                ("row_number() OVER (ORDER BY amount)", "row_number", Default, 0, true),
+                ("lag(amount) OVER w", "lag", Default, 1, true),
+                ("charset(amount)", "charset", Default, 1, false),
+                ("collation(amount)", "collation", Default, 1, false),
+            ] {
+                let parsed = parse_call(sql, postgres).unwrap_or_else(|_| panic!("{sql}"));
+                let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
+                assert_eq!(syntax.name, name);
+                assert!(syntax.quantifier == quantifier);
+                assert_eq!(syntax.arguments.len(), arity);
+                assert_eq!(syntax.window.is_some(), window);
+            }
+        }
+        for name in ["array_agg", "group_concat", "listagg", "percentile_cont"] {
+            let sql = format!("{name}(amount)");
+            let parsed = parse_call(&sql, true).unwrap_or_else(|_| panic!("{sql}"));
+            let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(syntax.name, name);
+            assert_eq!(syntax.arguments.len(), 1);
+        }
+        for sql in ["array_agg(x ORDER BY y)", "group_concat(x SEPARATOR ',')"] {
+            for postgres in [true, false] {
+                assert!(parse_call(sql, postgres).is_ok(), "{sql}");
+            }
+        }
+        for sql in ["count(DISTINCT *)", "sum(*)", "row_number()", "rank() OVER"] {
+            assert!(parse_call(sql, false).is_err(), "{sql}");
+        }
+        for sql in [
+            "first_value(x) RESPECT NULLS OVER ()",
+            "lag(x IGNORE NULLS, 2) OVER w",
+            "nth_value(x, 2) FROM LAST OVER ()",
+        ] {
+            let parsed = parse_call(sql, false).unwrap_or_else(|_| panic!("{sql}"));
+            assert!(parsed.root().function_syntax().unwrap().window.is_some(), "{sql}");
+        }
+    }
+
+    #[test]
     fn stored_trigger_spans_cover_only_the_table_identifier_and_body() {
         let source = br#"TRIGGER t BEFORE INSERT ON "sc"."a""b" FOR EACH ROW SET NEW.x = 2"#;
         let parsed = parse(

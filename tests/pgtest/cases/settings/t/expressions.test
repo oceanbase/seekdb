@@ -20,6 +20,7 @@ SHOW application_name;
 SELECT current_schema() AS first_schema, set_config('search_path','pg_catalog,public',false) AS path, current_schema() AS last_schema;
 RESET search_path;
 DROP TABLE config_keys;
+-- A computed BETWEEN subject is evaluated once, as in catalog.comparison_dispatch.
 SELECT set_config('application_name',current_setting('application_name')||'x',false) BETWEEN 'A' AND 'z' AS in_range;
 SHOW application_name;
 SELECT set_config('transaction_read_only','on',false) AS mode, current_setting('transaction_read_only') AS effective;

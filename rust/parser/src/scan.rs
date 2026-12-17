@@ -237,7 +237,7 @@ impl Scanner<'_> {
         if space(self.byte(pos)) {
             return Some(self.skip_space(pos));
         }
-        if self.byte(pos) == b'#' {
+        if self.byte(pos) == b'#' && !self.options.mode.postgres {
             pos += 1;
         } else if self.byte(pos) == b'-' && self.byte(pos + 1) == b'-' && space(self.byte(pos + 2))
         {
@@ -591,7 +591,7 @@ impl Scanner<'_> {
             }
             b'0'..=b'9' => self.number(start),
             b'.' if self.byte(start + 1).is_ascii_digit() => self.number(start),
-            b'#' => {
+            b'#' if !self.options.mode.postgres => {
                 while self.pos < self.sql.len() && !matches!(self.byte(self.pos), b'\n' | b'\r')
                 {
                     self.pos += 1;
@@ -691,7 +691,7 @@ impl Scanner<'_> {
                 self.pos += 1;
                 self.normal(start, false);
             }
-            b'!' | b'%' | b'&' | b'(' | b')' | b'*' | b'+' | b',' | b'.' | b'/' | b':'
+            b'!' | b'#' | b'%' | b'&' | b'(' | b')' | b'*' | b'+' | b',' | b'.' | b'/' | b':'
             | b'<' | b'=' | b'>' | b'[' | b']' | b'^' | b'|' | b'~' => {
                 self.pos += 1;
                 self.normal(start, false);

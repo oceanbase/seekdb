@@ -20,6 +20,13 @@ k
 2
 relname	attname	atttypid
 aliasless	v	23
+call_names	count	20
+call_names	sum	1700
+call_names	Present	20
+call_names	upper	25
+call_names	varchar	1043
+call_names	pg_typeof	2206
+call_names	?column?	23
 converted	v	20
 filt	k	23
 nums	k	23
@@ -33,6 +40,13 @@ k
 2
 relname	attname	atttypid
 aliasless	v	23
+call_names	count	20
+call_names	sum	1700
+call_names	Present	20
+call_names	upper	25
+call_names	varchar	1043
+call_names	pg_typeof	2206
+call_names	?column?	23
 converted	v	20
 filt	k	23
 nums	k	23

@@ -62,15 +62,15 @@ impl<'sql> FrameInput<'sql> {
         let operand = |end: FrameEndpoint<'sql>| match end.offset {
             Some(node) => {
                 if end.interval_unit.is_some() {
-                    let value = OperandInput::read_nested(node, context, false, depth)?;
+                    let value = OperandInput::read_operand(node, context, depth)?;
                     return value.is_constant().then(|| Some(Box::new(value)));
                 }
                 let value = node.as_literal()?;
                 if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
                     || (allow_placeholder && value.kind == LiteralKind::Placeholder)
                 {
-                    Some(Some(Box::new(OperandInput::read_nested(
-                        node, context, false, depth,
+                    Some(Some(Box::new(OperandInput::read_operand(
+                        node, context, depth,
                     )?)))
                 } else {
                     None

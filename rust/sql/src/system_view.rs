@@ -92,7 +92,7 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 
 pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
-
+        procedure_labels: None,
         display_length: None,
         computed: true,
         primary_key: false,

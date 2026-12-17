@@ -60,7 +60,7 @@ pub(crate) fn set<'a>(
         let lookup = Snapshot::new(
             |_: &catalog_types::TableName<'_>| Err(sql_error::unsupported()),
             Parameters::Simple,
-            Some(resolver),
+            resolver,
         );
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_default(node, context, &lookup)?;
@@ -85,7 +85,7 @@ pub(crate) fn serial<'a>(
     let lookup = Snapshot::new(
         |_: &catalog_types::TableName<'_>| Err::<catalog_types::RelationLookup, _>(sql_error::unsupported()),
         Parameters::Simple,
-        Some(resolver),
+        resolver,
     );
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
     let assigned = binding::ddl::serial_default(&lookup, sequence, ty)?;
@@ -122,7 +122,10 @@ fn backfill<'a>(
     if let Some(context) = addition.filter(|_| volatile) {
         per_row = Some(crate::row_transform(program, context));
     } else if addition.is_some() || literal {
-        let value = program.evaluate_with_context(&[], addition.unwrap_or_default())?;
+        let value = match addition {
+            Some(context) => program.evaluate_with_context(&[], context)?,
+            None => program.evaluate(&[])?,
+        };
         if addition.is_some() {
             row_store::set_missing_value(column, value)?;
         }

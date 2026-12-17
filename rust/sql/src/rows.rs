@@ -111,6 +111,20 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl Access<'_> {
+    /// Resolving a relation may wait on a DDL lock. An invalidation during
+    /// that wait can also invalidate a negative routine lookup.
+    pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
+        if binding.as_ref().is_err_and(|error| !error.is::<sql_error::Diagnostic>())
+            || self.snapshot.catalog_generation().is_some()
+        {
+            return Ok(false);
+        }
+        // Private writes disable cache use even if there was no concurrent
+        // DDL. Check the committed generation to avoid retrying on data writes.
+        let latest = self.instance.engine().snapshot(None)?;
+        Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
+    }
+
     fn actor(&self) -> error::Result<Oid> {
         match self.settings {
             Some((_, settings)) => Ok(Oid(settings.current_role())),
@@ -560,8 +574,11 @@ impl ReadCatalog for &Access<'_> {
         let mut equal = Vec::new();
         for predicate in filters {
             let query::Predicate::Compare {
-                operator: sql_types::postgres::Comparison::Eq, left, right, ..
+                operator, left, right, ..
             } = predicate else { continue; };
+            if codegen::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) {
+                continue;
+            }
             let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
             if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
                 continue;

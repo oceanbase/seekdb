@@ -87,10 +87,10 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
- "json",
  "parser",
  "query",
  "sql-error",
+ "sql-function",
  "sql-types",
  "thiserror",
 ]
@@ -280,6 +280,7 @@ dependencies = [
  "query",
  "scalar",
  "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]
@@ -453,6 +454,7 @@ dependencies = [
  "fulltext",
  "scalar",
  "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]
@@ -1321,11 +1323,9 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "error",
- "fastrand",
- "json",
- "pg_interval",
  "regex",
  "sql-error",
+ "sql-function",
  "sql-types",
  "thiserror",
  "values",
@@ -1535,6 +1535,8 @@ dependencies = [
  "scalar",
  "serde_json",
  "sql-error",
+ "sql-function",
+ "sql-session",
  "sql-types",
  "storage-row",
  "tempfile",
@@ -1551,6 +1553,24 @@ dependencies = [
  "error",
  "thiserror",
 ]
+
+[[package]]
+name = "sql-function"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "fastrand",
+ "json",
+ "pg_interval",
+ "regex",
+ "sql-session",
+ "sql-types",
+ "values",
+]
+
+[[package]]
+name = "sql-session"
+version = "0.1.0"
 
 [[package]]
 name = "sql-types"

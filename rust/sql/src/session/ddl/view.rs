@@ -33,7 +33,7 @@ impl Session {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
         let name = resolver.creation_target(table_name(target)?)?;
-        let mut tree = analyze_select(Some(resolver), b"", query, SelectPurpose::View, || {
+        let mut tree = analyze_select(resolver, b"", query, SelectPurpose::View, || {
             Ok(&access)
         })?
         .query;

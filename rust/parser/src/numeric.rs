@@ -77,6 +77,19 @@ pub(crate) fn negative_unsigned_kind(integer: u64) -> LiteralKind {
     if integer == 1 << 63 { LiteralKind::Integer } else { LiteralKind::Decimal }
 }
 
+impl Node {
+    /// Return a single prefix operator without collapsing a chain of signs.
+    pub fn numeric_prefix(&self) -> Option<(&'static str, &Self)> {
+        let unary = self.unparenthesized().as_unary()?;
+        let symbol = match unary.operator() {
+            UnaryOperator::Plus => "+",
+            UnaryOperator::Minus => "-",
+            _ => return None,
+        };
+        Some((symbol, unary.operand()))
+    }
+}
+
 pub enum UnaryOperand<'a> {
     Resolve(&'a Node),
     MinimumInteger(std::ops::Range<usize>),

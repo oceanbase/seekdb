@@ -32,7 +32,7 @@ impl Expr {
             return Some(VirtualDependency::Type);
         }
         let mut found = None;
-        self.any_operand(|input| {
+        self.any_child(|input| {
             found = input.virtual_dependency();
             found.is_some()
         });

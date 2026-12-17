@@ -107,7 +107,7 @@ impl<'a> Tokens<'a> {
         while let Some(&byte) = self.sql.get(self.pos) {
             if space(byte) {
                 self.pos += 1;
-            } else if byte == b'#'
+            } else if (byte == b'#' && !self.mode.postgres)
                 || (byte == b'-'
                     && self.sql.get(self.pos + 1) == Some(&b'-')
                     && self.sql.get(self.pos + 2).is_none_or(|byte| space(*byte)))

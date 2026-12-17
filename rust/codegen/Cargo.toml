@@ -15,3 +15,7 @@ optimizer = { workspace = true }
 values = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
+sql-function = { workspace = true }
+
+[dev-dependencies]
+scalar = { workspace = true, features = ["test-support"] }
