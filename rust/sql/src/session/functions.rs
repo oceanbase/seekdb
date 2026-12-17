@@ -22,7 +22,7 @@ use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 use std::time::Instant;
 use super::{system_view, Access, Key, Session, SessionSettings};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::routines::SessionFunction;
+use sql_types::postgres::{Encoding, routines::SessionFunction};
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
@@ -443,13 +443,20 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(ScalarValue::bigint(granted.into()))
             }
             (DatabaseEncoding, []) => Ok(text("UTF8")),
-            (EncodingId, [name]) => Ok(ScalarValue::bigint(match text_arg(name)?.to_ascii_uppercase().as_str() {
-                "SQL_ASCII" => 0, "UTF8" | "UTF-8" | "UNICODE" => 6, "LATIN1" => 8, _ => -1,
-            })),
-            (EncodingName, [code]) =>{let code=code.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(match code {
-                0 => "SQL_ASCII", 6 => "UTF8", _ => "",
-            }))
+            (EncodingId, [name]) => Ok(ScalarValue::bigint(
+                Encoding::parse(text_arg(name)?).map_or(-1, |encoding| encoding as i64),
+            )),
+            (RemoveTextElement, [array, _]) if array.is_null() => Ok(ScalarValue::NULL),
+            (RemoveTextElement, [array, item]) => {
+                let item = (!item.is_null()).then(|| text_arg(item)).transpose()?;
+                let mut values = sql_types::postgres::Array::parse(text_arg(array)?, Oid::TEXT_ARRAY)
+                    .ok_or_else(sql_error::invalid_row)?;
+                values.elements.retain(|v| v.as_deref() != item);
+                Ok(text(values.to_string()))
+            }
+            (EncodingName, [code]) => {
+                let id = code.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                Ok(text(Encoding::name_of(id)))
             }
             (SizePretty, [bytes]) => {
                 let bytes = bytes.as_i64().ok().flatten().or_else(|| {

@@ -376,6 +376,7 @@ pub enum BinaryOp {
     Extract(sql_types::Oid),
     DateShift { subtract: bool },
     TimestampShift { zoned: bool, subtract: bool },
+    ConvertTo,
     Encode,
     HashTextExtended,
     JsonbConcat,
@@ -601,6 +602,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                 postgres::quantize(op, n, places)
             }
             IntervalScale { divide } => interval::scale(left_view, right.to_double()?, divide),
+            ConvertTo => postgres::convert_to(left.into_owned(), right),
             Power => postgres::power(left_view.to_double()?, right.to_double()?),
             Floating(operation, zero) => operation.apply(left_view, right, zero),
             Numeric(operation) => postgres::numeric(operation, left_view, right),

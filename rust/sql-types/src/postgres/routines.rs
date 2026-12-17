@@ -362,7 +362,7 @@ impl Implementation {
     pub fn volatility(self) -> Volatility {
         match self {
             Self::Session(function) => function.volatility(),
-            Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::ExtractZoned | Self::JsonbAgg => Volatility::Stable,
+            Self::ConvertTo | Self::TimestampShift { zoned: true, .. } | Self::DateTruncZoned | Self::ExtractZoned | Self::JsonbAgg => Volatility::Stable,
             Self::ReferentialTrigger | Self::ClockTimestamp | Self::RandomUuid | Self::Random | Self::NextValue => Volatility::Volatile,
             Self::FormatInteger | Self::IntegerToMoney | Self::ConcatWithCast | Self::RelationOid | Self::SerialSequence | Self::ViewDefinition | Self::ArrayToString | Self::TypeOf | Self::TypeOfValue(_) => Volatility::Stable,
             _ => Volatility::Immutable,
@@ -442,6 +442,11 @@ pub enum Implementation {
     JsonArrayLength,
     ColumnSize,
     StoredColumnSize,
+    ConvertTo,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
     Encode,
     Md5,
     HashText,
@@ -666,6 +671,11 @@ routines! {
     868: strpos(TEXT,TEXT) -> INT4, Session(Strpos);
     2088: split_part(TEXT,TEXT,INT4) -> TEXT, Session(SplitPart);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
+    1717: convert_to(TEXT,NAME) -> BYTEA, ConvertTo;
+    3419: sha224(BYTEA) -> BYTEA, Sha224;
+    3420: sha256(BYTEA) -> BYTEA, Sha256;
+    3421: sha384(BYTEA) -> BYTEA, Sha384;
+    3422: sha512(BYTEA) -> BYTEA, Sha512;
     1946: encode(BYTEA,TEXT) -> TEXT, Encode;
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);
     1067: generate_series(INT4,INT4) -> INT4, Session(GenerateSeries);

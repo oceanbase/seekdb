@@ -24,6 +24,36 @@ pub use snapshot::PgSnapshot;
 mod hash;
 pub use hash::hash_bytes_extended;
 
+/// Encodings available for conversion from a UTF-8 database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    SqlAscii = 0,
+    Utf8 = 6,
+    Latin1 = 8,
+}
+
+impl Encoding {
+    pub fn parse(name: &str) -> Option<Self> {
+        let normalized: String = name.bytes().filter(u8::is_ascii_alphanumeric)
+            .map(|byte| char::from(byte.to_ascii_lowercase())).collect();
+        match normalized.as_str() {
+            "sqlascii" => Some(Self::SqlAscii),
+            "utf8" | "unicode" => Some(Self::Utf8),
+            "latin1" | "iso88591" => Some(Self::Latin1),
+            _ => None,
+        }
+    }
+
+    pub fn name_of(id: i64) -> &'static str {
+        match id {
+            0 => "SQL_ASCII",
+            6 => "UTF8",
+            8 => "LATIN1",
+            _ => "",
+        }
+    }
+}
+
 /// PostgreSQL date output style shared by stored definitions and diagnostics.
 #[derive(Clone, Copy)]
 pub enum DateStyle {

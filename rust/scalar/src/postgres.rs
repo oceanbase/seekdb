@@ -696,6 +696,18 @@ pub(super) fn unary(
                 convert(abs, result, source, result, context.time_zone)
             }
         },
+        Implementation::Sha224 | Implementation::Sha256 | Implementation::Sha384 | Implementation::Sha512 => {
+            use sha2::Digest;
+            let data = view.as_bytes()?.ok_or(Error::TypeMismatch)?;
+            let digest = match function {
+                Implementation::Sha224 => sha2::Sha224::digest(data).as_slice().into(),
+                Implementation::Sha256 => sha2::Sha256::digest(data).as_slice().into(),
+                Implementation::Sha384 => sha2::Sha384::digest(data).as_slice().into(),
+                Implementation::Sha512 => sha2::Sha512::digest(data).as_slice().into(),
+                _ => unreachable!(),
+            };
+            Ok(ScalarValue::binary(digest))
+        }
         Implementation::Length | Implementation::Octets => {
             let len = match view {
                 ScalarValueView::Binary { bytes: b, .. } => b.len(),
@@ -1018,6 +1030,34 @@ pub(super) fn shift_timestamp(
     let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
     CalendarDateTime::from_epoch(Some(result)).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(result))
+}
+
+pub(super) fn convert_to(value: ScalarValue, encoding: ScalarValueView<'_>) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::Encoding;
+    let name = std::str::from_utf8(encoding.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        .map_err(|_| Error::InvalidText)?;
+    match Encoding::parse(name) {
+        // Text already holds validated UTF-8. Neither target interprets bytea escape syntax.
+        Some(Encoding::Utf8 | Encoding::SqlAscii) => Ok(value),
+        Some(Encoding::Latin1) => {
+            let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+            let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+            let mut output = Vec::with_capacity(bytes.len());
+            for ch in input.chars() {
+                let byte = u8::try_from(ch as u32).map_err(|_| {
+                    let sequence = ch.encode_utf8(&mut [0; 4]).as_bytes().iter()
+                        .map(|byte| format!("0x{byte:02x}")).collect::<Vec<_>>().join(" ");
+                    Error::Function(Box::new(Diagnostic::error(SqlState::UNTRANSLATABLE_CHARACTER,
+                        format!(r#"character with byte sequence {sequence} in encoding "UTF8" has no equivalent in encoding "LATIN1""#))))
+                })?;
+                output.push(byte);
+            }
+            Ok(ScalarValue::binary(output.into()))
+        }
+        None => Err(Error::Function(Box::new(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            format!(r#"invalid destination encoding name "{name}""#))))),
+    }
 }
 
 pub(super) fn encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {

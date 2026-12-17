@@ -1332,6 +1332,7 @@ dependencies = [
  "md5",
  "pg_interval",
  "regex",
+ "sha2",
  "sql-error",
  "sql-function",
  "sql-types",
