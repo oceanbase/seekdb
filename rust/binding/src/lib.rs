@@ -740,20 +740,26 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let names =
             projection::names(item, source, null_template);
         let label = if names.has_alias {
-            names.explicit_alias
+            Cow::Borrowed(names.explicit_alias)
         } else if let Some(name) = column_name {
-            name
+            Cow::Borrowed(name)
         } else if context.catalog_types {
-            projection::target_name(item.expression().as_node(), &expression)
+            if let Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } = &expression {
+                let children = subqueries.borrow();
+                let column = children.get(*index).and_then(|q| q.projection.first()).ok_or_else(sql_error::unsupported)?;
+                column.display_name.clone()
+            } else {
+                Cow::Borrowed(projection::target_name(item.expression().as_node(), &expression))
+            }
         } else {
-            names.alias
+            Cow::Borrowed(names.alias)
         };
         projection.push(TargetEntry {
             sql_type: context.projection_type(&expression),
             expression,
             source_name: Cow::Borrowed(names.expression),
             original_name: column_name.map(Cow::Borrowed),
-            display_name: Cow::Borrowed(label),
+            display_name: label,
             from_star: false,
             explicit_alias: names.has_alias,
             parameter_template,
