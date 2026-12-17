@@ -119,6 +119,11 @@ impl SqlMode {
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompileSettings {
+    pub index_scan: bool,
+    pub index_only_scan: bool,
+    pub bitmap_scan: bool,
+    pub sequential_scan: bool,
+    pub parallel_scan: bool,
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
     pub date_order: crate::temporal::DateOrder,
@@ -127,6 +132,11 @@ pub(crate) struct CompileSettings {
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
+            index_scan: true,
+            index_only_scan: true,
+            bitmap_scan: true,
+            sequential_scan: true,
+            parallel_scan: true,
             sql_mode: SqlMode::default(),
             connection_collation: TextCollation::DEFAULT,date_order:crate::temporal::DateOrder::Mdy,
         }
@@ -135,7 +145,10 @@ impl Default for CompileSettings {
 
 impl CompileSettings {
     pub fn same_plan_inputs(self, previous: Self) -> bool {
-        self.date_order==previous.date_order && self.connection_collation == previous.connection_collation
+        self.index_scan == previous.index_scan && self.index_only_scan == previous.index_only_scan
+            && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
+            && self.parallel_scan == previous.parallel_scan
+            && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
     }
 

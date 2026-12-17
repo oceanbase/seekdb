@@ -27,7 +27,13 @@ pub(super) fn choose(
     if table.is_virtual() {
         return Ok(None);
     }
-    if filter.iter().any(|p| matches!(p, Predicate::Like { .. })) {
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let bitmap = enabled(variables::Key::EnableBitmapscan);
+    let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if !bitmap && !covering {
+        return Ok(None);
+    }
+    if bitmap && filter.iter().any(|p| matches!(p, Predicate::Like { .. })) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial) {
@@ -44,7 +50,7 @@ pub(super) fn choose(
             }
         }
     }
-    if let Some(probe) = filter.iter().find_map(path_probe) {
+    if let Some(probe) = filter.iter().find_map(path_probe).filter(|_| bitmap) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial && i.column == probe.column.0) {
@@ -152,7 +158,7 @@ pub(super) fn choose(
                 TupleSearch {
                     bound,
                     comparison,
-                    bitmap: !prefer_index,
+                    bitmap: bitmap && (!prefer_index || !covering),
                 },
             )));
         }
@@ -191,7 +197,7 @@ pub(super) fn choose(
                 TupleSearch {
                     bound,
                     comparison: Comparison::Eq,
-                    bitmap: false,
+                    bitmap: !covering,
                 },
             )));
         }

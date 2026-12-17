@@ -56,6 +56,7 @@ pub struct ScanTable<T> {
 }
 
 pub trait PlanCatalog {
+    fn index_scans_enabled(&self) -> bool { true }
     type Table;
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
@@ -811,6 +812,13 @@ fn scan<C: PlanCatalog>(
                 != h.exclude
         })
     };
+    if hint.is_none() && !catalog.index_scans_enabled() {
+        return Ok(if parallel {
+            AccessStrategy::ParallelScan
+        } else {
+            AccessStrategy::Base(PrimaryKeySelection::Full)
+        });
+    }
     let policy = match hint {
         None => IndexPolicy::Automatic,
         Some(h) if h.force => IndexPolicy::ForceIndex,

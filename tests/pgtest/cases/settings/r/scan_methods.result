@@ -1,0 +1,30 @@
+enable_indexscan
+on
+enable_indexonlyscan
+on
+enable_bitmapscan
+on
+max_parallel_workers_per_gather
+2
+QUERY PLAN
+Index Only Scan using scan_flags_kn on scan_flags
+  Index Cond: ((k = 1) AND (n = 3))
+QUERY PLAN
+Bitmap Heap Scan on scan_flags
+  ->  Bitmap Index Scan on scan_flags_kn
+        Index Cond: ((k = 1) AND (n = 3))
+QUERY PLAN
+Seq Scan on scan_flags
+  Filter: ((k = 1) AND (n = 3))
+label
+a
+max_parallel_workers_per_gather
+0
+enable_indexscan
+on
+enable_indexonlyscan
+on
+enable_bitmapscan
+on
+max_parallel_workers_per_gather
+2

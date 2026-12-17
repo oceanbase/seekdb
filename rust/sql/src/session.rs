@@ -317,6 +317,13 @@ impl Session {
 
     fn compile_settings(&self) -> crate::CompileSettings {
         let mut settings = crate::CompileSettings::default();
+        settings.index_scan = self.settings.boolean(Key::EnableIndexscan);
+        settings.index_only_scan = self.settings.boolean(Key::EnableIndexonlyscan);
+        settings.bitmap_scan = self.settings.boolean(Key::EnableBitmapscan);
+        settings.sequential_scan = self.settings.boolean(Key::EnableSeqscan);
+        // The only parallel scan implemented today uses two worker ranges.
+        settings.parallel_scan = matches!(self.settings.get(Key::MaxParallelWorkersPerGather),
+            Some(Setting::Integer(workers)) if *workers >= 2);
         settings.sql_mode = settings.sql_mode.with_pipes_as_concat();
         if let Some(Setting::Collation(rule)) = self.settings.get(Key::CollationConnection) {
             settings.connection_collation = *rule;

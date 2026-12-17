@@ -417,6 +417,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     catalog: C,
     tables: Vec<ReadTable<C::Table>>,
     parallel: bool,
+    index_scan: bool,
     timeout_hint_us: Option<u64>,
 }
 
@@ -506,7 +507,8 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         views,
         catalog,
         tables,
-        parallel,
+        parallel: parallel && settings.parallel_scan,
+        index_scan: settings.index_scan,
         timeout_hint_us,
     })
 }
@@ -541,6 +543,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         mut catalog,
         mut tables,
         parallel,
+        index_scan,
         timeout_hint_us,
     } = analyzed;
     if let [table] = tables.as_slice() {
@@ -587,7 +590,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { catalog: &mut catalog, tables };
+    let mut storage = StorageCatalog { catalog: &mut catalog, tables, index_scan };
     for source in unused_sources {
         storage.take_handle(&source)?;
     }
@@ -601,7 +604,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
-    resolver: ::catalog::Resolver<'a, 'a>,
+    index_scan: bool,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
 }
@@ -619,14 +622,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
-    fn aggregate(
-        &self,
-        call: &query::Aggregate,
-    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-        if call.function.operator.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(self.resolver.aggregate(call.function.oid)?)
+    fn index_scans_enabled(&self) -> bool {
+        self.index_scan
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {
@@ -658,6 +655,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
         key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
+        if !self.index_scan { return Ok(None); }
         self.catalog.find_index(table, primary, allowed, key)
     }
 }
