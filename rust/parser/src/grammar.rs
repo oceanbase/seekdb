@@ -38,6 +38,8 @@ pub enum BlockStatement {
     SelectInto { names: Vec<String>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
     Continue,
+    Noop,
+    IntegerLoop { name: String, first: i32, last: i32, body: Vec<BlockStatement> },
     ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
@@ -3088,7 +3090,16 @@ peg::parser! {
                     condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), yes, no,
                 }
             }
+            / kw("null") &";" { BlockStatement::Noop }
             / kw("continue") &";" { BlockStatement::Continue }
+            / depth(level) kw("for") name:ident() kw("in") first:sequence_number() ".." _ last:sequence_number() kw("loop")
+              body:block_body(level+1) kw("end") kw("loop") {?
+                Ok(BlockStatement::IntegerLoop {
+                    name: name.text, body,
+                    first: i32::try_from(first as i64).map_err(|_| "integer loop bound")?,
+                    last: i32::try_from(last as i64).map_err(|_| "integer loop bound")?,
+                })
+            }
             / depth(level) kw("for") names:(ident() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
                 BlockStatement::ForQuery { names:names.into_iter().map(|n| n.text).collect(), query:query.to_vec(), body }
@@ -3142,7 +3153,7 @@ peg::parser! {
             / name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) {
                 BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
-            / value:$(ddl()) { BlockStatement::Utility(value.to_vec()) }
+            / value:$(pg_relation_privileges() / ddl()) { BlockStatement::Utility(value.to_vec()) }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {

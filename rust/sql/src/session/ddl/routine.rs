@@ -354,6 +354,7 @@ impl Session {
                                 | parser::BlockStatement::AssignField { .. }
                                 | parser::BlockStatement::SelectInto { .. }
                                 | parser::BlockStatement::If { .. }
+                                | parser::BlockStatement::IntegerLoop { .. }
                                 | parser::BlockStatement::ForQuery { .. }
                                 | parser::BlockStatement::While { .. }
                                 | parser::BlockStatement::Raise { exception: true, .. }

@@ -885,6 +885,7 @@ impl Session {
         enum Step<'a> {
             Run(&'a BlockStatement),
             Repeat(&'a BlockStatement),
+            IntegerLoop(&'a str, std::ops::RangeInclusive<i32>, &'a [BlockStatement], Option<Variable>),
             Rows(&'a [String], BlockRows, &'a [BlockStatement]),
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
@@ -906,6 +907,18 @@ impl Session {
             let resolver = access.resolver()?;
             let statement = match step {
                 Step::Run(statement) | Step::Repeat(statement) => statement,
+                Step::IntegerLoop(name, mut range, body, shadowed) => {
+                    if let Some(value) = range.next() {
+                        frame.variables.insert(name.into(), Variable { ty: Oid::INT4, value: Datum::Text(value.to_string()) });
+                        stack.push(Step::IntegerLoop(name, range, body, shadowed));
+                        stack.extend(body.iter().rev().map(Step::Run));
+                    } else {
+                        frame.set_found(range.start() <= range.end());
+                        frame.variables.remove(name);
+                        if let Some(var) = shadowed { frame.variables.insert(name.into(), var); }
+                    }
+                    continue;
+                }
                 Step::Rows(names, mut rows, body) => {
                     if let Some(values) = rows.rows.next() {
                         let value = rows.record(resolver, Some(values))?;
@@ -1037,6 +1050,11 @@ impl Session {
                     };
                     let value = self.block_query(&access, sql.as_bytes(), &BlockFrame::default(), control)?;
                     frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+                }
+                BlockStatement::Noop => {}
+                BlockStatement::IntegerLoop { name, first, last, body } => {
+                    let shadowed = frame.variables.remove(name);
+                    stack.push(Step::IntegerLoop(name, *first..=*last, body, shadowed));
                 }
                 BlockStatement::Continue => {
                     // A pending WHILE statement may be a sibling, not the
@@ -1219,7 +1237,8 @@ impl Session {
                     // its result independently, against the same transaction.
                     let parsed = parse(sql, self.compile_settings())?;
                     frame.row_count = match parsed.classify()? {
-                        crate::Statement::Ddl(command @ (super::DdlStatement::CreateExtension { .. }
+                        crate::Statement::Ddl(command @ (super::DdlStatement::Privileges(_)
+                            | super::DdlStatement::CreateExtension { .. }
                             | super::DdlStatement::DropExtension { .. }
                             | super::DdlStatement::Function(..)
                             | super::DdlStatement::CreateIndex(_))) => {
