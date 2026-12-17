@@ -327,7 +327,9 @@ impl CatalogEdit<'_> {
                 writer.insert(&Constraint {
                     conislocal: (!inherited || (parent_names.is_some() && local.is_some())).into(),
                     coninhcount: inherited.into(),
-                    convalidated: local.or(parent).is_none_or(|n| n.validated).into(),
+                    // CREATE starts with no historical rows, even if LIKE or
+                    // an ancestor supplied an unvalidated constraint.
+                    convalidated: (class._revision == 1 || local.or(parent).is_none_or(|n| n.validated)).into(),
                     conbin: None,
                     oid,
                     conname,

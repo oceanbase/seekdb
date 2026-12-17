@@ -85,7 +85,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
-                            writer.insert(leaf, row)
+                            writer.insert_rewritten(leaf, row)
                                 .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }

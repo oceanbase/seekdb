@@ -153,6 +153,14 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
+        self.insert_row(table, row, false)
+    }
+
+    pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
+        self.insert_row(table, row, true)
+    }
+
+    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool) -> Result<(), Error> {
         let mut physical;
         let row =
             if table.codec.columns().first().is_some_and(|c| {
@@ -167,7 +175,12 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 row
             };
         let key = row_key(&table.codec, row)?;
-        let value = table.codec.encode(row, None, self.writes.writer_xid())?;
+        let writer = self.writes.writer_xid();
+        let value = if rewrite {
+            table.codec.encode_rewrite(row, writer)?
+        } else {
+            table.codec.encode(row, None, writer)?
+        };
         self.write_row(
             table.base,
             RowWrite::Insert {

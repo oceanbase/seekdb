@@ -182,7 +182,8 @@ impl RowCodec {
             } else {
                 ColumnVisibility::Hidden
             },
-            not_null_for_read: !nullable,
+            // Historical rows may still contain NULL until validation succeeds.
+            not_null_for_read: !nullable && !c.has_unvalidated_not_null(),
             auto_increment: false,
             generated: c.generated,
             column_type,
@@ -209,13 +210,12 @@ impl RowCodec {
             }
             let column = Self::column_metadata(c)?;
             let column_type = &column.column_type;
-            let nullable = column_type.nullable;
             let default = if c.storage.has_current_default && !c.storage.current_default_is_expression {
                 Some(decode_default(&column_type.sql_type, &c.storage.current_default)?)
             } else {
                 None
             };
-            typed.push(ColumnDesc::new(column_type.sql_type.clone(), nullable || c.has_unvalidated_not_null()));
+            typed.push(ColumnDesc::new(column_type.sql_type.clone(), !column.not_null_for_read));
             defaults.push(default);
             metadata.push(column);
         }
@@ -302,7 +302,23 @@ impl RowCodec {
         assigned: Option<&[u64]>,
         writer: u32,
     ) -> Result<Vec<u8>, Error> {
-        let mut fields = self.encode_fields(values, assigned, true)?;
+        self.encode_row(values, assigned, writer, true)
+    }
+
+    /// Rewriting an existing tuple preserves NULLs predating NOT VALID.
+    /// The layout still enforces every validated requirement.
+    pub fn encode_rewrite(&self, values: &[ScalarValue], writer: u32) -> Result<Vec<u8>, Error> {
+        self.encode_row(values, None, writer, false)
+    }
+
+    fn encode_row(
+        &self,
+        values: &[ScalarValue],
+        assigned: Option<&[u64]>,
+        writer: u32,
+        enforce: bool,
+    ) -> Result<Vec<u8>, Error> {
+        let mut fields = self.encode_fields(values, assigned, enforce)?;
         fields.push(Layout::WRITER_XID, Some(&writer.to_le_bytes())).ok_or(Error::InvalidRow)?;
         match assigned {
             None => fields.finish_image(self.physical.generation()).ok_or(Error::InvalidRow),

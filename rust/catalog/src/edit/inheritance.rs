@@ -39,15 +39,16 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    /// A partition may have a local name for the inherited NOT NULL.
-    /// Resolve by parent column and retain each pre-validation row codec.
-    pub fn stage_required_validation(&self, id: Oid) -> Result<Vec<(crate::Relation, usize)>, Error> {
+    /// Descendants may use different local names. Resolve by parent column
+    /// and retain each pre-validation row codec. SET also makes the named
+    /// target local, whereas VALIDATE preserves ownership throughout.
+    pub fn stage_required_validation(&self, id: Oid, set_local: bool) -> Result<Vec<(crate::Relation, usize)>, Error> {
         let writer = self.writer();
         let read = writer.read;
         let root = read.require::<Constraint>(id)?;
         let column = read.required_column(&root)?.attname;
         let table = read.require::<Class>(root.conrelid)?;
-        let family = if root.connoinherit == 0 {
+        let family = if root.convalidated == 0 && root.connoinherit == 0 {
             self.lock_hierarchy(table, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?
         } else {
             vec![table]
@@ -57,8 +58,9 @@ impl CatalogEdit<'_> {
             let (attr, row) = read.requirements(owner.oid)?.into_iter()
                 .find(|(attr, _)| attr.attname == column)
                 .ok_or(Error::InvalidCatalog)?;
-            if row.convalidated != 0 { continue; }
-            if owner.relkind == "r" {
+            let localize = set_local && owner.oid == root.conrelid && row.conislocal == 0;
+            if row.convalidated != 0 && !localize { continue; }
+            if row.convalidated == 0 && owner.relkind == "r" {
                 let relation = read.cached_relation(&owner, || read.open(&owner))?;
                 let slot = relation.codec().columns().iter().position(|c| c.id == attr._id as u64)
                     .ok_or(Error::InvalidCatalog)?;
@@ -67,6 +69,9 @@ impl CatalogEdit<'_> {
             }
             let mut next = row.clone();
             next.convalidated = 1;
+            if localize {
+                next.conislocal = 1;
+            }
             writer.change(Some(&row), Some(&next))?;
             writer.invalidate_relation(owner.oid)?;
         }
@@ -132,20 +137,24 @@ impl CatalogEdit<'_> {
             .map(|(_, row)| row))
     }
 
-    /// Only a direct SET NOT NULL can request validation of an existing
-    /// local constraint. A parent cannot assume the child has validated it.
-    pub fn pending_not_null(
-        &self, target: ColumnTarget<'_>, column: &[u8],
+    /// SET on an existing requirement validates its entire subtree. A new
+    /// parent requirement cannot silently validate another parent's child.
+    pub fn existing_not_null(
+        &self, root: ColumnTarget<'_>, target: ColumnTarget<'_>, column: &[u8], only: bool,
     ) -> Result<Option<Oid>, Error> {
         let Some(row) = self.column_requirement(target, column)? else { return Ok(None) };
-        if row.connoinherit != 0 {
+        if row.connoinherit != 0 && !only {
             return Err(Error::SetNotNullInheritance(row.conname, target.name().into()));
         }
-        if row.convalidated != 0 {
-            return Ok(None);
-        }
-        if target.inherited() {
-            return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
+        if row.convalidated == 0 {
+            if target.oid() != root.oid() && self.column_requirement(root, column)?.is_none() {
+                return Err(Error::UnvalidatedNotNull(row.conname, target.name().into()));
+            }
+            if only && row.connoinherit == 0
+                && !self.writer().read.children::<Inheritance>(Oid(2187), target.oid())?.is_empty()
+            {
+                return Err(Error::OnlyConstraintValidation);
+            }
         }
         Ok(Some(row.oid))
     }
@@ -186,10 +195,14 @@ impl CatalogEdit<'_> {
         &self,
         parent: &PartitionEdit,
     ) -> Result<Vec<NotNullName>, Error> {
+        self.requirement_names(parent.parent.oid)
+    }
+
+    pub fn requirement_names(&self, parent: Oid) -> Result<Vec<NotNullName>, Error> {
         Ok(self
             .writer()
             .read
-            .requirements(parent.parent.oid)?
+            .requirements(parent)?
             .into_iter()
             .map(|(attr, row)| NotNullName {
                 validated: row.convalidated != 0,
@@ -241,6 +254,23 @@ impl CatalogEdit<'_> {
     }
 }
 
+/// Joining an existing table must preserve guarantees already made by
+/// the parent. A child may use a different name for the same requirement.
+pub(super) fn check_membership(
+    table: &str, child: &Constraint, parent_validated: bool,
+) -> Result<(), Error> {
+    let kind = if child.connoinherit != 0 {
+        "non-inherited"
+    } else if parent_validated && child.conenforced != 0 && child.convalidated == 0 {
+        "NOT VALID"
+    } else {
+        return Ok(());
+    };
+    Err(Error::InheritanceConflict {
+        constraint: child.conname.clone(), kind, table: table.into(),
+    })
+}
+
 pub(super) enum Membership {
     Attach,
     Detach,
@@ -257,28 +287,27 @@ impl Writer<'_> {
     ) -> Result<(), Error> {
         // pg_attribute still carries pre-ALTER names. Match the parent's
         // new names to the target layout, then use stable IDs on old rows.
-        let names: std::collections::BTreeSet<_> =
-            names.iter().map(|n| n.column.as_slice()).collect();
-        let required: std::collections::BTreeSet<_> = schema
+        let names: std::collections::BTreeMap<_, _> =
+            names.iter().map(|n| (n.column.as_slice(), n.validated)).collect();
+        let required: std::collections::BTreeMap<_, _> = schema
             .columns
             .iter()
-            .filter(|c| {
-                c.lifetime.contains(schema.generation)
-                    && names.contains(c.definition.name.as_slice())
-            })
-            .map(|c| c.definition.id)
+            .filter(|c| c.lifetime.contains(schema.generation))
+            .filter_map(|c| Some((c.definition.id, *names.get(c.definition.name.as_slice())?)))
             .collect();
+        let table = if matches!(action, Membership::Attach) {
+            Some(self.read.require::<Class>(child)?)
+        } else {
+            None
+        };
         for (attr, row) in self.read.requirements(child)? {
-            let inherited = required.contains(&attr._id);
+            let parent = required.get(&attr._id);
+            let inherited = parent.is_some();
+            if let (Some(table), Some(&validated)) = (&table, parent) {
+                check_membership(&table.relname, &row, validated)?;
+            }
             let (local, count) = match action {
                 Membership::Detach => (1, 0),
-                Membership::Attach if inherited && row.connoinherit != 0 => {
-                    let table = self.read.require::<Class>(child)?;
-                    return Err(Error::PartitionColumnMismatch(format!(
-                        r#"constraint "{}" conflicts with non-inherited constraint on child table "{}""#,
-                        row.conname, table.relname,
-                    )));
-                }
                 Membership::Attach => ((!inherited).into(), inherited.into()),
                 Membership::Alter => (row.conislocal, inherited.into()),
             };

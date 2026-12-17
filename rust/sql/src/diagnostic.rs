@@ -156,6 +156,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::NotParent(..) => Some(SqlState::UNDEFINED_TABLE),
+            Catalog::InheritanceConflict { .. } => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::OnlyConstraintValidation => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::InheritanceMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RepeatedParent(_) | Catalog::DuplicateRelation(_) | Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
             Catalog::MissingMember("database", _) => Some(SqlState::INVALID_CATALOG_NAME),

@@ -1,0 +1,32 @@
+old_nulls
+1
+relname	conname	convalidated	coninhcount	conislocal
+copy	parent_a_not_null	t	0	t
+fresh	parent_a_not_null	t	1	f
+leaf	parent_a_not_null	f	1	f
+middle	parent_a_not_null	f	1	f
+parent	parent_a_not_null	f	0	t
+relname	conname	convalidated	coninhcount	conislocal
+copy	parent_a_not_null	t	0	t
+fresh	parent_a_not_null	t	1	f
+leaf	parent_a_not_null	t	1	f
+middle	parent_a_not_null	t	1	t
+parent	parent_a_not_null	f	0	t
+relname	conname	convalidated	coninhcount	conislocal
+copy	parent_a_not_null	t	0	t
+fresh	parent_a_not_null	t	1	f
+leaf	parent_a_not_null	f	1	f
+middle	parent_a_not_null	f	1	f
+parent	parent_a_not_null	f	0	t
+relname	conname	convalidated	coninhcount	conislocal
+copy	parent_a_not_null	t	0	t
+fresh	parent_a_not_null	t	1	f
+leaf	parent_a_not_null	t	1	f
+middle	parent_a_not_null	t	1	t
+parent	parent_a_not_null	f	0	t
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "a"
+convalidated	coninhcount	conislocal
+f	2	f
+convalidated	coninhcount	conislocal
+t	2	f

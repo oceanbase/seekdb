@@ -143,6 +143,10 @@ pub enum Error {
     NotParent(String, String),
     #[error("{0}")]
     InheritanceMismatch(String),
+    #[error(r#"constraint "{constraint}" conflicts with {kind} constraint on child table "{table}""#)]
+    InheritanceConflict { constraint: String, kind: &'static str, table: String },
+    #[error("constraint must be validated on child tables too")]
+    OnlyConstraintValidation,
     #[error("{0}")]
     TypedTable(String),
     #[error("cannot alter type \"{0}\" because it is the type of a typed table")]

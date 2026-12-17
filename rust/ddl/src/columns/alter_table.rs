@@ -27,6 +27,11 @@ struct PreparedAlter<'a> {
     rebuilds: Vec<catalog::PartitionKeyRebuild>,
 }
 
+struct RequiredValidation {
+    id: catalog::Oid,
+    set_local: bool,
+}
+
 enum ForeignChange {
     Alter { id: catalog::Oid, timing: Option<catalog::ConstraintTiming>, enforced: Option<bool> },
     Validate(catalog::Oid),
@@ -42,7 +47,7 @@ pub(super) struct RelationChanges<'a> {
     retained_columns: Vec<Vec<u8>>,
     pub(super) retained_checks: Vec<Vec<u8>>,
     pub(super) retained_requirements: Vec<Vec<u8>>,
-    required_validations: Vec<catalog::Oid>,
+    required_validations: Vec<RequiredValidation>,
     options: Vec<catalog::RelationOption<'a>>,
     persistence: Option<(bool, i64)>,
 }
@@ -126,11 +131,20 @@ impl<'a> Alteration<'a> {
         Ok(())
     }
 
-    pub fn check_set_not_null(&mut self, table: &LockedTable<'_>, name: &[u8]) -> error::Result<()> {
-        if let Some(id) = table.catalog.pending_not_null(table.target, name)? {
-            self.relation.required_validations.push(id);
+    pub(super) fn existing_not_null(
+        &mut self, table: &LockedTable<'_>, name: &[u8], only: bool,
+    ) -> error::Result<bool> {
+        let Some(id) = table.catalog.existing_not_null(table.root, table.target, name, only)? else {
+            return Ok(false);
+        };
+        if table.root.oid() == table.target.oid() {
+            self.relation.required_validations.push(RequiredValidation { id, set_local: true });
+        } else if !table.target.ordinary() {
+            // A partition with a local constraint still needs to acquire
+            // membership when the parent first becomes NOT NULL.
+            self.layout_changed = true;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn validate_constraint(&mut self, table: &LockedTable<'_>, name: &'a [u8]) -> error::Result<()> {
@@ -149,7 +163,7 @@ impl<'a> Alteration<'a> {
         match table.catalog.validation_target(table.root.oid(), name)? {
             catalog::ValidationTarget::NotNull(id) => {
                 if table.target.oid() == table.root.oid() {
-                    self.relation.required_validations.push(id);
+                    self.relation.required_validations.push(RequiredValidation { id, set_local: false });
                 }
             }
             catalog::ValidationTarget::ForeignKey { id, .. } => {
@@ -410,8 +424,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.with_catalog(|edit| Ok(edit.alter_options(name, &changes.options)?))?;
             }
             let notices = self.finish_alter(work)?;
-            for id in changes.required_validations {
-                self.validate_required(id)?;
+            for requirement in changes.required_validations {
+                self.validate_required(requirement)?;
             }
             // ADD COLUMN acquires sequence ownership after the persistence
             // change. ADD IDENTITY on an existing column acquires it before.
@@ -424,8 +438,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    fn validate_required(&self, id: catalog::Oid) -> error::Result<()> {
-        let scans = self.with_catalog(|edit| Ok(edit.stage_required_validation(id)?))?;
+    fn validate_required(&self, requirement: RequiredValidation) -> error::Result<()> {
+        let scans = self.with_catalog(|edit| Ok(edit.stage_required_validation(requirement.id, requirement.set_local)?))?;
         if scans.is_empty() { return Ok(()); }
         for (table, slot) in scans {
             let source = self.storage.read(table.leaf()?.base.tablet)?;
@@ -505,6 +519,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             requirements.push(required);
         }
         let mut check_names = Vec::new();
+        let mut ordinary_names = Vec::<NotNullName>::new();
         for (edit, plan) in tables
             .into_iter()
             .zip(plans.into_iter().skip(parents.len()))
@@ -513,6 +528,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 .get(&edit.table().oid)
                 .and_then(|&id| requirements[id].as_deref());
             let Some(mut plan) = plan else { continue };
+            // Ordinary parents and leaves share the same staging loop.
+            // Use the actual root name, including any collision suffix.
+            let table_id = edit.table().oid;
+            let collect_names = !descendants.is_empty() && !edit.columns().inherited()
+                && mode == AlterMode::Definition;
+            for name in plan.not_null.iter_mut().filter(|n| n.constraint.is_empty()) {
+                if let Some(parent) = ordinary_names.iter().find(|n| n.column == name.column && !n.no_inherit) {
+                    name.constraint.clone_from(&parent.constraint);
+                }
+            }
             let serials = std::mem::take(&mut plan.serials);
             let next = if mode != AlterMode::Definition {
                 self.stage_validation(edit, plan)?
@@ -525,6 +550,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     self.stage_alteration(&catalog, edit, plan, inherited, &mut notices.merged, &mut check_names, &mut record_indexes)
                 })?
             };
+            if collect_names {
+                ordinary_names = self.with_catalog(|edit| Ok(edit.requirement_names(table_id)?))?;
+            }
             work.extend(next);
             self.own_sequences(name, &serials)?;
         }

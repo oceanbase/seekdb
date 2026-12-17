@@ -392,7 +392,7 @@ fn apply_column<'a, 'eval>(
         return Ok(());
     }
     match &change {
-        ColumnChange::NotNull(name, true) => plan.check_set_not_null(locked, name)?,
+        ColumnChange::NotNull(name, true) => return plan.set_not_null(locked, name),
         ColumnChange::Identity { name, change: parser::IdentityChange::Add(_) } => {
             locked.check_identity_requirement(name)?;
         }

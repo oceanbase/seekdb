@@ -2793,8 +2793,11 @@ peg::parser! {
             / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() properties:constraint_property()+ {
                 Node::new(Kind::AlterConstraintProperties,properties).text(name.text)
             }
-            / kw("add") value:pg_not_null() invalid:(kw("not") kw("valid"))? {
-                let flags = value.value | (u64::from(invalid.is_some()) << 1);
+            / kw("add") value:pg_not_null()
+              invalid:(kw("not") kw("valid")
+                local:(enabled(value.value == 0) kw("no") kw("inherit"))? { local.is_some() })? {
+                let flags = value.value | (u64::from(invalid.is_some()) << 1)
+                    | u64::from(invalid == Some(true));
                 value.value(flags)
             }
             / validate_constraint()

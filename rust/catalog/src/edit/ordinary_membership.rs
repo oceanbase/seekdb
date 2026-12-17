@@ -174,7 +174,7 @@ impl Writer<'_> {
                     }
                     if found.is_none() {
                         return Err(Error::InheritanceMismatch(format!(
-                            r#"column "{name}" in child table must be marked NOT NULL"#
+                            r#"column "{name}" in child table "{}" must be marked NOT NULL"#, child.relname
                         )));
                     }
                     found
@@ -187,10 +187,11 @@ impl Writer<'_> {
                     src.conname
                 ))
             })?;
+            if !detach {
+                inheritance::check_membership(&child.relname, old, src.convalidated != 0)?;
+            }
             if !detach
-                && (old.connoinherit != 0
-                    || old.convalidated < src.convalidated
-                    || old.conenforced < src.conenforced
+                && (old.conenforced < src.conenforced
                     || (src.contype == "c" && !self.same_check(child, parent, old, &src)?))
             {
                 return Err(Error::InheritanceMismatch(format!(

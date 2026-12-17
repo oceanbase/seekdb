@@ -142,8 +142,20 @@ impl<'a> Alteration<'a> {
         self.add_not_null(table, spec)
     }
 
+    pub fn set_not_null(&mut self, table: &LockedTable<'_>, column: &[u8]) -> error::Result<()> {
+        if self.existing_not_null(table, column, false)? {
+            return Ok(());
+        }
+        self.add_not_null(table, NotNullName {
+            column: column.to_vec(), constraint: String::new(), validated: true, no_inherit: false,
+        })
+    }
+
     pub fn local_not_null(&mut self, table: &LockedTable<'_>, name: &[u8], enabled: bool) -> error::Result<()> {
         if enabled {
+            if self.existing_not_null(table, name, true)? {
+                return Ok(());
+            }
             table.catalog.check_local_requirement(table.target)?;
             return self.add_not_null(table, NotNullName {
                 validated: true,
@@ -222,9 +234,6 @@ impl<'a> Alteration<'a> {
                 ConstraintTarget::NotNull(ref name, true) if table.has_descendants => {
                     if table.root.oid() != table.target.oid() {
                         return Ok(true);
-                    }
-                    if table.target.ordinary() {
-                        return Err(catalog::Error::UnsupportedConstraint.into());
                     }
                     self.local_not_null(table, name, false)?;
                     return Ok(true);
@@ -486,8 +495,13 @@ impl LockedTable<'_> {
             let column = plan.schema.columns.iter_mut().find(|c| c.definition.visible
                 && c.lifetime.contains(plan.schema.generation) && c.definition.name == *key)
                 .ok_or(catalog::Error::MissingColumn)?;
-            columns |= column.definition.nullable;
-            column.definition.nullable = false;
+            if column.definition.nullable {
+                plan.not_null.push(NotNullName {
+                    column: key.clone(), constraint: String::new(), validated: true, no_inherit: false,
+                });
+                columns = true;
+                column.definition.nullable = false;
+            }
         }
         columns |= plan.prepare_primary(self)?;
         if mode != AlterMode::Definition
