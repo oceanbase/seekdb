@@ -4567,16 +4567,17 @@ peg::parser! {
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
                 / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
-            csv:(kw("with")? header:(
-                kw("csv") flag:kw("header")? { flag.is_some() }
+            format:(kw("with")? header:(
+                kw("csv") flag:kw("header")? { if flag.is_some() { 2 } else { 1 } }
+                / enabled(source.0 == Kind::PgCopyTo) "(" _ kw("format") kw("json") ")" _ { 3 }
                 / "(" _ kw("format") kw("csv")
                     flag:("," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
-                    ")" _ { flag.unwrap_or(false) }
-            ) { header })? {?
-                let mut children = vec![Node::relation(table)?, Node::optional(source.1)];
+                    ")" _ { if flag.unwrap_or(false) { 2 } else { 1 } }
+            ) { header })?
+            filter:(enabled(source.0 == Kind::PgCopyFrom) kw("where") condition:expr(0) { condition })? {?
+                let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter)];
                 children.extend(columns.unwrap_or_default());
-                let format = match csv { None => 0, Some(false) => 1, Some(true) => 2 };
-                Ok(Node::new(source.0, children).value(format))
+                Ok(Node::new(source.0, children).value(format.unwrap_or_default()))
             }
 
         rule publication_member() -> Node

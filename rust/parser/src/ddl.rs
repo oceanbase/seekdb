@@ -366,8 +366,10 @@ impl Node {
         };
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
-            columns: &self.children[2..],
-            csv: self.value != 0,
+            columns: &self.children[3..],
+            filter: (self.children[2].kind != Kind::Missing).then_some(&self.children[2]),
+            json: self.value == 3,
+            csv: matches!(self.value, 1 | 2),
             header: self.value == 2,
             direction,
         })
@@ -2936,6 +2938,8 @@ pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
+    pub filter: Option<&'a Node>,
+    pub json: bool,
     pub csv: bool,
     pub header: bool,
 }

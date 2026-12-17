@@ -57,7 +57,7 @@ impl Calls<'_> {
         quote(&scalar::postgres_text(value, ty).map_err(|_| sql_error::invalid_row())?)
     }
 
-    pub(super) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
+    pub(in crate::session) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
         if value.is_null() {
             return Ok("null".to_owned());
         }

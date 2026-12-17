@@ -105,7 +105,7 @@ impl Session {
         })
     }
 
-    pub(super) fn bind_row_expression(
+    pub(in crate::session) fn bind_row_expression(
         &self,
         name: TableName<'_>,
         resolver: Resolver<'_, '_>,

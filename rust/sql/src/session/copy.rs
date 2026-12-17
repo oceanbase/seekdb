@@ -37,6 +37,8 @@ struct Field {
 pub struct CopyRequest {
     table: Relation,
     fields: Vec<Field>,
+    json: bool,
+    predicate: Option<std::sync::Arc<scalar::PhysicalExpr>>,
     csv: bool,
     header: bool,
     details: crate::diagnostic::RowDetails,
@@ -57,7 +59,7 @@ impl CopyRequest {
     }
 }
 
-fn fields(table: &Relation, columns: &[parser::Node], input: bool) -> error::Result<Vec<Field>> {
+fn fields(table: &Relation, columns: &[parser::Node]) -> error::Result<Vec<Field>> {
     let schema = table.codec().columns();
     let visible = schema
         .iter()
@@ -81,7 +83,7 @@ fn fields(table: &Relation, columns: &[parser::Node], input: bool) -> error::Res
                         ),
                     )
                 })?;
-            if input && column.generated {
+            if column.generated {
                 let mut report = Diagnostic::error(
                     SqlState::GENERATED_ALWAYS,
                     format!("column \"{name}\" is a generated column"),
@@ -162,7 +164,29 @@ impl Session {
                 (access.resolve(&write.handle)?, Some(write), None)
             }
         };
-        let fields = fields(&table, syntax.columns, write.is_some())?;
+        let fields = fields(&table, syntax.columns)?;
+        let predicate = if let Some(filter) = syntax.filter {
+            let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
+            let bound = self.bind_row_expression(
+                name, access.resolver()?, table.metadata(), filter, ::ddl::ExpressionUse::Check,
+            )?;
+            let mut slots = Vec::new();
+            for column in table.codec().columns() {
+                if bound.references_column(CatalogColumnId(column.id)) {
+                    if column.generated {
+                        let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                            "generated columns are not supported in COPY FROM WHERE conditions");
+                        report.detail = Some(format!("Column \"{}\" is a generated column.", std::str::from_utf8(&column.name)?));
+                        return Err(report.into());
+                    }
+                    if let Some(access) = write.as_ref().and_then(|write| write.access.as_ref()) {
+                        access.require(column.id, sql_types::postgres::acl::Privileges::SELECT)?;
+                    }
+                }
+                slots.push(column.id);
+            }
+            Some(codegen::row_expression(&bound, &slots)?)
+        } else { None };
         if let Some(columns) = reads.as_ref().or_else(|| write.as_ref()?.access.as_ref()) {
             use sql_types::postgres::acl::Privileges;
             let required = if write.is_some() { Privileges::INSERT } else { Privileges::SELECT };
@@ -203,6 +227,8 @@ impl Session {
         };
         Ok(CopyRequest {
             details,
+            json: syntax.json,
+            predicate,
             csv: syntax.csv,
             header: syntax.header,
             table,
@@ -236,11 +262,24 @@ impl Session {
                 writer.prepare_references(catalog, table)?;
                 session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
                 let count = functions.evaluate(|eval| {
+                    use executor::StatementWriter;
+                    let WriteOperation::Insert { rows, .. } = plan else { return Err(sql_error::invalid_row()) };
+                    let mut count = 0;
                     text::read_rows(&copy, source, |values| {
-                        executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
-                            .map(drop)
-                            .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
-                    })
+                        let (_, written) = executor::execute_insert(rows, values, &mut writer.direct(), table, eval, control,
+                            |writer, row| {
+                                if let Some(predicate) = &copy.predicate {
+                                    let test = predicate.evaluate_with_values(row, &[], eval)?;
+                                    if test.as_i64().map_err(scalar::Error::from)? != Some(1) {
+                                        return Ok(false);
+                                    }
+                                }
+                                writer.insert(table, row, false)
+                            }).map_err(|e| crate::diagnostic::with_assignment_target(e, table))?;
+                        count += written;
+                        Ok(())
+                    })?;
+                    Ok(count)
                 })?;
                 writer.fire_after_rows(table)?;
                 session.finish_writes(access, writer, pending)?;
@@ -263,8 +302,23 @@ impl Session {
             if copy.header {
                 csv::write_header(&copy, output)?;
             }
+            let functions = super::functions::Calls::new(self, &access);
             while let Some(row) = rows.advance()? {
-                text::write_row(&copy, row.values(), output)?;
+                if copy.json {
+                    output.write_all(b"{")?;
+                    for (index, field) in copy.fields.iter().enumerate() {
+                        if index != 0 {
+                            output.write_all(b",")?;
+                        }
+                        let name = &copy.table.codec().columns()[field.slot].name;
+                        serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
+                        let value = functions.to_json(&row.values()[field.slot], field.ty)?;
+                        write!(output, ":{value}")?;
+                    }
+                    output.write_all(b"}\n")?;
+                } else {
+                    text::write_row(&copy, row.values(), output)?;
+                }
             }
             output.flush()?;
             Ok(())
