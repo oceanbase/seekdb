@@ -354,6 +354,7 @@ pub fn call_name(call: &Node) -> &str {
         Kind::ArrayAgg => "array_agg",
         Kind::StringAgg => "string_agg",
         Kind::JsonbAgg => "jsonb_agg",
+        Kind::JsonbObjectAgg => "jsonb_object_agg",
         Kind::ArrayMap => "array_map",
         Kind::ArrayFilter => "array_filter",
         Kind::ArrayFirst => "array_first",
@@ -552,7 +553,7 @@ impl Node {
             let nested = self.kind == Kind::WindowFunction;
             let aggregate = if nested { &mut self.children[0] } else { &mut self };
             if !matches!(aggregate.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
-                | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg | Kind::JsonbAgg | Kind::StringAgg) {
+                | Kind::BoolAnd | Kind::BoolOr | Kind::Every | Kind::ArrayAgg | Kind::JsonbAgg | Kind::JsonbObjectAgg | Kind::StringAgg) {
                 return Err("FILTER requires a supported aggregate");
             }
             if condition.depth + usize::from(nested) >= crate::node::MAX_DEPTH {

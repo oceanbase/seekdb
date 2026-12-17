@@ -1271,6 +1271,7 @@ fn apply_signature(
             filter: None,
             function: match proc.implementation {
                 Implementation::StringAgg => query::AggregateFunction::StringAgg,
+                Implementation::JsonbObjectAgg => query::AggregateFunction::JsonbObjectAgg,
                 Implementation::JsonbAgg => query::AggregateFunction::JsonbAgg,
                 Implementation::BoolAnd => query::AggregateFunction::BoolAnd,
                 Implementation::BoolOr => query::AggregateFunction::BoolOr,

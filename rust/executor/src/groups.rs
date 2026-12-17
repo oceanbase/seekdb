@@ -257,7 +257,7 @@ impl Group {
                     memory.grow(value.retained_payload_bytes())?;
                     *state=State::Extremum(value.clone());continue;
                 }
-                AggregateExpr::JsonbAgg { slot, filter, distinct }
+                AggregateExpr::JsonbAgg { slot, filter, distinct, .. }
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
                     if let Some(test) = filter {
                         let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
@@ -292,13 +292,31 @@ impl Group {
                     }
                     if let State::Jsonb { out, .. } = state {
                         use sql_types::postgres::routines::SessionFunction;
-                        let rendered = eval.functions.ok_or(Error::MissingInput)?.call(
+                        let functions = eval.functions.ok_or(Error::MissingInput)?;
+                        if let AggregateExpr::JsonbAgg { key: Some(key), .. } = expr {
+                            let field = row.get(key.0).ok_or(Error::InvalidRow)?;
+                            if field.is_null() {
+                                return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::INVALID_PARAMETER_VALUE, "field name must not be null",
+                                ))).into());
+                            }
+                            let oid = layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type.oid();
+                            let name = functions.call(SessionFunction::JsonKey(oid), std::slice::from_ref(field))?;
+                            let bytes = name.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
+                            let quoted = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                            memory.grow(quoted.len() + 1)?;
+                            out.push(if out.is_empty() { '{' } else { ',' });
+                            out.push_str(quoted);
+                            out.push(':');
+                        } else {
+                            out.push(if out.is_empty() { '[' } else { ',' });
+                        }
+                        let rendered = functions.call(
                             SessionFunction::ToJson(Some(ty.oid())), std::slice::from_ref(value),
                         )?;
                         let bytes = rendered.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
                         let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
                         memory.grow(item.len() + 2)?;
-                        out.push(if out.is_empty() { '[' } else { ',' });
                         out.push_str(item);
                         continue;
                     }
@@ -409,7 +427,7 @@ impl Group {
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
                 State::Jsonb { mut out, .. } => {
-                    out.push(']');
+                    out.push(if matches!(expr, AggregateExpr::JsonbAgg { key: Some(_), .. }) { '}' } else { ']' });
                     row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
                     continue;
                 }

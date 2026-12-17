@@ -115,7 +115,8 @@ pub enum AggregateExpr {
     GroupKey(InputSlot),
     Call(AggregateCall),
     Extremum { slot: InputSlot, maximum: bool },
-    JsonbAgg { slot: InputSlot, filter: Option<InputSlot>, distinct: bool },
+    /// With a key slot, aggregate object fields instead of array elements.
+    JsonbAgg { slot: InputSlot, key: Option<InputSlot>, filter: Option<InputSlot>, distinct: bool },
     ArrayAgg { slot: InputSlot, element: sql_types::Oid, filter: Option<InputSlot>, distinct: bool },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
     Count(InputSlot),

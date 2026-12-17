@@ -205,6 +205,7 @@ pub enum NodeKind {
     BoolOr,
     Every,
     JsonbAgg,
+    JsonbObjectAgg,
     ArrayMap,
     ArrayFilter,
     ArrayFirst,

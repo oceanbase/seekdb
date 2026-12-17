@@ -310,7 +310,7 @@ pub(super) fn project_query<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::JsonbAgg, [argument]) => {
-                        aggregates.push(AggregateExpr::JsonbAgg { slot, filter: filter_slot, distinct: aggregate.distinct });
+                        aggregates.push(AggregateExpr::JsonbAgg { slot, key: None, filter: filter_slot, distinct: aggregate.distinct });
                         argument
                     }
                     (AggregateFunction::ArrayAgg, [argument]) => {
@@ -319,21 +319,25 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::ArrayAgg { slot, element, filter: filter_slot, distinct: aggregate.distinct });
                         argument
                     }
-                    (STRING_AGG_TRANSFN, [value, delimiter]) if definition.final_function == STRING_AGG_FINALFN
-                        && definition.state_type == Oid::INTERNAL && !definition.transition_strict
-                        && definition.result_type == Oid::TEXT && descriptor.sql_type.oid() == Oid::TEXT
-                        && definition.initial_value.is_none() => {
-                        aggregates.push(AggregateExpr::StringAgg { slot, delimiter: scalar::InputSlot(slot.0 + 1) });
-                        let mut column = output_column(value)?;
-                        let mut input = lowering.expression(value)?;
+                    (AggregateFunction::StringAgg | AggregateFunction::JsonbObjectAgg, [first, second]) => {
+                        let next = scalar::InputSlot(slot.0 + 1);
+                        aggregates.push(if aggregate.function == AggregateFunction::StringAgg {
+                            AggregateExpr::StringAgg { slot, delimiter: next }
+                        } else {
+                            AggregateExpr::JsonbAgg {
+                                slot: next, key: Some(slot), filter: filter_slot, distinct: false,
+                            }
+                        });
+                        let mut column = output_column(first)?;
+                        let mut input = lowering.expression(first)?;
                         if let Some(test) = &condition {
                             input = filtered_value(test, input)?;
                             column.nullable = true;
                         }
                         columns.push(column);
                         slots.push(input);
-                        slot_expressions.push(value);
-                        delimiter
+                        slot_expressions.push(first);
+                        second
                     }
                     (AggregateFunction::Sum, [argument])
                         if descriptor.sql_type.is_dynamic_numeric()

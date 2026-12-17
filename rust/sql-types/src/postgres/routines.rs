@@ -348,7 +348,7 @@ pub enum SessionFunction {
 
 impl Implementation {
     pub fn is_aggregate(self) -> bool {
-        matches!(self, Self::ArrayAgg | Self::JsonbAgg | Self::StringAgg
+        matches!(self, Self::ArrayAgg | Self::JsonbAgg | Self::JsonbObjectAgg | Self::StringAgg
             | Self::BoolAnd | Self::BoolOr | Self::Every)
     }
 
@@ -465,6 +465,7 @@ pub enum Implementation {
     ArrayLength,
     ArrayAgg,
     JsonbAgg,
+    JsonbObjectAgg,
     StringAgg,
     NullIf(super::Comparison),
     Concat,
@@ -642,6 +643,7 @@ routines! {
     2517: bool_and(BOOL) -> BOOL, BoolAnd;
     2518: bool_or(BOOL) -> BOOL, BoolOr;
     2519: every(BOOL) -> BOOL, Every;
+    3270: jsonb_object_agg(ANY,ANY) -> JSONB, JsonbObjectAgg;
     3267: jsonb_agg(ANYELEMENT) -> JSONB, JsonbAgg;
     2335: array_agg(ANYNONARRAY) -> ANYARRAY, ArrayAgg;
     3538: string_agg(TEXT,TEXT) -> TEXT, StringAgg;

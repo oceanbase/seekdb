@@ -65,6 +65,7 @@ impl<'sql> AggregateInput<'sql> {
             NodeKind::BoolOr if context.catalog_types => AggregateFunction::BoolOr,
             NodeKind::Every if context.catalog_types => AggregateFunction::Every,
             NodeKind::Count => AggregateFunction::Count,
+            NodeKind::JsonbObjectAgg if context.catalog_types => AggregateFunction::JsonbObjectAgg,
             NodeKind::JsonbAgg if context.catalog_types => AggregateFunction::JsonbAgg,
             NodeKind::ArrayAgg if context.catalog_types => AggregateFunction::ArrayAgg,
             NodeKind::StringAgg if context.catalog_types => AggregateFunction::StringAgg,
@@ -96,7 +97,7 @@ impl<'sql> AggregateInput<'sql> {
                 Vec::new()
             }
             [] => return None,
-            args if args.len() == 1 || (args.len() == 2 && function == AggregateFunction::StringAgg) || (function == AggregateFunction::Count && distinct) => args
+            args if args.len() == 1 || (args.len() == 2 && matches!(function, AggregateFunction::StringAgg | AggregateFunction::JsonbObjectAgg)) || (function == AggregateFunction::Count && distinct) => args
                 .iter()
                 .map(|arg| OperandInput::read_nested(arg, context, false, depth + 1))
                 .collect::<Option<Vec<_>>>()?,
@@ -162,7 +163,7 @@ impl<'sql> AggregateInput<'sql> {
         if let Some(test) = self.filter.as_deref() {
             let Some(condition) = bind_operand(test)? else { return Ok(None) };
             let condition = filter_condition(condition, parameters)?;
-            if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg) {
+            if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::JsonbObjectAgg | AggregateFunction::StringAgg) {
                 filter = Some(condition);
             } else {
                 filter_null_skipping_input(self.function, &mut arguments, condition)?;
@@ -187,7 +188,7 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(crate::diagnostic::grouping());
         }
-        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::StringAgg
+        if matches!(self.function, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::JsonbObjectAgg | AggregateFunction::StringAgg
             | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every) {
             if let Some(catalog) = parameters.builtins() {
                 let name = self.function.name();

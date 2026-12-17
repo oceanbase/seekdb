@@ -171,6 +171,7 @@ impl TargetEntry<'_> {
 pub enum AggregateFunction {
     ArrayAgg,
     JsonbAgg,
+    JsonbObjectAgg,
     Count,
     Sum,
     Avg,
@@ -201,6 +202,7 @@ impl AggregateFunction {
             Count => "count",
             ArrayAgg => "array_agg",
             JsonbAgg => "jsonb_agg",
+            JsonbObjectAgg => "jsonb_object_agg",
             Sum => "sum",
             Avg => "avg",
             Min => "min",
