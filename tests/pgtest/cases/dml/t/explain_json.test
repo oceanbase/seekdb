@@ -8,6 +8,8 @@ EXPLAIN (VERBOSE, FORMAT JSON) WITH matched AS MATERIALIZED (
  (SELECT k, LOWER(msg) LIKE '%a%' AS ok FROM items OFFSET 0) r
  WHERE r.ok GROUP BY r.k
 ) SELECT * FROM matched;
+EXPLAIN (FORMAT JSON) SELECT k FROM items OFFSET 1;
+SELECT count(*) AS n FROM (SELECT k FROM items OFFSET 1) AS pending;
 EXPLAIN (FORMAT JSON) SELECT set_config('application_name','example',false);
 SHOW application_name;
 DROP TABLE items;

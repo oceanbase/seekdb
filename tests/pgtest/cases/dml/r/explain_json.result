@@ -1,7 +1,11 @@
 QUERY PLAN
 [{"Plan":{"Node Type":"Result","Plans":[{"Filter":"k=2","Node Type":"Seq Scan","Relation Name":"items"}]}}]
 QUERY PLAN
-[{"Plan":{"Node Type":"Result","Output":["k","found"],"Plans":[{"Node Type":"Aggregate","Output":["k","found"],"Parent Relationship":"InitPlan","Plans":[{"Node Type":"Sort","Output":["r.k","r.ok"],"Plans":[{"Node Type":"Result","Output":["r.k","r.ok"],"Plans":[{"Filter":"r.ok","Node Type":"Filter","Output":["r.k","r.ok"],"Plans":[{"Node Type":"Limit","Plans":[{"Node Type":"Result","Plans":[{"Node Type":"Seq Scan","Relation Name":"items"}]}]}]}]}]}],"Subplan Name":"CTE matched"},{"CTE Name":"matched","Node Type":"CTE Scan"}]}}]
+[{"Plan":{"Node Type":"Result","Output":["k","found"],"Plans":[{"Node Type":"Aggregate","Output":["k","found"],"Parent Relationship":"InitPlan","Plans":[{"Node Type":"Sort","Output":["r.k","r.ok"],"Plans":[{"Node Type":"Result","Output":["r.k","r.ok"],"Plans":[{"Filter":"r.ok","Node Type":"Filter","Output":["r.k","r.ok"],"Plans":[{"Node Type":"Result","Plans":[{"Node Type":"Seq Scan","Relation Name":"items"}]}]}]}]}],"Subplan Name":"CTE matched"},{"CTE Name":"matched","Node Type":"CTE Scan"}]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"Result","Plans":[{"Node Type":"Seq Scan","Relation Name":"items"}]}]}}]
+n
+1
 QUERY PLAN
 [{"Plan":{"Node Type":"Result","Plans":[{"Node Type":"Result"}]}}]
 application_name
