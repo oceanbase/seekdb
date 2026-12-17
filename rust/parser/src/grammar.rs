@@ -2982,9 +2982,12 @@ peg::parser! {
                 args.extend(types.unwrap_or_default());
                 Node::new(Kind::OperatorMember, args).value(number)
             }
-            / kw("function") number:sequence_number() name:relation_name()
+            / kw("function") number:sequence_number()
+                pair:("(" _ left:data_type() "," _ right:data_type() ")" _ { vec![left, right] })? name:relation_name()
                 "(" _ left:data_type() "," _ right:data_type() ")" _ {?
-                Ok(Node::new(Kind::SupportMember, vec![left, right, Node::relation(name)?]).value(number))
+                let mut args = vec![left, right, Node::relation(name)?];
+                args.extend(pair.unwrap_or_default());
+                Ok(Node::new(Kind::SupportMember, args).value(number))
             }
 
         rule pg_function_reference(kind: Kind) -> Node
@@ -3399,10 +3402,26 @@ peg::parser! {
                 args.extend(exists);
                 Node::new(Kind::DropCast, args).value(behavior)
             }
+            / enabled(mode.postgres) kw("create") kw("operator") kw("family") name:relation_name() kw("using") method:ident() {?
+                Ok(Node::new(Kind::CreateOperatorFamily, vec![Node::relation(name)?, Node::name(method)]))
+            }
+            / enabled(mode.postgres) kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
+                kw("add") members:(operator_member() ++ ("," _)) {?
+                let mut args = vec![Node::relation(name)?, Node::name(method)];
+                if members.iter().any(|m| m.children.len() < 3) { return Err("operator argument types"); }
+                args.extend(members);
+                Ok(Node::new(Kind::AddOperatorFamily, args))
+            }
+            / enabled(mode.postgres) kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
+                kw("drop") kw("operator") number:sequence_number() "(" _ left:data_type() "," _ right:data_type() ")" _ {?
+                Ok(Node::new(Kind::DropFamilyOperator, vec![Node::relation(name)?, Node::name(method), left, right]).value(number))
+            }
             / enabled(mode.postgres) kw("create") kw("operator") kw("class") name:relation_name() default:kw("default")?
                 kw("for") kw("type") input:data_type() kw("using") method:ident()
+                family:(kw("family") family:relation_name() { family })?
                 kw("as") members:(operator_member() ++ ("," _)) {?
-                let mut args = vec![Node::relation(name)?, Node::name(method), input];
+                let family = family.map(Node::relation).transpose()?.unwrap_or_else(Node::missing);
+                let mut args = vec![Node::relation(name)?, Node::name(method), input, family];
                 args.extend(members);
                 Ok(Node::new(Kind::CreateOperatorClass,args).value(default.is_some().into()))
             }

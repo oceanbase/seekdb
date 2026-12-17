@@ -482,8 +482,12 @@ pub(crate) fn argument_vector(args: &[sql_types::postgres::Oid]) -> String {
 }
 
 pub(crate) fn member_key(family: Oid, input: Oid, number: i64) -> Vec<u8> {
+    family_member_key(family, input, input, number)
+}
+
+pub(crate) fn family_member_key(family: Oid, left: Oid, right: Oid, number: i64) -> Vec<u8> {
     let mut bytes = Vec::new();
-    key_parts!(bytes, family, input, input, number);
+    key_parts!(bytes, family, left, right, number);
     bytes
 }
 

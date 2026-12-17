@@ -67,7 +67,7 @@ mod trigger;
 mod cast;
 mod opclass;
 mod operator;
-pub use opclass::OperatorClassDefinition;
+pub use opclass::{FamilyChange, OperatorClassDefinition};
 pub use routine::FunctionDefinition;
 pub use composite::{RecordChange, RecordIndexes};
 mod create;

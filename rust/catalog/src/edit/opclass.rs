@@ -18,7 +18,14 @@ use super::*;
 use crate::IndexMethod;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
 
+pub enum FamilyChange {
+    AddOperator { left: Oid, right: Oid, strategy: i64, operator: Oid },
+    AddSupport { left: Oid, right: Oid, number: i64, function: Oid },
+    DropOperator { left: Oid, right: Oid, strategy: i64 },
+}
+
 pub struct OperatorClassDefinition {
+    pub family: Option<Oid>,
     pub input: Oid,
     pub default: bool,
     pub method: IndexMethod,
@@ -118,6 +125,72 @@ impl CatalogEdit<'_> {
         w.change(Some(&old), Some(&next))
     }
 
+    pub fn create_operator_family(&self, name: TableName<'_>, method: IndexMethod) -> Result<(), Error> {
+        let w = self.writer();
+        check_name(name.table)?;
+        let ns = self.creation_namespace(w.read, name.schema)?;
+        let key = method_key(method.oid(), name.table, ns.oid);
+        if w.read.lookup::<OperatorFamily>(Oid(2754), &key)?.is_some() {
+            return Err(Error::MemberExists("operator family", name.table.into()));
+        }
+        let id = w.oid()?;
+        w.insert(&OperatorFamily {
+            oid: id, opfname: name.table.into(), opfmethod: method.oid(),
+            opfnamespace: ns.oid, opfowner: self.actor,
+        })?;
+        w.record_dependency(ObjectAddress::opfamily(id), ObjectAddress::namespace(ns.oid), DependencyKind::Normal)
+    }
+
+    pub fn alter_operator_family(&self, id: Oid, changes: &[FamilyChange]) -> Result<(), Error> {
+        let w = self.writer();
+        if id < Oid(crate::FIRST) { return Err(Error::UnsupportedConstraint); }
+        self.lock_operator_family(id, ObjectLockMode::AccessExclusive)?;
+        let family = w.read.require::<OperatorFamily>(id)?;
+        if family.opfmethod != IndexMethod::Btree.oid() { return Err(Error::UnsupportedConstraint); }
+        for change in changes {
+            let (member, target) = match *change {
+                FamilyChange::AddOperator { left, right, strategy, operator } => {
+                    let op = if operator >= Oid(crate::FIRST) {
+                        self.lock_operator(operator, ObjectLockMode::AccessShare)?
+                    } else { w.read.require::<Operator>(operator)? };
+                    if !(1..=5).contains(&strategy) || op.oprresult != Oid::BOOL || op.oprleft != left || op.oprright != right {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                    let oid = w.oid()?;
+                    w.insert(&AccessOperator { oid, amopfamily: id, amoplefttype: left,
+                        amoprighttype: right, amopstrategy: strategy, amoppurpose: OperatorPurpose::Search,
+                        amopopr: operator, amopmethod: family.opfmethod, amopsortfamily: Oid::INVALID })?;
+                    (ObjectAddress::whole(AccessOperator::DEF.oid, oid), op.address())
+                }
+                FamilyChange::AddSupport { left, right, number, function } => {
+                    if function >= Oid(crate::FIRST) { self.lock_procedure(function, ObjectLockMode::AccessShare)?; }
+                    let proc = w.read.require::<Proc>(function)?;
+                    if number != 1 || proc.prorettype != Oid::INT4 || proc.proretset != 0
+                        || proc.proargtypes != format!("{left} {right}") {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                    let oid = w.oid()?;
+                    w.insert(&AccessProcedure { oid, amprocfamily: id, amproclefttype: left,
+                        amprocrighttype: right, amprocnum: number, amproc: function })?;
+                    (ObjectAddress::whole(AccessProcedure::DEF.oid, oid), ObjectAddress::procedure(function))
+                }
+                FamilyChange::DropOperator { left, right, strategy } => {
+                    let key = family_member_key(id, left, right, strategy);
+                    let row = w.read.lookup::<AccessOperator>(Oid(2653), &key)?.ok_or(Error::UnsupportedConstraint)?;
+                    let object = ObjectAddress::whole(AccessOperator::DEF.oid, row.oid);
+                    if w.read.outgoing(object)?.iter().any(|dep| dep.deptype == "i") {
+                        return Err(Error::DependentObjects);
+                    }
+                    w.remove_object(object)?;
+                    continue;
+                }
+            };
+            w.record_dependency(member, ObjectAddress::opfamily(id), DependencyKind::Auto)?;
+            w.record_dependency(member, target, DependencyKind::Auto)?;
+        }
+        Ok(())
+    }
+
     pub fn stage_operator_class(
         &self,
         name: TableName<'_>,
@@ -165,7 +238,13 @@ impl CatalogEdit<'_> {
         } else {
             return Err(Error::UnsupportedConstraint);
         };
-        let family = if let Some(row) = w.read.lookup::<OperatorFamily>(Oid(2754), &key)? {
+        let family = if let Some(id) = def.family {
+            if id < Oid(crate::FIRST) { return Err(Error::UnsupportedConstraint); }
+            self.lock_operator_family(id, ObjectLockMode::AccessExclusive)?;
+            let family = w.read.require::<OperatorFamily>(id)?;
+            if family.opfmethod != method { return Err(Error::UnsupportedConstraint); }
+            id
+        } else if let Some(row) = w.read.lookup::<OperatorFamily>(Oid(2754), &key)? {
             if row.oid < Oid(crate::FIRST) {
                 return Err(Error::UnsupportedConstraint);
             }

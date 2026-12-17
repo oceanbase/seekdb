@@ -207,7 +207,51 @@ pub(super) fn execute(
         _ => return Err(sql_error::unsupported()),
     };
     let name = object_name(&syntax.name)?;
+    let family_id = |name: TableName<'_>| -> error::Result<Oid> {
+        resolver.operator_family_oid(method, name)?.ok_or_else(||
+            catalog::Error::MissingMember("operator family", name.table.into()).into())
+    };
     match syntax.action {
+        OperatorClassAction::CreateFamily => {
+            ddl.create_operator_family(resolver.creation_target(name)?, method)?;
+            Ok("CREATE OPERATOR FAMILY")
+        }
+        OperatorClassAction::AddMembers(members) => {
+            let family = family_id(name)?;
+            let changes = members.into_iter().map(|member| -> error::Result<_> {
+                let left = signature_type(resolver, member.left)?.oid();
+                let right = signature_type(resolver, member.right)?.oid();
+                let number = i64::try_from(member.number).map_err(|_| sql_error::unsupported())?;
+                if let Some((a, b)) = member.pair {
+                    if signature_type(resolver, a)?.oid() != left || signature_type(resolver, b)?.oid() != right {
+                        return Err(sql_error::unsupported());
+                    }
+                }
+                Ok(match member.object {
+                    MemberObject::Operator(op) => {
+                        let op = object_name(&op)?;
+                        let operator = resolver.operator_oid((!op.schema.is_empty()).then_some(op.schema), op.table, left, right)?
+                            .ok_or_else(|| catalog::Error::MissingMember("operator", op.table.into()))?;
+                        catalog::FamilyChange::AddOperator { left, right, strategy: number, operator }
+                    }
+                    MemberObject::Function(func) => {
+                        let func = object_name(&func)?;
+                        let function = resolver.function_oid((!func.schema.is_empty()).then_some(func.schema), func.table, &[left, right])?
+                            .ok_or_else(|| catalog::Error::MissingMember("function", func.table.into()))?;
+                        catalog::FamilyChange::AddSupport { left, right, number, function }
+                    }
+                })
+            }).collect::<error::Result<Vec<_>>>()?;
+            ddl.alter_operator_family(family, &changes)?;
+            Ok("ALTER OPERATOR FAMILY")
+        }
+        OperatorClassAction::DropOperator { number, left, right } => {
+            let strategy = i64::try_from(number).map_err(|_| sql_error::unsupported())?;
+            ddl.alter_operator_family(family_id(name)?, &[catalog::FamilyChange::DropOperator {
+                left: signature_type(resolver, left)?.oid(), right: signature_type(resolver, right)?.oid(), strategy,
+            }])?;
+            Ok("ALTER OPERATOR FAMILY")
+        }
         OperatorClassAction::Transfer { family, dest } => {
             let (object, tag) = if family {
                 let id = resolver.operator_family_oid(method, name)?.ok_or_else(|| {
@@ -230,7 +274,7 @@ pub(super) fn execute(
             Ok(tag)
         }
         OperatorClassAction::Create {
-            input,
+            input, family,
             default,
             members,
         } => {
@@ -300,6 +344,7 @@ pub(super) fn execute(
             ddl.create_operator_class(
                 resolver.creation_target(name)?,
                 OperatorClassDefinition {
+                    family: family.as_ref().map(|f| family_id(object_name(f)?)).transpose()?,
                     input: input.oid(),
                     default,
                     method,

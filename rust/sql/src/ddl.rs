@@ -372,6 +372,7 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::BinaryOperator(node.binary_operator_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::TransferOperatorClass | NodeKind::TransferOperatorFamily |
+        NodeKind::CreateOperatorFamily | NodeKind::AddOperatorFamily | NodeKind::DropFamilyOperator |
         NodeKind::CreateOperatorClass | NodeKind::DropOperatorClass | NodeKind::DropOperatorFamily => {
             DdlStatement::OperatorClass(node.operator_class().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }

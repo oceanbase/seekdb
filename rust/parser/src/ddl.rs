@@ -2520,12 +2520,16 @@ pub struct OperatorClassSyntax<'a> {
 }
 
 pub enum OperatorClassAction<'a> {
-    Create { input: &'a Node, default: bool, members: Vec<MemberSyntax<'a>> },
+    CreateFamily,
+    AddMembers(Vec<MemberSyntax<'a>>),
+    DropOperator { number: u64, left: &'a Node, right: &'a Node },
+    Create { input: &'a Node, family: Option<TableNameSyntax<'a>>, default: bool, members: Vec<MemberSyntax<'a>> },
     Transfer { family: bool, dest: &'a [u8] },
     Drop { family: bool, if_exists: bool },
 }
 
 pub struct MemberSyntax<'a> {
+    pub pair: Option<(&'a Node, &'a Node)>,
     pub number: u64,
     pub left: &'a Node,
     pub right: &'a Node,
@@ -2789,21 +2793,29 @@ impl Node {
             left: &self.children[1], right: &self.children[2], action })
     }
 
-    pub fn operator_class(&self) -> Option<OperatorClassSyntax<'_>> {
+    pub fn operator_class<'a>(&'a self) -> Option<OperatorClassSyntax<'a>> {
+        let member = |m: &'a Node| {
+            let (object, types) = if m.kind == Kind::OperatorMember {
+                (MemberObject::Operator(TableNameSyntax::from_relation(&m.children[0])), &m.children[1..])
+            } else {
+                (MemberObject::Function(TableNameSyntax::from_relation(&m.children[2])), &m.children[..2])
+            };
+            MemberSyntax { number: m.value, object,
+                pair: m.children.get(3).zip(m.children.get(4)),
+                left: types.first().unwrap_or(&self.children[2]),
+                right: types.get(1).unwrap_or(&self.children[2]) }
+        };
         let action = match self.kind {
+            Kind::CreateOperatorFamily => OperatorClassAction::CreateFamily,
+            Kind::AddOperatorFamily => OperatorClassAction::AddMembers(self.children[2..].iter().map(member).collect()),
+            Kind::DropFamilyOperator => OperatorClassAction::DropOperator {
+                number: self.value, left: &self.children[2], right: &self.children[3],
+            },
             Kind::CreateOperatorClass => OperatorClassAction::Create {
                 input: &self.children[2],
+                family: (self.children[3].kind != Kind::Missing).then(|| TableNameSyntax::from_relation(&self.children[3])),
                 default: self.value != 0,
-                members: self.children[3..].iter().map(|m| {
-                    let (object, types) = if m.kind == Kind::OperatorMember {
-                        (MemberObject::Operator(TableNameSyntax::from_relation(&m.children[0])), &m.children[1..])
-                    } else {
-                        (MemberObject::Function(TableNameSyntax::from_relation(&m.children[2])), &m.children[..2])
-                    };
-                    MemberSyntax { number: m.value, object,
-                        left: types.first().unwrap_or(&self.children[2]),
-                        right: types.get(1).unwrap_or(&self.children[2]) }
-                }).collect(),
+                members: self.children[4..].iter().map(member).collect(),
             },
             Kind::TransferOperatorClass | Kind::TransferOperatorFamily => OperatorClassAction::Transfer {
                 family: self.kind == Kind::TransferOperatorFamily, dest: self.children[2].as_text(),
