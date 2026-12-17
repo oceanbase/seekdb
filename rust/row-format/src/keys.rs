@@ -98,16 +98,25 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
-        if self.encoding == super::IndexEncoding::JsonbPath {
-            let [KeyPart::Column(slot, _)] = self.parts.as_slice() else {
-                return Err(Error::InvalidRow);
+        if self.encoding.inverted() {
+            let computed;
+            let field = match self.parts.as_slice() {
+                [KeyPart::Column(slot, _)] => row.get(*slot).ok_or(Error::InvalidRow)?,
+                [KeyPart::Expression(eval, _)] => {
+                    computed = eval.evaluate(row).map_err(Error::Engine)?;
+                    &computed
+                }
+                _ => return Err(Error::InvalidRow),
             };
-            let Some(bytes) = row.get(*slot).ok_or(Error::InvalidRow)?.as_bytes()
-                .map_err(|_| Error::InvalidRow)? else {
+            let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
                 return Ok(Default::default());
             };
             let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-            let hashes = json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?;
+            let hashes = match self.encoding {
+                super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
+                super::IndexEncoding::Trigram => super::trigram::keys(document),
+                _ => unreachable!(),
+            };
             return hashes.into_iter().map(|hash| {
                 let mut key = Vec::with_capacity(9 + primary.len());
                 append(&mut key, &ScalarValue::integer(hash))?;

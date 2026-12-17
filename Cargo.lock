@@ -1222,6 +1222,7 @@ dependencies = [
  "charset",
  "error",
  "json",
+ "regex-syntax",
  "sql-types",
  "storage-row",
  "thiserror",

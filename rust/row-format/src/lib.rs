@@ -21,9 +21,16 @@ pub enum IndexEncoding {
     Signed,
     Tuple,
     JsonbPath,
+    Trigram,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
+}
+
+impl IndexEncoding {
+    pub fn inverted(self) -> bool {
+        matches!(self, Self::JsonbPath | Self::Trigram)
+    }
 }
 
 /// The base write and every maintained index for a single physical leaf.
@@ -43,6 +50,8 @@ pub struct IndexTarget {
     pub nulls_not_distinct: bool,
 }
 
+mod trigram;
+pub use trigram::like_trigram;
 mod keys;
 pub use keys::{append as append_key, CoveringKey, equality_key, not_distinct_key, KeyOrder, KeyPart, UniqueProbe};
 mod expression;
