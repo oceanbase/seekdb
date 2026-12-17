@@ -236,6 +236,34 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
             })
     }
 
+    fn check_index(
+        &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
+    ) -> Result<(), storage_row::WriteFailure> {
+        use storage_row::{ScanRange, WriteFailure};
+        let mut check = || -> error::Result<bool> {
+            let id = NonZeroU64::new(tablet.0).ok_or(TabletError::UnregisteredTablet(tablet))?;
+            self.storage.lock_object(self.tx, LockObject { kind: ObjectLockKind::Table, id },
+                ObjectLockMode::Exclusive, false)?;
+            // This snapshot includes earlier rows of the same statement and
+            // transactions whose locks we waited for, even at repeatable read.
+            let snapshot = self.storage.catalog_snapshot(self.tx)?;
+            let read = self.storage.read(tablet, &snapshot, None)?;
+            for row in read.scan(ScanRange {
+                lower: std::ops::Bound::Unbounded, upper: std::ops::Bound::Unbounded,
+                reverse: false, limit: usize::MAX,
+            })? {
+                if conflict(&row?.0)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if check().map_err(WriteFailure::Storage)? {
+            return Err(WriteFailure::DuplicateKey);
+        }
+        Ok(())
+    }
+
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {
         self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new)
             .map_err(TransactionError::classify)?;

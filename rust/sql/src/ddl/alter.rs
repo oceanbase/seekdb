@@ -215,7 +215,8 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
             primary,
         });
     }
-    if let Some(index) = super::definition::exclusion(table, action)? {
+    if let Some(mut index) = super::definition::exclusion(table, action)? {
+        index.only = only;
         return Ok(Exclude(index));
     }
     if let Some((kind, index)) = action.replica_identity() {

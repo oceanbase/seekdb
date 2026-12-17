@@ -41,6 +41,7 @@ enum RowWrite<'a> {
 }
 
 struct IndexKeys {
+    encoding: crate::IndexEncoding,
     tablet: TabletId,
     unique: bool,
     before: storage_row::IndexRows,
@@ -70,6 +71,7 @@ impl<W: StatementWrite> RowWriter<W> {
 
         for keys in indexes {
             let keys = keys?;
+            self.check_exclusion(keys.tablet, keys.encoding, &keys.after, primary)?;
             // Merge ordered keys so that common postings never get deleted
             // and reinserted. Covering payloads can change at a stable key.
             let (mut before, mut after) = (keys.before.as_slice(), keys.after.as_slice());
@@ -102,6 +104,30 @@ impl<W: StatementWrite> RowWriter<W> {
         Ok(())
     }
 
+    fn check_exclusion(
+        &self, tablet: TabletId, encoding: crate::IndexEncoding,
+        entries: &[storage_row::IndexRow], primary: &[u8],
+    ) -> Result<(), Error> {
+        let crate::IndexEncoding::RangeExclusion(ops) = encoding else { return Ok(()) };
+        let mut existing = None;
+        self.writes.check_index(tablet, &mut |key| {
+            if ops.split_key(key).ok_or(Error::InvalidRow)?.1 == primary {
+                return Ok(false);
+            }
+            let Some(row) = entries.first() else { return Ok(false) };
+            if !ops.conflicts(&row.key, key).ok_or(Error::InvalidRow)? {
+                return Ok(false);
+            }
+            existing = ops.decode(key);
+            Ok(true)
+        }).map_err(|error| match error {
+            WriteFailure::DuplicateKey => existing.map_or(Error::InvalidRow, |existing| {
+                Error::RangeConflict { tablet, existing }
+            }),
+            WriteFailure::Storage(error) => Error::Engine(error),
+        })
+    }
+
     fn stage_row(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), Error> {
         self.writes.write(target, mutation).map_err(|error| match error {
             WriteFailure::DuplicateKey => Error::DuplicateKey { tablet: target.tablet },
@@ -121,6 +147,7 @@ fn index_keys<'a>(
             index.entries(&table.codec, primary, row)
         };
         Ok(IndexKeys {
+            encoding: index.encoding,
             tablet: index.tablet,
             unique: index.unique,
             before: before.map(encode).transpose()?.unwrap_or_default(),
@@ -139,7 +166,9 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            for entry in index.entries(&table.codec, &primary, row)? {
+            let entries = index.entries(&table.codec, &primary, row)?;
+            self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
+            for entry in entries {
                 let value = entry.value_or(&primary);
                 let mutation = if index.unique {
                     Mutation::insert(&entry.key, value)

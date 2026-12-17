@@ -22,6 +22,12 @@ pub trait StatementWrite {
     /// Stage a base row or an index entry in the same statement.
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure>;
 
+    /// Serialize writers and check committed and transaction-local index
+    /// entries before staging a constraint that can conflict across keys.
+    fn check_index(
+        &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
+    ) -> Result<(), WriteFailure>;
+
     /// Finish one logical update staged as a deletion and an insertion.
     /// Both physical keys are in the same heap and statement.
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()>;
@@ -45,6 +51,12 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
 
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure> {
         (**self).write(target, mutation)
+    }
+
+    fn check_index(
+        &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
+    ) -> Result<(), WriteFailure> {
+        (**self).check_index(tablet, conflict)
     }
 
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {

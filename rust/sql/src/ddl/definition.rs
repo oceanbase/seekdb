@@ -57,14 +57,15 @@ pub(crate) fn resolve_column<'a>(
 }
 
 pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
-    let Some((name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
-    if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction) {
+    let Some((method, name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
+    if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction
+        || (method == IndexMethod::Default && k.exclusion_operator != b"=")) {
         return Err(sql_error::unsupported());
     }
     Ok(Some(super::CreateIndex {
         only: false,
         concurrently: false,
-        method: IndexMethod::Default,
+        method,
         include, keys, name, predicate, schema: None, table, column: Vec::new(),
         unique: true, nulls_not_distinct: false, if_not_exists: false,
     }))

@@ -253,7 +253,13 @@ impl Reader<'_> {
         Ok(IndexEntry::classes(method, types))
     }
 
-    pub(crate) fn exclusion_operators(self, attrs: &[Attribute]) -> Result<String> {
+    pub(crate) fn exclusion_operators(self, access: crate::IndexAccess, attrs: &[Attribute]) -> Result<String> {
+        if let crate::IndexAccess::GistRange(ops) = access {
+            if attrs.len() != ops.key_count() || attrs.iter().any(|attr| attr.atttypid != Oid::INT4_RANGE) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            return Ok(format!("{{{}}}", ops.operators().map(|op| op.oid().to_string()).collect::<Vec<_>>().join(",")));
+        }
         let mut operators = Vec::with_capacity(attrs.len());
         for attr in attrs {
             let mut ty = sql_types::postgres::Oid::as_builtin(attr.atttypid)
@@ -273,6 +279,16 @@ impl Reader<'_> {
     }
 
     pub(crate) fn index_access(self, method: Oid, entry: &IndexEntry) -> Result<crate::IndexAccess> {
+        if method == crate::opclass::GIST && entry.indisexclusion != 0 {
+            use sql_types::postgres::{RangeExclusion, RangeOperator};
+            let constraint = self.children::<Constraint>(Oid(2665), entry.indrelid)?.into_iter()
+                .find(|c| c.contype == "x" && c.conindid == entry.indexrelid).ok_or(Error::InvalidCatalog)?;
+            let codes = constraint.conexclop.as_deref().and_then(|s| s.strip_prefix('{')?.strip_suffix('}'))
+                .ok_or(Error::InvalidCatalog)?;
+            let operators = codes.split(',').map(|s| RangeOperator::from_oid(Oid(s.parse().ok()?)))
+                .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
+            return Ok(crate::IndexAccess::GistRange(RangeExclusion::new(&operators).ok_or(Error::InvalidCatalog)?));
+        }
         if method == crate::opclass::HASH {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
             return match class.opcintype {
@@ -608,7 +624,7 @@ impl Writer<'_> {
             let key = self.read.children::<Constraint>(Oid(2665), entry.indrelid)?.into_iter()
                 .find(|c| c.contype == "x" && c.conindid == entry.indexrelid)
                 .ok_or(Error::InvalidCatalog)?;
-            let ops = self.read.exclusion_operators(next.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?)?;
+            let ops = self.read.exclusion_operators(self.read.index_access(method, entry)?, next.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?)?;
             if key.conexclop.as_ref() != Some(&ops) {
                 let updated = Constraint { conexclop: Some(ops), ..key.clone() };
                 self.change(Some(&key), Some(&updated))?;
@@ -720,8 +736,11 @@ impl Writer<'_> {
             _column: 0,
         })?;
         if index.exclusion {
-            let key = KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID };
-            let operators = self.read.exclusion_operators(&attrs[..key_count])?;
+            let key = match index.constraint {
+                Some(key) => key,
+                None => KeyConstraint { oid: self.oid()?, primary: false, parent: Oid::INVALID },
+            };
+            let operators = self.read.exclusion_operators(index.access, &attrs[..key_count])?;
             self.insert_index_constraint(base, &class, &keys, key_count, key, Some((operators, &refs)))?;
             return Ok(refs);
         }

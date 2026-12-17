@@ -15,6 +15,14 @@
 use catalog_storage::IndexSource;
 use super::Ddl;
 
+pub(super) struct RangeBuild {
+    pub ops: sql_types::postgres::RangeExclusion,
+    pub name: String,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+}
+
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
 
 pub(super) fn index_build_error(table: &catalog::Relation, error: row_store::Error, row: &[values::ScalarValue]) -> error::Error {
@@ -39,9 +47,32 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         source: IndexSource,
         unique: bool,
         conflict_table: Option<&catalog::Table>,
+        exclusion: Option<RangeBuild>,
         project: &mut IndexKey<'_>,
     ) -> error::Result<()> {
-        target.backfill(source, unique, project, |tablet, primary, row, error| {
+        // The table is locked against writes during exclusion builds. Keys
+        // can conflict even when their byte encodings are distinct.
+        let mut seen = Vec::<Vec<u8>>::new();
+        let mut checked = |primary: &[u8], row: &[u8]| -> error::Result<_> {
+            let entries = project(primary, row)?;
+            if let Some(RangeBuild { ops, name, schema, table, columns }) = &exclusion {
+                for entry in &entries {
+                    for other in &seen {
+                        if ops.conflicts(&entry.key, other).ok_or(catalog::Error::InvalidCatalog)? {
+                            return Err(catalog::Error::RangeBuildConflict {
+                                name: name.clone(), schema: schema.clone(), table: table.clone(),
+                                columns: columns.clone(),
+                                first: ops.decode(other).ok_or(catalog::Error::InvalidCatalog)?,
+                                second: ops.decode(&entry.key).ok_or(catalog::Error::InvalidCatalog)?,
+                            }.into());
+                        }
+                    }
+                    seen.push(entry.key.clone());
+                }
+            }
+            Ok(entries)
+        };
+        target.backfill(source, unique, &mut checked, |tablet, primary, row, error| {
             let Some(table) = conflict_table else { return Err(error) };
             let descriptor = table.clone().into_descriptor()?;
             let values = descriptor.codec().decode(primary, row, None)?;

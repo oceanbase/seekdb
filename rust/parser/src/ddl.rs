@@ -256,8 +256,9 @@ impl CreateTable {
 }
 
 impl Node {
-    pub fn exclusion(&self) -> Option<(Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
+    pub fn exclusion(&self) -> Option<(IndexMethod, Option<&[u8]>, Vec<IndexColumnSyntax<'_>>, &[Node], Option<&Node>)> {
         (self.kind == Kind::PgExclusion).then(|| (
+            if self.value == 1 { IndexMethod::Gist } else { IndexMethod::Default },
             (self.children[0].kind != Kind::Missing).then(|| self.children[0].as_text()),
             index_key_parts(list(self, Kind::IndexColumns)).collect(),
             list(self, Kind::IndexInclude),
@@ -1733,6 +1734,7 @@ pub struct CreateIndexSyntax<'a> {
 }
 
 pub struct IndexColumnSyntax<'a> {
+    pub exclusion_operator: &'a [u8],
     pub collation: Option<&'a Node>,
     pub class: Option<TableNameSyntax<'a>>,
     pub expression: &'a Node,
@@ -1747,6 +1749,7 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
     columns.iter().map(|column| {
         let expression = index_column_expression(column);
         IndexColumnSyntax {
+            exclusion_operator: column.as_text(),
             class: column.children.get(3).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
             collation: column.children.get(3..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
             expression,

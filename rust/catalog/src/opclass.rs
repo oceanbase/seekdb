@@ -24,7 +24,7 @@ pub(crate) const SPGIST_TEXT_OPS: Oid = Oid(10088);
 pub(crate) const ARRAY_OPS: Oid = Oid(10066);
 pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
-const GIST: Oid = Oid(783);
+pub(crate) const GIST: Oid = Oid(783);
 pub(crate) const SPGIST: Oid = Oid(4000);
 const BRIN: Oid = Oid(3580);
 
@@ -34,6 +34,7 @@ const BRIN: Oid = Oid(3580);
 pub enum IndexAccess {
     Btree,
     Gist,
+    GistRange(sql_types::postgres::RangeExclusion),
     Spgist,
     HashInt4,
     HashRecord,
@@ -48,6 +49,7 @@ pub enum IndexAccess {
 impl IndexAccess {
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
+            Self::GistRange(ops) => Some(row_store::IndexEncoding::RangeExclusion(ops)),
             Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
             Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
             Self::BrinText => Some(row_store::IndexEncoding::TextRange),
@@ -63,7 +65,7 @@ impl IndexAccess {
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
-            Self::Gist => GIST,
+            Self::Gist | Self::GistRange(_) => GIST,
             Self::Spgist | Self::SpgistText => SPGIST,
             Self::BrinText => BRIN,
             Self::HashRecord | Self::HashInt4 => HASH,

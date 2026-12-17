@@ -299,7 +299,7 @@ impl StatementRows<'_, '_> {
             let result = self.writer.engine.with_savepoint(self.writer.tx, || insert().map_err(error::Error::from));
             if let Err(error) = result {
                 return match error.downcast::<row_store::Error>() {
-                    Ok(row_store::Error::DuplicateKey { tablet })
+                    Ok(row_store::Error::DuplicateKey { tablet } | row_store::Error::RangeConflict { tablet, .. })
                         if targets.is_empty() || targets.contains(&tablet) => Ok(false),
                     Ok(other) => Err(diagnostic(other)),
                     Err(other) => Err(other),

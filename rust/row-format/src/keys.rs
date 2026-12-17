@@ -108,6 +108,21 @@ impl IndexTarget {
                 _ => return Err(Error::InvalidRow),
             }
         }
+        if let super::IndexEncoding::RangeExclusion(ops) = self.encoding {
+            let mut key = Vec::new();
+            if self.parts.len() != ops.key_count() {
+                return Err(Error::InvalidRow);
+            }
+            for part in &self.parts {
+                let KeyPart::Column(slot, _) = part else { return Err(Error::InvalidRow) };
+                let Some(bytes) = row.get(*slot).ok_or(Error::InvalidRow)?.as_bytes().map_err(|_| Error::InvalidRow)?
+                    else { return Ok(Default::default()) };
+                let range = sql_types::postgres::Int4Range::from_bytes(bytes).ok_or(Error::InvalidRow)?;
+                range.append_key(&mut key);
+            }
+            key.extend_from_slice(primary);
+            return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
+        }
         if self.encoding == super::IndexEncoding::IntegerHash {
             let [KeyPart::Column(slot, _)] = self.parts.as_slice() else {
                 return Err(Error::InvalidRow);

@@ -265,6 +265,11 @@ pub enum Error {
     #[error(r#"column "{column}" of relation "{table}" contains null values"#)]
     ExistingNull { schema: String, table: String, column: String },
     #[error(r#"could not create exclusion constraint "{name}""#)]
+    RangeBuildConflict {
+        name: String, schema: String, table: String, columns: Vec<String>,
+        first: Vec<sql_types::postgres::Int4Range>, second: Vec<sql_types::postgres::Int4Range>,
+    },
+    #[error(r#"could not create exclusion constraint "{name}""#)]
     ExclusionBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
     #[error(r#"could not create unique index "{name}""#)]
     IndexBuildConflict { name: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
@@ -485,6 +490,8 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
+    #[error(r#"cannot match partition key to index on column "{0}" using non-equal operator "{1}""#)]
+    PartitionKeyOperator(String, &'static str),
     #[error("unsupported {0} constraint with partition key definition")]
     PartitionKeyExpression(&'static str),
     #[error("{0} constraint on partitioned table must include all partitioning columns")]

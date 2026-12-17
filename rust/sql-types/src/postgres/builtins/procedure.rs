@@ -1043,6 +1043,9 @@ macro_rules! builtin_procedures {
             INT8_MUL_CASH = 3399: int8_mul_cash(INT8, MONEY) -> MONEY, null Strict, Immutable, Always, declaration_only, operator 3349 "*";
             JSONB_DELETE_TEXT_ARRAY = 3343: jsonb_delete(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, declaration_only, operator 3398 "-";
             CASH_DIV_CASH = 3822: cash_div_cash(MONEY, MONEY) -> FLOAT8, null Strict, Immutable, Always, declaration_only, operator 3825 "/";
+            RANGE_EQ = 3855: range_eq(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3882 "=";
+            RANGE_OVERLAPS = 3857: range_overlaps(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3888 "&&";
+            RANGE_ADJACENT = 3862: range_adjacent(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3897 "-|-";
             RANGE_UNION = 3867: range_union(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3898 "+";
             RANGE_MINUS = 3869: range_minus(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3899 "-";
             RANGE_INTERSECT = 3868: range_intersect(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3900 "*";

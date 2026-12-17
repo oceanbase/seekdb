@@ -878,7 +878,9 @@ impl Reader<'_> {
                 ensure(index.indrelid == c.conrelid && index.indisexclusion == 1
                     && index.indisunique == 0 && index.indisprimary == 0 && index.is_tuple()
                     && c.conkey == format!("{{{}}}", index.indkey.split_whitespace().take(count).collect::<Vec<_>>().join(","))
-                    && c.conexclop == Some(self.exclusion_operators(keys)?))?;
+                    && c.conexclop == Some(self.exclusion_operators(
+                        self.index_access(self.require::<Class>(c.conindid)?.relam, &index)?, keys,
+                    )?))?;
                 ensure(owned.insert(c.conindid, (c, 0)).is_none())?;
                 continue;
             }

@@ -688,8 +688,13 @@ impl Resolver<'_, '_> {
                 let index = self.reader.require::<IndexEntry>(c.conindid)?;
                 let columns = self.index_keys(&index, pretty)?;
                 let (keys, included) = columns.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
-                let keys = keys.iter().map(|s| format!("{s} WITH =")).collect::<Vec<_>>().join(", ");
-                let mut text = format!("EXCLUDE USING btree ({keys})");
+                let method = self.reader.require::<Class>(c.conindid)?.relam;
+                let (method, keys) = match self.reader.index_access(method, &index)? {
+                    crate::IndexAccess::GistRange(ops) => ("gist", keys.iter().zip(ops.operators())
+                        .map(|(s, op)| format!("{s} WITH {}", op.symbol())).collect::<Vec<_>>()),
+                    _ => ("btree", keys.iter().map(|s| format!("{s} WITH =")).collect()),
+                };
+                let mut text = format!("EXCLUDE USING {method} ({})", keys.join(", "));
                 if !included.is_empty() {
                     text.push_str(&format!(" INCLUDE ({})", included.join(", ")));
                 }

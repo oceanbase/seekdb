@@ -104,7 +104,7 @@ impl CatalogEdit<'_> {
         }
         if let Some((_, owner)) = definition.constraint {
             let key = r.children::<Constraint>(Oid(2665), leaf.oid)?.into_iter()
-                .find(|c| c.conindid == child.oid && matches!(c.contype.as_str(), "u" | "p"))
+                .find(|c| c.conindid == child.oid && matches!(c.contype.as_str(), "u" | "p" | "x"))
                 .ok_or_else(|| reject(true, format!(
                     r#"The index "{}" belongs to a constraint in table "{}" but no constraint exists for index "{}"."#,
                     parent.relname, base.relname, child.relname

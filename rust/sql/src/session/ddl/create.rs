@@ -317,6 +317,23 @@ impl Session {
                 }
                 return Err(sql_error::unsupported());
             }
+            IndexMethod::Gist if kind == ::ddl::IndexKind::Exclusion && index.include.is_empty() => {
+                use sql_types::postgres::{RangeExclusion, RangeOperator};
+                let mut operators = Vec::new();
+                for key in &index.keys {
+                    let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
+                    if def.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4_RANGE) {
+                        return Err(sql_error::unsupported());
+                    }
+                    operators.push(match key.exclusion_operator {
+                        b"=" => RangeOperator::Equal,
+                        b"&&" => RangeOperator::Overlaps,
+                        b"-|-" => RangeOperator::Adjacent,
+                        _ => return Err(sql_error::unsupported()),
+                    });
+                }
+                catalog::IndexAccess::GistRange(RangeExclusion::new(&operators).ok_or_else(sql_error::unsupported)?)
+            }
             IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree => {
                 if index.method == IndexMethod::Rtree {
                     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
@@ -334,7 +351,7 @@ impl Session {
             }
         };
         let exclusion = kind == ::ddl::IndexKind::Exclusion;
-        if exclusion && table.is_partitioned() {
+        if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistRange(_)) {
             return Err(sql_error::unsupported());
         }
         let generated;

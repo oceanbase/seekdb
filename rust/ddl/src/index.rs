@@ -66,16 +66,20 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let roots = catalog.new_tablets(ids.len())?;
         let retired = edit.replace_index_roots(ids, &roots)?;
         let table = edit.table();
-        let source = table.clone().into_descriptor()?;
+        let source = table.clone().into_descriptor()?.in_schema(&edit.namespace);
         for &id in ids {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
+            let exclusion = range_exclusion(&source, index)?;
+            if concurrent && exclusion.is_some() {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
             self.backfill_index(
                 target, IndexSource {
                     tablet: table.tablet,
                     revision: table.revision,
                     concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
-                }, index.unique, index.unique.then_some(table),
+                }, index.unique, index.unique.then_some(table), exclusion,
                 &mut |key, row| Ok(index.backfill(source.codec(), key, row)?),
             )?;
             catalog.publish_rebuilt_index(id)?;
@@ -214,7 +218,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let target = self.storage.stage_index(index.tablet)?;
                 self.backfill_index(target, IndexSource {
                     tablet: source, revision, concurrent_lock: None,
-                }, index.unique, None,
+                }, index.unique, None, range_exclusion(&relation, index)?,
                     &mut |key, row| Ok(index.backfill(relation.codec(), key, row)?))?;
             }
         }
@@ -341,7 +345,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
             };
             if !separate_build {
-                self.backfill_index(target, source, unique, unique.then_some(table), &mut project)?;
+                let exclusion = if let catalog::IndexAccess::GistRange(_) = access {
+                    let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
+                    range_exclusion(&relation, relation.index_target(oid)?)?
+                } else {
+                    None
+                };
+                self.backfill_index(target, source, unique, unique.then_some(table), exclusion, &mut project)?;
             }
             catalog.stage_table(edit, TableChange::Index { constraint: false })?;
             Ok(separate_build.then_some(oid))
@@ -387,4 +397,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         Ok(())
     }
+}
+
+fn range_exclusion(
+    relation: &catalog::Relation, target: &row_store::IndexTarget,
+) -> error::Result<Option<super::index_backfill::RangeBuild>> {
+    let row_store::IndexEncoding::RangeExclusion(ops) = target.encoding else { return Ok(None) };
+    let (name, slots) = relation.unique_key(target.tablet).ok_or(catalog::Error::InvalidCatalog)?;
+    let columns = slots.ok_or(catalog::Error::InvalidCatalog)?.iter().map(|&i| {
+        String::from_utf8_lossy(&relation.codec().columns()[i].name).into_owned()
+    }).collect();
+    Ok(Some(super::index_backfill::RangeBuild {
+        ops, name, schema: relation.schema_name.to_string(), table: relation.name.to_string(), columns,
+    }))
 }

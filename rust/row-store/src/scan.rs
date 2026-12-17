@@ -96,7 +96,7 @@ pub fn lookup<R: RowRead>(
     // A packed clustered index carries its locator in the key itself.
     let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
     let rows = match encoding {
-        IndexEncoding::IntArray | IndexEncoding::TextPrefix | IndexEncoding::TextRange
+        IndexEncoding::RangeExclusion(_) | IndexEncoding::IntArray | IndexEncoding::TextPrefix | IndexEncoding::TextRange
         | IndexEncoding::RecordHash | IndexEncoding::RecordArray | IndexEncoding::JsonbPath | IndexEncoding::Trigram => return Err(Error::Unsupported),
         IndexEncoding::BigEndianPrefix => {
             let n = signed()?;

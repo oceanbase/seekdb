@@ -2303,14 +2303,14 @@ peg::parser! {
             }
         rule pg_exclusion() -> Node
             = enabled(mode.postgres) name:(kw("constraint") n:ident() { Node::name(n) })?
-                kw("exclude") (kw("using") kw("btree"))? "(" _
-                keys:((key:index_column(false, false) kw("with") "=" _ { key }) ++ ("," _)) ")" _
+                kw("exclude") gist:(kw("using") method:(kw("btree") { false } / kw("gist") { true }) { method })? "(" _
+                keys:((key:index_column(false, false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
                 include:index_include()?
                 predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? {
                 Node::new(Kind::PgExclusion, vec![
                     Node::optional(name), Node::optional(predicate), Node::new(Kind::IndexColumns, keys),
                     Node::new(Kind::IndexInclude, include.unwrap_or_default()),
-                ])
+                ]).value(u64::from(gist.unwrap_or(false)))
             }
         rule table_element() -> Node
             = like_clause()
@@ -3245,7 +3245,7 @@ peg::parser! {
                 name:relation_name() kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {?
                 Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?]).value(unlogged.into()))
             }
-            / enabled(mode.postgres) kw("alter") kw("table") parent:relation_name()
+            / enabled(mode.postgres) kw("alter") kw("table") kw("only")? parent:relation_name()
                 command:(kw("attach") kw("partition") child:relation_name() bound:pg_partition_bound() { (child,Some(bound),0) }
                     / kw("detach") kw("partition") child:relation_name()
                         mode:(kw("concurrently") { 1 } / kw("finalize") { 2 })? { (child,None,mode.unwrap_or(0)) }) {?

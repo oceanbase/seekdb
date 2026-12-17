@@ -59,7 +59,7 @@ impl Definition {
             access: r.index_access(r.require::<Class>(index.indexrelid)?.relam, index)?,
             comment: None,
             constraint: constraints.iter()
-                .find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u"))
+                .find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u" | "x"))
                 .map(|c| (c.contype == "p", c.oid)),
             parent: Some(index.indexrelid),
             unique: index.indisunique != 0,
@@ -117,6 +117,8 @@ impl Definition {
 
     fn matches(&self, reader: Reader<'_>, index: &IndexEntry, explicit: bool) -> Result<bool, Error> {
         if index.indisunique != i64::from(self.unique)
+            || (index.indisexclusion != 0) != self.exclusion()
+            || (self.exclusion() && reader.index_access(crate::opclass::GIST, index)? != self.access)
             || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
             || (!explicit && self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))
             || (index.indisready == 0 && index.indisvalid != 0)
@@ -130,6 +132,10 @@ impl Definition {
         }
         let stored = reader.index_parts(index)?;
         Ok(self.parts == stored.parts && self.predicate == stored.predicate)
+    }
+
+    fn exclusion(&self) -> bool {
+        matches!(self.access, crate::IndexAccess::GistRange(_))
     }
 
     fn primary(&self) -> bool {
@@ -153,7 +159,9 @@ impl Definition {
         if self.primary() {
             return Ok(format!("{}_pkey", base.relname));
         }
-        let suffix = if self.constraint.is_some() {
+        let suffix = if self.exclusion() {
+            "excl"
+        } else if self.constraint.is_some() {
             "key"
         } else {
             "idx"
@@ -162,10 +170,10 @@ impl Definition {
     }
 
     fn validate_unique(&self, reader: Reader<'_>, base: &Class) -> Result<(), Error> {
-        if self.unique && base.relkind == "p" {
+        if (self.unique || self.exclusion()) && base.relkind == "p" {
             let partition = reader.require::<Partitioned>(base.oid)?;
             let attributes = reader.attributes(base.oid)?;
-            let kind = if self.primary() { "PRIMARY KEY" } else { "UNIQUE" };
+            let kind = if self.exclusion() { "EXCLUDE" } else if self.primary() { "PRIMARY KEY" } else { "UNIQUE" };
             for key in partition.partattrs.split_whitespace() {
                 let number: i64 = key.parse().map_err(|_| Error::InvalidCatalog)?;
                 if number == 0 {
@@ -175,9 +183,22 @@ impl Definition {
                     .iter()
                     .find(|a| a.attnum == number)
                     .ok_or(Error::InvalidCatalog)?;
-                if !self.parts.iter().any(|part| matches!(part, IndexPart::Column(id, options)
-                    if *id == attr._id as u64 && options.collation.is_none()))
-                {
+                let mut mismatch = None;
+                let covered = self.parts.iter().enumerate().any(|(slot, part)| {
+                    if !matches!(part, IndexPart::Column(id, options)
+                        if *id == attr._id as u64 && options.collation.is_none()) {
+                        return false;
+                    }
+                    if let crate::IndexAccess::GistRange(ops) = self.access {
+                        mismatch = ops.operators().nth(slot);
+                        return mismatch == Some(sql_types::postgres::RangeOperator::Equal);
+                    }
+                    true
+                });
+                if !covered {
+                    if let Some(op) = mismatch {
+                        return Err(Error::PartitionKeyOperator(attr.attname.clone(), op.symbol()));
+                    }
                     return Err(Error::PartitionKeyMissing(kind, base.relname.clone(), attr.attname.clone()));
                 }
             }
@@ -277,7 +298,7 @@ impl CatalogEdit<'_> {
             keys.parts.push(IndexPart::Column(index._column.try_into()?, Default::default()));
         }
         let constraint = r.children::<Constraint>(Oid(2665),index.indrelid)?.iter()
-            .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u"))
+            .find(|c| c.conindid == source && matches!(c.contype.as_str(), "p" | "u" | "x"))
             .map(|c| (c.contype == "p", Oid::INVALID));
         let mut definition = Definition {
             access: r.index_access(r.require::<Class>(source)?.relam, &index)?,
@@ -313,9 +334,9 @@ impl CatalogEdit<'_> {
         let definition = Definition {
             access,
             comment: None,
-            constraint: None,
+            constraint: matches!(access, crate::IndexAccess::GistRange(_)).then_some((false, Oid::INVALID)),
             parent: None,
-            unique,
+            unique: unique && !matches!(access, crate::IndexAccess::GistRange(_)),
             nulls_not_distinct,
             parts,
             predicate,
@@ -440,7 +461,7 @@ impl CatalogEdit<'_> {
                         }
                         let before = w.read.require::<Class>(candidate.indexrelid)?;
                         let owner = constraints.iter().find(|c| {
-                            c.conindid == before.oid && matches!(c.contype.as_str(), "p" | "u")
+                            c.conindid == before.oid && matches!(c.contype.as_str(), "p" | "u" | "x")
                         });
                         if before.relispartition == 0
                             && before.relam == definition.access.oid()
@@ -489,14 +510,14 @@ impl CatalogEdit<'_> {
                     };
                     edit.add_index(Index {
                         access: definition.access,
-                        exclusion: false,
+                        exclusion: definition.exclusion(),
                         primary: definition.primary(),
                         parts: definition.parts.clone(),
                         predicate: definition.predicate.clone(),
                         oid: id,
                         tablet,
                         name: name.as_bytes().to_vec(),
-                        unique: definition.unique,
+                        unique: definition.unique || definition.exclusion(),
                         nulls_not_distinct: definition.nulls_not_distinct,
                         column,
                         ready: true, catalog_encoding: None,
@@ -519,7 +540,7 @@ impl CatalogEdit<'_> {
                     &base,
                     TupleIndex {
                         access: definition.access,
-                        exclusion: false,
+                        exclusion: definition.exclusion(),
                         valid: !incomplete,
                         constraint,
                         id,
@@ -550,7 +571,7 @@ impl CatalogEdit<'_> {
             if let Some(mut edit) = leaf {
                 edit.advance_revision()?;
                 builds.push(IndexBuild {
-                    relation: edit.table().clone().into_descriptor()?,
+                    relation: edit.table().clone().into_descriptor()?.in_schema(&edit.namespace),
                     indexes,
                 });
             } else if mode != BuildMode::Only {
@@ -570,7 +591,7 @@ impl CatalogEdit<'_> {
     pub(super) fn detach_indexes(&self, id: Oid) -> Result<(), Error> {
         let w = self.writer();
         for old in w.read.children::<Constraint>(Oid(2665), id)? {
-            if old.conparentid == Oid::INVALID || !matches!(old.contype.as_str(), "p" | "u") {
+            if old.conparentid == Oid::INVALID || !matches!(old.contype.as_str(), "p" | "u" | "x") {
                 continue;
             }
             let mut next = old.clone();
