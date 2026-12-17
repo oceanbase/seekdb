@@ -156,29 +156,29 @@ impl Reader<'_> {
         self, class: &Class, schema: VersionedColumns, only: bool,
         equal: &[(&query::Expr, Datum)], virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
-        let mut pending = std::collections::VecDeque::new();
-        if !only {
-            pending.push_back(self.partition_children(class, &schema, false)?);
-        }
+        let root = (!only).then(|| self.partition_children(class, &schema, false)).transpose()?;
         let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;
         let mut seen = BTreeSet::from([class.oid]);
         let mut leaves = Vec::new();
-        while let Some((map, children)) = pending.pop_front() {
-            for index in map.scan_range(&codec, equal)? {
-                let child = children.get(index).ok_or(Error::InvalidCatalog)?;
-                if child.relkind == "p" {
-                    if !seen.insert(child.oid) { return Err(Error::InvalidCatalog); }
-                    let schema = self.column_schema(child)?;
-                    let (mut map, children) = self.partition_children(child, &schema, false)?;
-                    map.use_root_layout(&codec, &schema)?;
-                    pending.push_back((map, children));
-                } else {
-                    let ns = self.require::<Namespace>(child.relnamespace)?;
-                    let leaf = self.cached_relation(child, || self.open(child))?
-                        .in_schema(&ns.nspname)
-                        .under_parent(&codec)?;
-                    leaves.push(leaf);
-                }
+        let mut pending = Vec::new();
+        if let Some((map, children)) = root {
+            let range = map.scan_range(&codec, equal)?;
+            pending.extend(children.into_iter().take(range.end).skip(range.start).rev());
+        }
+        while let Some(child) = pending.pop() {
+            if child.relkind == "p" {
+                if !seen.insert(child.oid) { return Err(Error::InvalidCatalog); }
+                let schema = self.column_schema(&child)?;
+                let (mut map, children) = self.partition_children(&child, &schema, false)?;
+                map.use_root_layout(&codec, &schema)?;
+                let range = map.scan_range(&codec, equal)?;
+                pending.extend(children.into_iter().take(range.end).skip(range.start).rev());
+            } else {
+                let ns = self.require::<Namespace>(child.relnamespace)?;
+                let leaf = self.cached_relation(&child, || self.open(&child))?
+                    .in_schema(&ns.nspname)
+                    .under_parent(&codec)?;
+                leaves.push(leaf);
             }
         }
         Relation::parent(class, codec, None, leaves, (Default::default(), virtuals))
@@ -190,33 +190,34 @@ impl Reader<'_> {
         let defaults = crate::relation::Defaults::load(class.oid, &schema, self)?;
         let codec = row_store::RowCodec::new(schema)
             .map_err(|_| Error::InvalidCatalog)?;
-        let mut routing = Vec::new();
+        // Traverse siblings in bound order and finish each subtree before
+        // visiting its next sibling, just as a partitioned scan does.
+        let mut routing = vec![Dispatch { map: root.0, targets: Vec::new() }];
         let mut leaves = Vec::new();
         let mut seen = BTreeSet::from([class.oid]);
-        let mut queue = std::collections::VecDeque::from([root]);
-        while let Some((map, children)) = queue.pop_front() {
-            let mut targets = Vec::with_capacity(children.len());
-            for child in children {
-                if child.relkind == "p" {
-                    if !seen.insert(child.oid) {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    let schema = self.column_schema(&child)?;
-                    let (mut next, children) = self.partition_children(&child, &schema, false)?;
-                    next.use_root_layout(&codec, &schema)?;
-                    targets.push(Target::Branch(routing.len() + 1 + queue.len()));
-                    queue.push_back((next, children));
-                } else {
-                    let ns = self.require::<Namespace>(child.relnamespace)?;
-                    let leaf = self
-                        .cached_relation(&child, || self.open(&child))?
-                        .in_schema(&ns.nspname)
-                        .under_parent(&codec)?;
-                    targets.push(Target::Leaf(leaves.len()));
-                    leaves.push(leaf);
-                }
+        let mut pending = vec![(0usize, root.1.into_iter())];
+        while let Some((branch, children)) = pending.last_mut() {
+            let Some(child) = children.next() else {
+                pending.pop();
+                continue;
+            };
+            if child.relkind == "p" {
+                if !seen.insert(child.oid) { return Err(Error::InvalidCatalog); }
+                let schema = self.column_schema(&child)?;
+                let (mut map, children) = self.partition_children(&child, &schema, false)?;
+                map.use_root_layout(&codec, &schema)?;
+                let id = routing.len();
+                routing[*branch].targets.push(Target::Branch(id));
+                routing.push(Dispatch { map, targets: Vec::new() });
+                pending.push((id, children.into_iter()));
+            } else {
+                let ns = self.require::<Namespace>(child.relnamespace)?;
+                let leaf = self.cached_relation(&child, || self.open(&child))?
+                    .in_schema(&ns.nspname)
+                    .under_parent(&codec)?;
+                routing[*branch].targets.push(Target::Leaf(leaves.len()));
+                leaves.push(leaf);
             }
-            routing.push(Dispatch { map, targets });
         }
         Relation::parent(class, codec, Some(routing), leaves, defaults)
     }

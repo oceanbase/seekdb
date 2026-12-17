@@ -26,6 +26,8 @@ pub(crate) struct References {
     deferred: DeferredChecks,
     checks: Vec<Check>,
     actions: VecDeque<Action>,
+    // Physical leaf slots must never be applied to subsequent root rows.
+    departures: BTreeMap<catalog::Oid, Action>,
 }
 
 struct Check {
@@ -140,6 +142,41 @@ impl References {
 }
 
 impl Writer<'_> {
+    /// A partition move is an UPDATE at the query target but a DELETE
+    /// for a foreign key that names only the source leaf.
+    pub(super) fn record_departure(
+        &mut self, root: &Relation, source: &Relation, before: &[ScalarValue],
+    ) -> error::Result<()> {
+        let catalog = self.session.statement_catalog()?;
+        let snapshot = self.engine.catalog_snapshot(self.tx)?;
+        for id in self.resolver.ancestors(source.oid())?.into_iter().take_while(|&id| id != root.oid()) {
+            for key in catalog.foreign_keys(&snapshot, id)?.into_iter().filter(|k| k.parent == id) {
+                if id != source.oid() {
+                    let ancestor = catalog.key_relation(&snapshot, id)?;
+                    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "cannot move tuple across partitions when a non-root ancestor of the source partition is directly referenced in a foreign key");
+                    report.detail = Some(format!(r#"A foreign key points to ancestor "{}" but not the root ancestor "{}"."#, ancestor.name, root.name));
+                    report.hint = Some(format!(r#"Consider defining the foreign key on table "{}"."#, root.name));
+                    return Err(report.into());
+                }
+                let slots = key.slots(source, true)?;
+                let values = project(before, &slots);
+                let Some(encoded) = row_store::equality_key(&values)? else { continue };
+                catalog.lock_relation(&self.engine.catalog_transaction(self.tx), key.child, ObjectLockMode::RowExclusive, false)?;
+                let deferred = self.session.defers(&key);
+                if key.delete == ReferenceAction::NoAction && deferred {
+                    self.references.deferred.record(&key, id, &values, true)?;
+                } else {
+                    let action = self.references.departures.entry(key.oid).or_insert_with(|| Action {
+                        deferred, key, slots, changes: BTreeMap::new(),
+                    });
+                    action.changes.insert(encoded, (id, None));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_references(
         &mut self,
         catalog: DatabaseCatalog<'_>,
@@ -194,6 +231,7 @@ impl Writer<'_> {
 
     pub(crate) fn take_references(&mut self) -> References {
         let mut all = std::mem::take(&mut self.references);
+        all.actions.extend(std::mem::take(&mut all.departures).into_values());
         for action in &mut self.row_actions {
             all.append(action.writer.take_references());
         }
@@ -294,6 +332,8 @@ impl Action {
             Ok(replacement.as_ref().ok_or(catalog::Error::InvalidCatalog)?.contains(values)?)
         };
         let slots = fk.slots(child, false)?;
+        let parent = catalog.key_relation(snapshot, fk.parent)?;
+        let target = fk.slots(&parent, true)?;
         for leaf in child.leaves() {
             let base = writer
                 .engine
@@ -302,7 +342,17 @@ impl Action {
             while let Some(row) = rows.advance()? {
                 let projected = leaf.parent_values(row.values())?;
                 let old = projected.as_ref();
-                let Some(key) = row_store::equality_key(&project(old, &slots))? else {
+                let mut compared = project(old, &slots);
+                for (field, &slot) in compared.iter_mut().zip(&target) {
+                    if let Ok(Some(n)) = field.as_i64() {
+                        match parent.codec().columns()[slot].column_type.sql_type.base_type().builtin() {
+                            Some(sql_types::Oid::FLOAT4) => *field = ScalarValue::float(n as f32),
+                            Some(sql_types::Oid::FLOAT8) => *field = ScalarValue::double(n as f64),
+                            _ => {}
+                        }
+                    }
+                }
+                let Some(key) = row_store::equality_key(&compared)? else {
                     continue;
                 };
                 let Some((source, next)) = self.changes.get(&key) else {
@@ -314,7 +364,7 @@ impl Action {
                     if rule == ReferenceAction::NoAction && still_present(&values)? { continue; }
                     let action = catalog.foreign_branch(snapshot, &fk, *source, true)?;
                     let parent = catalog.key_relation(snapshot, action.parent)?;
-                    return Err(still_referenced(writer.resolver, &action, &parent, child, &values,
+                    return Err(still_referenced(writer.resolver, &action, &parent, child, &compared,
                         rule == ReferenceAction::Restrict)?);
                 }
                 if rule == ReferenceAction::Cascade && next.is_none() {
@@ -331,6 +381,11 @@ impl Action {
                             let column = &child.codec().columns()[slot];
                             let ty = column.column_type.sql_type.builtin();
                             match (value.as_decimal(), ty) {
+                                (_, Some(ty @ (sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)))
+                                    if matches!(value.as_float(), Ok(Some(_))) => {
+                                        let n = value.as_float().map_err(scalar::Error::from)?.ok_or(catalog::Error::InvalidCatalog)?;
+                                        scalar::postgres_input(n.round_ties_even().to_string(), ty, -1)?
+                                    }
                                 (Ok(Some(n)), Some(ty @ (sql_types::postgres::Oid::INT2 |
                                     sql_types::postgres::Oid::INT4 | sql_types::postgres::Oid::INT8))) =>
                                     scalar::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,

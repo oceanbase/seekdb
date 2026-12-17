@@ -1,0 +1,19 @@
+--disable_query_log
+create table inventory(sku int primary key, tag text) partition by list(sku);
+create table fruit partition of inventory for values in (1,2) partition by list(sku);
+create table produce partition of inventory for values in (3,4);
+create table bins(tag text, sku int not null);
+alter table fruit attach partition bins for values in (1);
+create table crates partition of fruit for values in (2);
+create table orders(sku int references fruit on update cascade);
+insert into inventory values(1,'fig'),(3,'beet');
+insert into orders values(1);
+--error 0A000
+update inventory set sku = sku+1;
+update fruit set sku = sku+1;
+select * from orders;
+alter table orders drop constraint orders_sku_fkey;
+alter table orders add foreign key(sku) references crates on delete cascade;
+update inventory set sku = sku-1 where sku=2 returning tableoid::regclass,*;
+select count(*) from orders;
+select * from inventory;

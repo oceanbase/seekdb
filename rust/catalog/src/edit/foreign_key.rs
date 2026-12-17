@@ -51,7 +51,7 @@ fn array(keys: &[Attribute]) -> String {
     )
 }
 
-fn check_types(conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
+fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
     if cols.is_empty() || cols.len() != target.len() {
         return Err(Error::ForeignKeyArity);
     }
@@ -66,11 +66,20 @@ fn check_types(conname: &str, cols: &[Attribute], target: &[Attribute]) -> Resul
             }
             continue;
         }
-        let source = Oid::as_builtin(a.atttypid).ok_or(Error::UnsupportedConstraint)?;
-        let target = Oid::as_builtin(b.atttypid).ok_or(Error::UnsupportedConstraint)?;
-        // The referenced key supplies the equality semantics. Integer widths
-        // share a family; only the integer-to-numeric conversion is implicit.
-        if !matches!((source, target), (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC)) {
+        let base = |mut id: Oid| -> Result<Oid, Error> {
+            while id.as_builtin().is_none() {
+                let ty = read.require::<TypeDefinition>(id)?;
+                if ty.typtype != "d" { return Err(Error::UnsupportedConstraint); }
+                id = ty.typbasetype;
+            }
+            Ok(id)
+        };
+        let source = base(a.atttypid)?;
+        let target = base(b.atttypid)?;
+        // Comparison follows the referenced index's operator family.
+        if source != target && !matches!((source, target),
+            (Oid::INT2 | Oid::INT4 | Oid::INT8, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+            | (Oid::TEXT | Oid::VARCHAR, Oid::TEXT | Oid::VARCHAR)) {
             return Err(Error::IncompatibleForeignKey {
                 constraint: conname.into(),
                 columns: Box::new((a.attname.clone(), b.attname.clone(), source, target)),
@@ -134,7 +143,7 @@ impl CatalogEdit<'_> {
             let Some(row) = read.get::<Constraint>(*id)? else { continue };
             let cols = attributes(row.conrelid, &row.conkey)?;
             let target = attributes(row.confrelid, row.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
-            check_types(&row.conname, &cols, &target)?;
+            check_types(read, &row.conname, &cols, &target)?;
             if row.convalidated != 0 {
                 checks.push(read.foreign_key(&row)?);
             }
@@ -244,7 +253,7 @@ impl CatalogEdit<'_> {
                 suffix = suffix.checked_add(1).ok_or(Error::IdExhausted)?;
             }
         };
-        check_types(&conname, &cols, &target)?;
+        check_types(w.read, &conname, &cols, &target)?;
         let (condeferrable, condeferred) = key.timing.flags();
         let c = Constraint {
             oid: w.oid()?,

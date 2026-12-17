@@ -660,6 +660,8 @@ fn convert_representation(
         }
         Oid::INT2_VECTOR
         | Oid::OID_VECTOR
+        | Oid::INET_ARRAY
+        | Oid::CIDR_ARRAY
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY
         | Oid::INT4_ARRAY

@@ -1242,6 +1242,10 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn statement_catalog(&self) -> error::Result<catalog::DatabaseCatalog<'_>> {
+        self.instance.catalog()
+    }
+
     pub(crate) fn defers(&self, key: &catalog::ForeignKey) -> bool {
         self.deferred.defers(key)
     }

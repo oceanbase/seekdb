@@ -736,7 +736,7 @@ pub(crate) fn key_description<'a>(
     for (slot, value) in fields {
         let col = table.codec().columns().get(slot)?;
         names.push(String::from_utf8_lossy(&col.name));
-        values.push(scalar::diagnostic_value(value, col.column_type.sql_type.builtin()?).ok()?);
+        values.push(scalar::diagnostic_value(value, col.column_type.sql_type.base_type().builtin()?).ok()?);
     }
     Some(format!("Key ({})=({})", names.join(", "), values.join(", ")))
 }

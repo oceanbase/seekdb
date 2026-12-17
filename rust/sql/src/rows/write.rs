@@ -516,6 +516,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         {
             self.writer.reserve_old_key(source, before)?;
         }
+        if source.oid() != dest.oid() {
+            self.writer.record_departure(storage, source, before)?;
+        }
         self.writer.references.record(dest, source.oid() != dest.oid(), Some(old), Some(&dest.parent_values(after)?))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.

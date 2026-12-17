@@ -1,0 +1,13 @@
+--disable_query_log
+create domain item as int8;
+create table prices(id int primary key, cost real unique, label varchar unique);
+create table cart(id item references prices, cost int references prices(cost) on update cascade, label text references prices(label) on delete cascade);
+insert into prices values(1,10,'box');
+insert into cart values(1,10,'box');
+--error 23503
+insert into cart values(2,10,'box');
+update prices set cost = 20 where cost = 10;
+select * from cart;
+create table nets(a inet[]);
+insert into nets values('{10.0.0.1}'::inet[]);
+select a from nets;

@@ -387,7 +387,7 @@ pub fn not_distinct_key(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
 /// can store the same columns in a different order.
 pub struct UniqueProbe {
     pub tablet: storage_row::TabletId,
-    order: Vec<(usize, bool, KeyOrder)>,
+    order: Vec<(usize, Option<sql_types::Oid>, KeyOrder)>,
     signed: bool,
 }
 
@@ -403,7 +403,7 @@ impl super::LeafStorage {
             let primary = self.codec.columns()[self.codec.primary_slot()].id;
             return Ok(UniqueProbe {
                 tablet: self.base.tablet,
-                order: vec![(position(primary)?, false, KeyOrder::default())],
+                order: vec![(position(primary)?, None, KeyOrder::default())],
                 signed: true,
             });
         };
@@ -419,11 +419,11 @@ impl super::LeafStorage {
                 return Err(Error::InvalidRow);
             };
             let col = &self.codec.columns()[*slot];
-            let numeric = col.column_type.sql_type.base_type().is_decimal();
-            order.push((position(col.id)?, numeric, *direction));
+            let ty = col.column_type.sql_type.base_type().builtin();
+            order.push((position(col.id)?, ty, *direction));
         }
         if order.is_empty() {
-            order.push((position(index.column)?, false, KeyOrder::default()));
+            order.push((position(index.column)?, None, KeyOrder::default()));
         }
         Ok(UniqueProbe {
             tablet: index.tablet,
@@ -459,10 +459,12 @@ impl UniqueProbe {
             super::key(value.as_i64().ok().flatten().ok_or(Error::InvalidRow)?).to_vec()
         } else {
             let mut key = Vec::new();
-            for &(slot, numeric, direction) in &self.order {
+            for &(slot, ty, direction) in &self.order {
                 let start = key.len();
                 match values[slot].as_i64() {
-                    Ok(Some(n)) if numeric => {
+                    Ok(Some(n)) if ty == Some(sql_types::Oid::FLOAT4) => append(&mut key, &ScalarValue::float(n as f32))?,
+                    Ok(Some(n)) if ty == Some(sql_types::Oid::FLOAT8) => append(&mut key, &ScalarValue::double(n as f64))?,
+                    Ok(Some(n)) if ty == Some(sql_types::Oid::NUMERIC) => {
                         key.push(0);
                         decimal_key(&mut key, &values::Decimal::from_integer(n.into()));
                     }
