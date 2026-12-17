@@ -19,13 +19,14 @@ use sql_types::SqlType;
 
 /// Heap attributes have positive storage IDs. System attributes use
 /// sign-extended negative attribute numbers only in bound read queries.
+pub const XMAX_COLUMN: u64 = (-4_i16) as u64;
 pub const TABLE_OID_NAME: &str = "tableoid";
 pub const TABLE_OID_ATTRIBUTE: i16 = -6;
 pub const TABLE_OID_COLUMN: u64 = TABLE_OID_ATTRIBUTE as u64;
 const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
     (TABLE_OID_ATTRIBUTE, TABLE_OID_NAME, Oid::OID),
     (-5, "cmax", Oid::CID),
-    (-4, "xmax", Oid::XID),
+    (XMAX_COLUMN as i16, "xmax", Oid::XID),
     (-3, "cmin", Oid::CID),
     (-2, "xmin", Oid::XID),
     (-1, "ctid", Oid::TID),

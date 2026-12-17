@@ -545,13 +545,25 @@ impl Node {
         Some((Self::select(read).ok()?, Self::new(self.kind, write)))
     }
 
+    fn aliased_target(&self) -> Self {
+        let mut table = self.children[0].copy_subtree();
+        if let Some(alias) = self.children.get(1) {
+            table.children.push(alias.copy_subtree());
+        }
+        table
+    }
+
     /// Bind RETURNING as a projection over the write target. Its input is
     /// supplied by the writer, so evaluating it never re-reads the table.
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;
         let mut read = Box::<Select>::default();
-        read.from = target.children.iter().map(Self::copy_subtree).collect();
+        read.from = if target.kind == Kind::InsertTarget {
+            vec![target.aliased_target()]
+        } else {
+            target.children.iter().map(Self::copy_subtree).collect()
+        };
         read.projection = items.children.iter().map(Self::copy_subtree).collect();
         let mut write = self.copy_subtree();
         write.children.retain(|n| n.kind != Kind::Returning);
@@ -610,10 +622,7 @@ impl Node {
             }
             todo.extend(&mut node.children);
         }
-        let mut table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.children[0].copy_subtree();
-        if let Some(alias) = clause.children.iter().find(|n| n.kind == Kind::TableAlias) {
-            table.children.push(alias.copy_subtree());
-        }
+        let table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.aliased_target();
         let mut predicate = None;
         for &slot in keys {
             let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(columns[slot]).ok()?.to_owned()).value(1);
@@ -668,6 +677,7 @@ impl Node {
         replace: bool,
         ignore: bool,
         table: Self,
+        target_alias: Option<Name>,
         mut columns: Vec<Self>,
         values: Self,
         row_alias: Option<(Name, Vec<Name>)>,
@@ -722,7 +732,11 @@ impl Node {
                 _ => unreachable!(),
             }
         };
-        let mut children = vec![Self::new(Kind::InsertTarget, vec![table]), source];
+        let mut target = vec![table];
+        if let Some(alias) = target_alias {
+            target.push(Self::new(Kind::TableAlias, vec![Self::name(alias)]));
+        }
+        let mut children = vec![Self::new(Kind::InsertTarget, target), source];
         if !columns.is_empty() {
             children.push(Self::new(Kind::InsertColumns, columns));
         }

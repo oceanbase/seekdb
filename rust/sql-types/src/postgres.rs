@@ -523,6 +523,7 @@ operators! {
     TEXT, TEXT: Eq(98,67,texteq), Ne(531,157,textne), Lt(664,740,text_lt), Le(665,741,text_le), Gt(666,742,text_gt), Ge(667,743,text_ge);
     XID, XID: Eq(352,68,xideq), Ne(3315,3308,xidneq);
     XID8, XID8: Eq(5068,5084,xid8eq), Ne(5072,5085,xid8ne), Lt(5073,5034,xid8lt), Le(5075,5036,xid8le), Gt(5074,5035,xid8gt), Ge(5076,5037,xid8ge);
+    XID, INT4: Eq(353,1319,xideqint4), Ne(3316,3309,xidneqint4);
     OID, OID: Eq(607,184,oideq), Ne(608,185,oidne), Lt(609,716,oidlt), Le(611,717,oidle), Gt(610,1638,oidgt), Ge(612,1639,oidge);
     BPCHAR, BPCHAR: Eq(1054,1048,bpchareq), Ne(1057,1053,bpcharne), Lt(1058,1049,bpcharlt), Le(1059,1050,bpcharle), Gt(1060,1051,bpchargt), Ge(1061,1052,bpcharge);
     INT8, INT2: Eq(1868,1856,int82eq), Ne(1869,1857,int82ne), Lt(1870,1858,int82lt), Le(1872,1860,int82le), Gt(1871,1859,int82gt), Ge(1873,1861,int82ge);

@@ -1839,7 +1839,7 @@ peg::parser! {
                 }
                 let mut children=vec![Node::relation(table)?];children.extend(partition);
                 let table=Node::new(Kind::Table,children);
-                Node::insert(replace, ignore.is_some(), table, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
+                Node::insert(replace, ignore.is_some(), table, target_alias, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
                     .map(|mut node| {
                         node.children.extend(command_with);
                         match conflict {
@@ -1851,9 +1851,6 @@ peg::parser! {
                                 if let Some((assignments, guard)) = action {
                                     parts.push(Node::new(Kind::AssignList, assignments));
                                     if let Some(guard) = guard { parts.push(Node::new(Kind::Where, vec![guard])); }
-                                }
-                                if let Some(alias) = target_alias {
-                                    parts.push(Node::new(Kind::TableAlias, vec![Node::name(alias)]));
                                 }
                                 node.children.push(Node::new(Kind::ConflictTarget, parts));
                             }

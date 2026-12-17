@@ -1,0 +1,10 @@
+--disable_query_log
+CREATE TABLE queue_entries(id int PRIMARY KEY, payload int);
+BEGIN;
+INSERT INTO queue_entries AS a VALUES(1,5) RETURNING a.*,pg_typeof(id) AS id_type,xmax AS lock_id,pg_typeof(xmax) AS lock_type,xmax=0 AS inserted;
+INSERT INTO queue_entries AS q VALUES(1,6),(2,7) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload RETURNING q.id,q.payload,q.xmax=0 AS inserted,q.xmax<>0 AS updated,q.xmax=pg_current_xact_id()::xid AS owned;
+INSERT INTO queue_entries VALUES(1,8),(3,9) ON CONFLICT(id) DO NOTHING RETURNING id,xmax=0 AS inserted;
+INSERT INTO queue_entries VALUES(1,8) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE false RETURNING id,xmax=0 AS inserted;
+ROLLBACK;
+SELECT count(*) AS entries FROM queue_entries;
+DROP TABLE queue_entries;

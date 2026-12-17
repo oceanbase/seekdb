@@ -66,9 +66,14 @@ impl WritePlan {
             let table = access.resolve(&plan.target.table)?;
             if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
             let query = crate::QuerySource { node: &projection, source: write.source, settings: write.settings };
-            let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query,
-                crate::select::SelectPurpose::Execute(types), || Ok(access))?;
-            let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            let purpose = if matches!(plan.target.kind, crate::WriteKind::Insert) {
+                slots.push(catalog::XMAX_COLUMN);
+                crate::select::SelectPurpose::InsertReturning(types)
+            } else {
+                crate::select::SelectPurpose::Execute(types)
+            };
+            let analyzed = crate::select::analyze_select(Some(access.resolver()?), b"", query, purpose, || Ok(access))?;
             let mut expressions = Vec::new();
             let read = crate::select::plan_observing_rewrite(analyzed, |query| {
                 if !query.subqueries.is_empty() || query.grouping.is_some() || query.relations.len() != 1 {
@@ -458,8 +463,20 @@ impl Session {
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let rows = functions.evaluate(|eval| {
-                images.into_iter().map(|image| {
+                images.into_iter().map(|(image, action)| {
                     control.check()?;
+                    // INSERT creates an unlocked tuple. ON CONFLICT DO UPDATE
+                    // retains the current transaction's lock on the new version.
+                    let image = if matches!(plan.target.kind, crate::WriteKind::Insert) {
+                        let mut values = image.into_values();
+                        let xmax = match action {
+                            catalog::TriggerEvent::Insert => 0,
+                            catalog::TriggerEvent::Update => writer.tx.id() as u32,
+                            _ => return Err(sql_error::invalid_row()),
+                        };
+                        values.push(ScalarValue::bigint(i64::from(xmax)));
+                        values::Row::from_values(values)
+                    } else { image };
                     output.expressions.iter().map(|expr| {
                         Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
                     }).collect::<error::Result<Vec<_>>>()

@@ -40,7 +40,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) row_actions: Vec<RowInsert<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
-    pub(crate) returned: Option<Vec<Row>>,
+    pub(crate) returned: Option<Vec<(Row, catalog::TriggerEvent)>>,
 }
 
 pub(crate) struct RowInsert<'a> {
@@ -149,7 +149,7 @@ impl Writer<'_> {
         self.references.record(None, Some(&image))?;
         self.queue_after_row(target, catalog::TriggerEvent::Insert, None, Some(&image), &[])?;
         if let Some(rows) = &mut self.returned {
-            rows.push(Row::from_values(image.into_owned()));
+            rows.push((Row::from_values(image.into_owned()), catalog::TriggerEvent::Insert));
         }
         Ok(true)
     }
@@ -386,7 +386,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::write_failure(self.date_style, e, storage, &values))?;
         self.queue_after_row(target, catalog::TriggerEvent::Delete, Some(row), None, &[])?;
         if let Some(rows) = &mut self.returned {
-            rows.push(Row::from_values(row.to_vec()));
+            rows.push((Row::from_values(row.to_vec()), catalog::TriggerEvent::Delete));
         }
         Ok(true)
     }
@@ -468,7 +468,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 Some(&dest.parent_values(after)?), target_columns)?;
         }
         if let Some(rows) = &mut self.returned {
-            rows.push(Row::from_values(dest.parent_values(after)?.into_owned()));
+            rows.push((Row::from_values(dest.parent_values(after)?.into_owned()), catalog::TriggerEvent::Update));
         }
         if self.row_actions.iter().any(|action| !action.before) {
             let new = dest.parent_values(after)?;

@@ -54,6 +54,13 @@ pub struct ObjectNames<'a>(Option<&'a Access<'a>>);
 
 impl ObjectNames<'_> {
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
+        // Materialized RETURNING rows can outlive the statement snapshot.
+        // Built-in type names do not require a catalog lookup.
+        if kind == Oid::REGTYPE && self.0.is_none() {
+            if let Some(ty) = Oid(id).as_builtin() {
+                return Ok(ty.display_name().into());
+            }
+        }
         Ok(self.0.ok_or_else(sql_error::invalid_row)?.resolver()?.object_name(kind, catalog::Oid(id))?)
     }
 }

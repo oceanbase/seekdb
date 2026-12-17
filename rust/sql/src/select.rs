@@ -358,6 +358,7 @@ fn describe_node<'a, T, I>(
 }
 
 pub(crate) enum SelectPurpose<'a> {
+    InsertReturning(crate::catalog::Parameters<'a>),
     WriteSource(crate::catalog::Parameters<'a>),
     Execute(crate::catalog::Parameters<'a>),
     View,
@@ -390,7 +391,8 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
     let parameters = match purpose {
-        SelectPurpose::Execute(parameters) | SelectPurpose::WriteSource(parameters) => parameters,
+        SelectPurpose::InsertReturning(parameters) | SelectPurpose::Execute(parameters)
+        | SelectPurpose::WriteSource(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
             crate::catalog::Parameters::Simple
@@ -411,7 +413,20 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
                     return Ok(catalog_types::RelationLookup::Missing);
                 };
                 let schema = match source {
-                    ReadSource::Base(table) => {
+                    ReadSource::Base(mut table) => {
+                        if matches!(purpose, SelectPurpose::InsertReturning(_)) {
+                            table.columns.columns.push(catalog_types::Column {
+                                id: catalog::XMAX_COLUMN,
+                                name: b"xmax".to_vec(),
+                                visibility: catalog_types::ColumnVisibility::Hidden,
+                                width: catalog_types::ColumnWidth::Default,
+                                not_null_for_read: true,
+                                auto_increment: false,
+                                generated: false,
+                                column_type: binding::column_type(sql_types::Oid::XID.sql_type(), false)?,
+                            });
+                            table.slots.push(catalog::XMAX_COLUMN);
+                        }
                         let schema = table.columns.clone();
                         tables.push(table);
                         schema
