@@ -715,6 +715,16 @@ impl Node {
             Self::new(Kind::InsertAliasedRows, vec![Self::select(outer)?])
         } else {
             match values.kind {
+                // A single VALUES tuple with scalar subqueries needs a query
+                // input. The ordinary INSERT projection binds parameters to
+                // the target columns and enforces scalar cardinality.
+                Kind::ValueList if values.children.len() == 1 && values.contains_subquery() => {
+                    let row = values.into_children().pop().unwrap();
+                    let mut input = Box::<Select>::default();
+                    input.projection = row.into_children().into_iter()
+                        .map(|value| Self::projection(value, None)).collect();
+                    Self::new(Kind::InsertQuery, vec![Self::select(input)?])
+                }
                 Kind::ValueList => Self::new(Kind::InsertRows, values.into_children()),
                 Kind::AssignList => Self::new(Kind::InsertAssignments, values.into_children()),
                 Kind::Select if values.children.iter().all(|child|
