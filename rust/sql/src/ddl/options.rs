@@ -25,6 +25,7 @@ enum Parameter {
     Integer(i32, i32),
     Real(f64),
     Cleanup,
+    ViewCheck,
 }
 
 fn parameter(name: &str) -> error::Result<Parameter> {
@@ -83,6 +84,17 @@ fn validate(name: &str, value: &str, kind: Parameter) -> error::Result<()> {
                 )))
             }
         },
+        Parameter::ViewCheck => {
+            if catalog::ViewCheckOption::parse(value).is_none() {
+                let mut report = Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"invalid value for enum option "{name}": {value}"#),
+                );
+                report.detail = Some(r#"Valid values are "local" and "cascaded"."#.into());
+                return Err(report.into());
+            }
+            true
+        }
         Parameter::Cleanup => matches!(
             value.to_ascii_lowercase().as_str(),
             "auto" | "on" | "off" | "true" | "false" | "yes" | "no" | "1" | "0"
@@ -111,6 +123,22 @@ pub(super) fn bind(
     partitioned: bool,
 ) -> error::Result<Vec<RelationOption<'_>>> {
     bind_options(nodes, reset, Target::Create { partitioned })
+}
+
+pub(super) fn view_options<'a>(
+    view: &parser::ViewDefinition<'a>,
+) -> error::Result<Vec<RelationOption<'a>>> {
+    let mut options = bind_options(view.options, false, Target::View)?;
+    let value = match view.check {
+        parser::ViewCheck::None => return Ok(options),
+        parser::ViewCheck::Local => "local",
+        parser::ViewCheck::Cascaded => "cascaded",
+    };
+    if options.iter().any(|o| o.name == "check_option") {
+        return Err(invalid(r#"parameter "check_option" specified more than once"#.into()));
+    }
+    options.push(RelationOption { name: "check_option", value: Some(value) });
+    Ok(options)
 }
 
 pub(crate) fn bind_alter_options(
@@ -157,6 +185,7 @@ fn bind_options(
             let kind = if matches!(target, Target::View) {
                 match name {
                     "security_barrier" | "security_invoker" => Parameter::Boolean,
+                    "check_option" => Parameter::ViewCheck,
                     _ => return Err(invalid_option()),
                 }
             } else if let Some(key) = name.strip_prefix("toast.").filter(|_| matches!(target, Target::Table)) {

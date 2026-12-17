@@ -1,0 +1,20 @@
+--disable_query_log
+create table wp(k int, n int) partition by range(k);
+create table wp1(n int,k int);
+alter table wp attach partition wp1 for values from (1) to (10);
+create table wp2 partition of wp for values from (10) to (20);
+create view wpv as select * from wp where k<n with check option;
+insert into wpv values(2,8);
+--error 44000
+insert into wpv values(4,2);
+--echo [$pg_error_detail]
+--error 44000
+update wpv set k=11;
+--echo [$pg_error_detail]
+update wpv set k=12,n=16;
+--error 44000
+update wpv set k=3,n=1;
+--echo [$pg_error_detail]
+select * from wp order by k;
+drop view wpv;
+drop table wp;

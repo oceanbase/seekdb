@@ -479,15 +479,12 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreateView => {
             let view = node.view_definition().ok_or_else(sql_error::unsupported)?;
-            if view.alter
-                || !view.definer.is_empty()
-                || !matches!(view.check, parser::ViewCheck::None)
-            {
+            if view.alter || !view.definer.is_empty() {
                 return Err(sql_error::unsupported());
             }
             let name = TableNameSyntax::from_relation(view.relation);
             DdlStatement::CreateView {
-                options: bind_alter_options(view.options, false, true)?,
+                options: options::view_options(&view)?,
                 replace: view.replace,
                 target: create::table_target(name, view.temporary, false)?,
                 columns: view.columns,
