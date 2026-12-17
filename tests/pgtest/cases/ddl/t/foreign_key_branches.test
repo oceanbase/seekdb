@@ -1,0 +1,25 @@
+--disable_query_log
+create table tree(id int primary key, parent_id int, constraint edge foreign key(parent_id) references tree(id)) partition by list(id);
+create table leaf(id int primary key, parent_id int, constraint edge check(true));
+alter table tree attach partition leaf for values in (1,2);
+insert into leaf values (1,null),(2,1);
+--error 23503
+update leaf set parent_id=42 where id=2;
+alter table tree alter constraint edge deferrable initially deferred;
+--kill
+--start
+select conname, conrelid::regclass as source, confrelid::regclass as dest, conislocal, coninhcount, condeferred from pg_constraint where contype='f' and conrelid in ('tree'::regclass,'leaf'::regclass) order by conname;
+select conname,count(*) as triggers from pg_constraint c join pg_trigger t on t.tgconstraint=c.oid where contype='f' and conrelid in ('tree'::regclass,'leaf'::regclass) group by conname order by conname;
+begin;
+delete from tree where id=1;
+--error 23503
+commit;
+delete from tree;
+begin;
+alter table tree detach partition leaf;
+rollback;
+alter table tree detach partition leaf;
+--kill
+--start
+select conname, conrelid::regclass as source, confrelid::regclass as dest, conislocal from pg_constraint where contype='f' and conrelid in ('tree'::regclass,'leaf'::regclass) order by conname;
+drop table leaf,tree;

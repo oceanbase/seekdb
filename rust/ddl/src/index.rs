@@ -207,7 +207,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn inherit_indexes(&self, name: TableName<'_>) -> error::Result<()> {
-        self.with_catalog(|catalog| self.populate_indexes(catalog.inherit_indexes(name)?))
+        self.with_catalog(|catalog| self.populate_indexes(catalog.inherit_indexes(name)?))?;
+        // The referenced partition's unique index must be attached before
+        // its foreign key action triggers can link to that index.
+        self.with_catalog(|catalog| Ok(catalog.inherit_foreign_keys(name)?))
     }
 
     pub(super) fn populate_indexes(&self, builds: Vec<catalog::IndexBuild>) -> error::Result<()> {

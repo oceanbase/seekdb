@@ -113,7 +113,7 @@ pub(crate) fn numbers(values: &str) -> Result<Vec<i64>> {
 }
 
 impl Constraint {
-    pub(crate) fn foreign_triggers(&self) -> Result<impl ExactSizeIterator<Item = ReferenceTrigger>> {
+    pub(crate) fn foreign_triggers(&self, owner: Option<&Constraint>) -> Result<impl ExactSizeIterator<Item = ReferenceTrigger>> {
         let action = |code: &str, update: bool| -> Result<ReferenceTrigger> {
             let rule = ReferenceAction::decode(code)?;
             let pair = match rule {
@@ -130,12 +130,17 @@ impl Constraint {
                 may_defer: rule == ReferenceAction::NoAction,
             })
         };
+        let (skip, count) = match owner {
+            None => (0, 4),
+            Some(parent) if parent.conrelid != self.conrelid => (2, 2),
+            Some(_) => (0, 2),
+        };
         Ok([
             action(&self.confdeltype, false)?,
             action(&self.confupdtype, true)?,
             ReferenceTrigger { check: true, function: Oid(1644), event: 5, may_defer: true },
             ReferenceTrigger { check: true, function: Oid(1645), event: 17, may_defer: true },
-        ].into_iter().take(if self.conenforced != 0 { 4 } else { 0 }))
+        ].into_iter().skip(skip).take(if self.conenforced != 0 { count } else { 0 }))
     }
 
     pub(crate) fn foreign_dependencies(&self) -> Result<Vec<DependencyEdge>> {
@@ -258,13 +263,15 @@ impl DatabaseCatalog<'_> {
     pub fn foreign_keys(&self, snapshot: &dyn catalog_storage::View, oid: Oid) -> Result<Vec<ForeignKey>> {
         let r = self.reader(snapshot);
         let mut result = Vec::new();
+        // The action and check triggers of a partition share their root's
+        // logical operation. The writer already walks the table ancestors.
         for c in r.children::<Constraint>(Oid(2665), oid)? {
-            if c.contype == "f" && c.conenforced != 0 {
+            if c.contype == "f" && c.conparentid == Oid::INVALID && c.conenforced != 0 {
                 result.push(r.foreign_key(&c)?);
             }
         }
         for c in r.children::<Constraint>(Oid(5003), oid)? {
-            if c.conrelid != oid && c.conenforced != 0 {
+            if c.conrelid != oid && c.conparentid == Oid::INVALID && c.conenforced != 0 {
                 result.push(r.foreign_key(&c)?);
             }
         }

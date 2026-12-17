@@ -1,0 +1,11 @@
+conname	source	dest	conislocal	coninhcount	condeferred
+edge	tree	tree	t	0	t
+edge_1	leaf	tree	f	1	t
+edge_2	tree	leaf	f	1	t
+conname	triggers
+edge	4
+edge_1	2
+edge_2	2
+conname	source	dest	conislocal
+edge	tree	tree	t
+edge_1	leaf	tree	t

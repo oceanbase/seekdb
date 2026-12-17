@@ -433,6 +433,7 @@ impl CatalogEdit<'_> {
             w.remove_members(link.inhparent, &[id])?;
             w.reconcile_requirements(id, schema, &[], inheritance::Membership::Detach)?;
             self.detach_checks(id)?;
+            self.detach_foreign_keys(id)?;
             self.detach_indexes(id)?;
             next.relispartition = 0;
             next.relpartbound = None;

@@ -819,11 +819,21 @@ impl Reader<'_> {
                 }
             } else if c.conparentid != Oid::INVALID {
                 let p = self.require::<Constraint>(c.conparentid)?;
+                let (leaf, parent) = if c.contype == "f" && c.conrelid == p.conrelid {
+                    ensure(self.partition_link(c.conindid)?.inhparent == p.conindid)?;
+                    (c.confrelid, p.confrelid)
+                } else {
+                    if c.contype == "f" {
+                        ensure(c.conindid == p.conindid && c.confrelid == p.confrelid)?;
+                    } else {
+                        ensure(self.partition_link(c.conindid)?.inhparent == p.conindid)?;
+                    }
+                    (c.conrelid, p.conrelid)
+                };
                 ensure(c.conislocal == 0 && c.coninhcount == 1 && c.contype == p.contype
-                    && partition_parents.get(&c.conrelid) == Some(&p.conrelid)
-                    && self.partition_link(c.conindid)?.inhparent == p.conindid
+                    && partition_parents.get(&leaf) == Some(&parent)
                     && edges.remove(&edge(address, Address::constraint(p.oid), DependencyKind::PartitionPrimary))
-                    && edges.remove(&edge(address, Address::relation(c.conrelid), DependencyKind::PartitionSecondary)))?;
+                    && edges.remove(&edge(address, Address::relation(leaf), DependencyKind::PartitionSecondary)))?;
             } else if c.contype != "n" {
                 ensure(c.conislocal == 1 && c.coninhcount == 0)?;
             }
@@ -854,7 +864,8 @@ impl Reader<'_> {
                 let parent = self.require::<Class>(fk.parent)?;
                 ensure(crate::foreign_key::persistence_error(&child.relpersistence, &parent.relpersistence).is_none())?;
                 let triggers = self.children::<Trigger>(Oid(2699), c.oid)?;
-                let specs = c.foreign_triggers()?;
+                let owner = (c.conparentid != Oid::INVALID).then(|| self.require::<Constraint>(c.conparentid)).transpose()?;
+                let specs = c.foreign_triggers(owner.as_ref())?;
                 ensure(triggers.len() == specs.len())?;
                 for spec in specs {
                     ensure(triggers.iter().any(|t| *t == spec.row(&c, t.oid)))?;

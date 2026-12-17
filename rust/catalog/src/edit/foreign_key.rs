@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod partitions;
 use super::*;
 use sql_types::postgres::acl::Privileges;
 use crate::{ForeignKey, ForeignKeySpec};
@@ -237,7 +238,7 @@ impl CatalogEdit<'_> {
             confdeltype: key.delete.code().into(),
             confmatchtype: if key.match_full { "f" } else { "s" }.into(),
             contypid: Oid::INVALID, conexclop: None, conkey: array(&cols),
-            connoinherit: 1,
+            connoinherit: (child.relkind != "p").into(),
             conislocal: 1,
             coninhcount: 0,
             conbin: None,
@@ -247,8 +248,9 @@ impl CatalogEdit<'_> {
             w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
         }
         if key.state.enforced() {
-            w.install_foreign_triggers(&c, &child, &parent)?;
+            w.install_foreign_triggers(&c, &child, &parent, None)?;
         }
+        self.extend_foreign_key(&c, &child, &parent)?;
         w.read.foreign_key(&c)
     }
 
@@ -276,28 +278,51 @@ impl CatalogEdit<'_> {
         if next == row {
             return Ok(None);
         }
-        w.change(Some(&row), Some(&next))?;
+        self.update_foreign_branch(&row, &next, None)?;
+        if row.conenforced == 0 && next.conenforced != 0 {
+            return Ok(Some(w.read.foreign_key(&next)?));
+        }
+        Ok(None)
+    }
+
+    fn update_foreign_branch(
+        &self, row: &Constraint, next: &Constraint, owner: Option<&Constraint>,
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        w.change(Some(row), Some(next))?;
+        // A check-side child shares the target relation with its owner.
+        // An action-side child shares the referencing relation instead.
+        for (index, relation) in [(Oid(2665), row.conrelid), (Oid(5003), row.confrelid)] {
+            for child in w.read.children::<Constraint>(index, relation)? {
+                if child.conparentid != row.oid { continue; }
+                let mut updated = child.clone();
+                updated.conenforced = next.conenforced;
+                updated.convalidated = next.convalidated;
+                updated.condeferrable = next.condeferrable;
+                updated.condeferred = next.condeferred;
+                self.update_foreign_branch(&child, &updated, Some(next))?;
+            }
+        }
         if row.conenforced == 0 && next.conenforced != 0 {
             let child = w.read.require::<Class>(row.conrelid)?;
             let parent = w.read.require::<Class>(row.confrelid)?;
-            w.install_foreign_triggers(&next, &child, &parent)?;
-            return Ok(Some(w.read.foreign_key(&next)?));
+            return w.install_foreign_triggers(next, &child, &parent, owner);
         }
         if row.conenforced != 0 {
             let triggers = w.read.children::<Trigger>(Oid(2699), row.oid)?;
-            for spec in row.foreign_triggers()? {
+            for spec in row.foreign_triggers(owner)? {
                 let old = triggers.iter().find(|t| t.tgfoid == spec.function).ok_or(Error::InvalidCatalog)?;
                 if next.conenforced == 0 {
                     w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, old.oid))?;
                 } else {
-                    let new = spec.row(&next, old.oid);
+                    let new = spec.row(next, old.oid);
                     if *old != new {
                         w.change(Some(old), Some(&new))?;
                     }
                 }
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     pub fn stage_foreign_validation(&self, id: Oid) -> Result<Option<ForeignKey>, Error> {
@@ -316,7 +341,7 @@ impl CatalogEdit<'_> {
         let key = w.read.foreign_key(&row)?;
         let mut next = row.clone();
         next.convalidated = 1;
-        w.change(Some(&row), Some(&next))?;
+        self.update_foreign_branch(&row, &next, None)?;
         Ok(Some(key))
     }
 
@@ -350,8 +375,8 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
-    fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class) -> Result<(), Error> {
-        for spec in key.foreign_triggers()? {
+    fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class, owner: Option<&Constraint>) -> Result<(), Error> {
+        for spec in key.foreign_triggers(owner)? {
             let trigger = spec.row(key, self.oid()?);
             self.insert(&trigger)?;
             self.record_dependency(
@@ -361,6 +386,9 @@ impl Writer<'_> {
             )?;
         }
         for table in std::iter::once(child).chain((child.oid != parent.oid).then_some(parent)) {
+            if owner.is_some_and(|root| table.oid == root.conrelid || table.oid == root.confrelid) {
+                continue;
+            }
             if table.relhastriggers == 0 {
                 let mut next = table.clone();
                 next.relhastriggers = 1;
