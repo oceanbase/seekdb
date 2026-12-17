@@ -28,7 +28,7 @@ mod postgres;
 mod time_zone;
 pub use time_zone::NamedTimeZone;
 pub mod record;
-pub use postgres::{make_interval, diagnostic_value, regexp_replace, input as postgres_input, render as postgres_text, text_array};
+pub use postgres::{make_interval, diagnostic_value, type_output, regexp_replace, input as postgres_input, render as postgres_text, text_array};
 mod diagnostic;
 mod assignment;
 mod diagnostics;

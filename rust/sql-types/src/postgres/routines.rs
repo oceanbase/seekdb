@@ -250,6 +250,8 @@ pub enum SessionFunction {
     TrimLeft,
     TrimRight,
     StartsWith,
+    Strpos,
+    SplitPart,
     Left,
     Right,
     RegexpReplace,
@@ -302,6 +304,7 @@ pub enum SessionFunction {
     SequenceLastValue,
     HasRole,
     ConcatWs,
+    TypeOutput(Oid),
     Format,
     FunctionDefinition,
     QuoteLiteral,
@@ -405,7 +408,7 @@ impl SessionFunction {
 
     pub fn volatility(self) -> Volatility {
         match self {
-            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
+            Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEachText | Self::JsonbObjectKeys | Self::TrimLeft | Self::TrimRight | Self::TrimBoth | Self::StartsWith | Self::Strpos | Self::SplitPart | Self::Left | Self::Right | Self::RegexpReplace | Self::Replace | Self::PartitionRoot | Self::SizePretty | Self::MakeInterval | Self::JsonbSet | Self::JsonbDeleteKey => Volatility::Immutable,
             Self::AdvisoryLock(_) | Self::TryAdvisoryLock(_) | Self::AdvisoryXactLock(_)
             | Self::TryAdvisoryXactLock(_) | Self::AdvisoryUnlock(_) | Self::AdvisoryUnlockAll
             | Self::SequenceLastValue | Self::CurrentValue | Self::SetValue | Self::LastValue | Self::Block { .. } | Self::PartitionAncestors | Self::SetConfig | Self::IsBlocked | Self::TableSize => Volatility::Volatile,
@@ -548,12 +551,12 @@ pub struct Routine {
 
 impl Routine {
     pub fn variadic_any(self) -> bool {
-        self.args == [Oid::ANY] && matches!(self.implementation,
-            Implementation::Session(SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray))
+        self.args.last() == Some(&Oid::ANY) && matches!(self.implementation,
+            Implementation::Session(SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray | SessionFunction::ConcatWs))
     }
 
     pub fn parameter(self, index: usize) -> Oid {
-        if self.variadic_any() { Oid::ANY } else { self.args[index] }
+        if index >= self.args.len() && self.variadic_any() { Oid::ANY } else { self.args[index] }
     }
 }
 
@@ -646,6 +649,8 @@ routines! {
     2284: regexp_replace(TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     2285: regexp_replace(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(RegexpReplace);
     3464: make_interval(INT4,INT4,INT4,INT4,INT4,INT4,FLOAT8) -> INTERVAL, Session(MakeInterval);
+    868: strpos(TEXT,TEXT) -> INT4, Session(Strpos);
+    2088: split_part(TEXT,TEXT,INT4) -> TEXT, Session(SplitPart);
     3696: starts_with(TEXT,TEXT) -> BOOL, Session(StartsWith);
     1946: encode(BYTEA,TEXT) -> TEXT, Encode;
     2087: replace(TEXT,TEXT,TEXT) -> TEXT, Session(Replace);
@@ -679,7 +684,7 @@ routines! {
     2254: has_database_privilege(TEXT,TEXT) -> BOOL, Session(DatabasePrivilege);
     2709: pg_has_role(NAME,TEXT) -> BOOL, Session(HasRole);
     3167: array_remove(TEXT_ARRAY,TEXT) -> TEXT_ARRAY, Session(RemoveTextElement);
-    3059: concat_ws(TEXT,TEXT,TEXT,TEXT) -> TEXT, Session(ConcatWs);
+    3059: concat_ws(TEXT,ANY) -> TEXT, Session(ConcatWs);
     3539: format(TEXT,TEXT) -> TEXT, Session(Format);
     8101: format(TEXT,TEXT,TEXT) -> TEXT, Session(Format);
     8102: format(TEXT,TEXT,REGCLASS) -> TEXT, Session(Format);

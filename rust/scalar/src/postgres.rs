@@ -31,14 +31,30 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
+fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, Error> {
+    SqlType::decimal(precision, scale).map_err(|_| Error::Decimal(DecimalError::OutOfRange))
+}
+
+use sql_types::postgres::Array;
+use values::{DateRepresentation, FractionalSecondsMode, Temporal};
+
+pub fn render(value: &ScalarValue, source: Oid) -> Result<String, Error> {
+    render_view(value.view(&source.sql_type())?, source)
+}
+
+/// PostgreSQL output functions differ from explicit text casts for booleans.
+pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
+    if source == Oid::BOOL {
+        return Ok(if value.as_i64()? == Some(0) { "f" } else { "t" }.into());
+    }
+    render(value, source)
+}
+
 pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     if value.is_null() {
         return Ok("null".into());
     }
-    if source == Oid::BOOL {
-        return Ok(if value.as_i64()? == Some(0) { "f" } else { "t" }.into());
-    }
-    let mut result = render(value, source)?;
+    let mut result = type_output(value, source)?;
     if result.len() > 64 {
         result.truncate(result.floor_char_boundary(64));
         result.push_str("...");

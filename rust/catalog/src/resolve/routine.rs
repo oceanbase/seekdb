@@ -314,7 +314,7 @@ impl Resolver<'_, '_> {
         let mut rows = self.reader.procedures_named(name)?;
         rows.retain(|p| {
             path.contains(&p.pronamespace) && arity.is_none_or(|n| {
-                p.pronargs == n as i64 || (p.user_defined() && p.pronargs > n as i64) || (n > 0 && p.pronargs == 1
+                p.pronargs == n as i64 || (p.user_defined() && p.pronargs > n as i64) || (n as i64 > p.pronargs
                     && routine(p.oid).is_some_and(Routine::variadic_any))
             })
         });

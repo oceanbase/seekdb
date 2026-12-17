@@ -326,6 +326,28 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 }))
 
             }
+            (Strpos, [input, needle]) => {
+                let input = text_arg(input)?;
+                let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
+                Ok(ScalarValue::bigint(index as i64))
+            }
+            (SplitPart, [input, delimiter, field]) => {
+                let input = text_arg(input)?;
+                let delimiter = text_arg(delimiter)?;
+                let field = field.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                if field == 0 {
+                    return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                        "field position must not be zero").into());
+                }
+                if delimiter.is_empty() {
+                    return Ok(text(if field.abs() == 1 { input } else { "" }));
+                }
+                // Count from the left even for a negative field. Reversing
+                // the search changes which overlapping delimiters match.
+                let mut parts = input.split(delimiter);
+                let index = if field < 0 { parts.clone().count() as i64 + field } else { field - 1 };
+                Ok(text(usize::try_from(index).ok().and_then(|i| parts.nth(i)).unwrap_or("")))
+            }
             (StartsWith, [input, prefix]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let prefix=prefix.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
@@ -374,6 +396,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     .map(text).map_err(Into::into)
             }
             (QuoteLiteral, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (TypeOutput(ty), [value]) => scalar::type_output(value, ty).map(text).map_err(Into::into),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {
                 let parts = values.iter().filter(|v| !v.is_null()).map(text_arg)

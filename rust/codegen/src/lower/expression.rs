@@ -501,11 +501,13 @@ impl<'a> Lowering<'a> {
                         self.expression(a)?,
                         self.expression(b)?,
                     ),
-                    (Implementation::Session(function @ (SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray)), arguments) => {
+                    (Implementation::Session(function @ (SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray | SessionFunction::ConcatWs)), arguments) => {
                         // Each variadic argument needs its own type output function.
                         let arguments = arguments.iter().enumerate().map(|(i, arg)| {
                             let ty = arg.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
-                            let conversion = if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
+                            let conversion = if function == SessionFunction::ConcatWs {
+                                SessionFunction::TypeOutput(ty)
+                            } else if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
                                 SessionFunction::JsonKey(ty)
                             } else {
                                 SessionFunction::ToJson(Some(ty))
