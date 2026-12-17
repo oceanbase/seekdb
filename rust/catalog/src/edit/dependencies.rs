@@ -141,7 +141,31 @@ impl CatalogEdit<'_> {
         let resolver = read.resolver().with_search_path(path);
         let mut blockers = Vec::new();
         for &root in roots {
-            let dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            if root.class_id == Extension::DEF.oid {
+                let extension = read.require::<Extension>(root.object_id)?;
+                let mut blockers = BTreeMap::new();
+                for member in read.incoming(root)? {
+                    if member.classid != OperatorClass::DEF.oid || member.deptype != "e" {
+                        continue;
+                    }
+                    let class = read.require::<OperatorClass>(member.objid)?;
+                    let method = read.require::<AccessMethod>(class.opcmethod)?;
+                    let via = format!("operator class {} for access method {}", resolver.opclass_label(&class)?, method.amname);
+                    for dep in read.incoming(ObjectAddress::opclass(class.oid))? {
+                        if dep.classid == Class::DEF.oid && dep.deptype == "n" {
+                            let label = resolver.relation_label(dep.objid)?.ok_or(Error::InvalidCatalog)?;
+                            blockers.insert(dep.objid, crate::Dependent {
+                                object: format!("index {label}"), via: Some(via.clone()),
+                            });
+                        }
+                    }
+                }
+                if !blockers.is_empty() {
+                    let name = format!("extension {}", quote(extension.extname));
+                    return Ok(Some((name, blockers.into_values().collect())));
+                }
+            }
+            let dependents = relation_dependents(read, root, path, |id| roots.contains(&id))?;
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
                     format!("type {}", resolver.format_type(root.object_id, None)?)
@@ -498,7 +522,8 @@ impl DependencyClosure<'_> {
         // Deletion is topological. Namespace members are reported in
         // creation order, independently of their catalog's class OID.
         let mut order = self.order.iter().rev().collect::<Vec<_>>();
-        if dropping_schema {
+        let dropping_extension = roots.iter().any(|r| r.class_id == Extension::DEF.oid);
+        if dropping_schema || dropping_extension {
             order.sort_by_key(|o| o.object_id);
         }
         for object in order {
@@ -539,6 +564,9 @@ impl DependencyClosure<'_> {
                     resolver.format_type(op.oprleft, None)?, resolver.format_type(op.oprright, None)?));
             }
             if dropping_schema && object.class_id == OperatorFamily::DEF.oid {
+                if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {
+                    continue;
+                }
                 let family = read.require::<OperatorFamily>(object.object_id)?;
                 let schema = read.require::<Namespace>(family.opfnamespace)?;
                 let method = crate::IndexMethod::from_oid(family.opfmethod)?;
@@ -585,9 +613,9 @@ impl DependencyClosure<'_> {
             let row = self.writer.read.require::<Class>(object.object_id)?;
             let kind = match row.relkind.as_str() {
                 "r" | "p" if row.relispartition == 0 => "table",
-                // Include indirect views as well as the first layer. The
-                // closure contains each relation once, even for joins.
-                "v" => "view",
+                "i" if dropping_extension
+                    && !self.selected.contains(&ObjectAddress::relation(read.require::<IndexEntry>(row.oid)?.indrelid)) => "index",
+                "v" if dropping_schema => "view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {

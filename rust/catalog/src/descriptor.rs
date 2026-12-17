@@ -459,7 +459,7 @@ impl Reader<'_> {
                     None => entry._column.try_into()?,
                 };
                 indexes.push(Index {
-                    access: crate::IndexAccess::from_oid(idx.relam)?,
+                    access: self.index_access(idx.relam, &entry)?,
                     exclusion: entry.indisexclusion != 0,
                     primary: entry.indisprimary != 0,
                     oid: entry.indexrelid,

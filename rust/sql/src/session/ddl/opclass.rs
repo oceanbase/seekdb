@@ -65,15 +65,15 @@ pub(super) fn resolve_class(
     }
 }
 
-pub(super) fn check_jsonb_path_class(
+pub(super) fn gin_class(
     resolver: Resolver<'_, '_>,
     class: &TableNameSyntax<'_>,
     ty: sql_types::postgres::Oid,
-) -> error::Result<()> {
+) -> error::Result<catalog::IndexAccess> {
     let name = object_name(class)?;
-    match resolver.jsonb_path_class(name, ty)? {
-        Some(true) => Ok(()),
-        Some(false) => Err(Diagnostic::error(
+    match resolver.gin_class(name, ty)? {
+        Some((access, true)) => Ok(access),
+        Some((_, false)) => Err(Diagnostic::error(
             SqlState::DATATYPE_MISMATCH,
             format!(r#"operator class "{}" does not accept data type {}"#, name.table, ty.display_name()),
         ).into()),

@@ -35,7 +35,25 @@ impl IndexPart {
     }
 }
 
+impl crate::IndexAccess {
+    pub(crate) fn class_vector(self, keys: &[Attribute]) -> Result<String> {
+        let class = match self {
+            Self::GinPath => crate::opclass::JSONB_PATH_OPS,
+            Self::GinTrigram(id) => id,
+            _ => return Ok(IndexEntry::classes(self.oid(), keys.iter().map(|a| a.atttypid))),
+        };
+        if keys.len() != 1 || keys[0].atttypid != Oid::INT4 {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(crate::records::argument_vector(&[class]))
+    }
+}
+
 impl IndexEntry {
+    pub(crate) fn gin_class(&self) -> Result<Oid> {
+        Ok(Oid(self.indclass.parse().map_err(|_| Error::InvalidCatalog)?))
+    }
+
     pub(crate) fn key_orders(&self) -> Result<Vec<KeyOrder>> {
         let orders = self.indoption.split_whitespace().map(|bits| {
             let flags = bits.parse::<u8>().map_err(|_| Error::InvalidCatalog)?;
@@ -104,9 +122,6 @@ impl IndexEntry {
 
     pub(crate) fn classes(method: Oid, types: impl IntoIterator<Item = Oid>) -> String {
         let classes = types.into_iter().map(|ty| {
-            if method == crate::opclass::GIN && ty == Oid::INT4 {
-                return crate::opclass::JSONB_PATH_OPS;
-            }
             let input = match ty {
                 Oid::CSTRING => Oid::NAME,
                 Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
@@ -169,6 +184,20 @@ impl Reader<'_> {
     pub(crate) fn clustered_index(self, index: Oid) -> Result<bool> {
         let entry = self.require::<IndexEntry>(index)?;
         Ok(entry.is_clustered_key(&self.require::<Class>(index)?))
+    }
+
+    pub(crate) fn index_access(self, method: Oid, entry: &IndexEntry) -> Result<crate::IndexAccess> {
+        if method != crate::opclass::GIN {
+            return crate::IndexAccess::from_oid(method);
+        }
+        let class = self.require::<OperatorClass>(entry.gin_class()?)?;
+        if class.oid == crate::opclass::JSONB_PATH_OPS {
+            Ok(crate::IndexAccess::GinPath)
+        } else if class.is_trigram() {
+            Ok(crate::IndexAccess::GinTrigram(class.oid))
+        } else {
+            Err(Error::InvalidCatalog)
+        }
     }
 
     pub(crate) fn index_parts(self, entry: &IndexEntry) -> Result<StoredKeys> {
@@ -395,7 +424,7 @@ impl Writer<'_> {
     pub(crate) fn refresh_index_classes(self, entry: &IndexEntry, attrs: &[Attribute]) -> Result<()> {
         let keys = attrs.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let indclass = self.read.index_classes(method, keys)?;
+        let indclass = self.read.index_access(method, entry)?.class_vector(keys)?;
         if indclass != entry.indclass {
             self.change(Some(entry), Some(&IndexEntry { indclass, ..entry.clone() }))?;
         }
@@ -496,6 +525,9 @@ impl Writer<'_> {
             keys.len(),
         );
         class.relam = index.access.oid();
+        if let crate::IndexAccess::GinTrigram(opclass) = index.access {
+            self.record_dependency(ObjectAddress::relation(id), ObjectAddress::opclass(opclass), DependencyKind::Normal)?;
+        }
         class.relowner = base.relowner;
         class.relpersistence.clone_from(&base.relpersistence);
         if let Some(parent) = parent {
@@ -522,7 +554,7 @@ impl Writer<'_> {
             indimmediate: 1,
             indnullsnotdistinct: index.nulls_not_distinct.into(),
             indpred,
-            indclass: IndexEntry::classes(class.relam, attrs.iter().take(key_count).map(|a| a.atttypid)),
+            indclass: index.access.class_vector(&attrs[..key_count])?,
             indoption: index.parts.iter().filter_map(IndexPart::option).collect::<Vec<_>>().join(" "),
             indkey: keys
                 .iter()

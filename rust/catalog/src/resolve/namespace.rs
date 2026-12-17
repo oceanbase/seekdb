@@ -255,14 +255,19 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
-    pub fn jsonb_path_class(self, name: TableName<'_>, ty: Oid) -> Result<Option<bool>> {
+    pub fn gin_class(self, name: TableName<'_>, ty: Oid) -> Result<Option<(crate::IndexAccess, bool)>> {
         let Some(oid) = self.class_oid(crate::opclass::GIN, name)? else {
             return Ok(None);
         };
-        if oid != crate::opclass::JSONB_PATH_OPS {
+        let class = self.reader.require::<OperatorClass>(oid)?;
+        let access = if oid == crate::opclass::JSONB_PATH_OPS {
+            crate::IndexAccess::GinPath
+        } else if class.is_trigram() {
+            crate::IndexAccess::GinTrigram(oid)
+        } else {
             return Err(Error::UnsupportedConstraint);
-        }
-        Ok(Some(self.reader.require::<OperatorClass>(oid)?.accepts(ty)))
+        };
+        Ok(Some((access, class.accepts(ty))))
     }
 
     pub fn operator_class(

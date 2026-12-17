@@ -40,7 +40,12 @@ impl Reader<'_> {
             .filter(|f| f.oid >= first)
         {
             self.require::<Namespace>(family.opfnamespace)?;
-            IndexMethod::from_oid(family.opfmethod)?;
+            if family.opfmethod == crate::opclass::GIN {
+                ensure(family.opfname == crate::opclass::TRIGRAM_NAME
+                    && self.outgoing(Address::opfamily(family.oid))?.iter().any(|d| d.deptype == "e"))?;
+            } else {
+                IndexMethod::from_oid(family.opfmethod)?;
+            }
             consume(
                 Address::opfamily(family.oid),
                 Address::namespace(family.opfnamespace),
@@ -60,7 +65,7 @@ impl Reader<'_> {
                 class.opcmethod == family.opfmethod
                     && family.oid >= first
                     && (class.opcdefault == 0 || defaults.insert((class.opcmethod,class.opcintype)))
-                    && class.opckeytype == Oid::INVALID,
+                    && (class.opckeytype == Oid::INVALID || class.is_trigram()),
             )?;
             let owner = Address::opclass(class.oid);
             consume(owner, Address::namespace(class.opcnamespace), Normal)?;
@@ -68,6 +73,10 @@ impl Reader<'_> {
             if class.opcintype >= first {
                 self.require::<TypeDefinition>(class.opcintype)?;
                 consume(owner, Address::row_type(class.opcintype), Normal)?;
+            }
+            if class.is_trigram() {
+                ensure(self.outgoing(owner)?.iter().any(|d| d.deptype == "e"))?;
+                continue;
             }
             let method = IndexMethod::from_oid(class.opcmethod)?;
             for strategy in 1..=method.strategies() as i64 {

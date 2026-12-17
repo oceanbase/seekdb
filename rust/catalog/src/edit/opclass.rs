@@ -27,6 +27,35 @@ pub struct OperatorClassDefinition {
 }
 
 impl CatalogEdit<'_> {
+    pub(super) fn install_trigram(&self, namespace: Oid, extension: ObjectAddress) -> Result<(), Error> {
+        use crate::opclass::{GIN, TRIGRAM_NAME};
+        let w = self.writer();
+        let key = method_key(GIN, TRIGRAM_NAME, namespace);
+        if w.read.lookup::<OperatorClass>(Oid(2686), &key)?.is_some()
+            || w.read.lookup::<OperatorFamily>(Oid(2754), &key)?.is_some() {
+            return Err(Error::OperatorClassExists(TRIGRAM_NAME.into(), "gin"));
+        }
+        let family = w.oid()?;
+        let class = w.oid()?;
+        w.insert(&OperatorFamily {
+            oid: family, opfmethod: GIN, opfname: TRIGRAM_NAME.into(),
+            opfnamespace: namespace, opfowner: self.actor,
+        })?;
+        w.insert(&OperatorClass {
+            oid: class, opcmethod: GIN, opcname: TRIGRAM_NAME.into(),
+            opcnamespace: namespace, opcowner: self.actor,
+            opcfamily: family, opcintype: Oid::TEXT, opcdefault: 0, opckeytype: Oid::INT4,
+        })?;
+        let class = ObjectAddress::opclass(class);
+        let family = ObjectAddress::opfamily(family);
+        for member in [class, family] {
+            w.record_dependency(member, ObjectAddress::namespace(namespace), DependencyKind::Normal)?;
+            w.record_dependency(member, extension, DependencyKind::Extension)?;
+        }
+        w.record_dependency(class, family, DependencyKind::Auto)
+    }
+
+
     pub(super) fn lock_operator_class(&self, id: Oid, mode: ObjectLockMode) -> Result<(), Error> {
         let class = self
             .writer()

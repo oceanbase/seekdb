@@ -25,7 +25,7 @@ mod exclusion;
 mod scan;
 pub(crate) use scan::append_system_columns;
 mod tuple;
-pub(crate) use tuple::path_probe;
+pub(crate) use tuple::{path_probe, trigram_probe};
 mod write;
 mod views;
 mod references;

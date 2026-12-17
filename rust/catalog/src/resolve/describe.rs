@@ -541,6 +541,15 @@ impl Resolver<'_, '_> {
                 matches!(part, IndexPart::Expression(value, _) if value.as_ref() == expr))))
     }
 
+    pub(crate) fn opclass_label(self, op: &OperatorClass) -> Result<String> {
+        let name = identifier(&op.opcname);
+        if self.catalog_visible(OperatorClass::DEF.oid, op.oid)? == Some(true) {
+            return Ok(name);
+        }
+        let schema = self.reader.require::<Namespace>(op.opcnamespace)?;
+        Ok(format!("{}.{name}", identifier(&schema.nspname)))
+    }
+
     pub fn index_predicate(self, oid: Oid) -> Result<Option<query::Expr>> {
         let index = self.reader.require::<IndexEntry>(oid)?;
         index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
@@ -571,10 +580,18 @@ impl Resolver<'_, '_> {
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;
         if class.relam == crate::opclass::GIN {
-            let op = self.reader.require::<OperatorClass>(crate::opclass::JSONB_PATH_OPS)?;
+            let op = self.reader.require::<OperatorClass>(index.gin_class()?)?;
             let key = keys.first_mut().ok_or(Error::InvalidCatalog)?;
+            if op.is_trigram() && index.indexprs.is_some() {
+                let parts = self.reader.index_parts(&index)?.parts;
+                if matches!(parts.first(), Some(crate::IndexPart::Expression(expr, _)) if matches!(expr.as_ref(), query::Expr::Call { .. })) {
+                    if let Some(inner) = key.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                        *key = inner.to_owned();
+                    }
+                }
+            }
             key.push(' ');
-            key.push_str(&identifier(&op.opcname));
+            key.push_str(&self.opclass_label(&op)?);
         }
         let nulls = if index.indnullsnotdistinct != 0 { " NULLS NOT DISTINCT" } else { "" };
         let unique = if index.indisunique != 0 {

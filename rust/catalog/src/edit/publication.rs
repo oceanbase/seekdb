@@ -199,6 +199,9 @@ impl CatalogEdit<'_> {
                 return Err(Error::IndexExists);
             }
             if !index.parts.is_empty() && !unique_constraint {
+                if let crate::IndexAccess::GinTrigram(id) = index.access {
+                    self.lock_operator_class(id, catalog_storage::ObjectLockMode::AccessShare)?;
+                }
                 let references = w.insert_tuple_index(&class, index, name)?;
                 self.lock_references(&references)?;
                 continue;

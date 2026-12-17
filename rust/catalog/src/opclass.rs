@@ -20,6 +20,7 @@ pub(crate) const BTREE: Oid = Oid(403);
 const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);
 pub(crate) const JSONB_PATH_OPS: Oid = Oid(10091);
+pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 const GIST: Oid = Oid(783);
 const SPGIST: Oid = Oid(4000);
 
@@ -31,15 +32,24 @@ pub enum IndexAccess {
     Gist,
     Spgist,
     GinPath,
+    GinTrigram(Oid),
 }
 
 impl IndexAccess {
+    pub fn inverted_encoding(self) -> Option<row_store::IndexEncoding> {
+        match self {
+            Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
+            Self::GinTrigram(_) => Some(row_store::IndexEncoding::Trigram),
+            _ => None,
+        }
+    }
+
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
             Self::Gist => GIST,
             Self::Spgist => SPGIST,
-            Self::GinPath => GIN,
+            Self::GinPath | Self::GinTrigram(_) => GIN,
         }
     }
 
@@ -184,7 +194,7 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
-        (GIN, Oid::JSONB) => Some(Oid::INT4),
+        (GIN, Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,
     }
@@ -274,6 +284,11 @@ impl partition::Strategy {
 }
 
 impl OperatorClass {
+    pub(crate) fn is_trigram(&self) -> bool {
+        self.opcmethod == GIN && self.opcname == TRIGRAM_NAME && self.opcintype == Oid::TEXT
+            && self.opckeytype == Oid::INT4 && self.opcdefault == 0
+    }
+
     pub(crate) fn operator(&self, reader: Reader<'_>, strategy: i64) -> Result<AccessOperator> {
         let key = member_key(self.opcfamily, self.opcintype, strategy);
         reader

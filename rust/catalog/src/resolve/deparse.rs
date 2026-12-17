@@ -916,7 +916,20 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 };
                 format!("{n}({args}) OVER ({})", parts.join(" "))
             }
-            Expr::Coalesce { operands, .. } => {
+            Expr::Coalesce { operands, return_type: Some(ty), .. } if ty.builtin() == Some(Oid::TEXT) => {
+                let args = operands.iter().map(|arg| {
+                    match arg {
+                        Expr::Call { function: Function::Cast, operands, return_type, .. }
+                            if operands.len() == 1 && matches!(&operands[0], Expr::Column(_))
+                                && return_type.builtin() == Some(Oid::TEXT)
+                                && operands[0].sql_type().and_then(|ty| ty.builtin()) == Some(Oid::TEXT) => self.expr(&operands[0]),
+                        Expr::Literal(l) if matches!(l.form, LiteralForm::Text) => Ok(format!("{}::text", self.expr(arg)?)),
+                        _ => self.expr(arg),
+                    }
+                }).collect::<Result<Vec<_>>>()?;
+                format!("COALESCE({})", args.join(", "))
+            }
+            Expr::Coalesce { operands, .. } | Expr::IfNull { operands, .. } => {
                 format!("COALESCE({})", self.args(operands)?)
             }
             _ => return Err(Error::UnsupportedView),

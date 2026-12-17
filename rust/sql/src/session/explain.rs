@@ -81,7 +81,18 @@ pub(super) fn describe(
         if key.bitmap {
             lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
             let mut condition = condition;
-            if root.index_target(index.oid)?.encoding == row_store::IndexEncoding::JsonbPath {
+            let encoding = root.index_target(index.oid)?.encoding;
+            if encoding == row_store::IndexEncoding::Trigram {
+                let (slot, _) = crate::rows::trigram_probe(resolver, index, &filters)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                condition.clone_from(&terms[slot]);
+                lines.push(format!("{indent}Recheck Cond: {condition}"));
+                let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                    .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                if !other.is_empty() {
+                    lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                }
+            } else if encoding == row_store::IndexEncoding::JsonbPath {
                 if let Some((slot, probe)) = filters.iter().enumerate()
                     .find_map(|(i, p)| crate::rows::path_probe(p).map(|probe| (i, probe)))
                 {

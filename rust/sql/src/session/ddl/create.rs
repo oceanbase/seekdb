@@ -201,6 +201,7 @@ impl Session {
                 format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)),
             ).at_offset(expression.span().start))
         };
+        let mut gin = None;
         for key in &index.keys {
             if let Some(class) = &key.class {
                 let ty = if let Some(column_name) = key.plain_name {
@@ -215,7 +216,7 @@ impl Session {
                     None
                 }.ok_or_else(sql_error::unsupported)?;
                 if index.method == IndexMethod::Gin {
-                    super::opclass::check_jsonb_path_class(access.resolver()?, class, ty)?;
+                    gin = Some(super::opclass::gin_class(access.resolver()?, class, ty)?);
                 } else {
                     super::opclass::check_index_class(access.resolver()?, class, ty)?;
                 }
@@ -228,13 +229,13 @@ impl Session {
                 let [key] = index.keys.as_slice() else {
                     return Err(sql_error::unsupported());
                 };
-                // JSONB path encoding reads a stored column slot.
-                if key.plain_name.is_none() || key.class.is_none() || key.descending || key.nulls_first || index.unique
+                let access = gin.ok_or_else(sql_error::unsupported)?;
+                if key.descending || key.nulls_first || index.unique
                     || table.is_partitioned() || kind == ::ddl::IndexKind::Exclusion || index.nulls_not_distinct
                 {
                     return Err(sql_error::unsupported());
                 }
-                catalog::IndexAccess::GinPath
+                access
             }
             IndexMethod::Hash | IndexMethod::Gin | IndexMethod::Brin => {
                 let method = match index.method {
@@ -335,11 +336,7 @@ impl Session {
                     column,
                     unique: index.unique,
                     nulls_not_distinct: index.nulls_not_distinct,
-                    encoding: if method == catalog::IndexAccess::GinPath {
-                        row_store::IndexEncoding::JsonbPath
-                    } else {
-                        row_store::IndexEncoding::Tuple
-                    },
+                    encoding: method.inverted_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
                     parts: catalog::compile_parts(
                         &parts,
                         Some(crate::compile_row_expression),

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A database-local extension and its functions form one dependency group.
+//! A database-local extension and its members form one dependency group.
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
@@ -22,15 +22,28 @@ pub struct NativeExtension {
     pub name: &'static str,
     pub version: &'static str,
     pub description: &'static str,
-    functions: &'static [Oid],
+    members: Members,
 }
 
-pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[NativeExtension {
-    name: "pgcrypto",
-    version: "native-uuid-1",
-    description: "Native cryptographic UUID generation (gen_random_uuid)",
-    functions: &[Oid(3432)], // gen_random_uuid()
-}];
+enum Members {
+    Functions(&'static [Oid]),
+    Trigram,
+}
+
+pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
+    NativeExtension {
+        name: "pgcrypto",
+        version: "native-uuid-1",
+        description: "Native cryptographic UUID generation (gen_random_uuid)",
+        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+    },
+    NativeExtension {
+        name: "pg_trgm",
+        version: "native-gin-1",
+        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
+        members: Members::Trigram,
+    },
+];
 
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
@@ -77,10 +90,6 @@ impl CatalogEdit<'_> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create extension"));
         }
-        let functions = module.functions;
-        if functions.is_empty() {
-            return Err(Error::UnsupportedConstraint);
-        }
         let ns = self.lock_namespace(w.read, schema, false)?;
         let oid = w.oid()?;
         w.insert(&Extension {
@@ -97,6 +106,13 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
+        let functions = match module.members {
+            Members::Trigram => {
+                self.install_trigram(ns.oid, owner)?;
+                return Ok(true);
+            }
+            Members::Functions(functions) => functions,
+        };
         for &function in functions {
             let (table, def) = exported_function(function)?;
             let member = self.insert_function(TableName { schema, table }, def)?;
@@ -154,24 +170,51 @@ impl Reader<'_> {
             }) {
                 return Err(Error::InvalidCatalog);
             }
-            let mut members = 0;
+            let mut functions = 0;
+            let mut class = None;
+            let mut family = None;
             for dep in self.incoming(group)? {
                 let edge = dep.edge()?;
                 if edge.kind != DependencyKind::Extension
-                    || edge.dependent.class_id != Proc::DEF.oid
                     || !seen_members.insert(edge.dependent)
                     || !edges.remove(&edge)
                 {
                     return Err(Error::InvalidCatalog);
                 }
-                let proc = self.require::<Proc>(edge.dependent.object_id)?;
-                if !proc.user_defined() {
-                    return Err(Error::InvalidCatalog);
+                let id = edge.dependent.object_id;
+                match (&module.members, edge.dependent.class_id) {
+                    (Members::Functions(_), ty) if ty == Proc::DEF.oid => {
+                        if !self.require::<Proc>(id)?.user_defined() {
+                            return Err(Error::InvalidCatalog);
+                        }
+                        functions += 1;
+                    }
+                    (Members::Trigram, ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                        class = Some(self.require::<OperatorClass>(id)?);
+                    }
+                    (Members::Trigram, ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                        family = Some(self.require::<OperatorFamily>(id)?);
+                    }
+                    _ => return Err(Error::InvalidCatalog),
                 }
-                members += 1;
             }
-            if members != module.functions.len() {
-                return Err(Error::InvalidCatalog);
+            match module.members {
+                Members::Functions(declared) if functions == declared.len() => {}
+                Members::Trigram => {
+                    let class = class.ok_or(Error::InvalidCatalog)?;
+                    let family = family.ok_or(Error::InvalidCatalog)?;
+                    if !class.is_trigram()
+                        || family.oid != class.opcfamily
+                        || family.opfname != class.opcname
+                        || family.opfnamespace != row.extnamespace
+                        || class.opcnamespace != row.extnamespace
+                        || class.opcowner != row.extowner
+                        || family.opfowner != row.extowner
+                    {
+                        return Err(Error::InvalidCatalog);
+                    }
+                }
+                _ => return Err(Error::InvalidCatalog),
             }
         }
         Ok(())
