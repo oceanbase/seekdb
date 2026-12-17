@@ -214,20 +214,28 @@ impl References {
             if check.values.is_empty() {
                 continue;
             }
-            // Protect the referenced row through commit. Acquire before
-            // selecting a snapshot so a concurrent parent change is visible.
+            // RowShare protects the parent definition. KeyShare protects only
+            // the referenced tuple against deletion or a key change. A blocker
+            // or intervening commit uses the statement's normal retry path.
             catalog.lock_relation(&writer.engine.catalog_transaction(writer.tx),
-                check.key.parent, ObjectLockMode::Share, false)?;
+                check.key.parent, ObjectLockMode::RowShare, false)?;
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let parent = catalog.key_relation(&snapshot, check.key.parent)?;
-            let contains = catalog.reference_lookup(&snapshot, &check.key, &parent,
-                |tablet| Ok(writer.engine.read(tablet, &snapshot, None)?))?;
-            for values in check.values {
-                if !contains(&values)? {
-                    let child = catalog.key_relation(&snapshot, check.key.child)?;
-                    let slots = check.key.slots(&child, false)?;
-                    return Err(missing_reference(writer.resolver, &check.key, &child, &parent, &slots, values)?);
+            let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?.into_iter()
+                .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
+                .collect::<error::Result<Vec<_>>>()?;
+            'reference: for values in check.values {
+                for (base, read, probe) in &probes {
+                    let key = probe.key(&values)?;
+                    let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
+                    let locator = probe.locator(base.tablet, &key, &row.value)?;
+                    writer.engine.lock_row(writer.tx, writer.statement, *base, locator,
+                        engine::RowLockMode::KeyShare, true)?;
+                    continue 'reference;
                 }
+                let child = catalog.key_relation(&snapshot, check.key.child)?;
+                let slots = check.key.slots(&child, false)?;
+                return Err(check.key.missing_reference(&child, &parent, &slots, values).into());
             }
         }
         Ok(())

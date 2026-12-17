@@ -310,15 +310,14 @@ impl DatabaseCatalog<'_> {
         Ok(relation.in_schema(&ns.nspname))
     }
 
-    /// Bind a logical referenced index once per statement. Attached leaves
-    /// can use different column IDs and different physical primary keys.
-    pub fn reference_lookup<R: storage_row::RowRead>(
+    /// Bind a logical referenced index once per statement. Each probe
+    /// retains its base write target so row locks follow the matched leaf.
+    pub fn reference_probes(
         &self,
         snapshot: &dyn catalog_storage::View,
         key: &ForeignKey,
         parent: &Relation,
-        read: impl Fn(TabletId) -> error::Result<R>,
-    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
+    ) -> error::Result<Vec<(storage_row::WriteTarget, row_store::UniqueProbe)>> {
         let reader = self.local(snapshot);
         let mut probes = Vec::new();
         for leaf in parent.leaves() {
@@ -342,11 +341,23 @@ impl DatabaseCatalog<'_> {
             } else {
                 key.probe(leaf)?
             };
-            let target = read(probe.tablet)?;
-            probes.push((probe, target));
+            probes.push((leaf.leaf()?.base, probe));
         }
+        Ok(probes)
+    }
+
+    pub fn reference_lookup<R: storage_row::RowRead>(
+        &self,
+        snapshot: &dyn catalog_storage::View,
+        key: &ForeignKey,
+        parent: &Relation,
+        read: impl Fn(TabletId) -> error::Result<R>,
+    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
+        let probes = self.reference_probes(snapshot, key, parent)?.into_iter()
+            .map(|(_, probe)| Ok((read(probe.tablet)?, probe)))
+            .collect::<error::Result<Vec<_>>>()?;
         Ok(move |values: &[ScalarValue]| {
-            for (probe, target) in &probes {
+            for (target, probe) in &probes {
                 if probe.contains(target, values)? {
                     return Ok(true);
                 }

@@ -309,6 +309,20 @@ impl super::LeafStorage {
 
 impl UniqueProbe {
     pub fn contains(&self, read: &impl storage_row::RowRead, values: &[ScalarValue]) -> Result<bool, Error> {
+        read.contains_key(&self.key(values)?).map_err(Error::Engine)
+    }
+
+    /// A clustered probe already uses the row key. Secondary unique
+    /// indexes store it before any included columns.
+    pub fn locator<'a>(&self, base: storage_row::TabletId, key: &'a [u8], payload: &'a [u8]) -> Result<&'a [u8], Error> {
+        if self.tablet == base {
+            Ok(key)
+        } else {
+            payload.get(..8).ok_or(Error::InvalidRow)
+        }
+    }
+
+    pub fn key(&self, values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
         if values.len() != self.order.len() {
             return Err(Error::InvalidRow);
         }
@@ -332,7 +346,7 @@ impl UniqueProbe {
             }
             key
         };
-        read.contains_key(&key).map_err(Error::Engine)
+        Ok(key)
     }
 }
 
