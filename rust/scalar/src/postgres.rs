@@ -193,7 +193,7 @@ fn convert(
         | Oid::INT4_ARRAY
         | Oid::CHAR_ARRAY
         | Oid::INT2_ARRAY
-        | Oid::OID_ARRAY
+        | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render_view(view, source)?;
             let ty = if source == Oid::INT2_VECTOR && target == Oid::INT2_ARRAY { source } else { target };
@@ -479,6 +479,18 @@ pub(super) fn unary(
             context.relation_reference.ok_or(Error::MissingInput)?(&value)
         }
         Implementation::Convert
+            if source == Oid::REGCLASS_ARRAY && matches!(result.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) =>
+        {
+            let raw = render_view(view, source)?;
+            let mut array = Array::parse(&raw, source).ok_or(Error::InvalidText)?;
+            for item in array.elements.iter_mut().flatten() {
+                let oid = item.parse::<u32>().map_err(|_| Error::InvalidText)?;
+                let label = context.relation_reference.ok_or(Error::MissingInput)?(&ScalarValue::bigint(oid.into()))?;
+                *item = render(&label, Oid::TEXT)?;
+            }
+            convert(text(array.to_string()), &Oid::TEXT.sql_type(), Oid::TEXT, result)
+        }
+        Implementation::Convert
             if source == Oid::REGCLASS && matches!(result.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) =>
         {
             let label = context.relation_reference.ok_or(Error::MissingInput)?(&value)?;
@@ -739,7 +751,7 @@ pub(super) fn array(
             match ty.array_element() {
                 Some(Oid::FLOAT4) => Ok(ScalarValue::float(value.parse().map_err(|_| Error::InvalidText)?)),
                 Some(Oid::FLOAT8) => Ok(ScalarValue::double(value.parse().map_err(|_| Error::InvalidText)?)),
-                Some(Oid::INT2 | Oid::INT4 | Oid::OID) => {
+                Some(Oid::INT2 | Oid::INT4 | Oid::OID | Oid::REGCLASS) => {
                     Ok(ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?))
                 }
                 _ => Ok(text(value.clone())),

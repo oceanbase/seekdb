@@ -49,6 +49,7 @@ oid	typname	typlen
 2204	regoperator	4
 2205	regclass	4
 2206	regtype	4
+2210	_regclass	-1
 3220	pg_lsn	8
 4089	regnamespace	4
 4096	regrole	4
@@ -73,3 +74,5 @@ oid	typname	typlen
 701	float8	8
 790	money	8
 1700	numeric	-1
+2205	regclass	4
+2210	_regclass	-1

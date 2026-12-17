@@ -223,7 +223,13 @@ fn encode_value(
                         encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
                     }
                     Some(ty) if ty.array_element().is_some() => {
-                        let array = sql_types::postgres::Array::parse(text, ty).ok_or_else(sql_error::invalid_row)?;
+                        let mut array = sql_types::postgres::Array::parse(text, ty).ok_or_else(sql_error::invalid_row)?;
+                        if ty == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                            for item in array.elements.iter_mut().flatten() {
+                                let id = item.parse().map_err(|_| sql_error::invalid_row())?;
+                                *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
+                            }
+                        }
                         encoder.encode_field(&ArrayField { ty, array })
                     }
                     _ => encoder.encode_field(&text),

@@ -16,6 +16,22 @@ pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableNa
 
 use ::sql_types::postgres::{Oid, routines::{CallName, CastRule, Routine}};
 
+/// Parse external array syntax before resolving each non-null element
+/// through the same search path and snapshot as a scalar regclass.
+pub fn regclass_array_input(
+    text: &str,
+    mut resolve: impl FnMut(&str) -> error::Result<Oid>,
+) -> error::Result<String> {
+    let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or_else(|| {
+        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"malformed array literal: "{text}""#))
+    })?;
+    for name in array.elements.iter_mut().flatten() {
+        *name = resolve(name)?.0.to_string();
+    }
+    Ok(array.to_string())
+}
+
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins {
     fn infer_parameter(&self, slot: usize, ty: &sql_types::SqlType) -> error::Result<()>;

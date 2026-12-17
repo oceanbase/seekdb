@@ -57,12 +57,18 @@ pub(super) fn bind<'a>(
     let mut bound = Cow::Borrowed(values);
     if let crate::catalog::Parameters::Prepared(types) = types {
         for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
-            if let (Some(Oid::REGCLASS), Ok(Some(bytes))) =
-                (ty.as_ref().and_then(SqlType::builtin),value.as_bytes())
-            {
-                let text = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
-                bound.to_mut()[slot] = ScalarValue::bigint(input(access.resolver()?, text)?.into());
-            }
+            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
+                continue;
+            };
+            let Ok(Some(bytes)) = value.as_bytes() else { continue };
+            let text = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
+            let resolver = access.resolver()?;
+            bound.to_mut()[slot] = if kind == Oid::REGCLASS {
+                ScalarValue::bigint(input(resolver, text)?.into())
+            } else {
+                let ids = binding::catalog::regclass_array_input(text, |s| input(resolver, s))?;
+                ScalarValue::binary(ids.into_bytes().into())
+            };
         }
     }
     Ok(bound)

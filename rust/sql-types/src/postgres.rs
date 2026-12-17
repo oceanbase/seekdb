@@ -173,6 +173,7 @@ types! {
     REGPROCEDURE = 2202, "regprocedure", 4;
     REGOPERATOR = 2204, "regoperator", 4;
     REGCLASS = 2205, "regclass", 4;
+    REGCLASS_ARRAY = 2210, "_regclass", -1;
     REGROLE = 4096, "regrole", 4;
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGTYPE = 2206, "regtype", 4;
@@ -306,6 +307,7 @@ impl Oid {
             Self::INT8 => "bigint",
             Self::INT2_ARRAY => "smallint[]",
             Self::OID_ARRAY => "oid[]",
+            Self::REGCLASS_ARRAY => "regclass[]",
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INET_ARRAY => "inet[]",
@@ -341,7 +343,7 @@ impl Oid {
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
             | Self::INT2_ARRAY
-            | Self::OID_ARRAY
+            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
             | Self::CHAR_ARRAY
             | Self::TEXT_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

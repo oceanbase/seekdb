@@ -404,6 +404,17 @@ pub(crate) fn coerce(
     let Some(to) = target.builtin() else {
         return record::cast(catalog, value, target.oid(), context);
     };
+    if to == Oid::REGCLASS_ARRAY {
+        if let Expr::Literal(literal) = &mut value {
+            if literal.form == LiteralForm::Text {
+                let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
+                let ids = crate::catalog::regclass_array_input(raw, |s| catalog.regclass_input(s))?;
+                value = crate::scalar::text_literal(
+                    ids.into_bytes().into(), literal.return_type.text_collation(), LiteralForm::Text,
+                ).ok_or_else(sql_error::invalid_row)?;
+            }
+        }
+    }
     if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
