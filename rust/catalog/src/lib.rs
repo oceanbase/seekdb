@@ -250,6 +250,10 @@ pub enum Error {
     ChangeViewColumnCollation(String, String, String),
     #[error(r#""{0}" is not a {1}"#)]
     WrongRelationKind(String, &'static str),
+    #[error(r#""{name}" is not an index"#)]
+    NotAnIndex { name: String, child: bool },
+    #[error(r#"cannot attach index "{child}" as a partition of index "{parent}""#)]
+    IndexAttachment { parent: String, child: String, detail: String, definition: bool },
     #[error("composite type {0} cannot be made a member of itself")]
     RecursiveType(String),
     #[error("column does not exist")]

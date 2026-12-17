@@ -865,6 +865,28 @@ impl Session {
                 ddl.cluster_table(self.existing_name(table)?, index)?;
                 "CLUSTER"
             }
+            AttachIndex { parent, child, if_exists } => {
+                match self.existing_name(parent) {
+                    Err(error) if if_exists && matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
+                        missing_relation(notices, parent.name);
+                    }
+                    Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
+                        return Err(crate::diagnostic::missing_relation(&String::from_utf8_lossy(parent.name)));
+                    }
+                    result => {
+                        let parent = result?;
+                        let child = self.existing_name(child).map_err(|error| {
+                            if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
+                                crate::diagnostic::missing_relation(&String::from_utf8_lossy(child.name))
+                            } else {
+                                error
+                            }
+                        })?;
+                        ddl.attach_index(parent, child)?;
+                    }
+                }
+                "ALTER INDEX"
+            }
             ReindexIndex(index) => {
                 let name = self.existing_name(index).map_err(|error| {
                     if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {

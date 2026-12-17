@@ -82,6 +82,7 @@ pub(crate) enum DdlStatement<'sql> {
     },
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexIndex(TableReference<'sql>),
+    AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
     TruncateTable {
         tables: Vec<(TableReference<'sql>, bool)>,
         restart: bool,
@@ -547,6 +548,11 @@ pub(crate) fn prepare_ddl<'a>(
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
             }, index.map(std::str::from_utf8).transpose()?)
+        }
+        NodeKind::AttachIndex => {
+            let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
+            let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
+            DdlStatement::AttachIndex { parent, child, if_exists }
         }
         NodeKind::ReindexIndex => {
             let name = node.reindex_index().ok_or_else(sql_error::syntax)?;

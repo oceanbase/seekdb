@@ -142,6 +142,9 @@ impl Session {
                 use parser::PartitionAction;
                 use super::partition::Action;
                 if !relation.is_partitioned_table() {
+                    if relation.is_partitioned_index() && matches!(action, PartitionAction::Attach(_)) {
+                        return Err(catalog::Error::WrongRelationKind(owner.table.into(), "partitioned table").into());
+                    }
                     return Err(catalog::Error::UnsupportedAlter {
                         action: match action {
                             PartitionAction::Attach(_) => "ATTACH PARTITION",
@@ -149,7 +152,8 @@ impl Session {
                             _ => "DETACH PARTITION",
                         },
                         relation: owner.table.into(),
-                        kind: "tables",
+                        kind: if relation.is_partitioned_index() { "partitioned indexes" }
+                            else if relation.is_index() { "indexes" } else { "tables" },
                     }.into());
                 }
                 let name = crate::rows::table_name(*child)?;

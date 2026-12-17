@@ -14,6 +14,7 @@
 
 //! A partitioned index owns a definition and inheritance links. Only
 //! its leaves need storage, a backfill and a new tablet write revision.
+mod attach;
 use super::*;
 use crate::index_keys::{KeyConstraint, TupleIndex};
 use crate::{IndexPart, Relation};
@@ -38,6 +39,21 @@ struct Definition {
 }
 
 impl Definition {
+    fn stored(r: Reader<'_>, index: &IndexEntry, constraints: &[Constraint]) -> Result<Self, Error> {
+        let stored = r.index_parts(index)?;
+        Ok(Self {
+            comment: None,
+            constraint: constraints.iter()
+                .find(|c| c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u"))
+                .map(|c| (c.contype == "p", c.oid)),
+            parent: Some(index.indexrelid),
+            unique: index.indisunique != 0,
+            nulls_not_distinct: index.indnullsnotdistinct != 0,
+            parts: stored.parts,
+            predicate: stored.predicate,
+        })
+    }
+
     fn project(&self, reader: Reader<'_>, owner: Oid, target: Oid) -> Result<Self, Error> {
         let columns: BTreeMap<_, _> = reader
             .attributes(target)?
@@ -83,11 +99,11 @@ impl Definition {
         })
     }
 
-    fn matches(&self, reader: Reader<'_>, index: &IndexEntry) -> Result<bool, Error> {
+    fn matches(&self, reader: Reader<'_>, index: &IndexEntry, explicit: bool) -> Result<bool, Error> {
         if index.indisunique != i64::from(self.unique)
             || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
-            || index.indisprimary != i64::from(self.primary())
-            || index.indisvalid == 0
+            || (!explicit && (index.indisvalid == 0
+                || (self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))))
             || index.indisready == 0
             || index.indislive == 0
         {
@@ -339,21 +355,7 @@ impl CatalogEdit<'_> {
         let mut definitions = Vec::new();
         let constraints = r.children::<Constraint>(Oid(2665), parent)?;
         for index in r.children::<IndexEntry>(Oid(2678), parent)? {
-            let stored = r.index_parts(&index)?;
-            let original = Definition {
-                comment: None,
-                constraint: constraints
-                    .iter()
-                    .find(|c| {
-                        c.conindid == index.indexrelid && matches!(c.contype.as_str(), "p" | "u")
-                    })
-                    .map(|c| (c.contype == "p", c.oid)),
-                parent: Some(index.indexrelid),
-                unique: index.indisunique != 0,
-                nulls_not_distinct: index.indnullsnotdistinct != 0,
-                parts: stored.parts,
-                predicate: stored.predicate,
-            };
+            let original = Definition::stored(r, &index, &constraints)?;
             definitions.push(original.project(r, parent, class.oid)?);
         }
         if definitions.is_empty() {
@@ -399,7 +401,7 @@ impl CatalogEdit<'_> {
                 if let Some(parent) = definition.parent {
                     let mut found = None;
                     for (pos, candidate) in candidates.iter().enumerate() {
-                        if !definition.matches(w.read, candidate)? {
+                        if !definition.matches(w.read, candidate, false)? {
                             continue;
                         }
                         let before = w.read.require::<Class>(candidate.indexrelid)?;
@@ -407,7 +409,8 @@ impl CatalogEdit<'_> {
                             c.conindid == before.oid && matches!(c.contype.as_str(), "p" | "u")
                         });
                         if before.relispartition == 0
-                            && owner.is_some() == definition.constraint.is_some()
+                            && before.relam == crate::opclass::BTREE
+                            && (definition.constraint.is_none() || owner.is_some())
                         {
                             found = Some((pos, before));
                             break;
@@ -420,12 +423,7 @@ impl CatalogEdit<'_> {
                                 .iter()
                                 .find(|c| c.conindid == before.oid)
                                 .ok_or(Error::InvalidCatalog)?;
-                            let mut next = old.clone();
-                            next.conparentid = parent;
-                            next.conislocal = 0;
-                            next.coninhcount = 1;
-                            w.change(Some(old), Some(&next))?;
-                            w.link_constraint(&next)?;
+                            w.attach_key(old, parent)?;
                         }
                         let mut next = before.clone();
                         w.link_index(&mut next, base.oid, parent)?;

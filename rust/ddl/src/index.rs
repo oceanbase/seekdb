@@ -159,6 +159,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.with_catalog(|catalog| Ok(catalog.choose_index_name(name, fields, exclusion)?))
     }
 
+    pub fn attach_index(&self, parent: TableName<'_>, child: TableName<'_>) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.attach_index(parent, child)?))
+    }
+
     pub fn create_index_tree(
         &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], only: bool, unique: bool, nulls_not_distinct: bool,
         parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,

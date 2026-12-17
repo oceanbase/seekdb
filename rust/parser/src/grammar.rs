@@ -3583,6 +3583,11 @@ peg::parser! {
                 Ok(Node::new(Kind::OptimizeTable,vec![Node::new(Kind::TableList,names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?)]))
             }
             / kw("rename") kw("table") values:(rename_table() ++ ("," _)) { Node::new(Kind::RenameTables,values) }
+            / enabled(mode.postgres) kw("alter") kw("index") present:if_exists()? parent:relation_name()
+                kw("attach") kw("partition") child:relation_name() {?
+                Ok(Node::new(Kind::AttachIndex, vec![Node::relation(parent)?, Node::relation(child)?])
+                    .value(present.is_some().into()))
+            }
             / enabled(mode.postgres) kw("alter") kw("index") present:if_exists()? name:relation_name()
                 actions:(kw("rename") kw("to") dest:ident() {?
                     Ok(vec![Node::new(Kind::TableRename, vec![Node::relation(vec![dest])?]).value(1)])

@@ -482,6 +482,15 @@ impl Writer<'_> {
     pub(crate) fn link_index(self, class: &mut Class, rel: Oid, parent: Oid) -> Result<()> {
         let id = class.oid;
         class.relispartition = 1;
+        // A recursive build can have created the parent in this statement.
+        let current = self.tx.view()?;
+        let reader = Reader { snapshot: current.as_ref(), ..self.read };
+        let before = reader.require::<Class>(parent)?;
+        if before.relhassubclass == 0 {
+            let mut after = before.clone();
+            after.relhassubclass = 1;
+            self.change(Some(&before), Some(&after))?;
+        }
         self.insert(&Inheritance::link(id, parent, 1))?;
         self.record_dependency(ObjectAddress::relation(id), ObjectAddress::relation(parent), DependencyKind::PartitionPrimary)?;
         self.record_dependency(ObjectAddress::relation(id), ObjectAddress::relation(rel), DependencyKind::PartitionSecondary)?;

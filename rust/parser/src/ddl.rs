@@ -275,6 +275,10 @@ impl Node {
         (self.kind == Kind::PgReplicaIdentity).then(|| (self.as_text(), self.children.first().map(Node::as_text)))
     }
 
+    pub fn attach_index(&self) -> Option<(&[Node], bool)> {
+        (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
+    }
+
     pub fn reindex_index(&self) -> Option<TableNameSyntax<'_>> {
         (self.kind == Kind::ReindexIndex).then(|| TableNameSyntax::from_relation(&self.children[0]))
     }

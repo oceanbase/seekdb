@@ -520,6 +520,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.relkind == "p"
     }
 
+    pub fn is_partitioned_index(&self) -> bool {
+        self.class.relkind == "I"
+    }
+
     pub fn is_index(&self) -> bool {
         matches!(self.class.relkind.as_str(), "i" | "I")
     }
