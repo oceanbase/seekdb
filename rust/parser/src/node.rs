@@ -496,6 +496,37 @@ impl Node {
 
     /// A NOT MATCHED INSERT consumes one row from the source anti join.
     /// DEFAULT belongs to the action and must never become a projected NULL.
+    pub fn merge_actions(&self) -> Option<(&Self, Option<&Self>)> {
+        let first = self.children.first()?;
+        (self.kind == Kind::Merge && matches!(first.kind, Kind::Update | Kind::Delete))
+            .then(|| (first, self.children.get(1)))
+    }
+
+    // Each action has a fixed result for merge_action(). Bind it as text in
+    // that action's projection, including when nested in a larger expression.
+    pub(crate) fn merge_returning(items: &[Self], action: &str) -> Self {
+        let call = |n: &Self| matches!(n.function_call(), Some(([], "merge_action", [])));
+        let mut output = Vec::new();
+        for item in items {
+            let mut projected = item.copy_subtree();
+            let label = call(&projected.children[0]);
+            let mut pending = vec![&mut projected];
+            while let Some(node) = pending.pop() {
+                if call(node) {
+                    *node = Self::new(Kind::String, vec![]).bytes(action.as_bytes().to_vec()).at(node.start, node.end);
+                } else {
+                    pending.extend(&mut node.children);
+                }
+            }
+            if label {
+                let name = Self::new(Kind::Ident, vec![]).text("merge_action".into());
+                projected = Self::projection(projected.children.remove(0), Some(name));
+            }
+            output.push(projected);
+        }
+        Self::new(Kind::Returning, output)
+    }
+
     pub(crate) fn merge_insert(
         target: Self,
         join: Self,
@@ -619,6 +650,10 @@ impl Node {
             let mut nodes = vec![items];
             let mut used = false;
             while let Some(node) = nodes.pop() {
+                // A subquery can declare its own aliases named old or new.
+                if node.kind == Kind::Select {
+                    continue;
+                }
                 if node.kind == Kind::Column && node.children.len() == 2
                     && node.children[0].as_text() == image.as_bytes() {
                     used = true;

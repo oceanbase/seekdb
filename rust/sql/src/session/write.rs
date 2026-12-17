@@ -34,6 +34,7 @@ use conflict::Conflict;
 pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
+    merge_matched: bool,
     key_width: usize,
     conflict: Option<Conflict>,
     returning: Option<Returning>,
@@ -159,6 +160,11 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
+        if let Some((matched, _)) = write.node.merge_actions() {
+            let mut plan = Self::compile(access, crate::WriteSource { node: matched, ..write }, types)?;
+            plan.merge_matched = true;
+            return Ok(plan);
+        }
         if let Some((mutation, projection)) = write.node.returning_projection() {
             let mutation = crate::WriteSource { node: &mutation, ..write };
             let query = crate::QuerySource { node: &projection, source: write.source, settings: write.settings };
@@ -206,7 +212,7 @@ impl WritePlan {
                     children.push(plan);
                 }
             }
-            return Ok(Self { target: root, conflict: None, returning: None, key_width: 0, source: None, children });
+            return Ok(Self { target: root, conflict: None, returning: None, merge_matched: false, key_width: 0, source: None, children });
         };
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
         Self::projected(access, input, types, 0, None, |inputs| {
@@ -280,7 +286,7 @@ impl WritePlan {
             None
         };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {target, conflict: None, returning, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning, merge_matched: false, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -351,6 +357,11 @@ impl WritePlan {
                         let key = row_store::not_distinct_key(&row[..self.key_width])?;
                         if seen.insert(key) {
                             pending.push(row);
+                        } else if self.merge_matched {
+                            return Err(sql_error::Diagnostic::error(
+                                sql_error::SqlState::CARDINALITY_VIOLATION,
+                                "MERGE command cannot affect row a second time",
+                            ).into());
                         }
                         continue;
                     }
@@ -619,7 +630,8 @@ impl Session {
                         catalog::TriggerEvent::Update => writer.tx.id() as u32,
                         _ => return Err(sql_error::invalid_row()),
                     };
-                    values.insert(table.codec().columns().len(), ScalarValue::bigint(i64::from(xmax)));
+                    let slot = if system { values.len() } else { table.codec().columns().len() };
+                    values.insert(slot, ScalarValue::bigint(i64::from(xmax)));
                 }
                 if !system {
                     // Joined writes append captured source columns after the target.
@@ -658,8 +670,24 @@ impl Session {
             changed = rows.len() as u64;
             Some((output.columns, rows))
         } else { None };
-        let settings = functions.changes();
+        let mut settings = functions.changes();
         pending.append(checks.into_inner());
+        let mut returned = returned;
+        let mut tag = tag;
+        if let Some((_, unmatched)) = write.node.merge_actions() {
+            tag = "MERGE";
+            if let Some(insert) = unmatched {
+                // Both actions read the statement snapshot and share rollback.
+                let extra = self.execute_write(access, writer, control, pending,
+                    crate::WriteSource { node: insert, ..write }, (types, &parameters))?;
+                let Reply::Command(_, Some(count)) = extra.reply else { return Err(sql_error::unsupported()) };
+                changed += count;
+                if let Some((_, rows)) = extra.returned {
+                    returned.as_mut().ok_or_else(sql_error::invalid_row)?.1.extend(rows);
+                }
+                settings = extra.settings.or(settings);
+            }
+        }
         Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
     }
 

@@ -1,0 +1,8 @@
+--disable_query_log
+create table dest(a int primary key, b int generated always as (a*2) stored);
+insert into dest values (1);
+merge into dest t using (values(1),(2)) s(x) on t.a=s.x when matched then update set a=s.x+10 when not matched then insert values (s.x) returning merge_action(),old.*,new.*;
+select * from dest order by a;
+--error 21000
+merge into dest t using (values(2),(2)) s(x) on t.a=s.x when matched then delete returning *;
+select * from dest order by a;
