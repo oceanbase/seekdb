@@ -19,3 +19,5 @@ INSERT INTO child VALUES(4);
 --error 23503
 COMMIT;
 SELECT pid FROM child WHERE pid IS NOT NULL ORDER BY pid;
+DROP TABLE child;
+DROP TABLE parent;

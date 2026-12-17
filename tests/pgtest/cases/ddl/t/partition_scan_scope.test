@@ -20,3 +20,23 @@ ALTER TABLE p DETACH PARTITION pother;
 SELECT count(*) AS n FROM p WHERE id=2;
 ROLLBACK;
 SELECT v FROM p WHERE id=2;
+
+-- A cached single-table lookup must not survive replacement by a partition tree.
+CREATE TABLE readings(id int PRIMARY KEY, v int);
+INSERT INTO readings VALUES(1,10);
+SELECT v FROM readings WHERE id=1;
+SELECT v FROM readings WHERE id=1;
+DROP TABLE readings;
+CREATE TABLE readings(id int, v int) PARTITION BY LIST (id);
+CREATE TABLE readings1 PARTITION OF readings FOR VALUES IN (1);
+CREATE TABLE readings_other PARTITION OF readings DEFAULT;
+INSERT INTO readings VALUES (1,20),(2,30);
+SELECT v FROM readings WHERE id=1;
+SELECT v FROM readings WHERE id=2;
+PREPARE by_id(int) AS SELECT v FROM readings WHERE id=$1;
+EXECUTE by_id(2);
+EXECUTE by_id(1);
+DEALLOCATE by_id;
+DROP TABLE readings;
+DROP VIEW vp;
+DROP TABLE p;

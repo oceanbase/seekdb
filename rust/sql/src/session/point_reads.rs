@@ -190,7 +190,23 @@ fn compile_template(
     // Inferring the parameter from a BIGINT key would turn int84eq into int8eq.
     let literal = Expr::signed_integer_type(point.value());
     let parameters = [Some(literal.clone())];
-    let plan = compile_read(access, query, binding::state::Parameters::Prepared(&parameters)).ok()?;
+    let resolver = access.resolver().ok()?;
+    // A point plan caches one table version. Reject trees before planning:
+    // the parameterized predicate cannot prune the literal's partitions.
+    let analyzed = crate::select::analyze_select(
+        resolver,
+        b"",
+        query,
+        crate::select::SelectPurpose::Execute(binding::state::Parameters::Prepared(&parameters)),
+        || Ok(access),
+    ).ok()?;
+    let base = analyzed.single_base_table()?;
+    base.primary_key?;
+    let crate::rows::Source::Stored(source, _) = &base.handle else { return None };
+    if source.is_partitioned() {
+        return None;
+    }
+    let plan = analyzed.plan(resolver).ok()?;
     // The relation version covers a direct column read. A computed value
     // such as current_schema also depends on namespaces with no such table.
     if !matches!(plan.columns(), [column] if !column.computed) {

@@ -25,6 +25,18 @@ COMMIT;
 --switch waiter
 --reap
 --switch default
+-- The enclosing view must be rebound after the nested view lock wait,
+-- including when there is no literal point lookup to cache.
+BEGIN;
+CREATE OR REPLACE VIEW v AS SELECT id,v+3 AS v FROM items;
+--switch waiter
+--send
+SELECT * FROM report;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
 BEGIN;
 SELECT v FROM report WHERE id=1;
 --switch waiter
