@@ -153,6 +153,18 @@ impl CatalogEdit<'_> {
         })
     }
 
+    pub fn concurrent_index_drop(&self, index: ObjectAddress) -> Result<bool, Error> {
+        let target = self.writer().read.require::<Class>(index.object_id)?;
+        // Temporary indexes have no other users to wait for.
+        if target.relpersistence == "t" {
+            return Ok(false);
+        }
+        if target.relkind == "I" {
+            return Err(Error::ConcurrentPartitionIndexDrop(target.relname));
+        }
+        Ok(true)
+    }
+
     pub fn lock_concurrent_index_drop(&self, owner: TableName<'_>, index: ObjectAddress) -> Result<TableEdit, Error> {
         use catalog_storage::ObjectLockMode;
         let edit = self.lock_table(owner, ObjectLockMode::ShareUpdateExclusive)?;

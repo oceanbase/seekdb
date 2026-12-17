@@ -135,7 +135,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     result => result?,
                 };
-                if concurrently {
+                if concurrently && catalog.concurrent_index_drop(address)? {
                     let edit = catalog.lock_concurrent_index_drop(
                         TableName { schema: name.schema, table: &owner }, address,
                     )?;

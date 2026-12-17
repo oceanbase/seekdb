@@ -315,6 +315,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                     Some("Use DROP ... CASCADE to drop the dependent objects too.".into());
                 return Ok(report);
             }
+            Catalog::ConcurrentPartitionIndexDrop(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DependentIndex(_, parent) => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some(format!("You can drop index {parent} instead."));
+                return Ok(report);
+            }
             Catalog::ConstraintIndex { constraint, table, .. } => {
                 let mut report = Diagnostic::error(
                     SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string(),

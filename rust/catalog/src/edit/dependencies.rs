@@ -321,6 +321,16 @@ impl CatalogEdit<'_> {
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
                     for dependency in writer.read.outgoing(*root)? {
                         let edge = dependency.edge()?;
+                        if edge.kind == DependencyKind::PartitionPrimary
+                            && edge.dependent == *root && edge.referenced.class_id == Class::DEF.oid
+                            && !roots.contains_key(&edge.referenced)
+                        {
+                            let child = writer.read.require::<Class>(root.object_id)?;
+                            let parent = writer.read.require::<Class>(edge.referenced.object_id)?;
+                            if parent.relkind == "I" {
+                                return Err(Error::DependentIndex(child.relname, parent.relname));
+                            }
+                        }
                         if edge.kind == DependencyKind::Internal
                             && edge.dependent == *root && edge.referenced.class_id == Constraint::DEF.oid
                             && !roots.contains_key(&edge.referenced)

@@ -102,8 +102,7 @@ impl Definition {
     fn matches(&self, reader: Reader<'_>, index: &IndexEntry, explicit: bool) -> Result<bool, Error> {
         if index.indisunique != i64::from(self.unique)
             || index.indnullsnotdistinct != i64::from(self.nulls_not_distinct)
-            || (!explicit && (index.indisvalid == 0
-                || (self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))))
+            || (!explicit && self.constraint.is_some() && index.indisprimary != i64::from(self.primary()))
             || index.indisready == 0
             || index.indislive == 0
         {
@@ -417,7 +416,7 @@ impl CatalogEdit<'_> {
                         }
                     }
                     if let Some((pos, before)) = found {
-                        candidates.remove(pos);
+                        let reused = candidates.remove(pos);
                         if let Some((_, parent)) = definition.constraint {
                             let old = constraints
                                 .iter()
@@ -428,6 +427,9 @@ impl CatalogEdit<'_> {
                         let mut next = before.clone();
                         w.link_index(&mut next, base.oid, parent)?;
                         w.change(Some(&before), Some(&next))?;
+                        if reused.indisvalid == 0 {
+                            w.refresh_index_ancestors(parent)?;
+                        }
                         continue;
                     }
                 }

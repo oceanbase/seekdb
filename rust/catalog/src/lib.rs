@@ -341,6 +341,10 @@ pub enum Error {
     DependentObjects,
     #[error("cannot drop index {index} because constraint {constraint} on table {table} requires it")]
     ConstraintIndex { index: String, constraint: String, table: String },
+    #[error("cannot drop index {0} because index {1} requires it")]
+    DependentIndex(String, String),
+    #[error(r#"cannot drop partitioned index "{0}" concurrently"#)]
+    ConcurrentPartitionIndexDrop(String),
     #[error("database already exists")]
     DatabaseExists,
     #[error("database does not exist")]

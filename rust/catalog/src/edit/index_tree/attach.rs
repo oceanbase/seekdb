@@ -113,10 +113,7 @@ impl CatalogEdit<'_> {
         let mut next = child.clone();
         w.link_index(&mut next, leaf.oid, parent.oid)?;
         w.change(Some(&child), Some(&next))?;
-        if index.indisvalid != 0 {
-            w.validate_index_ancestors(parent.oid)?;
-        }
-        Ok(())
+        w.refresh_index_ancestors(parent.oid)
     }
 }
 
@@ -130,7 +127,7 @@ impl Writer<'_> {
         self.link_constraint(&next)
     }
 
-    fn validate_index_ancestors(self, mut id: Oid) -> Result<(), Error> {
+    pub(super) fn refresh_index_ancestors(self, mut id: Oid) -> Result<(), Error> {
         // Read our own changes at each level, including the new link and
         // the validity bit we just set on the lower partitioned index.
         loop {
@@ -140,9 +137,6 @@ impl Writer<'_> {
                 ..self.read
             };
             let index = r.require::<IndexEntry>(id)?;
-            if index.indisvalid != 0 {
-                break;
-            }
             let mut missing: BTreeSet<_> = r
                 .children::<Inheritance>(Oid(2187), index.indrelid)?
                 .into_iter()
@@ -154,11 +148,12 @@ impl Writer<'_> {
                     missing.remove(&child.indrelid);
                 }
             }
-            if !missing.is_empty() {
+            let valid = i64::from(missing.is_empty());
+            if index.indisvalid == valid {
                 break;
             }
             let mut next = index.clone();
-            next.indisvalid = 1;
+            next.indisvalid = valid;
             self.change(Some(&index), Some(&next))?;
             self.invalidate_relation(index.indrelid)?;
             if r.require::<Class>(id)?.relispartition == 0 {
