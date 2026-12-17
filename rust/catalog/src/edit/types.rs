@@ -60,6 +60,7 @@ impl CatalogEdit<'_> {
             typcollation: Oid::INVALID,
             typcategory: "E".into(),
             typispreferred: 0,
+            typacl: None,
         })?;
         writer.record_dependency(
             ObjectAddress::type_definition(oid),

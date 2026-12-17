@@ -42,6 +42,7 @@ impl Class {
             relhasrules: (kind == "v").into(),
             _revision: 1,
             _generation: 0,
+            relacl: None,
         }
     }
 
@@ -56,6 +57,7 @@ impl Class {
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
             typispreferred: 0,
+            typacl: None,
         }
     }
 
@@ -105,6 +107,7 @@ impl Attribute {
             _scale: s.scale.into(),
             _missing: s.original_default.clone(),
             _has_missing: s.has_original_default.into(),
+            attacl: None,
         })
     }
 

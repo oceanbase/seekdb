@@ -107,6 +107,15 @@ impl ClusterCatalog {
                 rolname: "root".into(),
                 rolsuper: 1,
                 rolcanlogin: 1,
+                rolinherit: 1,
+                rolcreaterole: 1,
+                rolcreatedb: 1,
+                rolreplication: 1,
+                rolconnlimit: -1,
+                rolpassword: None,
+                rolvaliduntil: None,
+                rolbypassrls: 1,
+                rolconfig: None,
             })?;
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
@@ -231,6 +240,7 @@ impl Writer<'_> {
             datname: name.into(),
             datdba: Oid(10),
             datallowconn: 1,
+            datacl: None,
         })?;
         self.insert(&SharedDependency {
             _key: id.0.into(),
@@ -311,6 +321,7 @@ trait Seed: Copy {
                 oid,
                 nspname: name.into(),
                 nspowner: Oid(10),
+                nspacl: None,
             })?;
         }
         for ty in builtin_types() {
@@ -419,6 +430,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
             typcollation: oid.default_collation(),
             typcategory: oid.category().into(),
             typispreferred: oid.preferred().into(),
+            typacl: None,
         })
 }
 
@@ -434,6 +446,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
             prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
+            proacl: None,
         })
 }
 
@@ -467,6 +480,7 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             prorettype: result,
             pronargs: args.len() as i64,
             proargtypes: argument_vector(args),
+            proacl: None,
         };
         let operator = Operator {
             oid,
@@ -563,6 +577,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                         oid: Oid(16000),
                         nspname: "extra".into(),
                         nspowner: Oid(10),
+                        nspacl: None,
                     })
                     .unwrap();
             }

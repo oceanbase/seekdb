@@ -437,6 +437,7 @@ fn catalog_primary_keys_reject_out_of_range_oids() -> Result<()> {
         oid: Oid(u32::MAX),
         nspname: "app".into(),
         nspowner: Oid(10),
+        nspacl: None,
     };
     let bytes = row.encode()?;
     assert_eq!(Namespace::decode(i64::from(u32::MAX), &bytes)?, row);

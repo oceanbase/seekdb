@@ -98,6 +98,7 @@ impl Attribute {
             _scale: 0,
             _missing: Vec::new(),
             _has_missing: 0,
+            attacl: None,
         })
     }
 }

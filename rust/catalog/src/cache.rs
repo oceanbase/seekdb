@@ -201,6 +201,7 @@ fn oversized_records_bypass_admission() {
                 datname: "a".repeat(SLOT_BYTES),
                 datdba: Oid(10),
                 datallowconn: 1,
+                datacl: None,
             }))
         })
         .unwrap();
@@ -232,6 +233,7 @@ fn colliding_keys_evict_without_cross_database_hits() {
         datname: "local".into(),
         datdba: Oid(10),
         datallowconn: 1,
+        datacl: None,
     });
     let absent: Option<Database> = None;
     assert_eq!(

@@ -29,6 +29,15 @@ impl Reader<'_> {
                     rolname: "root".into(),
                     rolsuper: 1,
                     rolcanlogin: 1,
+                    rolinherit: 1,
+                    rolcreaterole: 1,
+                    rolcreatedb: 1,
+                    rolreplication: 1,
+                    rolconnlimit: -1,
+                    rolpassword: None,
+                    rolvaliduntil: None,
+                    rolbypassrls: 1,
+                    rolconfig: None,
                 }]
                 && self.all::<Membership>()?.is_empty(),
         )?;

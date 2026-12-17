@@ -14,6 +14,7 @@
 
 use super::{Error, LocalTabletId, Oid, Result};
 use catalog_types::{
+    acl::{Acl, AclItem},
     column_history::{ColumnDefinition, ColumnKind},
     native_table::VersionedColumns,
 };
@@ -55,20 +56,24 @@ pub(crate) trait Record: Clone + Send + Sync + 'static {
 
 trait Field: Sized {
     const KIND: ColumnKind;
+    /// SQL NULL is a legal value for this field.
+    const NULLABLE: bool = false;
     fn heap_bytes(&self) -> usize;
-    fn field_bytes(&self) -> Vec<u8>;
-    fn parse(bytes: &[u8]) -> Option<Self>;
+    /// `None` encodes SQL NULL.
+    fn field_bytes(&self) -> Option<Vec<u8>>;
+    /// `None` is SQL NULL; non-nullable fields reject it.
+    fn parse(raw: Option<&[u8]>) -> Option<Self>;
 }
 impl Field for i64 {
     fn heap_bytes(&self) -> usize {
         0
     }
     const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
-    fn field_bytes(&self) -> Vec<u8> {
-        self.to_le_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.to_le_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Some(Self::from_le_bytes(bytes.try_into().ok()?))
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        Some(Self::from_le_bytes(raw?.try_into().ok()?))
     }
 }
 
@@ -77,11 +82,11 @@ impl Field for f32 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
-        f64::from(*self).to_le_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(f64::from(*self).to_le_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        let stored = f64::from_le_bytes(bytes.try_into().ok()?);
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        let stored = f64::from_le_bytes(raw?.try_into().ok()?);
         let order = stored as f32;
         (order.is_finite() && f64::from(order) == stored).then_some(order)
     }
@@ -93,11 +98,11 @@ impl Field for Oid {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
+    fn field_bytes(&self) -> Option<Vec<u8>> {
         i64::from(*self).field_bytes()
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        i64::parse(bytes)?.try_into().ok()
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        i64::parse(raw)?.try_into().ok()
     }
 }
 impl Field for LocalTabletId {
@@ -105,11 +110,11 @@ impl Field for LocalTabletId {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Vec<u8> {
+    fn field_bytes(&self) -> Option<Vec<u8>> {
         i64::from(self.0).field_bytes()
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Some(Self(i64::parse(bytes)?.try_into().ok()?))
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        Some(Self(i64::parse(raw)?.try_into().ok()?))
     }
 }
 
@@ -118,11 +123,11 @@ impl Field for String {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varchar(charset::TextCollation::C);
-    fn field_bytes(&self) -> Vec<u8> {
-        self.as_bytes().to_vec()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.as_bytes().to_vec())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::from_utf8(bytes.to_vec()).ok()
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        Self::from_utf8(raw?.to_vec()).ok()
     }
 }
 impl Field for Vec<u8> {
@@ -130,15 +135,55 @@ impl Field for Vec<u8> {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varbinary;
-    fn field_bytes(&self) -> Vec<u8> {
-        self.clone()
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.clone())
     }
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        Some(bytes.to_vec())
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        Some(raw?.to_vec())
     }
 }
 
-fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> ColumnDefinition {
+impl Field for Acl {
+    const KIND: ColumnKind = ColumnKind::Varbinary;
+    fn heap_bytes(&self) -> usize {
+        self.0.capacity() * size_of::<AclItem>()
+    }
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.encode())
+    }
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        Acl::decode(raw?)
+    }
+}
+
+/// `None` is SQL NULL. `Some(None)` would be a nullable field with a value;
+/// the inner type is not doubled because `Option<T>` itself is the value.
+impl<T: Field> Field for Option<T> {
+    const KIND: ColumnKind = T::KIND;
+    const NULLABLE: bool = true;
+    fn heap_bytes(&self) -> usize {
+        self.as_ref().map_or(0, T::heap_bytes)
+    }
+    fn field_bytes(&self) -> Option<Vec<u8>> {
+        self.as_ref().and_then(T::field_bytes)
+    }
+    fn parse(raw: Option<&[u8]>) -> Option<Self> {
+        // SQL NULL is a valid value for Option<T>, not a parse failure.
+        if raw.is_none() {
+            Some(None)
+        } else {
+            T::parse(raw).map(Some)
+        }
+    }
+}
+
+fn column(
+    name: &str,
+    kind: ColumnKind,
+    slot: usize,
+    type_oid: Option<Oid>,
+    nullable: bool,
+) -> ColumnDefinition {
     let mut c = ColumnDefinition::for_create(
         slot as i64 + 16,
         name.as_bytes().to_vec(),
@@ -149,7 +194,7 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
             _ => 65535,
         },
         i64::from(slot == 0),
-        false,
+        nullable,
     );
     c.sql_type = type_oid.map(Oid::sql_type);
     c.visible = type_oid.is_some();
@@ -159,6 +204,15 @@ fn column(name: &str, kind: ColumnKind, slot: usize, type_oid: Option<Oid>) -> C
 // Field order fixes the physical column IDs. Underscore fields participate in
 // storage and recovery, but never in name resolution or star expansion.
 macro_rules! field_type {
+    (AclArray) => {
+        Some(Oid::ACL_ITEM_ARRAY)
+    };
+    (NullableAclArray) => {
+        Some(Oid::ACL_ITEM_ARRAY)
+    };
+    (NullableText) => {
+        Some(Oid::TEXT)
+    };
     (Filenode) => {
         Some(Oid::OID)
     };
@@ -174,6 +228,9 @@ macro_rules! field_type {
 }
 
 macro_rules! stored {
+    (AclArray) => { Acl };
+    (NullableAclArray) => { Option<Acl> };
+    (NullableText) => { Option<String> };
     (Filenode) => { LocalTabletId };
     (OID) => { Oid };
     (REGPROC) => { Oid };
@@ -262,8 +319,14 @@ macro_rules! relations {
                 ],
                 validate: super::storage::validate_records::<$row>,
                 schema: || {
-                    let mut columns = vec![column(stringify!($key), i64::KIND, 0, field_type!($key_ty))];
-                    $(columns.push(column(stringify!($field), <stored!($ty)>::KIND, columns.len(), field_type!($ty)));)+
+                    let mut columns = vec![column(stringify!($key), i64::KIND, 0, field_type!($key_ty), false)];
+                    $(columns.push(column(
+                        stringify!($field),
+                        <stored!($ty)>::KIND,
+                        columns.len(),
+                        field_type!($ty),
+                        <stored!($ty)>::NULLABLE,
+                    ));)+
                     VersionedColumns::initial(columns)
                 }
             };
@@ -284,7 +347,9 @@ macro_rules! relations {
                 let mut encoder = Encoder::with_capacity(128);
                 let mut id = 16;
                 $(id += 1;
-                encoder.push(id, Some(&self.$field.field_bytes())).ok_or(Error::InvalidCatalog)?;)+
+                encoder
+                    .push(id, self.$field.field_bytes().as_deref())
+                    .ok_or(Error::InvalidCatalog)?;)+
                 encoder.finish_image(0).ok_or(Error::InvalidCatalog)
             }
             fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
@@ -294,7 +359,7 @@ macro_rules! relations {
                 $(id += 1;
                 let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
                 if id != actual {return Err(bad());}
-                let $field = <stored!($ty)>::parse(raw.ok_or_else(bad)?).ok_or_else(bad)?;)+
+                let $field = <stored!($ty)>::parse(raw).ok_or_else(bad)?;)+
                 if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&[0;4][..])))
                     || fields.next_encoded_field() != Some(None)
                 {
@@ -353,29 +418,38 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
 
 relations! {
     table Database pg_database 1262 true {
-        oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL,
+        oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL, datacl: NullableAclArray,
     }
     primary 2672 pg_database_oid_index (oid);
     index 2671 pg_database_datname_index (datname) true;
 
     table Role pg_authid 1260 true {
         oid: OID, rolname: NAME, rolsuper: BOOL, rolcanlogin: BOOL,
+        rolinherit: BOOL, rolcreaterole: BOOL, rolcreatedb: BOOL, rolreplication: BOOL,
+        rolconnlimit: INT4, rolpassword: NullableText, rolvaliduntil: NullableText,
+        rolbypassrls: BOOL, rolconfig: NullableText,
     }
     primary 2677 pg_authid_oid_index (oid);
     index 2676 pg_authid_rolname_index (rolname) true;
 
     table Membership pg_auth_members 1261 true {
         oid: OID, roleid: OID, member: OID, grantor: OID,
+        admin_option: BOOL, inherit_option: BOOL, set_option: BOOL,
     }
     primary 6303 pg_auth_members_oid_index (oid);
+    index 2694 pg_auth_members_role_member_index (roleid, member, grantor) true;
+    index 2695 pg_auth_members_member_role_index (member, roleid, grantor) true;
+    index 6302 pg_auth_members_grantor_index (grantor) false;
 
     table SharedDependency pg_shdepend 1214 true {
         _key: HiddenInt, dbid: OID, classid: OID, objid: OID, refclassid: OID, refobjid: OID,
         deptype: CHAR,
     }
+    index 1232 pg_shdepend_depender_index (dbid, classid, objid) false;
+    index 1233 pg_shdepend_reference_index (refclassid, refobjid) false;
 
     table Namespace pg_namespace 2615 false {
-        oid: OID, nspname: NAME, nspowner: OID,
+        oid: OID, nspname: NAME, nspowner: OID, nspacl: NullableAclArray,
     }
     primary 2685 pg_namespace_oid_index (oid);
     index 2684 pg_namespace_nspname_index (nspname) true;
@@ -384,7 +458,7 @@ relations! {
         oid: OID, relname: NAME, relnamespace: OID, reltype: OID, relowner: OID,
         relfilenode: Filenode, relkind: CHAR, relnatts: INT2, relhasindex: BOOL,
         relisshared: BOOL, relpersistence: CHAR, relispartition: BOOL, relhasrules: BOOL, _revision: HiddenInt,
-        _generation: HiddenInt,
+        _generation: HiddenInt, relacl: NullableAclArray,
     }
     primary 2662 pg_class_oid_index (oid);
     index 2663 pg_class_relname_nsp_index (relname, relnamespace) true;
@@ -394,14 +468,23 @@ relations! {
         attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, atttypmod: INT4, attcollation: OID,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
-        _missing: HiddenBytes, _has_missing: HiddenInt,
+        _missing: HiddenBytes, _has_missing: HiddenInt, attacl: NullableAclArray,
     }
     primary 2659 pg_attribute_relid_attnum_index (attrelid, attnum);
     index 2658 pg_attribute_relid_attnam_index (attrelid, attname) true;
 
+    table DefaultAcl pg_default_acl 826 false {
+        oid: OID, defaclrole: OID, defaclnamespace: OID,
+        defaclobjtype: CHAR, defaclacl: AclArray,
+    }
+    primary 828 pg_default_acl_oid_index (oid);
+    index 827 pg_default_acl_role_nsp_obj_index
+        (defaclrole, defaclnamespace, defaclobjtype) true;
+
     table TypeDefinition pg_type 1247 false {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
+        typacl: NullableAclArray,
     }
     primary 2703 pg_type_oid_index (oid);
     index 2704 pg_type_typname_nsp_index (typname, typnamespace) true;
@@ -456,7 +539,7 @@ relations! {
 
     table Proc pg_proc 1255 false {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
-        proargtypes: OID_VECTOR,
+        proargtypes: OID_VECTOR, proacl: NullableAclArray,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true;
@@ -504,6 +587,65 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
                     c.definition.name == key.as_bytes() && c.definition.sql_type.is_some()
                 }));
             }
+        }
+    }
+}
+
+#[test]
+fn nullable_acl_fields_round_trip() {
+    let acl = Acl::from_iter([AclItem::new(
+        Oid(20),
+        Oid(10),
+        catalog_types::acl::ACL_SELECT,
+        catalog_types::acl::ACL_SELECT,
+    )]);
+    let database = Database {
+        oid: Oid(5),
+        datname: "app".into(),
+        datdba: Oid(10),
+        datallowconn: 1,
+        datacl: Some(acl),
+    };
+    let bytes = database.encode().unwrap();
+    assert_eq!(Database::decode(5, &bytes).unwrap(), database);
+
+    let null = Database {
+        datacl: None,
+        ..database
+    };
+    let bytes = null.encode().unwrap();
+    assert_eq!(Database::decode(5, &bytes).unwrap(), null);
+}
+
+#[test]
+fn default_acl_table_is_registered() {
+    let definition = TABLES
+        .iter()
+        .find(|definition| definition.name == "pg_default_acl")
+        .expect("pg_default_acl must be a catalog table");
+    assert_eq!(definition.oid, Oid(826));
+    assert_eq!(definition.indexes.len(), 2);
+    let schema = (definition.schema)();
+    let names: Vec<_> = schema
+        .columns
+        .iter()
+        .map(|column| String::from_utf8_lossy(&column.definition.name).into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "oid",
+            "defaclrole",
+            "defaclnamespace",
+            "defaclobjtype",
+            "defaclacl"
+        ]
+    );
+    // Every catalog column is visible and declared, including nullable ones.
+    for table in TABLES {
+        for column in &(table.schema)().columns {
+            let def = &column.definition;
+            assert_eq!(def.visible, def.sql_type.is_some(), "{}", table.name);
         }
     }
 }
