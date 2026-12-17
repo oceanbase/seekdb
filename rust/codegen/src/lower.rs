@@ -24,9 +24,10 @@ use executor::plan::{
     AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
+use sql_types::postgres::routines::{AggregateDefinition, Implementation};
 use sql_types::{ColumnDesc, RowLayout};
 use query::{
-    Expr, SortKey, Predicate, TargetEntry, WindowFunction,
+    Expr, SortKey, Predicate, TargetEntry,
 };
 use super::access::AccessStrategy;
 mod projection;
@@ -85,7 +86,7 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
 }
 
 pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
-    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<sql_types::postgres::routines::AggregateDefinition, E>,
+    resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
@@ -126,9 +127,9 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         output.push(descriptor.clone());
         let (expression, column) = match &item.expression {
             Expr::Window(expression) => {
-                if window.is_some() || expression.function.window() != Some(WindowFunction::RowNumber)
+                if window.is_some()
+                    || expression.function.implementation() != Some(Implementation::RowNumber)
                     || !expression.arguments.is_empty() || expression.frame_written
-                    || expression.distinct || expression.ignore_nulls
                 {
                     return Err(LoweringError::Unsupported.into());
                 }

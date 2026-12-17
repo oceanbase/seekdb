@@ -129,7 +129,7 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
 
 #[test]
 fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
-    use ::query::{BoundFunction, Predicate, ProcedureRef};
+    use ::query::{ComparisonOperator, Predicate, ProcedureRef};
     use catalog::Oid;
 
     let dir = tempfile::tempdir().unwrap();
@@ -140,7 +140,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     let bytes = store(&instance, b"SELECT id FROM t WHERE id=2").unwrap();
     let mut query_tree = load(&instance, &bytes).unwrap();
     rewrite::query(&mut query_tree);
-    let [Predicate::Compare { operator: BoundFunction::Catalog(procedure), .. }] =
+    let [Predicate::Compare { operator: ComparisonOperator::Catalog(procedure), .. }] =
         query_tree.filter.as_slice() else { panic!("missing comparison") };
     assert_eq!(*procedure, ProcedureRef { oid: Oid(474), operator: Some(Oid(416)) });
 
@@ -235,7 +235,7 @@ fn renamed_aggregate_uses_its_catalog_kind() {
 }
 
 #[test]
-fn overload_selection_precedes_function_kind_and_native_extensions() {
+fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
     use catalog::Oid;
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
@@ -249,12 +249,14 @@ fn overload_selection_precedes_function_kind_and_native_extensions() {
     let snapshot = engine.catalog_snapshot(tx).unwrap();
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &snapshot);
-    // One spelling now denotes a scalar, an aggregate and a window function.
+    // Keep collation(any) visible alongside scalar, aggregate and window overloads.
     for oid in [871, 2108, 3100] {
         edit.rename_procedure_for_test(Oid(oid), "collation").unwrap();
     }
     let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
     assert_eq!(query(&mut session, "SELECT collation('abc'::text)").unwrap(), [vec![expected]]);
+    let binary = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"binary").unwrap();
+    assert_eq!(query(&mut session, "SELECT collation(true)").unwrap(), [vec![binary]]);
     assert_eq!(query(&mut session, "SELECT collation(id) FROM items").unwrap(),
                [vec![ScalarValue::bigint(7)]]);
     assert_eq!(query(&mut session, "SELECT collation() OVER (ORDER BY id) FROM items").unwrap(),
@@ -275,6 +277,30 @@ fn renamed_scalar_uses_its_catalog_kind() {
     let expected = ScalarValue::from_bytes(&catalog::Oid::TEXT.sql_type(), b"ABC").unwrap();
     check_procedure_rename("upper", 871, "SELECT pg_catalog.upper('abc')", &[vec![expected.clone()]]);
     check_procedure_rename("concat", 3058, "SELECT concat('A', NULL, 'B', 'C')", &[vec![expected]]);
+}
+
+#[test]
+fn character_metadata_calls_retain_the_visible_procedure_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let engine = instance.main.engine();
+    let db = database(engine);
+    let snapshot = engine.snapshot(None).unwrap();
+    let resolver = db.resolver(&snapshot);
+    let stored = store(&instance, br#"SELECT pg_catalog.charset('a'), "collation"(NULL)"#).unwrap();
+    let restored = load(&instance, &stored).unwrap();
+    let calls = [("charset", "utf8mb4"), ("collation", "C")];
+    assert_eq!(restored.projection.len(), calls.len());
+    for (column, (name, label)) in restored.projection.iter().zip(calls) {
+        let Expr::Call { function: Function::Procedure(procedure), .. } = &column.expression else {
+            panic!("expected a catalog call for {name}");
+        };
+        assert_eq!(resolver.procedure_oids(name).unwrap(), [procedure.oid]);
+        assert_eq!(procedure.operator, None);
+
+        let expected = ScalarValue::from_bytes(&catalog::Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
+        check_procedure_rename(name, procedure.oid.0, &format!("SELECT {name}('abc')"), &[vec![expected]]);
+    }
 }
 
 #[test]
@@ -328,7 +354,6 @@ fn aggregate_transition_and_initial_state_follow_the_visible_catalog() {
 
 #[test]
 fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
-    use ::query::BoundFunction;
     use catalog::Oid;
 
     let dir = tempfile::tempdir().unwrap();
@@ -337,14 +362,14 @@ fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     let tree = load(&instance, &bytes).unwrap();
     for (item, expected) in tree.projection.iter().zip([2803, 2147, 2108, 2107]) {
         let Expr::Aggregate(call) = &item.expression else { panic!("expected aggregate") };
-        let BoundFunction::Catalog(procedure) = call.function else { panic!("missing identity") };
-        assert_eq!(procedure.oid, Oid(expected));
+        assert_eq!(call.function.oid, Oid(expected));
+        assert_eq!(call.function.operator, None);
     }
     let window = store(&instance, b"SELECT row_number() OVER ()").unwrap();
     let tree = load(&instance, &window).unwrap();
     let Expr::Window(call) = &tree.projection[0].expression else { panic!("expected window") };
-    let BoundFunction::Catalog(procedure) = call.function else { panic!("missing identity") };
-    assert_eq!(procedure.oid, Oid(3100));
+    assert_eq!(call.function.oid, Oid(3100));
+    assert_eq!(call.function.operator, None);
     // count(*) also returns int8 without arguments, but is not a window procedure.
     let invalid = String::from_utf8(window).unwrap().replace("3100", "2803");
     assert!(matches!(load(&instance, invalid.as_bytes()), Err(codec::Error::InvalidDefinition)));
@@ -427,7 +452,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q5\n"));
+    assert!(encoded.starts_with("Q6\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.
@@ -446,7 +471,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
             "{invalid}"
         );
     }
-    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}"] {
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}", b"Q5\n{}"] {
         assert!(matches!(
             load(&instance, old),
             Err(codec::Error::UnknownFormat)

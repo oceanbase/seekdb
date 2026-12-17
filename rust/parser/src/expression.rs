@@ -20,7 +20,7 @@ pub use sql_types::expression::{
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
-    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, NthOrigin, NullTreatment, OdbcAction, TypeName,
+    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, OdbcAction, TypeName,
     TypeSyntax, UnaryOperator, VariableScope, VectorMetric,
 };
 use crate::node::{Kind, Node};
@@ -396,11 +396,6 @@ pub fn call_name(call: &Node) -> &str {
         Kind::VectorDistance => "vector_distance",
         Kind::VectorSimilarity => "vector_similarity",
         Kind::Point => "point",
-        Kind::FirstValue => "first_value",
-        Kind::LastValue => "last_value",
-        Kind::NthValue => "nth_value",
-        Kind::Lead => "lead",
-        Kind::Lag => "lag",
         _ => unreachable!(),
     }
 }
@@ -663,8 +658,6 @@ impl Node {
             ("conv", 3, 3, StringEdit(StringEditFunction::ConvertBase)),
             ("to_base64", 1, 1, StringEdit(StringEditFunction::ToBase64)),
             ("from_base64", 1, 1, StringEdit(StringEditFunction::FromBase64)),
-            ("charset", 1, 1, StringEdit(StringEditFunction::Charset)),
-            ("collation", 1, 1, StringEdit(StringEditFunction::CollationName)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),
@@ -706,27 +699,10 @@ impl Node {
         self.unparenthesized().kind == Kind::MatchScore
     }
 
-    pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
-        let node = self.unparenthesized();
-        (node.kind(), call_arguments(node), aggregate_quantifier(node))
-    }
-
-    pub fn aggregate_sort_keys(&self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'_>> {
-        aggregate_order(self.unparenthesized()).iter().map(crate::query::sort_key)
-    }
-
-    pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
+    fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
         let node = self.unparenthesized();
         (node.kind == Kind::WindowFunction)
             .then(|| (window_function(node), WindowSpec(window_definition(node))))
-    }
-
-    pub fn window_modifiers(&self) -> (NullTreatment, NthOrigin) {
-        (window_null_treatment(self), window_nth_origin(self))
-    }
-
-    pub fn call_name(&self) -> &str {
-        call_name(self)
     }
 
     pub fn named_window(&self) -> Option<(&[u8], WindowSpec<'_>)> {
@@ -1248,24 +1224,6 @@ pub(crate) fn named_window_name(window: &Node) -> &Node {
 }
 pub(crate) fn named_window_definition(window: &Node) -> &Node {
     &window.children[1]
-}
-pub(crate) fn window_null_treatment(function: &Node) -> NullTreatment {
-    if child(function, Kind::Ignore).is_some() {
-        NullTreatment::Ignore
-    } else if child(function, Kind::Respect).is_some() {
-        NullTreatment::Respect
-    } else {
-        NullTreatment::Unspecified
-    }
-}
-pub(crate) fn window_nth_origin(function: &Node) -> NthOrigin {
-    if child(function, Kind::First).is_some() {
-        NthOrigin::First
-    } else if child(function, Kind::Last).is_some() {
-        NthOrigin::Last
-    } else {
-        NthOrigin::Unspecified
-    }
 }
 pub(crate) fn frame_unit(frame: &Node) -> FrameUnit {
     if frame.children[0].value == 1 {

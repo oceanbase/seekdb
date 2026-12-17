@@ -60,8 +60,8 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q5 stores comparison operators and casts by catalog identity.
-const FORMAT: &[u8] = b"Q5\n";
+/// Q6 stores aggregate and window calls directly by procedure identity.
+const FORMAT: &[u8] = b"Q6\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.

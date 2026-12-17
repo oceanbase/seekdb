@@ -178,20 +178,6 @@ pub struct TypeSyntax<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NullTreatment {
-    Unspecified,
-    Respect,
-    Ignore,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NthOrigin {
-    Unspecified,
-    First,
-    Last,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorMetric {
     Unspecified,
     Cosine,

@@ -7,6 +7,8 @@ k
 1
 proname
 int4eq
+encoding	sort_order
+utf8mb4	C
 k	n
 1	10
 2	25
@@ -14,6 +16,8 @@ setting
 inside
 nested
 inside/local
+encoding	sort_order
+utf8mb4	C
 operator_oid	function_oid	proname	proargtypes	prorettype
 96	65	int4eq	23 23	16
 k	n

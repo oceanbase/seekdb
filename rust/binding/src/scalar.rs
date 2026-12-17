@@ -28,7 +28,6 @@ use query::{
     StringLengthKind, TrimFunction,
 };
 
-use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{
@@ -38,7 +37,6 @@ use crate::predicate::PredicateInput;
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::type_rules::merge_string_collation;
 use crate::types::{self, ColumnWidth, StringShape};
-use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator,
     BoundParameter, ColumnScope, Expr, LiteralForm, ParameterLookup,
@@ -156,8 +154,6 @@ pub(crate) enum OperandInput<'sql> {
         name: &'sql [u8],
     },
     Case(Box<CaseInput<'sql>>),
-    Aggregate(AggregateInput<'sql>),
-    Window(WindowInput<'sql>),
     Predicate(Box<PredicateInput<'sql>>),
     Row(Vec<Self>),
     Subquery(&'sql Node),
@@ -494,14 +490,6 @@ impl<'sql> OperandInput<'sql> {
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
         }
-        if !context.catalog_types {
-            if let Some(aggregate) = AggregateInput::read(node, context, depth) {
-                return Some(Self::Aggregate(aggregate));
-            }
-            if let Some(window) = WindowInput::read(node, context, depth) {
-                return Some(Self::Window(window));
-            }
-        }
         if let Some((schema, symbol, args)) = node.qualified_operator() {
             let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
                 .collect::<Option<Box<[_]>>>()?;
@@ -554,8 +542,6 @@ impl<'sql> OperandInput<'sql> {
             Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Call(call) => call.references_column(),
-            Self::Aggregate(aggregate) => aggregate.references_column(),
-            Self::Window(window) => window.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
             Self::Row(items) => items.iter().any(Self::references_column),
             _ => false,
@@ -1220,8 +1206,6 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::Call(call) => return call.bind(scope, context, location, parameters),
-            Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
-            Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Collate { value, name } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -1948,7 +1932,7 @@ impl StringBounds {
     }
 }
 
-pub(super) fn bind_string_edit(
+fn bind_string_edit(
     function: StringEditFunction,
     name: &str,
     operands: Vec<Expr>,
@@ -1974,17 +1958,6 @@ fn string_edit_type(
         return None;
     }
     let source = &operands[0];
-    if matches!(
-        function,
-        StringEditFunction::Charset | StringEditFunction::CollationName
-    ) {
-        known_collation_input(source)?;
-        return StringBounds::new(
-            StringShape::Varying,
-            collation_label_width(TextCollation::DEFAULT.charset().max_bytes_per_char().into()),
-            Some(TextCollation::DEFAULT),
-        );
-    }
     if matches!(
         function,
         StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
@@ -2146,8 +2119,6 @@ fn string_edit_type(
         | StringEditFunction::ConvertBase
         | StringEditFunction::ToBase64
         | StringEditFunction::FromBase64
-        | StringEditFunction::Charset
-        | StringEditFunction::CollationName
         | StringEditFunction::CharacterCodes
         | StringEditFunction::ConvertCharset
         | StringEditFunction::WeightString => unreachable!(),
@@ -2156,10 +2127,6 @@ fn string_edit_type(
 
 fn known_collation_input(input: &Expr) -> Option<()> {
     (input.operand_type().is_some() || crate::set::is_null_output(input)).then_some(())
-}
-
-pub(crate) fn collation_label_width(character_width: i64) -> i32 {
-    (64 * character_width) as i32
 }
 
 fn base_conversion_type(

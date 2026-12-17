@@ -49,7 +49,7 @@ pub use ast::{
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
     BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
     AggregateQuantifier, VariableScope, TypeName, GeometryType,
-    TypeSyntax, NullTreatment, NthOrigin, FrameUnit, FrameBound, FrameIntervalUnit,
+    TypeSyntax, FrameUnit, FrameBound, FrameIntervalUnit,
     WeightStringDefinition, WeightStringLevel,
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
     JsonColumnKind, JsonOptions, JsonStorageDefinition, ParallelPolicy, ReadConsistency, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,

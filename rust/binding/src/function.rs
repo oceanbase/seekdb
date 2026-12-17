@@ -26,7 +26,6 @@ use sql_error::{Diagnostic, SqlState};
 pub(crate) struct CallInput<'sql> {
     schema: Option<&'sql str>,
     pub(super) name: &'sql str,
-    plain: bool,
     arguments: Vec<OperandInput<'sql>>,
     star: bool,
     distinct: bool,
@@ -38,7 +37,6 @@ impl<'sql> CallInput<'sql> {
         Self {
             schema: None,
             name: "current_schema",
-            plain: true,
             arguments: vec![],
             star: false,
             distinct: false,
@@ -89,22 +87,11 @@ impl<'sql> CallInput<'sql> {
         Some(OperandInput::Call(Box::new(Self {
             schema,
             name: syntax.name,
-            plain,
             arguments,
             star,
             distinct: syntax.quantifier == AggregateQuantifier::Distinct,
             window,
         })))
-    }
-
-    /// Compatibility extensions absent from pg_catalog. Only consider
-    /// these for plain calls after catalog lookup finds no candidate.
-    pub(super) fn native_extension(&self) -> Option<query::StringEditFunction> {
-        match (self.plain, self.name, self.arguments.len()) {
-            (true, "charset", 1) => Some(query::StringEditFunction::Charset),
-            (true, "collation", 1) => Some(query::StringEditFunction::CollationName),
-            _ => None,
-        }
     }
 
     pub(super) fn scalar_arguments(&self) -> Option<&[OperandInput<'sql>]> {
@@ -150,9 +137,6 @@ impl<'sql> CallInput<'sql> {
         }
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
         match overload::resolve_call(builtins, self, arguments)? {
-            ResolvedCall::NativeExtension(function, arguments) => Ok(
-                crate::scalar::bind_string_edit(function, self.name, arguments, context),
-            ),
             ResolvedCall::Scalar(value) => {
                 if self.distinct || self.window.is_some() {
                     return Err(wrong_kind(format!(
@@ -193,7 +177,7 @@ impl<'sql> CallInput<'sql> {
                     return Ok(None);
                 }
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
-                    function: query::BoundFunction::Catalog(function.into()),
+                    function: function.into(),
                     arguments,
                     distinct: self.distinct,
                     order: Vec::new(),

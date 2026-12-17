@@ -1454,105 +1454,6 @@ fn parse_query(sql: &[u8]) -> Parsed {
 }
 
 #[test]
-fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
-    let sql = b"SELECT RANK() OVER (PARTITION BY secret ORDER BY Id DESC) FROM db.tab";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let Expr::Window(window) = &query.projection[0].expression else {
-        panic!("expected bound window");
-    };
-    assert!(window.function.window() == Some(WindowFunction::Rank));
-    assert!(matches!(
-        window.specification.partition.as_slice(),
-        [Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
-    ));
-    assert!(matches!(
-        window.specification.order.as_slice(),
-        [SortKey {
-            expression: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
-            descending: true,
-            nulls_first: false,
-        }]
-    ));
-    assert!(matches!(
-        window.return_type.as_ref(),
-        Some(result) if result.integer_width() == Some(IntegerWidth::I64) && !window.nullable
-    ));
-
-    let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::WINDOWING_ERROR
-    ));
-}
-
-#[test]
-fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
-    let sql = b"SELECT n FROM (SELECT NTILE(?) OVER (ORDER BY Id) AS n FROM db.tab) d";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        query.projection[0].expression.try_return_type(),
-        Some(result) if result.integer_width() == Some(IntegerWidth::I64) && query.projection[0].expression.nullable()
-    ));
-}
-
-#[test]
-fn nth_value_preserves_its_input_type_and_extends_nullability() {
-    let sql = b"SELECT n FROM (SELECT NTH_VALUE(secret,?) FROM LAST
-        OVER (ORDER BY Id ROWS 2 PRECEDING) AS n FROM db.tab) d";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        query.projection[0].expression.try_return_type(),
-        Some(result) if result.integer_width() == Some(IntegerWidth::I64) && query.projection[0].expression.nullable()
-    ));
-}
-
-#[test]
-fn resolves_named_window_inheritance_before_applying_its_keys() {
-    let sql = b"SELECT ROW_NUMBER() OVER W1 FROM db.tab
-        WINDOW w1 AS (w2 ORDER BY Id), W2 AS (PARTITION BY secret)";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let Expr::Window(window) = &query.projection[0].expression else {
-        panic!("expected bound window");
-    };
-    assert!(matches!(
-        query.named_window_columns.first(),
-        Some(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))
-    ));
-    assert!(matches!(
-        window.specification.partition.as_slice(),
-        [Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
-    ));
-    assert!(matches!(
-        window.specification.order.as_slice(),
-        [SortKey {
-            expression: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
-            ..
-        }]
-    ));
-
-    let sql = b"SELECT ROW_NUMBER() OVER w FROM db.tab
-        WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if missing_column(&e, b"missing", ColumnScope::NamedWindow)
-    ));
-}
-
-#[test]
 fn binds_visible_column_and_keeps_spelling_and_dependency() {
     let sql = b"SELECT X.iD FROM DB.TAB X";
     let parsed = parse_query(sql);
@@ -2538,45 +2439,10 @@ fn safe_delete_with_limit_requires_a_column_filter() {
 }
 
 #[test]
-fn binds_group_conflicts_and_having_in_clause_order() {
-    let sql = b"SELECT secret AS Id, COUNT(*) AS n FROM db.tab GROUP BY Id HAVING Id>0 AND n>=?";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let grouping = query.grouping.unwrap();
-    assert!(matches!(
-        grouping.keys[0].expression,
-        Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))
-    ));
-    assert!(matches!(
-        &query.having[0],
-        Predicate::Compare { left: Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })), .. }
-    ));
-    assert!(matches!(
-        &query.having[1],
-        Predicate::Compare {
-            left: Expr::OutputRef { index: OutputOrdinal(1), .. },
-            right: Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. }),
-            ..
-        }
-    ));
-    assert_eq!(query.warnings.len(), 2);
-    assert_eq!(query.warnings[0].location, ColumnScope::Group);
-    assert_eq!(query.warnings[1].location, ColumnScope::Having);
-    assert_eq!(query.warnings[0].column, b"Id");
-    assert!(matches!(
-        query.projection[1].expression,
-        Expr::Aggregate(ref aggregate)
-            if aggregate.function == query::BoundFunction::Native(AggregateFunction::Count) && aggregate.arguments.is_empty()
-    ));
-}
-
-#[test]
 fn checks_group_positions_and_having_visibility() {
     for (sql, scope) in [
         (b"SELECT Id FROM db.tab GROUP BY 4294967297".as_slice(), ColumnScope::Group),
-        (b"SELECT COUNT(*) FROM db.tab GROUP BY Id HAVING secret>0".as_slice(), ColumnScope::Having),
+        (b"SELECT Id FROM db.tab GROUP BY Id HAVING secret>0".as_slice(), ColumnScope::Having),
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
@@ -2584,68 +2450,6 @@ fn checks_group_positions_and_having_visibility() {
             Err(e) if matches!(e.downcast_ref(), Some(LookupError::UnknownColumn(_, location)) if *location == scope)
         ));
     }
-}
-
-#[test]
-fn bitwise_aggregates_reject_unsigned_results_in_groups_and_windows() {
-    for sql in [
-        &b"SELECT BIT_OR(Id), BIT_AND(Id), BIT_XOR(Id) FROM db.tab"[..],
-        &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
-    ] {
-        let parsed = parse_query(sql);
-        assert!(
-            matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED)
-        );
-    }
-    let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
-    let parsed = parse_query(sql);
-    assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
-}
-
-#[test]
-fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_lookup() {
-    let context = BindingContext::default();
-    for sql in [
-        &b"SELECT VAR_POP(Id) FROM db.tab"[..],
-        &b"SELECT STDDEV_SAMP(Id) OVER (ORDER BY Id) FROM db.tab"[..],
-    ] {
-        let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, context, &TestCatalog)
-            .unwrap()
-            .unwrap();
-        let column_type = query.projection[0].expression.return_type();
-        assert!(
-            column_type.is_f64()
-                && query.projection[0].expression.nullable()
-        );
-    }
-    for sql in [
-        &b"SELECT STDDEV(DISTINCT absent) FROM db.tab"[..],
-        &b"SELECT VARIANCE(DISTINCT absent) OVER () FROM db.tab"[..],
-    ] {
-        let parsed = parse_query(sql);
-        assert!(matches!(bind_query(parsed.root(), sql, context, &TestCatalog),
-            Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
-    }
-}
-
-#[test]
-fn binds_a_numeric_having_comparison_against_an_aggregate() {
-    let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        &query.having[0],
-        Predicate::Compare {
-            left: Expr::OutputRef { index: OutputOrdinal(1), return_type: Some(column_type), nullable: true, .. },
-            operator: query::ComparisonOperator::Native(Comparison::Gt),
-            ..
-        } if column_type.is_decimal() && column_type.decimal_precision() == Some(42)
-    ));
 }
 
 #[test]

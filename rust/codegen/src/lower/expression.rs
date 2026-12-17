@@ -185,6 +185,19 @@ impl<'a> Lowering<'a> {
             Expr::Call { function, operands, return_type, .. } => {
                 use ::sql_types::postgres::routines::Implementation;
                 match (function.implementation().ok_or(LoweringError::Unsupported)?, operands.as_ref()) {
+                    (operation @ (Implementation::Charset | Implementation::CollationName), [argument]) => {
+                        let collation = argument.try_return_type().and_then(SqlType::text_collation);
+                        let name = if operation == Implementation::Charset {
+                            collation.map(|rule| rule.charset().sql_name())
+                        } else {
+                            Some(collation.map_or("binary", |rule| rule.sql_name()))
+                        };
+                        let text_type = return_type.text_collation().ok_or(LoweringError::Unsupported)?;
+                        let label = name.map(|name| ScalarValue::text(Arc::from(name.as_bytes()), text_type))
+                            .transpose().map_err(|_| LoweringError::Unsupported)?.unwrap_or(ScalarValue::NULL);
+                        // Evaluate the argument even when its declared type determines the label.
+                        PhysicalExprKind::CollationLabel { input: self.expression(argument)?, label }
+                    }
                     (Implementation::Arithmetic(op), [left, right]) => {
                         let ty = return_type.builtin().ok_or(LoweringError::Unsupported)?;
                         let mut lhs = self.expression(left)?;
@@ -291,27 +304,6 @@ impl<'a> Lowering<'a> {
                     return Err(LoweringError::Unsupported);
                 }
                 PhysicalExprKind::Collate { input, target }
-            }
-            Expr::StringEdit {
-                function:
-                    function @ (StringEditFunction::Charset | StringEditFunction::CollationName),
-                operands,
-                ..
-            } => {
-                let [arg] = operands.as_ref() else {
-                    return Err(LoweringError::Unsupported);
-                };
-                let collation = arg.try_return_type().and_then(SqlType::text_collation);
-                let name = match (collation, *function) {
-                    (None, StringEditFunction::Charset) => None,
-                    (None, _) => Some("binary"),
-                    (Some(rule), StringEditFunction::Charset) => Some(rule.charset().sql_name()),
-                    (Some(rule), _) => Some(rule.sql_name()),
-                };
-                let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
-                let label = name.map(|name| ScalarValue::text(Arc::from(name.as_bytes()), text_type))
-                    .transpose().map_err(|_| LoweringError::Unsupported)?.unwrap_or(ScalarValue::NULL);
-                PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             Expr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };

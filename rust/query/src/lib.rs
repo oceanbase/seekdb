@@ -186,7 +186,7 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{BoundFunction, ComparisonOperator, Function, ProcedureRef};
+pub use function::{ComparisonOperator, Function, ProcedureRef};
 pub use ::sql_types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,

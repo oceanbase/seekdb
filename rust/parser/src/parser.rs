@@ -97,6 +97,61 @@ mod tests {
     }
 
     #[test]
+    fn routine_calls_retain_arguments_and_window_syntax_for_binding() {
+        use crate::AggregateQuantifier::{All, Default, Distinct};
+
+        let parse_call = |sql: &str, postgres| {
+            parse(
+                sql.as_bytes(),
+                SqlMode { postgres, ..SqlMode::default() },
+                ParseMode::Expression,
+                StackBounds { low: 0, high: usize::MAX },
+            )
+        };
+        for postgres in [true, false] {
+            for (sql, name, quantifier, arity, window) in [
+                ("count(*)", "count", Default, 1, false),
+                ("sum(DISTINCT amount)", "sum", Distinct, 1, false),
+                ("avg(ALL amount)", "avg", All, 1, false),
+                ("row_number() OVER (ORDER BY amount)", "row_number", Default, 0, true),
+                ("lag(amount) OVER w", "lag", Default, 1, true),
+                ("charset(amount)", "charset", Default, 1, false),
+                ("collation(amount)", "collation", Default, 1, false),
+            ] {
+                let parsed = parse_call(sql, postgres).unwrap_or_else(|_| panic!("{sql}"));
+                let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
+                assert_eq!(syntax.name, name);
+                assert!(syntax.quantifier == quantifier);
+                assert_eq!(syntax.arguments.len(), arity);
+                assert_eq!(syntax.window.is_some(), window);
+            }
+        }
+        for name in ["array_agg", "group_concat", "listagg", "percentile_cont"] {
+            let sql = format!("{name}(amount)");
+            let parsed = parse_call(&sql, true).unwrap_or_else(|_| panic!("{sql}"));
+            let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(syntax.name, name);
+            assert_eq!(syntax.arguments.len(), 1);
+        }
+        for sql in ["array_agg(x ORDER BY y)", "group_concat(x SEPARATOR ',')"] {
+            for postgres in [true, false] {
+                assert!(parse_call(sql, postgres).is_ok(), "{sql}");
+            }
+        }
+        for sql in ["count(DISTINCT *)", "sum(*)", "row_number()", "rank() OVER"] {
+            assert!(parse_call(sql, false).is_err(), "{sql}");
+        }
+        for sql in [
+            "first_value(x) RESPECT NULLS OVER ()",
+            "lag(x IGNORE NULLS, 2) OVER w",
+            "nth_value(x, 2) FROM LAST OVER ()",
+        ] {
+            let parsed = parse_call(sql, false).unwrap_or_else(|_| panic!("{sql}"));
+            assert!(parsed.root().function_syntax().unwrap().window.is_some(), "{sql}");
+        }
+    }
+
+    #[test]
     fn stored_trigger_spans_cover_only_the_table_identifier_and_body() {
         let source = br#"TRIGGER t BEFORE INSERT ON "sc"."a""b" FOR EACH ROW SET NEW.x = 2"#;
         let parsed = parse(

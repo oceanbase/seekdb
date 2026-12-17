@@ -149,15 +149,13 @@ impl Builtins for Catalog {
     }
 }
 
-fn projection<T>(
-    sql: &str,
-    output: impl Fn(query::TargetEntry<'_>) -> T,
-) -> error::Result<Vec<T>> {
+fn inspect_query<T>(sql: &str, inspect: impl FnOnce(Query<'_>) -> T) -> error::Result<T> {
     let input = sql.as_bytes();
     let parsed = parse(
         input,
         SqlMode {
             postgres: true,
+            ansi_quotes: true,
             ..Default::default()
         },
         ParseMode::Sql,
@@ -174,7 +172,14 @@ fn projection<T>(
         &Catalog::default(),
     )?
     .unwrap_or_else(|| panic!("failed to bind {sql}"));
-    Ok(bound.projection.into_iter().map(output).collect())
+    Ok(inspect(bound))
+}
+
+fn projection<T>(
+    sql: &str,
+    output: impl Fn(query::TargetEntry<'_>) -> T,
+) -> error::Result<Vec<T>> {
+    inspect_query(sql, |query| query.projection.into_iter().map(output).collect())
 }
 
 fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
@@ -425,4 +430,198 @@ fn minus_folds_only_into_numeric_literals_before_integer_sizing() {
         Oid::INT4, Oid::INT4, Oid::INT8, Oid::INT8, Oid::INT8,
         Oid::NUMERIC, Oid::NUMERIC, Oid::NUMERIC,
     ].map(Oid::sql_type));
+}
+
+fn procedure(name: &str, args: &[Oid]) -> query::ProcedureRef {
+    let signature = FUNCTIONS.iter().find(|entry| entry.name == name && entry.args == args);
+    (*signature.expect("expected built-in signature")).into()
+}
+
+#[test]
+fn window_calls_bind_partition_and_order_in_the_input_scope() {
+    let sql = r#"SELECT pg_catalog.row_number() OVER (PARTITION BY secret ORDER BY "Id" DESC)
+                 FROM db.tab"#;
+    inspect_query(sql, |query| {
+        let Expr::Window(window) = &query.projection[0].expression else {
+            panic!("expected a window call");
+        };
+        assert_eq!(window.function, procedure("row_number", &[]));
+        assert_eq!(window.return_type, Some(Oid::INT8.sql_type()));
+        assert!(!window.nullable);
+        assert!(matches!(
+            window.specification.partition.as_slice(),
+            [Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))]
+        ));
+        assert!(matches!(
+            window.specification.order.as_slice(),
+            [SortKey {
+                expression: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                descending: true,
+                ..
+            }]
+        ));
+    })
+    .unwrap();
+
+    let error = declarations("SELECT row_number() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab")
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::WINDOWING_ERROR);
+}
+
+#[test]
+fn derived_outputs_use_declared_window_and_aggregate_results() {
+    for (sql, expected, nullable) in [
+        (r#"SELECT n FROM (SELECT row_number() OVER (ORDER BY "Id") AS n FROM db.tab) d"#,
+         Oid::INT8, false),
+        (r#"SELECT n FROM (SELECT sum("Id") AS n FROM db.tab) d"#, Oid::INT8, true),
+        ("SELECT n FROM (SELECT sum(secret) AS n FROM db.tab) d", Oid::NUMERIC, true),
+    ] {
+        let result = projection(sql, |target| (target.sql_type, target.expression.nullable())).unwrap();
+        assert_eq!(result, [(Some(expected.sql_type()), nullable)], "{sql}");
+    }
+}
+
+#[test]
+fn resolves_named_window_inheritance_before_applying_its_keys() {
+    let sql = r#"SELECT row_number() OVER w1 FROM db.tab
+                 WINDOW w1 AS (w2 ORDER BY "Id"), w2 AS (PARTITION BY secret)"#;
+    inspect_query(sql, |query| {
+        let Expr::Window(window) = &query.projection[0].expression else {
+            panic!("expected a window call");
+        };
+        assert!(matches!(
+            query.named_window_columns.first(),
+            Some(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))
+        ));
+        assert!(matches!(
+            window.specification.partition.as_slice(),
+            [Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
+            }))]
+        ));
+        assert!(matches!(
+            window.specification.order.as_slice(),
+            [SortKey {
+                expression: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                descending: false,
+                ..
+            }]
+        ));
+    })
+    .unwrap();
+    let error = declarations(
+        "SELECT row_number() OVER w FROM db.tab
+         WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)",
+    )
+    .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+}
+
+#[test]
+fn aggregate_and_window_names_need_a_visible_signature() {
+    for expression in [
+        "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
+        "var_pop(secret)", "stddev_samp(secret) OVER ()", "rank() OVER ()",
+        "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{sql}");
+    }
+    // Bind arguments before deciding whether a call is an aggregate.
+    for expression in [
+        "stddev(DISTINCT absent)", "variance(DISTINCT absent) OVER ()",
+        "bit_xor(DISTINCT absent) OVER ()",
+    ] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        let error = declarations(&sql).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN, "{sql}");
+    }
+}
+
+#[test]
+fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
+    for (sql, state) in [
+        ("SELECT count()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT sum(1) OVER ()", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT row_number()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT abs(1) OVER ()", SqlState::WRONG_OBJECT_TYPE),
+        ("SELECT sum(sum(1))", SqlState::GROUPING_ERROR),
+        ("SELECT sum(row_number() OVER ())", SqlState::GROUPING_ERROR),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, state, "{sql}");
+    }
+}
+
+#[test]
+fn binds_group_conflicts_and_having_in_clause_order() {
+    let sql = r#"SELECT secret AS "Id", count(*) AS n FROM db.tab
+                 GROUP BY "Id" HAVING "Id" > 0 AND n >= $1"#;
+    inspect_query(sql, |query| {
+        let grouping = query.grouping.unwrap();
+        assert!(matches!(
+            grouping.keys[0].expression,
+            Expr::Column(ColumnRef::Column(Var {
+                identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+            }))
+        ));
+        assert!(matches!(
+            &query.having[0],
+            Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(Var {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
+                })),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &query.having[1],
+            Predicate::Compare {
+                left: Expr::OutputRef { index: OutputOrdinal(1), .. },
+                right: Expr::Parameter(BoundParameter::Prepare { sql_type: Some(ty), index: 0 }),
+                ..
+            } if ty.oid() == Oid::INT8
+        ));
+        assert_eq!(query.warnings.len(), 2);
+        assert_eq!(query.warnings[0].location, ColumnScope::Group);
+        assert_eq!(query.warnings[1].location, ColumnScope::Having);
+        assert_eq!(query.warnings[0].column, b"Id");
+        let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
+            panic!("expected an aggregate call");
+        };
+        assert_eq!(aggregate.function, procedure("count", &[]));
+        assert!(aggregate.arguments.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn having_uses_the_resolved_aggregate_and_comparison() {
+    let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
+                 GROUP BY bucket HAVING total > 1"#;
+    inspect_query(sql, |query| {
+        let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
+            panic!("expected an aggregate call");
+        };
+        assert_eq!(aggregate.function, procedure("sum", &[Oid::INT8]));
+        let Predicate::Compare { operator, left, .. } = &query.having[0] else {
+            panic!("expected a comparison");
+        };
+        assert!(matches!(operator, query::ComparisonOperator::Catalog(_)));
+        assert_eq!(operator.operation(), Some(Comparison::Gt));
+        assert!(matches!(left, Expr::OutputRef { index: OutputOrdinal(1), nullable: true, .. }));
+        assert_eq!(left.sql_type(), Some(Oid::NUMERIC.sql_type()));
+    })
+    .unwrap();
+    let error = declarations(r#"SELECT count(*) FROM db.tab GROUP BY "Id" HAVING secret > 0"#)
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
 }

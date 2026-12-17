@@ -18,11 +18,15 @@ def descriptors(result):
     return [(result.ftype(i), result.fmod(i)) for i in range(result.nfields)]
 
 
-def compare_catalog(native, reference, table, fields, key="oid"):
+def compare_catalog(native, reference, table, fields, key="oid", local_rows=()):
     query = f"SELECT {key},{fields} FROM pg_catalog.{table}".encode()
     actual = rows(native.exec_(query))
     expected = rows(reference.exec_(query))
     by_oid = {oid: data for oid, *data in expected}
+    for oid, *data in local_rows:
+        assert oid not in by_oid, (table, oid, "conflicts with PostgreSQL")
+        assert (oid, *data) in actual, (table, oid, "missing local signature", data)
+        by_oid[oid] = data
     # Composite row OIDs are local allocations. Compare their type data by name.
     composites = {data[0]: data for _, *data in expected
                   if table == "pg_type" and data[2] == b"c"}
@@ -164,8 +168,14 @@ def check_seed(native, reference):
     expected = dict(rows(reference.exec_(labels)))
     for oid, label in rows(native.exec_(labels)):
         assert label == expected[oid], (oid, label, expected[oid])
-    procedures = compare_catalog(native, reference, "pg_proc",
-                                 "proname,proargtypes,prorettype,pronargs,oid::regproc,provariadic,prokind")
+    # Check the two local (any) -> text declarations and every PG signature.
+    procedures = compare_catalog(
+        native, reference, "pg_proc",
+        "proname,proargtypes,prorettype,pronargs,oid::regproc,provariadic,prokind",
+        local_rows=[
+            (oid, name, b"2276", b"25", b"1", name, b"0", b"f")
+            for oid, name in ((b"16382", b"charset"), (b"16383", b"collation"))
+        ])
     check_aggregate_catalog(native, reference, procedures, names)
     check_aggregate_results(native, reference)
     check_function_calls(native, reference)

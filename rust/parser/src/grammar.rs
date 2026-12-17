@@ -455,6 +455,7 @@ peg::parser! {
                 modifier:(distinct_keyword() { Node::new(Kind::Distinct,vec![]) })?
                 arguments:expr_list(level+1) order:(kw("order") kw("by") values:(order_item(level+1) ++ ("," _)) { values })?
                 separator:(kw("separator") value:string() { Node::new(Kind::Separator,vec![value]) })? ")" close:position!() _
+                enabled(!mode.postgres || order.is_some() || separator.is_some())
                 window:(kw("over") value:window(level+1) { value })? !(enabled(window.is_none()) kw("over")) {?
                     let end=window.as_ref().map_or(close,|value| value.end);
                     if listagg && window.is_none() { return Err("OVER clause for LISTAGG"); }
@@ -476,8 +477,9 @@ peg::parser! {
             }
             / depth(level) start:position!() !([b'x'|b'X'] "'") parts:expression_name() tail:("." _ "*" end:position!() _ { (None, end) }
                 / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && parts[0].text == "substring")
-                    && !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map","array_agg",
-                    "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","group_concat","listagg","get_format","cast","convert",
+                    && (mode.postgres || !["array_agg","group_concat","listagg"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
+                    && !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map",
+                    "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",
                     "date_add","date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
                     &"(" valid_function(parts.as_slice(),start)
@@ -532,7 +534,8 @@ peg::parser! {
                 / kind:(kw("array") { Kind::ArrayLiteral } / kw("map") { Kind::MapLiteral })
                     "(" _ args:expr_list(level) ")" { Node::callable(kind,args) }
                 / kw("array_agg") "(" _ distinct:(distinct_keyword() { true })? value:expr(level)
-                    order:(kw("order") kw("by") keys:(array_order_item(level) ++ ("," _)) { keys })? ")" {
+                    order:(kw("order") kw("by") keys:(array_order_item(level) ++ ("," _)) { keys })? ")"
+                    enabled(!mode.postgres || order.is_some()) {
                     let mut result=Node::callable(Kind::ArrayAgg,vec![value]);
                     if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
                     if let Some(keys)=order { result.children.push(Node::new(Kind::Order,keys)); }
@@ -988,20 +991,20 @@ peg::parser! {
         }
         rule null_treatment() -> Node = kind:(kw("respect") { Kind::Respect } / kw("ignore") { Kind::Ignore }) kw("nulls") { Node::new(kind,vec![]) }
         rule window_value(level: usize) -> Node
-            = kind:(kw("first_value") { Kind::FirstValue } / kw("last_value") { Kind::LastValue }) "(" _ values:expr_list(level)?
+            = &(kw("first_value") / kw("last_value")) name:qualified_ident() "(" _ values:expr_list(level)?
                 nulls:(value:null_treatment() ")" _ { Some(value) } / ")" _ value:null_treatment()? { value }) {
-                let mut result=Node::callable(kind,values.unwrap_or_default());result.children.extend(nulls);result
+                let mut result=Node::named_call(Kind::Function,Node::name(name),values.unwrap_or_default());result.children.extend(nulls);result
             }
-            / kind:(kw("lead") { Kind::Lead } / kw("lag") { Kind::Lag }) "(" _ first:expr(level)?
+            / &(kw("lead") / kw("lag")) name:qualified_ident() "(" _ first:expr(level)?
                 rest:(enabled(first.is_some()) nulls:null_treatment() rest:("," _ values:expr_list(level) { values })? ")" _ { (rest.unwrap_or_default(),Some(nulls)) }
                     / rest:(enabled(first.is_some()) "," _ values:expr_list(level) { values })? ")" _ nulls:null_treatment()? { (rest.unwrap_or_default(),nulls) }) {
                 let mut arguments:Vec<_>=first.into_iter().collect(); arguments.extend(rest.0);
-                let mut result=Node::callable(kind,arguments);result.children.extend(rest.1);result
+                let mut result=Node::named_call(Kind::Function,Node::name(name),arguments);result.children.extend(rest.1);result
             }
-            / kw("nth_value") "(" _ values:expr_list(level)? ")" _
+            / &kw("nth_value") name:qualified_ident() "(" _ values:expr_list(level)? ")" _
                 from:(kw("from") kind:(kw("first") { Kind::First } / kw("last") { Kind::Last }) { Node::new(kind,vec![]) })?
                 nulls:null_treatment()? {
-                let mut result=Node::callable(Kind::NthValue,values.unwrap_or_default());result.children.extend(from);result.children.extend(nulls);result
+                let mut result=Node::named_call(Kind::Function,Node::name(name),values.unwrap_or_default());result.children.extend(from);result.children.extend(nulls);result
             }
         rule window_bound(level: usize) -> Node
             = kw("current") kw("row") { Node::new(Kind::WindowBound,vec![]).value(1) }

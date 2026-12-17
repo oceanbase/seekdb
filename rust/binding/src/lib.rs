@@ -15,7 +15,6 @@
 mod diagnostic;
 mod overload;
 mod function;
-mod aggregate;
 mod statement;
 mod arithmetic;
 mod case;
@@ -69,7 +68,7 @@ pub use cte::{CommonTableExpr, CommonTableRef};
 use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
 
-pub use aggregate::{Aggregate, AggregateFunction};
+pub use query::Aggregate;
 pub use arithmetic::{decimal_calculation, Arithmetic, ArithmeticOperator};
 pub use case::CaseExpr;
 pub use grouping::{BindingWarning, Grouping};
@@ -104,7 +103,7 @@ pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use view::ViewDefinitions;
 use view::ViewScope;
-pub use window::{WindowSpec, Window, WindowFunction};
+pub use query::{Window, WindowSpec};
 
 fn source_range(node: &Node) -> std::ops::Range<usize> {
     let span = node.span();

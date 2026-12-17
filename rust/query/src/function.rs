@@ -70,7 +70,7 @@ pub struct ProcedureRef {
 }
 
 impl ProcedureRef {
-    fn implementation(self) -> Option<Implementation> {
+    pub fn implementation(self) -> Option<Implementation> {
         routine(self.oid)?.implementation
     }
 }
@@ -97,14 +97,12 @@ impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum BoundFunction<T> {
+pub enum ComparisonOperator {
     Catalog(ProcedureRef),
-    /// Catalog-free expressions cannot be stored as PostgreSQL definitions.
+    /// Comparisons without a pg_operator entry (including <=>) cannot be stored.
     #[serde(skip)]
-    Native(T),
+    Native(Comparison),
 }
-
-pub type ComparisonOperator = BoundFunction<Comparison>;
 
 impl ComparisonOperator {
     pub fn operation(self) -> Option<Comparison> {
@@ -117,18 +115,6 @@ impl ComparisonOperator {
                 Some(operation)
             }
             Self::Native(operation) => Some(operation),
-        }
-    }
-}
-
-impl BoundFunction<super::WindowFunction> {
-    pub fn window(self) -> Option<super::WindowFunction> {
-        match self {
-            Self::Catalog(procedure) => match procedure.implementation()? {
-                Implementation::RowNumber => Some(super::WindowFunction::RowNumber),
-                _ => None,
-            },
-            Self::Native(function) => Some(function),
         }
     }
 }

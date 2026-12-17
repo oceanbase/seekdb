@@ -6,6 +6,15 @@ SELECT a.attname,t.typname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.o
 INSERT INTO typed VALUES(1,10,'a','one'),(2,20,'b','two'),(3,30,'c','three');
 SELECT k FROM typed WHERE k>=1 AND n<30 AND v<>'b' ORDER BY k;
 SELECT p.proname FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
+SELECT pg_catalog.charset(v) AS encoding, "collation"(v) AS sort_order FROM typed WHERE k=1;
+--error 42883
+SELECT charset();
+--error 42809
+SELECT collation(v) OVER () FROM typed;
+--error 22012
+SELECT charset(1/0);
+CREATE VIEW labels AS SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+--let $saved = query_digest("SELECT * FROM pg_rewrite")
 BEGIN;
 UPDATE typed SET n=25 WHERE k=2;
 DELETE FROM typed WHERE n>25;
@@ -15,6 +24,11 @@ SELECT pg_catalog.set_config('application_name',pg_catalog.current_setting('appl
 ROLLBACK;
 --kill
 --start
+if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
+  --die stored function call changed on restart
+}
+SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+DROP VIEW labels;
 SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
 SELECT k,n FROM typed WHERE n>=20 ORDER BY k;
 DROP TABLE typed;

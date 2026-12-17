@@ -171,6 +171,8 @@ pub enum Implementation {
     CurrentSchema,
     TypeOf,
     TypeOfValue(Oid),
+    Charset,
+    CollationName,
     Identity,
     Negate,
     Compare(super::Comparison),
@@ -272,6 +274,11 @@ routines! {
     3100: row_number() -> INT8, RowNumber;
     1402: current_schema() -> NAME, CurrentSchema;
     1619: pg_typeof(ANY) -> REGTYPE, TypeOf;
+
+    // Local compatibility functions. Reserve the last two procedure OIDs
+    // below user allocations, outside the PostgreSQL 19 built-in signatures.
+    16382: charset(ANY) -> TEXT, Charset;
+    16383: collation(ANY) -> TEXT, CollationName;
     714: int2(INT8) -> INT2, Convert;
     480: int4(INT8) -> INT4, Convert;
     652: float4(INT8) -> FLOAT4, Convert;

@@ -79,8 +79,6 @@ pub enum StringEditFunction {
     ConvertBase,
     ToBase64,
     FromBase64,
-    Charset,
-    CollationName,
     CharacterCodes,
     ConvertCharset,
     WeightString,

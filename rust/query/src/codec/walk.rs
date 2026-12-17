@@ -301,10 +301,7 @@ impl<C: Catalog> Context<'_, C> {
                 self.expr(&mut c.otherwise)
             }
             Expr::Aggregate(a) => {
-                let BoundFunction::Catalog(procedure) = a.function else {
-                    return Err(Error::Unsupported);
-                };
-                self.call(procedure, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                self.call(a.function, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
                 self.expressions(&mut a.arguments)?;
                 for key in &mut a.order {
                     self.expr(&mut key.expression)?;
@@ -312,10 +309,7 @@ impl<C: Catalog> Context<'_, C> {
                 Ok(())
             }
             Expr::Window(w) => {
-                let BoundFunction::Catalog(procedure) = w.function else {
-                    return Err(Error::Unsupported);
-                };
-                self.call(procedure, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
+                self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
                 self.expressions(&mut w.arguments)?;
                 self.expressions(&mut w.specification.partition)?;
                 for key in &mut w.specification.order {

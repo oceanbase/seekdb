@@ -114,10 +114,6 @@ pub fn default_expression(node: &Node) -> DefaultExpression<'_> {
             | Kind::If
             | Kind::IsNull
             | Kind::StringConcat
-            | Kind::Sum
-            | Kind::Min
-            | Kind::Max
-            | Kind::Avg
             | Kind::CurrentTime
             | Kind::UtcTimestamp
             | Kind::UtcTime
@@ -240,10 +236,6 @@ impl<'a> DefaultArguments<'a> {
             | Kind::If
             | Kind::IsNull
             | Kind::StringConcat
-            | Kind::Sum
-            | Kind::Min
-            | Kind::Max
-            | Kind::Avg
             | Kind::CurrentTime
             | Kind::UtcTimestamp
             | Kind::UtcTime

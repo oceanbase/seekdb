@@ -511,7 +511,6 @@ fn bind(
 }
 
 pub(super) enum ResolvedCall {
-    NativeExtension(query::StringEditFunction, Vec<Expr>),
     Scalar(Expr),
     Aggregate(Routine, Vec<Expr>),
     Window(Routine, Vec<Expr>),
@@ -537,11 +536,6 @@ pub(super) fn resolve_call(
                 return coerce(catalog, values.into_iter().next().unwrap(), &target, Coercion::Explicit)
                     .map(ResolvedCall::Scalar);
             }
-        }
-    }
-    if candidates.is_empty() {
-        if let Some(function) = syntax.native_extension() {
-            return Ok(ResolvedCall::NativeExtension(function, values));
         }
     }
     let routine = select(catalog, CallName::Function(name), &inputs, candidates)?;
@@ -586,20 +580,29 @@ fn scalar(
         };
         return Ok(call(Function::SessionSchema(proc.into()), vec![value], proc.result.sql_type()));
     }
-    if proc.implementation == Some(Implementation::TypeOf) {
-        let source = input(&values[0])?.unwrap_or(Oid::UNKNOWN);
-        if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
+    if let Some(implementation @ (
+        Implementation::TypeOf | Implementation::Charset | Implementation::CollationName
+    )) = proc.implementation {
+        let [argument] = values.as_slice() else { return Err(sql_error::unsupported()) };
+        let source = input(argument)?.unwrap_or(Oid::UNKNOWN);
+        if source == Oid::UNKNOWN && matches!(argument, Expr::Parameter(_)) {
             return Err(Diagnostic::error(
                 SqlState::INDETERMINATE_DATATYPE,
                 "could not determine data type of parameter",
             )
             .into());
         }
-        return Ok(call(
-            Function::TypeOf(proc.into(), source),
-            values,
-            proc.result.sql_type(),
-        ));
+        if implementation == Implementation::TypeOf {
+            return Ok(call(Function::TypeOf(proc.into(), source), values, proc.result.sql_type()));
+        }
+        // The result is a label in the database's default collation. A
+        // non-collatable input may yield NULL even if its value is non-null.
+        return Ok(Expr::Call {
+            function: proc.into(),
+            operands: values.into(),
+            return_type: proc.result.sql_type(),
+            nullable: true,
+        });
     }
     let result = result_collation(proc.result.sql_type(), values.iter())?;
     let operands = arguments(catalog, proc, values)?;

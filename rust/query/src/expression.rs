@@ -290,27 +290,9 @@ impl TargetEntry<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum AggregateFunction {
-    Count,
-    Sum,
-    Avg,
-    Min,
-    Max,
-    Stddev,
-    StddevPop,
-    StddevSamp,
-    Variance,
-    VarPop,
-    VarSamp,
-    BitAnd,
-    BitOr,
-    BitXor,
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
-    pub function: super::BoundFunction<AggregateFunction>,
+    pub function: super::ProcedureRef,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
     pub order: Vec<SortKey>,
@@ -482,27 +464,10 @@ pub struct LimitValue {
     pub cast_signed: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum WindowFunction {
-    RowNumber,
-    Rank,
-    DenseRank,
-    PercentRank,
-    CumeDist,
-    Ntile,
-    FirstValue,
-    LastValue,
-    NthValue,
-    Lead,
-    Lag,
-    Aggregate(AggregateFunction),
-}
-
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
-    pub function: super::BoundFunction<WindowFunction>,
+    pub function: super::ProcedureRef,
     pub arguments: Vec<Expr>,
-    pub distinct: bool,
     pub return_type: Option<SqlType>,
     pub nullable: bool,
     pub display_width: catalog_types::ColumnWidth,
@@ -510,8 +475,6 @@ pub struct Window {
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
     pub frame_written: bool,
-    pub from_first: bool,
-    pub ignore_nulls: bool,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

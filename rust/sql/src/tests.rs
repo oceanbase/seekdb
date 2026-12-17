@@ -33,20 +33,28 @@ use sql_types::SqlType;
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
-// Only the in-memory mock ReadCatalog has no PostgreSQL resolver.
-pub(super) fn aggregate_fixture(
-    function: query::AggregateFunction,
-    call: &query::Aggregate,
-) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-    use query::AggregateFunction::{Count, Sum};
-    use sql_types::postgres::routines::AggregateDefinition;
-    let (state_type, transition_function, final_function, initial_value) = match (function, call.arguments.as_slice()) {
-        (Count, []) => (Oid::INT8, Oid(1219), Oid::INVALID, Some(0)),
-        (Count, [_]) => (Oid::INT8, Oid(2804), Oid::INVALID, Some(0)),
-        (Sum, [_]) => (Oid::INTERNAL, Oid(2746), Oid(3388), None),
-        _ => return Err(sql_error::unsupported()),
+/// Resolve functions and operators from a real catalog. Only the sample table
+/// and its bounded point reads come from the in-memory test fixture.
+fn postgres_select(source: &[u8], parameter_count: u16) -> crate::CompiledQuery<(), ()> {
+    use crate::catalog::Parameters;
+    let directory = tempfile::tempdir().unwrap();
+    let rows = crate::RowDirectory::open(directory.path(), true).unwrap();
+    let metadata = kv::KVStore::open(directory.path().join("kv")).unwrap();
+    let store = rows.start(kv_api::Store::new(metadata)).unwrap();
+    store.initialize().unwrap();
+    let snapshot = store.engine().snapshot(None).unwrap();
+    let resolver = store.catalog().unwrap().resolver(&snapshot);
+
+    let bounds = StackBounds { low: 0, high: usize::MAX };
+    let parsed = crate::statement::parse_postgres(source, bounds, Default::default())
+        .unwrap_or_else(|_| panic!("parse {}", String::from_utf8_lossy(source)));
+    assert_eq!(parsed.parameter_count().unwrap(), parameter_count);
+    let Statement::Select { query, explain: None } = parsed.classify().unwrap() else {
+        panic!("expected SELECT");
     };
-    Ok(AggregateDefinition { state_type, transition_function, final_function, initial_value })
+    let parameters = if parameter_count == 0 { Parameters::Simple } else { Parameters::Prepared(&[]) };
+    crate::prepare_select(Some(resolver), b"test", query, parameters, || Ok(LocalCatalog))
+        .unwrap_or_else(|error| panic!("plan {}: {error:?}", String::from_utf8_lossy(source)))
 }
 
 fn prepare_select<C: ReadCatalog>(
@@ -338,15 +346,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
 
 #[test]
 fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
-    let compile = |source: Vec<u8>| {
-        let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-            .unwrap_or_else(|_| panic!("failed to parse prepared SELECT"));
-        assert_eq!(statement.parameter_count().unwrap(), 2);
-        let Statement::Select { query, explain: None } = statement.classify()
-            .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
-        prepare_select(b"test", query, true, || Ok(LocalCatalog))
-            .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
-    };
+    let compile = |source: Vec<u8>| postgres_select(&source, 2);
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [ScalarValue; 2]| {
         let mut values = Vec::new();
         plan.execute(&bounds, &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
@@ -359,7 +359,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
 
     let ordered = compile(
-        b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec(),
+        b"SELECT DISTINCT id FROM sample WHERE id BETWEEN $1 AND $2 ORDER BY id DESC".to_vec(),
     );
     let key_type = Oid::INT4.sql_type();
     assert_eq!(
@@ -367,45 +367,46 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
         [Some(key_type.clone()), Some(key_type)]
     );
     assert_eq!(
-        run(&ordered, [ScalarValue::bigint(1), ScalarValue::bigint(3)]),
+        run(&ordered, [ScalarValue::integer(1), ScalarValue::integer(3)]),
         [
             vec![ScalarValue::integer(3)],
             vec![ScalarValue::integer(2)],
             vec![ScalarValue::integer(1)]
         ],
     );
-    assert!(run(&ordered, [ScalarValue::bigint(3), ScalarValue::bigint(1)]).is_empty());
-    assert!(run(&ordered, [ScalarValue::NULL, ScalarValue::bigint(1)]).is_empty());
+    assert!(run(&ordered, [ScalarValue::integer(3), ScalarValue::integer(1)]).is_empty());
+    assert!(run(&ordered, [ScalarValue::NULL, ScalarValue::integer(1)]).is_empty());
 
-    let hidden_key = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC LIMIT 2".to_vec());
+    let hidden_key = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN $1 AND $2 ORDER BY id DESC LIMIT 2".to_vec());
     assert_eq!(
-        run(&hidden_key, [ScalarValue::bigint(1), ScalarValue::bigint(3)]),
-        [vec![ScalarValue::bigint(13)], vec![ScalarValue::bigint(12)]],
+        run(&hidden_key, [ScalarValue::integer(1), ScalarValue::integer(3)]),
+        [vec![ScalarValue::integer(13)], vec![ScalarValue::integer(12)]],
     );
 
-    let no_rows = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id LIMIT 0".to_vec());
-    assert!(run(&no_rows, [ScalarValue::bigint(1), ScalarValue::bigint(3)]).is_empty());
+    let no_rows = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN $1 AND $2 ORDER BY id LIMIT 0".to_vec());
+    assert!(run(&no_rows, [ScalarValue::integer(1), ScalarValue::integer(3)]).is_empty());
 
-    let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN ? AND ? ORDER BY v".to_vec());
+    let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN $1 AND $2 ORDER BY v".to_vec());
     assert_eq!(
-        run(&distinct, [ScalarValue::bigint(1), ScalarValue::bigint(4)]),
+        run(&distinct, [ScalarValue::integer(1), ScalarValue::integer(4)]),
         [vec![ScalarValue::boolean(false)], vec![ScalarValue::boolean(true)]],
     );
 
-    let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
+    let sum = compile(b"SELECT SUM(id::bigint) FROM sample WHERE id BETWEEN $1 AND $2".to_vec());
     assert!(sum.columns()[0].descriptor.sql_type.is_decimal());
-    let values = run(&sum, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
-    let value=values[0][0].as_decimal().unwrap().unwrap();
+    let values = run(&sum, [ScalarValue::integer(1), ScalarValue::integer(3)]);
+    let value = values[0][0].as_decimal().unwrap().unwrap();
     assert_eq!(value.to_sql_text(), "6");
-    assert_eq!(run(&sum, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![ScalarValue::NULL]]);
+    assert_eq!(run(&sum, [ScalarValue::integer(3), ScalarValue::integer(1)]), [vec![ScalarValue::NULL]]);
 
-    let count = compile(b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
-    assert!(count.columns()[3].descriptor.sql_type.is_decimal());
-    let values = run(&count, [ScalarValue::bigint(1), ScalarValue::bigint(3)]);
-    assert_eq!(&values[0][..3], [ScalarValue::bigint(3),ScalarValue::bigint(3),ScalarValue::bigint(0)]);
-    let total=values[0][3].as_decimal().unwrap().unwrap();
-    assert_eq!(total.to_sql_text(), "6");
-    assert_eq!(run(&count, [ScalarValue::bigint(3), ScalarValue::bigint(1)]), [vec![
+    let count = compile(
+        b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN $1 AND $2".to_vec(),
+    );
+    assert_eq!(count.columns()[3].descriptor.sql_type.oid(), Oid::INT8);
+    assert_eq!(run(&count, [ScalarValue::integer(1), ScalarValue::integer(3)]), [vec![
+        ScalarValue::bigint(3), ScalarValue::bigint(3), ScalarValue::bigint(0), ScalarValue::bigint(6),
+    ]]);
+    assert_eq!(run(&count, [ScalarValue::integer(3), ScalarValue::integer(1)]), [vec![
         ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::bigint(0), ScalarValue::NULL,
     ]]);
 }
@@ -742,12 +743,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
 fn row_number_uses_window_order_and_retains_partition_state() {
     let sql = b"SELECT id, ROW_NUMBER() OVER (PARTITION BY id % 2 ORDER BY id DESC) AS n \
         FROM sample WHERE id BETWEEN 1 AND 4 ORDER BY id";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let plan = postgres_select(sql, 0);
     assert!(!plan.columns()[1].descriptor.nullable);
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
@@ -866,12 +862,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
 #[test]
 fn grouped_counts_pull_across_multiple_output_batches() {
     let sql = b"SELECT id, COUNT(*), COUNT(id) FROM sample WHERE id BETWEEN 1 AND 4 GROUP BY id ORDER BY id DESC";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let plan = postgres_select(sql, 0);
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for id in (1..=4).rev() {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
@@ -1121,11 +1112,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
 #[test]
 fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     let run = |sql: &str| {
-        let stmt = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, Default::default())
-            .unwrap_or_else(|_| panic!("parse {sql}"));
-        let Statement::Select { query, .. } = stmt.classify().unwrap_or_else(|_| panic!("classify {sql}"))
-            else { panic!("expected SELECT") };
-        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("bind {sql}"));
+        let plan = postgres_select(sql.as_bytes(), 0);
         let mut rows = Vec::new();
         plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? { rows.extend(batch); }
@@ -1138,6 +1125,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     let [row] = rows.as_slice() else {
         panic!("expected a single row");
     };
+    assert!(columns[..7].iter().all(|column| column.descriptor.sql_type.oid() == Oid::TEXT));
     for ((label, column), expected) in
         row[..4]
             .iter()
@@ -1149,10 +1137,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
             if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT)
         );
     }
-    assert!(row[4..7]
-        .iter()
-        .zip(&columns[4..7])
-        .all(|(value, column)| value.is_null() && column.descriptor.sql_type.max_chars().is_some()));
+    assert!(row[4..7].iter().all(ScalarValue::is_null));
     assert_eq!(&row[7..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
