@@ -361,9 +361,10 @@ def check_type_metadata(client):
         assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
         assert result.param_type(0) == (supplied or 23)
         assert result.param_type(0) in types
-    # A client-provided OID must not leak into ParameterDescription without a type row.
-    unknown = pg.prepare(b"unregistered", b"SELECT j FROM type_probe WHERE j=$1", [1082])
-    assert unknown.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", unknown.error_message
+    # Neither a catalog-only type (date) nor an absent OID has a wire codec.
+    for supplied in (1082, 999999):
+        result = pg.prepare(b"", b"SELECT $1", [supplied])
+        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", result.error_message
     extra = pg.prepare(b"extra_type", b"SELECT 1", [0])
     assert extra.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"08P01", extra.error_message
     # A new relation can reuse a result signature, but a new typmod changes it.
@@ -445,11 +446,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v12"
-    marker.write_bytes(b"pg-catalog-v11")
+    assert version == b"pg-catalog-v13"
+    marker.write_bytes(b"pg-catalog-v12")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v11"
+    assert marker.read_bytes() == b"pg-catalog-v12"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.

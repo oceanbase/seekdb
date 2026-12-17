@@ -15,7 +15,7 @@
 use crate::storage::Records;
 #[cfg(test)]
 use ::sql_types::postgres::routines::Coercion;
-use ::sql_types::postgres::routines::{ProcedureKind, ARITHMETIC, CASTS, CONCAT, FUNCTIONS, UNARY};
+use ::sql_types::postgres::routines::{operator_signatures, ProcedureKind, CASTS, FUNCTIONS};
 use crate::*;
 use catalog_storage::{Bootstrap, LAYOUT_PREFIX, METADATA_TABLET};
 use storage_row::ScanRange;
@@ -26,7 +26,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v12";
+const FORMAT: &[u8] = b"pg-catalog-v13";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -469,37 +469,21 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
 }
 
 fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
-    use ::sql_types::postgres::OPERATORS;
-    let comparisons = OPERATORS.iter().map(|op| {
-        (
-            op.oid,
-            op.operation.symbol(),
-            op.proc_oid,
-            op.function,
-            &op.operands[..],
-            Oid::BOOL,
-        )
-    });
-    let arithmetic = ARITHMETIC.iter().map(|(oid, op, proc)| {
-        (*oid, op.symbol(), proc.oid, proc.name, proc.args, proc.result)
-    });
-    let concat = (Oid(654), "||", CONCAT.oid, CONCAT.name, CONCAT.args, CONCAT.result);
-    let unary=UNARY.iter().map(|(oid,symbol,p)|(*oid,*symbol,p.oid,p.name,p.args,p.result));
-    comparisons.chain(arithmetic).chain([concat]).chain(unary).map(|(oid, symbol, proc_oid, name, args, result)| {
-        let (left, right) = match *args {
+    operator_signatures().map(|(oid, symbol, procedure)| {
+        let (left, right) = match *procedure.args {
             [r] => (Oid::INVALID, r),
             [l, r] => (l, r),
             _ => unreachable!(),
         };
         let function = Proc {
-            prokind: ProcedureKind::Function,
-            provariadic: Oid::INVALID,
-            oid: proc_oid,
-            proname: name.into(),
+            prokind: procedure.kind,
+            provariadic: procedure.variadic,
+            oid: procedure.oid,
+            proname: procedure.name.into(),
             pronamespace: PG_CATALOG,
-            prorettype: result,
-            pronargs: args.len() as i64,
-            proargtypes: argument_vector(args),
+            prorettype: procedure.result,
+            pronargs: procedure.args.len() as i64,
+            proargtypes: argument_vector(procedure.args),
         };
         let operator = Operator {
             oid,
@@ -507,8 +491,8 @@ fn builtin_operators() -> impl Iterator<Item = (Proc, Operator)> {
             oprnamespace: PG_CATALOG,
             oprleft: left,
             oprright: right,
-            oprresult: result,
-            oprcode: proc_oid,
+            oprresult: procedure.result,
+            oprcode: procedure.oid,
         };
         (function, operator)
     })

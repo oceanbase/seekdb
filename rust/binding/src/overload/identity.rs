@@ -67,6 +67,12 @@ pub(super) fn literal(
         "character varying" => (Some("pg_catalog"), "varchar"),
         "char" | "character" => (Some("pg_catalog"), "bpchar"),
         "integer[]" => (Some("pg_catalog"), "_int4"),
+        "text[]" => (Some("pg_catalog"), "_text"),
+        "aclitem[]" => (Some("pg_catalog"), "_aclitem"),
+        "time without time zone" => (Some("pg_catalog"), "time"),
+        "time with time zone" => (Some("pg_catalog"), "timetz"),
+        "timestamp without time zone" => (Some("pg_catalog"), "timestamp"),
+        "timestamp with time zone" => (Some("pg_catalog"), "timestamptz"),
         _ => {
             object = parser::postgres_object_name(raw).ok_or_else(sql_error::syntax)?;
             (object.0.as_deref(), object.1.as_str())

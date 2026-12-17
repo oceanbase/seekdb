@@ -261,6 +261,12 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             ..function
         };
         assert_eq!(resolver.candidates(name, &inputs)?, [selected]);
+        if function.implementation.is_none() {
+            use query::{codec::Catalog, ProcedureRef};
+            let reference = ProcedureRef::from(selected);
+            assert!(matches!(resolver.resolve_procedure(reference), Err(Error::InvalidCatalog)));
+            assert!(ProcedureRef::try_from((function.oid, selected.operator)).is_err());
+        }
     }
 
     // SQL cannot edit these protected relations. Exercise the same primary

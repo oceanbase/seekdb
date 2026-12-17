@@ -156,7 +156,10 @@ impl Resolver<'_, '_> {
             return Ok((support.args, support.result));
         }
         let function = self.procedure_by_oid(oid)?;
-        if function.kind != ProcedureKind::Function || function.variadic != Oid::INVALID {
+        if function.kind != ProcedureKind::Function
+            || function.implementation.is_none()
+            || function.variadic != Oid::INVALID
+        {
             return Err(Error::InvalidCatalog);
         }
         Ok((function.args, function.result))

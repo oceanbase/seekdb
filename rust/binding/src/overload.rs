@@ -61,30 +61,60 @@ fn allowed(
     Ok(coercion(catalog, from, to, context)?.is_some())
 }
 
+/// PostgreSQL func_select_candidate evaluates all unknown positions against
+/// the same candidate set. A category conflict cancels the entire pass.
+fn prefer_unknown_arguments(
+    catalog: &dyn Builtins,
+    inputs: &[Option<Oid>],
+    candidates: &mut Vec<Routine>,
+) -> error::Result<()> {
+    let mut keep = vec![true; candidates.len()];
+    for (index, input) in inputs.iter().enumerate() {
+        if input.is_some() {
+            continue;
+        }
+        let types = candidates
+            .iter()
+            .map(|candidate| catalog.preference(candidate.argument_type(index)))
+            .collect::<error::Result<Vec<_>>>()?;
+        let category = if types.iter().any(|t| t.0 == b'S') {
+            b'S'
+        } else if types.iter().all(|t| t.0 == types[0].0) {
+            types[0].0
+        } else {
+            return Ok(());
+        };
+        let preferred = types.contains(&(category, true));
+        for (retain, preference) in keep.iter_mut().zip(types) {
+            *retain &= preference == (category, preferred);
+        }
+    }
+    if keep.iter().any(|&retain| retain) {
+        let mut keep = keep.into_iter();
+        candidates.retain(|_| keep.next().unwrap());
+    }
+    Ok(())
+}
+
 fn select(
     catalog: &dyn Builtins,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
     candidates: Vec<Routine>,
 ) -> error::Result<Routine> {
-    // The numeric subset omits non-numeric overloads such as unary minus
-    // on intervals. Their presence in PostgreSQL makes these calls ambiguous.
-    if matches!((name, inputs),
-        (CallName::Operator("+" | "-" | "*" | "/"), [None, None])
-        | (CallName::Operator("-"), [None]))
-    {
-        return Err(
-            Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION, "operator is not unique").into(),
-        );
-    }
     let mut best = (0, 0);
     let mut matches = Vec::new();
-    'candidate: for proc in candidates {
-        if !proc.accepts_arity(inputs.len())
-            || !proc.result.is_builtin()
-            || proc.args.iter().any(|arg| !arg.is_builtin())
-        {
+    'candidate: for &proc in &candidates {
+        if !proc.accepts_arity(inputs.len()) {
             return Err(sql_error::unsupported());
+        }
+        // A fixed signature in the same namespace hides an identical
+        // expansion of a variadic function (e.g. jsonb_delete).
+        if proc.expands_variadic() && candidates.iter().any(|other| {
+            !other.expands_variadic() && other.args.len() == inputs.len()
+                && other.args.iter().enumerate().all(|(i, &ty)| ty == proc.argument_type(i))
+        }) {
+            continue;
         }
         let mut score = (0, 0);
         for (index, &source) in inputs.iter().enumerate() {
@@ -109,46 +139,37 @@ fn select(
             matches.push(proc);
         }
     }
-    // For unknown arguments prefer the string category, otherwise require
-    // agreement. Within that category prefer its preferred type.
-    for (i, input) in inputs.iter().enumerate() {
-        if matches.len() <= 1 || input.is_some() {
-            continue;
-        }
-        let types = matches
-            .iter()
-            .map(|p| catalog.preference(p.argument_type(i)))
-            .collect::<error::Result<Vec<_>>>()?;
-        let category = if types.iter().any(|t| t.0 == b'S') {
-            b'S'
-        } else if types.iter().all(|t| t.0 == types[0].0) {
-            types[0].0
-        } else {
-            continue;
-        };
-        let preferred = types.contains(&(category, true));
-        let mut it = types.into_iter();
-        matches.retain(|_| it.next() == Some((category, preferred)));
+    if matches.len() > 1 && inputs.contains(&None) {
+        prefer_unknown_arguments(catalog, inputs, &mut matches)?;
     }
     if matches.len() > 1 && inputs.contains(&None) {
         if let Some(known) = inputs.iter().flatten().copied().next() {
             if inputs.iter().flatten().all(|t| *t == known) {
                 let mut viable = Vec::new();
                 'outer: for p in &matches {
-                    for &arg in p.args {
+                    for index in 0..inputs.len() {
+                        let arg = p.argument_type(index);
                         if arg != Oid::ANY && !allowed(catalog, known, arg, Coercion::Implicit)? {
                             continue 'outer;
                         }
                     }
                     viable.push(*p);
                 }
-                if let [only] = viable.as_slice() {
-                    return Ok(*only);
+                if viable.len() == 1 {
+                    matches = viable;
                 }
             }
         }
     }
     if let [only] = matches.as_slice() {
+        // A declaration contributes to type resolution even without a kernel.
+        // Only the winning signature must be executable.
+        if only.implementation.is_none()
+            || !only.result.supports_value()
+            || only.args.iter().any(|argument| !argument.supports_value())
+        {
+            return Err(sql_error::unsupported());
+        }
         return Ok(*only);
     }
     let (kind, name) = match name {
@@ -302,7 +323,7 @@ pub(crate) fn coerce(
     target: &SqlType,
     context: Coercion,
 ) -> error::Result<Expr> {
-    let to = target.builtin().ok_or_else(sql_error::unsupported)?;
+    let to = target.builtin().filter(|oid| oid.supports_value()).ok_or_else(sql_error::unsupported)?;
     if matches!(to, Oid::REGTYPE | Oid::REGPROC) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             value = Expr::SignedInteger {
@@ -423,7 +444,7 @@ pub(crate) fn comparison_routine(
 ) -> error::Result<Routine> {
     let name = CallName::Operator(operator.symbol());
     let procedure = select(catalog, name, &signature, catalog.candidates(name, &signature)?)?;
-    if procedure.operator.is_none() || !matches!(procedure.implementation, Implementation::Compare(_)) {
+    if procedure.operator.is_none() || !matches!(procedure.implementation, Some(Implementation::Compare(_))) {
         return Err(sql_error::unsupported());
     }
     Ok(procedure)
@@ -554,7 +575,7 @@ fn scalar(
     proc: Routine,
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
-    if proc.implementation == Implementation::CurrentSchema {
+    if proc.implementation == Some(Implementation::CurrentSchema) {
         let value = match catalog.current_schema()? {
             Some(schema) => Expr::Literal(Box::new(query::Literal {
                 bytes: schema.as_bytes().into(),
@@ -565,7 +586,7 @@ fn scalar(
         };
         return Ok(call(Function::SessionSchema(proc.into()), vec![value], proc.result.sql_type()));
     }
-    if proc.implementation == Implementation::TypeOf {
+    if proc.implementation == Some(Implementation::TypeOf) {
         let source = input(&values[0])?.unwrap_or(Oid::UNKNOWN);
         if source == Oid::UNKNOWN && matches!(values[0], Expr::Parameter(_)) {
             return Err(Diagnostic::error(

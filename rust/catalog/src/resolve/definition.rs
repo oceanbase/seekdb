@@ -53,15 +53,13 @@ impl codec::Catalog for Resolver<'_, '_> {
     }
 
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine> {
-        if let Some(operator) = procedure.operator {
-            let function = self.operator_by_oid(operator)?;
-            if function.oid != procedure.oid {
-                return Err(Error::InvalidCatalog);
-            }
-            return Ok(function);
+        let function = match procedure.operator {
+            Some(operator) => self.operator_by_oid(operator)?,
+            None => self.procedure_by_oid(procedure.oid)?,
+        };
+        if function.oid != procedure.oid || function.implementation.is_none() {
+            return Err(Error::InvalidCatalog);
         }
-
-        let function = self.procedure_by_oid(procedure.oid)?;
         if function.kind == ProcedureKind::Aggregate {
             self.aggregate_definition(function)?;
         }

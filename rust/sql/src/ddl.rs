@@ -281,7 +281,7 @@ pub(crate) fn resolve_column_type(
             name: name.to_owned(),
             offset: target.span().start,
         })?;
-    if !oid.is_builtin() {
+    if !oid.supports_value() {
         return Err(sql_error::unsupported());
     }
     Ok(())

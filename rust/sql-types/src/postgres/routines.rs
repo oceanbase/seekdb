@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Implementations keyed by the procedure OIDs in the PostgreSQL 19 seed.
+//! Signatures and available implementations keyed by PostgreSQL 19 procedure OIDs.
 //! SQL names and signatures are resolved against the current database.
 
 use super::Oid;
@@ -210,17 +210,28 @@ pub struct Routine {
     pub name: &'static str,
     pub args: &'static [Oid],
     pub result: Oid,
-    pub implementation: Implementation,
+    /// Declarations without a kernel still participate in overload resolution.
+    pub implementation: Option<Implementation>,
 }
 
 impl Routine {
     pub fn accepts_arity(self, count: usize) -> bool {
-        count == self.args.len() || (self.variadic != Oid::INVALID && count > self.args.len())
+        count == self.args.len() || (self.expands_variadic() && count > self.args.len())
+    }
+
+    /// An operator always takes the arguments declared by pg_operator, even
+    /// if the underlying function accepts variadic calls by name.
+    pub fn expands_variadic(self) -> bool {
+        self.operator.is_none() && self.variadic != Oid::INVALID
     }
 
     /// Expand the trailing variadic type after checking the call's arity.
     pub fn argument_type(self, index: usize) -> Oid {
-        self.args.get(index).copied().unwrap_or(self.variadic)
+        if self.expands_variadic() && index + 1 >= self.args.len() {
+            self.variadic
+        } else {
+            self.args[index]
+        }
     }
 }
 
@@ -243,7 +254,7 @@ macro_rules! routines {
             kind: Implementation::$kind.declared_kind(),
             variadic: routines!(@variadic $($variadic)?),
             operator: None, oid: Oid($id), name: stringify!($name), args: &[$(Oid::$arg),*],
-            result: Oid::$result, implementation: Implementation::$kind,
+            result: Oid::$result, implementation: Some(Implementation::$kind),
         },)+];
     }
 }
@@ -353,14 +364,17 @@ routines! {
     2010: length(BYTEA) -> INT4, Length;
 }
 
+mod declarations;
+use declarations::DECLARATIONS;
+
 macro_rules! arithmetic {
     ($($oid:literal: $op:ident($l:ident, $r:ident) -> $ret:ident, $proc:literal, $name:ident;)+) => {
-        pub const ARITHMETIC: &[(Oid, Arithmetic, Routine)] = &[$((
+        const ARITHMETIC: &[(Oid, Arithmetic, Routine)] = &[$((
             Oid($oid), Arithmetic::$op, Routine {
                 kind: ProcedureKind::Function,
                 variadic: Oid::INVALID,
                 operator: None, oid: Oid($proc), name: stringify!($name), args: &[Oid::$l, Oid::$r],
-                result: Oid::$ret, implementation: Implementation::Arithmetic(Arithmetic::$op),
+                result: Oid::$ret, implementation: Some(Implementation::Arithmetic(Arithmetic::$op)),
             },
         ),)+];
     }
@@ -431,11 +445,11 @@ arithmetic! {
 
 macro_rules! unary {
     ($($ty:ident: $neg:literal, $neg_fn:literal, $neg_name:ident, $pos:literal, $pos_fn:literal, $pos_name:ident;)+) => {
-        pub const UNARY: &[(Oid, &str, Routine)] = &[$(
+        const UNARY: &[(Oid, &str, Routine)] = &[$(
             (Oid($neg), "-", Routine { kind: ProcedureKind::Function, variadic: Oid::INVALID, operator: None, oid: Oid($neg_fn), name: stringify!($neg_name),
-                args: &[Oid::$ty], result: Oid::$ty, implementation: Implementation::Negate}),
+                args: &[Oid::$ty], result: Oid::$ty, implementation: Some(Implementation::Negate)}),
             (Oid($pos), "+", Routine { kind: ProcedureKind::Function, variadic: Oid::INVALID, operator: None, oid: Oid($pos_fn), name: stringify!($pos_name),
-                args: &[Oid::$ty], result: Oid::$ty, implementation: Implementation::Identity}),
+                args: &[Oid::$ty], result: Oid::$ty, implementation: Some(Implementation::Identity)}),
         )+];
     }
 }
@@ -449,7 +463,7 @@ unary! {
     NUMERIC: 1751, 1771, numeric_uminus, 1921, 1915, numeric_uplus;
 }
 
-pub const CONCAT: Routine = Routine {
+const CONCAT: Routine = Routine {
     kind: ProcedureKind::Function,
     variadic: Oid::INVALID,
     operator: None,
@@ -457,7 +471,7 @@ pub const CONCAT: Routine = Routine {
     name: "textcat",
     args: &[Oid::TEXT, Oid::TEXT],
     result: Oid::TEXT,
-    implementation: Implementation::Concat,
+    implementation: Some(Implementation::Concat),
 };
 
 pub fn aggregate_support(oid: Oid) -> Option<&'static super::ProcedureSignature> {
@@ -485,7 +499,9 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
         "char" | "varchar" | "numeric" | "substring" => Owned(format!("pg_catalog.\"{name}\"")),
         // PostgreSQL also declares overloads on types outside the local seed.
         "bool" | "lower" | "upper" => Owned(format!("pg_catalog.{name}")),
-        _ if FUNCTIONS.iter().filter(|p| p.name == name).nth(1).is_some()
+        _ if FUNCTIONS.iter()
+            .chain(DECLARATIONS.iter().map(|(_, _, procedure)| procedure))
+            .filter(|p| p.name == name).nth(1).is_some()
             || super::SESSION_PROCEDURES
                 .iter()
                 .filter(|p| p.name == name)
@@ -498,18 +514,35 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     }
 }
 
+fn comparison_routine(op: &'static super::Operator) -> Routine {
+    Routine {
+        kind: ProcedureKind::Function,
+        variadic: Oid::INVALID,
+        operator: None,
+        oid: op.proc_oid,
+        name: op.function,
+        args: &op.operands,
+        result: Oid::BOOL,
+        implementation: Some(Implementation::Compare(op.operation)),
+    }
+}
+
+/// The catalog seed includes every declaration, independently of execution support.
+pub fn operator_signatures() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
+    let comparisons = super::OPERATORS.iter().map(|op| {
+        (op.oid, op.operation.symbol(), comparison_routine(op))
+    });
+    let arithmetic = ARITHMETIC.iter().map(|(oid, op, procedure)| (*oid, op.symbol(), *procedure));
+    comparisons
+        .chain(arithmetic)
+        .chain([(Oid(654), "||", CONCAT)])
+        .chain(UNARY.iter().copied())
+        .chain(DECLARATIONS.iter().copied())
+}
+
 pub fn routine(oid: Oid) -> Option<Routine> {
     if let Some(op) = super::OPERATORS.iter().find(|op| op.proc_oid == oid) {
-        return Some(Routine {
-            kind: ProcedureKind::Function,
-            variadic: Oid::INVALID,
-            operator: None,
-            oid,
-            name: op.function,
-            args: &op.operands,
-            result: Oid::BOOL,
-            implementation: Implementation::Compare(op.operation),
-        });
+        return Some(comparison_routine(op));
     }
     if oid == CONCAT.oid {
         return Some(CONCAT);
@@ -518,6 +551,7 @@ pub fn routine(oid: Oid) -> Option<Routine> {
         .iter()
         .chain(UNARY.iter().map(|(_, _, p)| p))
         .chain(ARITHMETIC.iter().map(|(_, _, p)| p))
+        .chain(DECLARATIONS.iter().map(|(_, _, p)| p))
         .find(|p| p.oid == oid)
         .copied()
 }

@@ -47,7 +47,7 @@ impl Function {
             // Binary-compatible PG types can still differ in local value layout
             // (e.g. signed int4 versus oid). Convert uses both type OIDs.
             Self::CatalogCast(cast) if cast.function == Oid::INVALID => Implementation::Convert,
-            Self::CatalogCast(cast) => routine(cast.function)?.implementation,
+            Self::CatalogCast(cast) => routine(cast.function)?.implementation?,
             Self::SessionSchema(procedure) if procedure.implementation()? == Implementation::CurrentSchema => {
                 Implementation::Convert
             }
@@ -71,7 +71,7 @@ pub struct ProcedureRef {
 
 impl ProcedureRef {
     fn implementation(self) -> Option<Implementation> {
-        Some(routine(self.oid)?.implementation)
+        routine(self.oid)?.implementation
     }
 }
 
@@ -91,7 +91,7 @@ impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
     type Error = &'static str;
 
     fn try_from((oid, operator): (Oid, Option<Oid>)) -> Result<Self, Self::Error> {
-        routine(oid).ok_or("unknown procedure OID")?;
+        routine(oid).and_then(|p| p.implementation).ok_or("unknown or unsupported procedure OID")?;
         Ok(Self { oid, operator })
     }
 }

@@ -131,6 +131,8 @@ def check_aggregate_results(native, reference):
 
 def check_function_calls(native, reference):
     for expression in (
+            "+NULL, 1 + NULL, NULL * 1, 1.0 / NULL",
+            "'text[]'::regtype, 'time with time zone'::regtype, 'timestamp without time zone'::regtype",
             "concat('a', NULL, 2, true)", "pg_catalog.concat(NULL, NULL)",
             "INT4(2::bigint), INT8(2), INT2(2), FLOAT4(1), Float8(1)",
             "pg_catalog.substr('abc', 0, 2)", "SUBSTR('abc', 2, 1)", "substr('abc', 2)",
@@ -143,7 +145,8 @@ def check_function_calls(native, reference):
             'abs(DISTINCT 1)', 'sum(sum(1))', 'sum(row_number() OVER ())',
             "substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)", "substr('abc', 2) OVER ()",
             "substring('abc', 2) OVER ()", "substring(ALL 'abc', 2)", "substring(*)",
-            "numeric(2)", "varchar(2)",
+            "numeric(2)", "varchar(2)", "true + true", "-NULL", "-'1'",
+            "NULL + NULL", "NULL - NULL", "NULL * NULL", "NULL / NULL", "'1' - '2'",
             '"SUM"(1)', 'concat()', "substring('abc', 1, -1)", '+true'):
         query = f"SELECT {expression}".encode()
         pg, db = reference.exec_(query), native.exec_(query)
@@ -178,10 +181,23 @@ def check_seed(native, reference):
                     "amopfamily,amoplefttype,amoprighttype,amopstrategy,amoppurpose,"
                     "amopopr,amopmethod,amopsortfamily")
     operators = compare_catalog(native, reference, "pg_operator",
-                                "oprname,oprleft,oprright,oprresult,oprcode")
+                                "oprname,oprleft,oprright,oprresult,oprcode,oprcode::oid")
+    # A missing overload can change the result even for a fully supported
+    # expression. Compare the complete set in both directions for these names.
+    arithmetic = {b"+", b"-", b"*", b"/"}
+    expected = rows(reference.exec_(
+        b"SELECT oid FROM pg_catalog.pg_operator WHERE oprname IN ('+', '-', '*', '/')"))
+    assert {oid for oid, name, *_ in operators if name in arithmetic} == {oid for (oid,) in expected}
+    assert {row[-1] for row in operators} <= {row[0] for row in procedures}
     casts = compare_catalog(native, reference, "pg_cast",
                             "castsource,casttarget,castfunc,castcontext,castmethod")
+    numeric = {"int2", "int4", "int8", "float4", "float8", "numeric"}
+    executed = 0
     for _, symbol, left, right, *_ in operators:
+        # Non-numeric arithmetic signatures participate in resolution only.
+        if symbol in arithmetic and any(names[t] not in numeric for t in (left, right) if t != b"0"):
+            continue
+        executed += 1
         lhs = "" if left == b"0" else operand(names[left], 7)
         rhs = operand(names[right], 2)
         compare_expression(native, reference, f"{lhs} {symbol.decode()} {rhs}")
@@ -189,7 +205,14 @@ def check_seed(native, reference):
         value = operand(names[source], 65 if names[source] == "int4" else 2)
         dest = '"char"' if names[target] == "char" else names[target]
         compare_expression(native, reference, f"{value}::{dest}")
-    print(len(operators), "operator and", len(casts), "cast results and descriptors matched")
+    assert executed == 199 and len(operators) - executed == 86
+    for sql in ("SELECT NULL - 'key'::text", "SELECT interval_um(NULL)",
+                "SELECT jsonb_delete(NULL, 'x'::text)", "SELECT NULL::jsonb",
+                "SELECT date(NULL)", "CREATE TABLE unsupported_date(d date)"):
+        result = native.exec_(sql.encode())
+        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", (
+            sql, result.error_message)
+    print(executed, "operator and", len(casts), "cast results and descriptors matched")
 
 
 def prepared(connection, expression, hints):
@@ -212,6 +235,7 @@ def check_parameters(native, reference):
         "$1::int4", "abs($1)", "$1 + 1", "$1 > 2", "$1::varchar(3)", "pg_typeof($1)",
         "pg_typeof($1::int8)", "coalesce($1,1)", "$1::numeric(4,2)", "$1 + 2.3",
         "length($1)", "$1::text", "$1::int4 + $1", "$1 + $2", "$1, $1::int4",
+        "$1 - $2", "$1 * $2", "$1 / $2", "-$1", "+$1",
         "$1::int4, $1::int8", "$1::int4, $1", "$1, $1::int2", "$1::text = $1", "$1 = $1",
     ):
         for hints in ([], [21], [23], [20], [25], [701], [1043], [16]):

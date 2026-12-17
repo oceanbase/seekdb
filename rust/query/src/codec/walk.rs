@@ -177,7 +177,7 @@ impl<C: Catalog> Context<'_, C> {
         };
         let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
         if routine.operator.is_none()
-            || !matches!(routine.implementation, Implementation::Compare(_))
+            || !matches!(routine.implementation, Some(Implementation::Compare(_)))
         {
             return Err(Error::InvalidDefinition);
         }
@@ -259,7 +259,7 @@ impl<C: Catalog> Context<'_, C> {
                         let routine = self.call(
                             procedure, operands, Some(return_type), ProcedureKind::Function,
                         )?;
-                        if routine.implementation != Implementation::TypeOf
+                        if routine.implementation != Some(Implementation::TypeOf)
                             || !source.is_builtin()
                             || operands.len() != 1
                             || !operands[0].matches_type_of(source)

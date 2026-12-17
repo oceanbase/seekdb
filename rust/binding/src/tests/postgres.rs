@@ -15,7 +15,7 @@
 use super::*;
 use crate::catalog::Builtins;
 use ::sql_types::postgres::{
-    routines::{CallName, Cast, ProcedureKind, Routine, ARITHMETIC, CASTS, FUNCTIONS, UNARY},
+    routines::{operator_signatures, CallName, Cast, ProcedureKind, Routine, CASTS, FUNCTIONS},
     Oid,
 };
 use ::sql_types::SqlType;
@@ -24,6 +24,7 @@ use std::cell::OnceCell;
 #[derive(Default)]
 struct Catalog {
     parameter: OnceCell<SqlType>,
+    executable_operators_only: bool,
 }
 
 impl ParameterFacts for Catalog {
@@ -125,22 +126,25 @@ impl Builtins for Catalog {
             CallName::Function(name) => FUNCTIONS
                 .iter()
                 .copied()
+                .chain(operator_signatures().map(|(_, _, procedure)| procedure))
                 .filter(|proc| proc.name == name && proc.accepts_arity(args.len()))
                 .collect(),
-            CallName::Operator("=") => vec![Routine {
-                operator: Some(Oid(98)),
-                ..::sql_types::postgres::routines::routine(Oid(67)).unwrap()
-            }],
-            CallName::Operator(symbol) if args.len() == 1 => UNARY
-                .iter()
-                .filter(|(_, name, _)| *name == symbol)
-                .map(|&(operator, _, proc)| Routine { operator: Some(operator), ..proc })
-                .collect(),
-            CallName::Operator(symbol) => ARITHMETIC
-                .iter()
-                .filter(|(_, op, _)| op.symbol() == symbol)
-                .map(|(_, _, proc)| *proc)
-                .collect(),
+            CallName::Operator(symbol) => {
+                let candidates: Vec<_> = operator_signatures()
+                    .filter(|(_, name, procedure)| {
+                        *name == symbol && procedure.args.len() == args.len()
+                            && (!self.executable_operators_only || procedure.implementation.is_some())
+                    })
+                    .map(|(operator, _, procedure)| Routine { operator: Some(operator), ..procedure })
+                    .collect();
+                // Match the catalog's exact lookup for a single unknown operand.
+                if let [Some(known), None] | [None, Some(known)] = args {
+                    if let Some(exact) = candidates.iter().find(|p| p.args == [*known, *known]) {
+                        return Ok(vec![*exact]);
+                    }
+                }
+                candidates
+            }
         })
     }
 }
@@ -365,6 +369,49 @@ fn unary_operators_preserve_order_and_both_catalog_identities() {
     ] {
         assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, state, "{sql}");
     }
+}
+
+#[test]
+fn unknown_operands_use_the_visible_overloads_before_checking_execution_support() {
+    for expression in [
+        "NULL + NULL", "'1' - '2'", "NULL - NULL", "NULL * NULL", "NULL / NULL", "-NULL",
+    ] {
+        let sql = format!("SELECT {expression}");
+        assert_eq!(
+            diagnostic(&declarations(&sql).unwrap_err()).state,
+            SqlState::AMBIGUOUS_FUNCTION,
+            "{sql}",
+        );
+    }
+    for (sql, expected) in [
+        ("SELECT NULL - 'key'::text", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT interval_um(NULL)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT jsonb_delete(NULL, 'key'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
+    ] {
+        assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");
+    }
+    assert_eq!(declarations("SELECT +NULL, 1 + NULL, NULL * 1").unwrap(),
+        [Oid::FLOAT8, Oid::INT4, Oid::INT4].map(Oid::sql_type));
+}
+
+#[test]
+fn unknown_arithmetic_follows_the_visible_operator_set() {
+    // With only numeric overloads the preferred type wins. Restoring the
+    // other categories makes the very same calls ambiguous.
+    let numeric = Catalog { executable_operators_only: true, ..Catalog::default() };
+    let full = Catalog::default();
+    for symbol in ["+", "-", "*", "/"] {
+        let bind = |catalog: &Catalog| crate::overload::operator(catalog, symbol, Expr::Null, Expr::Null);
+        assert_eq!(bind(&numeric).unwrap().sql_type(), Some(Oid::FLOAT8.sql_type()));
+        let error = bind(&full).err().expect("ambiguous binary operator");
+        assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION, "{symbol}");
+    }
+    let negate = |catalog: &Catalog| crate::overload::unary_operator(catalog, "-", Expr::Null);
+    assert_eq!(negate(&numeric).unwrap().sql_type(), Some(Oid::FLOAT8.sql_type()));
+    let error = negate(&full).err().expect("ambiguous unary operator");
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_FUNCTION);
 }
 
 #[test]
