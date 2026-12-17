@@ -219,7 +219,7 @@ impl Writer<'_> {
 
     fn normalize<'a>(
         &mut self,
-        values: &'a [ScalarValue],
+        mut row: std::borrow::Cow<'a, [ScalarValue]>,
         storage: &Relation,
         assigned: Option<&[u64]>,
     ) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
@@ -230,12 +230,12 @@ impl Writer<'_> {
                 self.resolver.require_execute(oid)?;
             }
         }
-        let mut row = std::borrow::Cow::Borrowed(values);
         for (slot, types) in storage.record_fields() {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
                 continue;
             }
-            row.to_mut()[*slot] = scalar::record::normalize(&values[*slot], types)?;
+            let value = scalar::record::normalize(&row[*slot], types)?;
+            row.to_mut()[*slot] = value;
         }
         for (slot, program) in storage.generated_columns() {
             let value = program.evaluate(&row)?;
@@ -273,15 +273,21 @@ impl<'a> Writer<'a> {
 }
 
 impl StatementRows<'_, '_> {
-    pub(crate) fn insert_with_arbiters(
-        &mut self, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
+    /// Keep the candidate after BEFORE INSERT and generation. EXCLUDED,
+    /// arbiter expressions and duplicate detection must see this exact row.
+    pub(crate) fn insert_with_arbiters<'a>(
+        &mut self, target: &Relation, row: &'a [ScalarValue], arbiters: Option<&[engine::TabletId]>,
+    ) -> error::Result<(bool, std::borrow::Cow<'a, [ScalarValue]>)> {
+        let storage = target.route(row)
+            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, target, row))?;
+        let normalized = self.writer.normalize(storage.leaf_values(row)?, storage, None)?;
+        let inserted = self.insert_normalized(target, storage, &normalized, arbiters)?;
+        Ok((inserted, normalized))
+    }
+
+    fn insert_normalized(
+        &mut self, target: &Relation, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<bool> {
-        let target = storage;
-        let storage = storage.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
-        let values = storage.leaf_values(row)?;
-        let normalized = self.writer.normalize(&values, storage, None)?;
-        let row = normalized.as_ref();
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
@@ -372,7 +378,7 @@ impl StatementWriter for StatementRows<'_, '_> {
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
         let Some(row) = self.writer.before_insert(storage, row)? else { return Ok(false) };
-        self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[]))
+        self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
@@ -443,7 +449,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let assigned = ids.as_ref();
-        let normalized = self.writer.normalize(&values, dest, Some(assigned))?;
+        let normalized = self.writer.normalize(values, dest, Some(assigned))?;
         let after = normalized.as_ref();
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;

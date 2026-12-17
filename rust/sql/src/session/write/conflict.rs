@@ -40,7 +40,6 @@ impl Conflict {
     ) -> error::Result<Self> {
         if table.has_descendants()
             || table.is_partitioned()
-            || !table.generated_columns().is_empty()
             || !table.record_fields().is_empty()
         {
             return Err(sql_error::unsupported());
@@ -265,8 +264,8 @@ impl Conflict {
         affected: &mut std::collections::HashSet<Vec<u8>>,
     ) -> error::Result<bool> {
         let Some(candidate) = writer.writer.before_insert(table, row)? else { return Ok(false) };
-        let row = candidate.as_ref();
-        let inserted = writer.insert_with_arbiters(table, row, Some(&self.arbiters))?;
+        let (inserted, excluded) = writer.insert_with_arbiters(table, &candidate, Some(&self.arbiters))?;
+        let row = excluded.as_ref();
         let Some(update) = &self.update else {
             return Ok(inserted);
         };
@@ -286,11 +285,12 @@ impl Conflict {
         if self.nulls_not_distinct || values.iter().all(|value| !value.is_null()) {
             let key = row_store::not_distinct_key(&values)?;
             if affected.contains(&key) {
-                return Err(Diagnostic::error(
+                let mut report = Diagnostic::error(
                     SqlState::CARDINALITY_VIOLATION,
                     "ON CONFLICT DO UPDATE command cannot affect row a second time",
-                )
-                .into());
+                );
+                report.hint = Some("Ensure that no rows proposed for insertion within the same command have duplicate constrained values.".into());
+                return Err(report.into());
             }
             new_key = Some(key);
         }
