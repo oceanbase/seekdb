@@ -86,12 +86,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
                             writer.insert(leaf, row)
-                                .map_err(|error| target.index_build_error(error, row))?;
+                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }
                         (Some(writer), StorageAction::Backfill { first }) => {
                             writer.backfill_indexes(leaf, first, row)
-                                .map_err(|error| target.index_build_error(error, row))?;
+                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("backfill");
                         }
                         (None, StorageAction::Validate) => storage_row::catalog_step("validate"),

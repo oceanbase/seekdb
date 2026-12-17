@@ -443,7 +443,10 @@ impl Reader<'_> {
         if c.relkind != "r" {
             return Err(Error::WrongObjectType);
         }
-        let schema = self.column_schema(c)?;
+        self.open_with_columns(c, self.column_schema(c)?)
+    }
+
+    pub(crate) fn open_with_columns(self, c: &Class, schema: VersionedColumns) -> Result<Table> {
         let mut indexes = Vec::new();
         let mut primary_name = None;
         if c.relhasindex != 0 {

@@ -76,10 +76,8 @@ pub(crate) trait ReadCatalog {
     type Table;
     type Index;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
-    fn lookup_source(&mut self, source: TableReference<'_>, _checks: &mut ColumnChecks) -> error::Result<Option<ReadSource<Self::Metadata>>> {
-        self.lookup_table(source).map(ReadSource::Base).map(Some)
-    }
+    fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut ColumnChecks)
+        -> error::Result<Option<ReadSource<Self::Metadata>>>;
     fn stored_source(
         &mut self,
         _: &RelationRef<'_>,
@@ -88,11 +86,9 @@ pub(crate) trait ReadCatalog {
     ) -> error::Result<ReadSource<Self::Metadata, Box<query::Query<'static>>>> {
         Err(sql_error::unsupported())
     }
-    fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
-    fn scan_scope(&mut self, _table: &Self::Table, _only: bool) -> error::Result<()> { Ok(()) }
-    fn restrict_scan(&mut self, _table: &Self::Table, _filters: &[query::Predicate]) -> error::Result<()> {
-        Ok(())
-    }
+    fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
+    fn prepare_scan(&mut self, metadata: Self::Metadata, only: bool,
+        filters: &[query::Predicate], virtuals: query::VirtualColumns) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn tuple_index(
@@ -115,17 +111,6 @@ pub(crate) struct ReadTable<T> {
     pub primary_key: Option<u64>,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
-}
-
-impl<M> ReadTable<M> {
-    fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> error::Result<ReadTable<C::Table>> {
-        let Self { handle, name, columns, virtuals, slots, primary_key, ordinary_columns, fulltext_columns } =
-            self;
-        Ok(ReadTable {
-            handle: catalog.authorize_select(handle)?, name, columns, virtuals, slots, primary_key,
-            ordinary_columns, fulltext_columns,
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -423,7 +408,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
-    tables: Vec<ReadTable<C::Table>>,
+    tables: Vec<ReadTable<C::Metadata>>,
     parallel: bool,
     index_scan: bool,
     timeout_hint_us: Option<u64>,
@@ -504,10 +489,9 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     };
     // Check privilege even when binding rejected a column on a table it resolved.
-    let tables = tables
-        .into_iter()
-        .map(|table| table.authorize(&mut catalog))
-        .collect::<Result<Vec<_>, _>>()?;
+    for table in &tables {
+        catalog.authorize_select(&table.handle)?;
+    }
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
     Ok(AnalyzedSelect {
@@ -554,12 +538,6 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         index_scan,
         timeout_hint_us,
     } = analyzed;
-    if let [table] = tables.as_slice() {
-        if views.is_empty() && bound.relations.len() == 1 && bound.subqueries.is_empty()
-            && bound.common_tables.is_empty() && bound.set.is_none() && !bound.filter.is_empty() {
-            catalog.restrict_scan(&table.handle, &bound.filter)?;
-        }
-    }
     let expanded = !views.is_empty();
     if expanded {
         let mut references = 0usize;
@@ -585,7 +563,8 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             }
             match catalog.stored_source(reference, stack.last().copied(), &mut checks)? {
                 ReadSource::Base(table) => {
-                    tables.push(table.authorize(&mut catalog)?);
+                    catalog.authorize_select(&table.handle)?;
+                    tables.push(table);
                     Ok(None)
                 }
                 ReadSource::View(query) => Ok(Some(query)),
@@ -615,11 +594,11 @@ struct StorageCatalog<'a, C: ReadCatalog> {
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
     catalog: &'a mut C,
-    tables: Vec<ReadTable<C::Table>>,
+    tables: Vec<ReadTable<C::Metadata>>,
 }
 
 impl<C: ReadCatalog> StorageCatalog<'_, C> {
-    fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Table>> {
+    fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Metadata>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or_else(sql_error::unsupported)?;
         Ok(self.tables.remove(index))
@@ -648,12 +627,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
         let table = self.take_handle(source)?;
-        self.catalog.scan_scope(&table.handle, source.only)?;
-        if !source.only && !filters.is_empty() {
-            self.catalog.restrict_scan(&table.handle, filters)?;
-        }
+        let handle = self.catalog.prepare_scan(table.handle, source.only, filters, table.virtuals)?;
         Ok(ScanTable {
-            handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
+            handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key,

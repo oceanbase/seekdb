@@ -366,6 +366,7 @@ dependencies = [
  "row-store",
  "sql-types",
  "storage-row",
+ "values",
 ]
 
 [[package]]

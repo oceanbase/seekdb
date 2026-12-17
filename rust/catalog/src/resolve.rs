@@ -49,7 +49,7 @@ mod routine;
 #[cfg(test)]
 mod tests;
 
-pub use namespace::{ResolvedRelation, SearchPath};
+pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};
 
 impl<'a> DatabaseCatalog<'a> {
     pub fn with_cache(self, cache: &'a Cache) -> Self {

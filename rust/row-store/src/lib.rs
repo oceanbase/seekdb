@@ -21,3 +21,32 @@ mod scan;
 pub use mutations::RowWriter;
 pub use row_format::{like_trigram, set_missing_value, equality_key, not_distinct_key, KeyOrder, KeyPart, RecordKey, UniqueProbe, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
 pub use scan::{tuple_range, LocatorBitmap, scan, lookup, signed_range, IndexCursor, RowCursor};
+
+/// A statement's read handles for a referenced unique key. Each target can
+/// use a different local index and column order.
+pub struct ReferenceLookup<R> {
+    targets: Vec<(UniqueProbe, R)>,
+}
+
+impl<R: storage_row::RowRead> ReferenceLookup<R> {
+    pub fn open(
+        probes: Vec<(storage_row::WriteTarget, UniqueProbe)>,
+        mut read: impl FnMut(storage_row::TabletId) -> error::Result<R>,
+    ) -> error::Result<Self> {
+        let mut targets = Vec::with_capacity(probes.len());
+        for (_, probe) in probes {
+            let handle = read(probe.tablet)?;
+            targets.push((probe, handle));
+        }
+        Ok(Self { targets })
+    }
+
+    pub fn contains(&self, values: &[values::ScalarValue]) -> Result<bool, Error> {
+        for (probe, handle) in &self.targets {
+            if probe.contains(handle, values)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

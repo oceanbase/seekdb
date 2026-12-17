@@ -345,26 +345,6 @@ impl DatabaseCatalog<'_> {
         }
         Ok(probes)
     }
-
-    pub fn reference_lookup<R: storage_row::RowRead>(
-        &self,
-        snapshot: &dyn catalog_storage::View,
-        key: &ForeignKey,
-        parent: &Relation,
-        read: impl Fn(TabletId) -> error::Result<R>,
-    ) -> error::Result<impl Fn(&[ScalarValue]) -> error::Result<bool>> {
-        let probes = self.reference_probes(snapshot, key, parent)?.into_iter()
-            .map(|(_, probe)| Ok((read(probe.tablet)?, probe)))
-            .collect::<error::Result<Vec<_>>>()?;
-        Ok(move |values: &[ScalarValue]| {
-            for (target, probe) in &probes {
-                if probe.contains(target, values)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
-    }
 }
 
 impl ForeignKey {

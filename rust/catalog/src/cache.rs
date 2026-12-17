@@ -100,6 +100,27 @@ impl Default for Cache {
 }
 
 impl Cache {
+    pub(crate) fn lookup<T: CacheValue>(
+        &self, snapshot: &dyn View, tablet: TabletId, key: &[u8],
+    ) -> Result<Option<T>> {
+        #[cfg(feature = "catalog-test")]
+        if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
+            return Ok(None);
+        }
+        let id = slot(tablet, key);
+        let Some(generation) = snapshot.cache_generation(id) else { return Ok(None) };
+        self.hit(id, tablet, key, generation)
+    }
+
+    fn hit<T: CacheValue>(&self, id: u16, tablet: TabletId, key: &[u8], generation: u64) -> Result<Option<T>> {
+        let position = T::position(id);
+        let group = self.groups[position / GROUP_SLOTS].lock().unwrap();
+        group.slots[position % GROUP_SLOTS].as_ref()
+            .filter(|hit| hit.tablet == tablet && hit.key == key && hit.generation == generation)
+            .map(|hit| hit.value.downcast_ref::<T>().cloned().ok_or(Error::InvalidCatalog))
+            .transpose()
+    }
+
     pub(crate) fn load<T: CacheValue>(
         &self,
         snapshot: &dyn View,
@@ -118,15 +139,8 @@ impl Cache {
         let position = T::position(id);
         let group = &self.groups[position / GROUP_SLOTS];
         let offset = position % GROUP_SLOTS;
-        if let Some(hit) = group.lock().unwrap().slots[offset]
-            .as_ref()
-            .filter(|hit| hit.tablet == tablet && hit.key == key && hit.generation == generation)
-        {
-            return hit
-                .value
-                .downcast_ref::<T>()
-                .cloned()
-                .ok_or(Error::InvalidCatalog);
+        if let Some(hit) = self.hit(id, tablet, key, generation)? {
+            return Ok(hit);
         }
         // Never hold the cache mutex during storage access.
         let value = read()?;

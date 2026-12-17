@@ -17,6 +17,8 @@
 use super::*;
 
 mod lock;
+mod scan;
+pub use scan::{ScanDefinition, ScanSource};
 
 const SYSTEM: &str = "pg_catalog";
 
@@ -700,21 +702,27 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn open_for_scan(&self) -> Result<Relation> {
-        let mut root = self.open()?;
+        let root = self.open()?;
         if !self.has_ordinary_children() {
             return Ok(root);
         }
+        self.reader.with_descendants(root)
+    }
+}
+
+impl Reader<'_> {
+    fn with_descendants(self, mut root: Relation) -> Result<Relation> {
         let mut family = vec![root.clone()];
-        let mut seen = std::collections::BTreeSet::from([self.oid()]);
+        let mut seen = std::collections::BTreeSet::from([root.oid()]);
         let mut cursor = 0;
         while cursor < family.len() {
             let parent = family[cursor].oid();
             cursor += 1;
-            for edge in self.reader.children::<Inheritance>(Oid(2187),parent)? {
+            for edge in self.children::<Inheritance>(Oid(2187),parent)? {
                 if !seen.insert(edge.inhrelid) { continue; }
-                let class = self.reader.require::<Class>(edge.inhrelid)?;
-                let ns = self.reader.require::<Namespace>(class.relnamespace)?;
-                let child = self.reader.cached_relation(&class,||self.reader.open(&class))?.in_schema(&ns.nspname);
+                let class = self.require::<Class>(edge.inhrelid)?;
+                let ns = self.require::<Namespace>(class.relnamespace)?;
+                let child = self.cached_relation(&class,||self.open(&class))?.in_schema(&ns.nspname);
                 family.push(child.under_ancestor(root.codec())?);
             }
         }
@@ -724,6 +732,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(root)
     }
 
+}
+
+impl ResolvedRelation<'_, '_> {
     pub fn open(&self) -> Result<Relation> {
         let descriptor = if self.class.relkind == "p" {
             self.reader.open_parent(&self.class)?
