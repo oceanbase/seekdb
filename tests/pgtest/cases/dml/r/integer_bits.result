@@ -1,0 +1,10 @@
+chained	grouped
+844424980464387	24
+packed	signed	wide
+33521671	-2147483648	-9223372036854775808
+short	all_bits	full_width
+-32768	-1	1
+addition	sum_right	missing
+24	5	NULL
+qualified	predicate
+12	t

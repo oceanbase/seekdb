@@ -490,6 +490,10 @@ impl<'a> Lowering<'a> {
                         BinaryOp::ConvertTo, self.expression(data)?, self.expression(encoding)?),
                     (Implementation::Decode, [data, format]) => PhysicalExprKind::Binary(
                         BinaryOp::Decode, self.expression(data)?, self.expression(format)?),
+                    (Implementation::BitOr, [a, b]) => PhysicalExprKind::Binary(
+                        BinaryOp::BitOr, self.expression(a)?, self.expression(b)?),
+                    (Implementation::ShiftLeft(ty), [a, b]) => PhysicalExprKind::Binary(
+                        BinaryOp::ShiftLeft(ty), self.expression(a)?, self.expression(b)?),
                     (Implementation::GetByte, [data, index]) => PhysicalExprKind::Binary(
                         BinaryOp::GetByte, self.expression(data)?, self.expression(index)?),
                     (Implementation::Encode, [data, format]) => PhysicalExprKind::Binary(

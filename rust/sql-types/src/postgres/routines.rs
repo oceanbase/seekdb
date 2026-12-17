@@ -453,6 +453,8 @@ pub enum Implementation {
     Encode,
     Decode,
     GetByte,
+    BitOr,
+    ShiftLeft(Oid),
     Md5,
     HashText,
     HashTextExtended,
@@ -1013,6 +1015,39 @@ const fn timestamp_shift(oid: u32, name: &'static str, args: &'static [Oid; 2], 
     }
 }
 
+const INTEGER_BITS: &[(Oid, &str, Routine)] = &[
+    (Oid(1875), "|", Routine {
+        operator: None, oid: Oid(1893), name: "int2or",
+        args: &[Oid::INT2, Oid::INT2], result: Oid::INT2,
+        implementation: Implementation::BitOr,
+    }),
+    (Oid(1878), "<<", Routine {
+        operator: None, oid: Oid(1896), name: "int2shl",
+        args: &[Oid::INT2, Oid::INT4], result: Oid::INT2,
+        implementation: Implementation::ShiftLeft(Oid::INT2),
+    }),
+    (Oid(1881), "|", Routine {
+        operator: None, oid: Oid(1899), name: "int4or",
+        args: &[Oid::INT4, Oid::INT4], result: Oid::INT4,
+        implementation: Implementation::BitOr,
+    }),
+    (Oid(1884), "<<", Routine {
+        operator: None, oid: Oid(1902), name: "int4shl",
+        args: &[Oid::INT4, Oid::INT4], result: Oid::INT4,
+        implementation: Implementation::ShiftLeft(Oid::INT4),
+    }),
+    (Oid(1887), "|", Routine {
+        operator: None, oid: Oid(1905), name: "int8or",
+        args: &[Oid::INT8, Oid::INT8], result: Oid::INT8,
+        implementation: Implementation::BitOr,
+    }),
+    (Oid(1890), "<<", Routine {
+        operator: None, oid: Oid(1908), name: "int8shl",
+        args: &[Oid::INT8, Oid::INT4], result: Oid::INT8,
+        implementation: Implementation::ShiftLeft(Oid::INT8),
+    }),
+];
+
 const TIME_SHIFTS: &[(Oid, &str, Routine)] = &[
     (Oid(1583), "*", Routine {
         oid: Oid(1618), operator: None, name: "interval_mul", args: &[Oid::INTERVAL, Oid::FLOAT8],
@@ -1208,6 +1243,7 @@ pub fn operators() -> impl Iterator<Item = (Oid, &'static str, Routine)> {
             (Oid(2751), "@>", array_predicate(2748, "arraycontains", ArrayPredicate::Contains)),
             (Oid(2752), "<@", array_predicate(2749, "arraycontained", ArrayPredicate::ContainedBy)),
         ])
+        .chain(INTEGER_BITS.iter().copied())
         .chain(TIME_SHIFTS.iter().copied())
         .chain(JSON_FIELDS.iter().copied())
         .chain([

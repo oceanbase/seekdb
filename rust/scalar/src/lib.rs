@@ -380,6 +380,8 @@ pub enum BinaryOp {
     Encode,
     Decode,
     GetByte,
+    BitOr,
+    ShiftLeft(sql_types::Oid),
     HashTextExtended,
     JsonbConcat,
     JsonbExists,
@@ -556,7 +558,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
         let left_view = left.view()?;
         let right = right.view()?;
         match *self {
-            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | Extract(_) | DateShift { .. } | TimestampShift { .. } | Encode | Decode | GetByte | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
+            DateTrunc { .. } | TimeZone { .. } | TimestampDifference | Extract(_) | DateShift { .. } | TimestampShift { .. } | Encode | Decode | GetByte | BitOr | ShiftLeft(_) | HashTextExtended | JsonbConcat | JsonbExists | JsonbContains | JsonField { .. } | ArrayConcat(_) | ArrayPush(..) | ArrayMember(_) | ArrayPredicate(..) | ArrayElement(_) | ArrayToString(_) | ArrayUpper(_) | ArrayLength(_) | RandomInteger | FormatInteger | LikePattern => {
                 let (left,right)=(left.into_owned(),right.into_owned());
                 return match *self {
                     ArrayPush(ty, prepend)=>postgres::array_push(ty,prepend,&left,&right),
@@ -576,6 +578,20 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
                     TimestampShift { zoned, subtract } => postgres::shift_timestamp(&left, &right, subtract, if zoned { zone } else { None }),
                     JsonbContains => postgres::jsonb_contains(&left, &right),
                     Decode => postgres::bytea::decode(&left, &right),
+                    BitOr | ShiftLeft(_) => {
+                        use sql_types::Oid;
+                        let a = left.as_i64()?.ok_or(Error::TypeMismatch)?;
+                        let b = right.as_i64()?.ok_or(Error::TypeMismatch)?;
+                        let bits = match *self {
+                            BitOr => a | b,
+                            // int2 is promoted to int before shifting, then narrowed.
+                            ShiftLeft(Oid::INT2) => i64::from((a as i32).wrapping_shl(b as u32) as i16),
+                            ShiftLeft(Oid::INT4) => i64::from((a as i32).wrapping_shl(b as u32)),
+                            ShiftLeft(Oid::INT8) => a.wrapping_shl(b as u32),
+                            _ => return Err(Error::InvalidProgram),
+                        };
+                        Ok(ScalarValue::bigint(bits))
+                    }
                     GetByte => postgres::bytea::get_byte(&left, &right),
                     Encode => postgres::encode(&left, &right),
                     HashTextExtended => {
