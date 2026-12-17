@@ -172,7 +172,7 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
         None
     };
     let input = expanded.as_deref().unwrap_or(input);
-    if !input.contains(['m', 'M', 'u', 'U']) {
+    if !input.contains(['m', 'M', 'u', 'U', 's', 'S', 'h', 'H']) {
         return crate::interval::parse(input);
     }
 
@@ -187,14 +187,27 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, Error> {
         let (slot, scale) = match unit.to_ascii_lowercase().as_str() {
             "ms" | "msec" | "msecs" | "msecond" | "mseconds" | "millisecond" | "milliseconds" => (&mut millis, 1000),
             "us" | "usec" | "usecs" | "usecond" | "useconds" | "microsecond" | "microseconds" => (&mut micros, 1),
-            _ => {
+            name => {
                 clock |= token.contains(':');
+                let canonical = match name {
+                    "s" | "sec" | "secs" | "second" | "seconds" => "seconds",
+                    "m" | "min" | "mins" | "minute" | "minutes" => "minutes",
+                    "h" | "hr" | "hrs" | "hour" | "hours" => "hours",
+                    "month" => "mon",
+                    _ => {
+                        fields.push(token);
+                        continue;
+                    }
+                };
+                if !number.is_empty() {
+                    fields.push(number);
+                }
                 // A fractional second already specifies both subsecond fields.
-                if unit.eq_ignore_ascii_case("second") || unit.eq_ignore_ascii_case("seconds") {
-                    let value = if number.is_empty() { fields.last().copied().unwrap_or("") } else { number };
+                if canonical == "seconds" {
+                    let value = fields.last().copied().unwrap_or("");
                     clock |= value.split_once('.').is_some_and(|(_, f)| f.bytes().any(|b| b != b'0'));
                 }
-                fields.push(if token.eq_ignore_ascii_case("month") { "mon" } else { token });
+                fields.push(canonical);
                 continue;
             }
         };
