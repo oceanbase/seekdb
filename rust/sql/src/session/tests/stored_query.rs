@@ -39,7 +39,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
             ))
         },
         Parameters::Simple,
-        Some(resolver),
+        resolver,
     );
     let parsed = parse(
         sql,
@@ -582,7 +582,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q6\n"));
+    assert!(encoded.starts_with("Q7\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.
@@ -601,7 +601,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
             "{invalid}"
         );
     }
-    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}", b"Q5\n{}"] {
+    for old in [b"Q1\n{}", b"Q2\n{}", b"Q3\n{}", b"Q4\n{}", b"Q5\n{}", b"Q6\n{}"] {
         assert!(matches!(
             load(&instance, old),
             Err(codec::Error::UnknownFormat)
@@ -635,8 +635,14 @@ fn stored_calls_outlive_sql_buffers_and_reject_damaged_or_session_specific_input
     ));
     let mut deep = tree;
     let expr = &mut deep.projection[0].expression;
+    let p_result = expr.return_type().clone();
     for _ in 0..130 {
-        *expr = Expr::Negate(Box::new(std::mem::replace(expr, Expr::Null)));
+        *expr = Expr::Call {
+            function: Function::Procedure(p),
+            operands: Box::new([std::mem::replace(expr, Expr::Null)]),
+            return_type: p_result.clone(),
+            nullable: false,
+        };
     }
     assert!(matches!(
         codec::encode(deep, &resolver),
@@ -759,4 +765,36 @@ fn quantified_comparisons_preserve_coercions_in_views_and_execution() {
         assert_eq!(run(&sql), [vec![values::ScalarValue::integer(1)]], "{sql}");
     }
     assert!(run("SELECT id FROM t WHERE c NOT IN (SELECT v FROM t)").is_empty());
+}
+
+#[test]
+fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
+    use ::query::Predicate;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(
+        &instance,
+        b"SELECT coalesce(NULL::bool, CASE WHEN true THEN abs(-2) IN (2) ELSE false END)",
+    ).unwrap();
+    let mut restored = load(&instance, &bytes).unwrap();
+    fn condition<'a>(tree: &'a Query<'_>) -> &'a Predicate {
+        let Expr::Coalesce { operands, .. } = &tree.projection[0].expression else { panic!() };
+        let Expr::Case(case) = &operands[1] else { panic!() };
+        let Expr::Predicate(predicate) = &case.arms[0][1] else { panic!() };
+        predicate
+    }
+    assert!(matches!(condition(&restored), Predicate::Membership { .. }));
+    rewrite::query(&mut restored);
+    assert!(matches!(condition(&restored), Predicate::Compare { .. }));
+
+    let encoded = String::from_utf8(bytes).unwrap();
+    let invalid = encoded.replace(
+        &format!("[{},null]", procedure::ABS_INT4),
+        &format!("[{},null]", procedure::LOWER),
+    );
+    assert_ne!(encoded, invalid);
+    assert!(matches!(
+        load(&instance, invalid.as_bytes()),
+        Err(codec::Error::InvalidDefinition)
+    ));
 }

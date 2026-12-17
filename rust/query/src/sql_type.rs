@@ -15,7 +15,7 @@
 //! SQL result identity is determined from bound operands and declarations.
 //! A runtime value or its slot layout cannot identify a PostgreSQL type.
 
-use crate::{Expr, LiteralForm, NumericFunction};
+use crate::{Expr, LiteralForm};
 use ::sql_types::{SqlType, Oid};
 
 impl Expr {
@@ -76,38 +76,20 @@ impl Expr {
             | Self::SignedInteger { .. }
             | Self::UnsignedInteger { .. }
             | Self::Collate { .. }
+            | Self::Coalesce { .. }
+            | Self::Case(_)
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
-            Self::DefaultColumn(expr) => expr.sql_type(),
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),
-            Self::Arithmetic(expr) => common(expr.left.sql_type(), expr.right.sql_type()),
-            Self::Negate(value) if matches!(**value, Self::UnsignedInteger { .. }) => {
-                self.try_return_type().cloned()
-            }
-            Self::Negate(value) => value.sql_type(),
-            Self::Numeric {
-                function: NumericFunction::Abs,
-                operands,
-                ..
-            }
-            | Self::Coalesce { operands, .. } => operands.first()?.sql_type(),
-            Self::Round { .. } => Some(Oid::NUMERIC.sql_type()),
-            Self::StringLength { .. } => Some(Oid::INT4.sql_type()),
-            Self::StringEdit { .. } | Self::Concat { .. } => Some(Oid::TEXT.sql_type()),
-            Self::Case(case) => {
-                let mut result = case.otherwise.sql_type();
-                for [_, value] in &case.arms {
-                    result = common(result, value.sql_type());
-                }
-                result
-            }
+            Self::ConvertCharset { .. } => Some(Oid::TEXT.sql_type()),
             // Leave NULL untyped until a context or output boundary fixes its type.
-            _ => None,
+            Self::Null | Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_)
+            | Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => None,
         }
     }
 }
@@ -166,8 +148,8 @@ mod tests {
             (Expr::Boolean(true), Oid::BOOL),
             (signed(i64::from(i32::MAX)), Oid::INT4),
             (signed(i64::from(i32::MAX) + 1), Oid::INT8),
-            (magnitude.clone(), Oid::NUMERIC),
-            (Expr::Negate(Box::new(magnitude)), Oid::INT8),
+            (magnitude, Oid::NUMERIC),
+            (signed(i64::MIN), Oid::INT8),
         ] {
             assert_eq!(expression.sql_type().unwrap().oid(), expected);
             assert_eq!(

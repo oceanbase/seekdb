@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use sql_types::expression::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
-    StringLengthKind, TrimFunction,
-};
-
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
@@ -25,13 +20,6 @@ use crate::ast::{
 };
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
-
-/// CHAR can omit USING to construct bytes. CONVERT always names an encoding.
-pub struct CharsetFunction<'a> {
-    pub function: StringEditFunction,
-    pub values: &'a [Node],
-    pub charset: Option<&'a [u8]>,
-}
 
 /// A borrowed expression in the parsed SQL syntax tree.
 #[derive(Clone, Copy)]
@@ -73,27 +61,6 @@ pub enum CollectionChildren<'a> {
     Vector,
     Map { key: &'a Node, value: &'a Node },
     SparseVector,
-}
-
-#[derive(Clone, Copy)]
-pub enum ScalarFunction {
-    Numeric(NumericFunction),
-    Round,
-    Truncate,
-    Power,
-    Logarithm,
-    Concat,
-    ConcatWs,
-    StringLength(StringLengthKind),
-    StringInteger(StringIntegerFunction),
-    Trim(TrimFunction),
-    StringEdit(StringEditFunction),
-    JsonDocument(JsonDocumentFunction),
-    Lower,
-    Upper,
-    IfNull,
-    Coalesce,
-    NullIf,
 }
 
 impl Node {
@@ -353,17 +320,6 @@ pub(crate) fn is_call_expression(expression: &Node) -> bool {
 }
 
 impl Node {
-    pub fn default_value_column(&self) -> Option<&Node> {
-        let expression = self.unparenthesized();
-        if expression.kind != Kind::DefaultValue {
-            return None;
-        }
-        let [column] = call_arguments(expression) else {
-            return None;
-        };
-        (column.kind == Kind::Column).then_some(column)
-    }
-
     pub fn inserted_value_column(&self) -> Option<&Node> {
         let expression = self.unparenthesized();
         if expression.kind != Kind::Function
@@ -522,32 +478,16 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn charset_function(&self) -> Option<CharsetFunction<'_>> {
-        let (name, arguments) = self.unqualified_function()?;
-        let (charset, values) = arguments.split_last()?;
-        let function = if name.eq_ignore_ascii_case("char") && !values.is_empty() {
-            StringEditFunction::CharacterCodes
-        } else if name.eq_ignore_ascii_case("convert") && values.len() == 1 {
-            StringEditFunction::ConvertCharset
-        } else {
-            return None;
-        };
-        let charset = if charset.kind == Kind::Missing && function == StringEditFunction::CharacterCodes {
-            None
-        } else {
-            Some(charset.function_charset()?)
-        };
-        Some(CharsetFunction { function, values, charset })
-    }
-
-    fn function_charset(&self) -> Option<&[u8]> {
-        if !matches!(self.kind, Kind::CharsetName | Kind::String) {
+    /// Only CONVERT(value USING charset) has an encoding argument in the syntax.
+    pub fn convert_charset(&self) -> Option<(&Node, &[u8])> {
+        let ("convert", [value, charset]) = self.unqualified_function()? else { return None };
+        if !matches!(charset.kind, Kind::CharsetName | Kind::String) {
             return None;
         }
-        let literal = expression_literal(self);
+        let literal = expression_literal(charset);
         let name = literal.text;
         (!literal.concatenated && !name.is_empty() && name.iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some(name)
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some((value, name))
     }
 
     pub fn weight_string_options(&self) -> crate::WeightStringDefinition<'_> {
@@ -556,125 +496,6 @@ impl Node {
 
     pub fn weight_level(&self) -> crate::WeightStringLevel<'_> {
         weight_string_level(self)
-    }
-
-    pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
-        use NumericFunction::*;
-        use ScalarFunction::*;
-
-        const FUNCTIONS: &[(&str, usize, usize, ScalarFunction)] = &[
-            ("abs", 1, 1, Numeric(Abs)),
-            ("sign", 1, 1, Numeric(Sign)),
-            ("ceil", 1, 1, Numeric(Ceil)),
-            ("ceiling", 1, 1, Numeric(Ceiling)),
-            ("floor", 1, 1, Numeric(Floor)),
-            ("exp", 1, 1, Numeric(Exp)),
-            ("log2", 1, 1, Numeric(Log2)),
-            ("log10", 1, 1, Numeric(Log10)),
-            ("sin", 1, 1, Numeric(Sin)),
-            ("cos", 1, 1, Numeric(Cos)),
-            ("tan", 1, 1, Numeric(Tan)),
-            ("cot", 1, 1, Numeric(Cot)),
-            ("asin", 1, 1, Numeric(Asin)),
-            ("acos", 1, 1, Numeric(Acos)),
-            ("atan", 1, 2, Numeric(Atan)),
-            ("atan2", 1, 2, Numeric(Atan2)),
-            ("degrees", 1, 1, Numeric(Degrees)),
-            ("radians", 1, 1, Numeric(Radians)),
-            ("pi", 0, 0, Numeric(Pi)),
-            ("round", 1, 2, Round),
-            ("truncate", 2, 2, Truncate),
-            ("pow", 2, 2, Power),
-            ("power", 2, 2, Power),
-            ("log", 1, 2, Logarithm),
-            ("ln", 1, 1, Logarithm),
-            ("concat", 1, usize::MAX, Concat),
-            ("concat_ws", 2, usize::MAX, ConcatWs),
-            ("lower", 1, 1, Lower),
-            ("lcase", 1, 1, Lower),
-            ("upper", 1, 1, Upper),
-            ("ucase", 1, 1, Upper),
-            ("length", 1, 1, StringLength(StringLengthKind::Bytes)),
-            ("octet_length", 1, 1, StringLength(StringLengthKind::Bytes)),
-            ("char_length", 1, 1, StringLength(StringLengthKind::Characters)),
-            ("character_length", 1, 1, StringLength(StringLengthKind::Characters)),
-            ("bit_length", 1, 1, StringLength(StringLengthKind::Bits)),
-            ("locate", 2, 3, StringInteger(StringIntegerFunction::Locate)),
-            ("instr", 2, 2, StringInteger(StringIntegerFunction::Instr)),
-            ("position", 2, 2, StringInteger(StringIntegerFunction::Position)),
-            ("find_in_set", 2, 2, StringInteger(StringIntegerFunction::FindInSet)),
-            ("field", 2, usize::MAX, StringInteger(StringIntegerFunction::Field)),
-            ("strcmp", 2, 2, StringInteger(StringIntegerFunction::Compare)),
-            ("ascii", 1, 1, StringInteger(StringIntegerFunction::Ascii)),
-            ("ord", 1, 1, StringInteger(StringIntegerFunction::Ord)),
-            ("coercibility", 1, 1, StringInteger(StringIntegerFunction::Coercibility)),
-            ("trim", 1, 3, Trim(TrimFunction::Trim)),
-            ("ltrim", 1, 1, Trim(TrimFunction::Left)),
-            ("rtrim", 1, 1, Trim(TrimFunction::Right)),
-            ("replace", 3, 3, StringEdit(StringEditFunction::Replace)),
-            ("insert", 4, 4, StringEdit(StringEditFunction::Insert)),
-            ("repeat", 2, 2, StringEdit(StringEditFunction::Repeat)),
-            ("space", 1, 1, StringEdit(StringEditFunction::Space)),
-            ("lpad", 3, 3, StringEdit(StringEditFunction::LeftPad)),
-            ("rpad", 3, 3, StringEdit(StringEditFunction::RightPad)),
-            ("left", 2, 2, StringEdit(StringEditFunction::Left)),
-            ("right", 2, 2, StringEdit(StringEditFunction::Right)),
-            ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
-            ("substr", 2, 3, StringEdit(StringEditFunction::Substring)),
-            ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
-            ("json_valid", 1, 1, JsonDocument(JsonDocumentFunction::Valid)),
-            ("json_length", 1, 2, JsonDocument(JsonDocumentFunction::Length)),
-            ("json_type", 1, 1, JsonDocument(JsonDocumentFunction::Type)),
-            ("json_extract", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Extract)),
-            ("json_unquote", 1, 1, JsonDocument(JsonDocumentFunction::Unquote)),
-            ("json_set", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Set)),
-            ("json_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Insert)),
-            ("json_replace", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Replace)),
-            ("json_remove", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Remove)),
-            ("json_contains", 2, 3, JsonDocument(JsonDocumentFunction::Contains)),
-            ("json_contains_path", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ContainsPath)),
-            ("json_keys", 1, 2, JsonDocument(JsonDocumentFunction::Keys)),
-            ("json_overlaps", 2, 2, JsonDocument(JsonDocumentFunction::Overlaps)),
-            ("json_member_of", 2, 2, JsonDocument(JsonDocumentFunction::MemberOf)),
-            ("json_array", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Array)),
-            ("json_object", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Object)),
-            ("json_array_append", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayAppend)),
-            ("json_array_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayInsert)),
-            ("json_depth", 1, 1, JsonDocument(JsonDocumentFunction::Depth)),
-            ("json_storage_size", 1, 1, JsonDocument(JsonDocumentFunction::StorageSize)),
-            ("json_storage_free", 1, 1, JsonDocument(JsonDocumentFunction::StorageFree)),
-            ("json_pretty", 1, 1, JsonDocument(JsonDocumentFunction::Pretty)),
-            ("json_quote", 1, 1, JsonDocument(JsonDocumentFunction::Quote)),
-            ("json_merge", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Merge)),
-            ("json_merge_patch", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePatch)),
-            ("json_merge_preserve", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePreserve)),
-            ("json_search", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Search)),
-            ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
-            ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
-            ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),
-            ("hex", 1, 1, StringEdit(StringEditFunction::Hex)),
-            ("unhex", 1, 1, StringEdit(StringEditFunction::Unhex)),
-            ("conv", 3, 3, StringEdit(StringEditFunction::ConvertBase)),
-            ("to_base64", 1, 1, StringEdit(StringEditFunction::ToBase64)),
-            ("from_base64", 1, 1, StringEdit(StringEditFunction::FromBase64)),
-            ("ifnull", 2, 2, IfNull),
-            ("coalesce", 1, usize::MAX, Coalesce),
-            ("nullif", 2, 2, NullIf),
-        ];
-        let (name, arguments) = self.unqualified_function()?;
-        FUNCTIONS.iter().find_map(|&(spelling, min, max, function)| {
-            let count = arguments.len();
-            if !name.eq_ignore_ascii_case(spelling) || !(min..=max).contains(&count) {
-                return None;
-            }
-            let supported = match function {
-                Trim(TrimFunction::Trim) => count <= 1 || arguments[0].kind == Kind::DefaultInt,
-                JsonDocument(JsonDocumentFunction::Object) => count % 2 == 0,
-                JsonDocument(JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert) => count % 2 == 1,
-                _ => true,
-            };
-            supported.then_some((function, name, arguments))
-        })
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
@@ -845,14 +666,6 @@ impl Node {
             return None;
         }
         Some((name.text.as_str(), call_arguments(call)))
-    }
-
-    pub fn modulo_arguments(&self) -> Option<&[Node; 2]> {
-        let (name, arguments) = self.unqualified_call()?;
-        if !name.eq_ignore_ascii_case("mod") {
-            return None;
-        }
-        arguments.try_into().ok()
     }
 
     pub fn qualified_operator(&self) -> Option<(&str, &str, &[Node])> {

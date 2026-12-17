@@ -16,7 +16,7 @@
 
 mod identity;
 
-use query::{Function, ArithmeticOperator, Expr, BoundParameter, LiteralForm};
+use query::{Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
@@ -224,7 +224,7 @@ pub(crate) fn collate(catalog: &dyn Builtins, mut value: Expr, name: &[u8]) -> e
         ))?;
     Ok(Expr::Collate {
         value: Box::new(value),
-        target: query::CollationTarget::Known(target),
+        target,
     })
 }
 
@@ -476,18 +476,6 @@ fn bind_comparison(
         *value = coerce(catalog, expr, &ty.sql_type(), Coercion::Implicit)?;
     }
     Ok(query::ComparisonOperator::Catalog(proc.into()))
-}
-
-pub(crate) fn symbol(op: ArithmeticOperator) -> Option<&'static str> {
-    use ArithmeticOperator::*;
-    Some(match op {
-        Add => "+",
-        Subtract => "-",
-        Multiply => "*",
-        Divide => "/",
-        Modulo => "%",
-        IntegerDivide => return None,
-    })
 }
 
 pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {

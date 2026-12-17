@@ -1,0 +1,226 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Direct expression edges. Keep read-only and mutable walks in lockstep.
+//! A subquery is an index into its owning query block, never an inline child.
+
+use crate::{Expr, Predicate};
+
+macro_rules! child_visitors {
+    ($method:ident, $iter:ident $(, $mutable:tt)?) => {
+        impl Expr {
+            /// Visit each direct child in syntax order, stopping on the first error.
+            pub fn $method<E>(
+                & $($mutable)? self,
+                mut visit: impl FnMut(& $($mutable)? Expr) -> Result<(), E>,
+            ) -> Result<(), E> {
+                match self {
+                    Self::ConvertCharset { value, .. }
+                    | Self::Collate { value, .. }
+                    | Self::Quantified { query: value, .. }
+                    | Self::MatchAgainst { search: value, .. } => visit(value),
+                    Self::Call { operands, .. } | Self::Coalesce { operands, .. } => {
+                        operands.$iter().try_for_each(visit)
+                    }
+                    Self::Row(items) => items.$iter().try_for_each(visit),
+                    Self::Predicate(predicate) => predicate.$method(visit),
+                    Self::Case(case) => {
+                        case.operand.$iter().try_for_each(&mut visit)?;
+                        case.arms.$iter().flatten().try_for_each(&mut visit)?;
+                        visit(& $($mutable)? case.otherwise)
+                    }
+                    Self::Aggregate(aggregate) => {
+                        aggregate.arguments.$iter().try_for_each(&mut visit)?;
+                        for key in aggregate.order.$iter() {
+                            visit(& $($mutable)? key.expression)?;
+                        }
+                        Ok(())
+                    }
+                    Self::Window(window) => {
+                        window.arguments.$iter().try_for_each(&mut visit)?;
+                        window.specification.partition.$iter().try_for_each(&mut visit)?;
+                        for key in window.specification.order.$iter() {
+                            visit(& $($mutable)? key.expression)?;
+                        }
+                        for offset in window.frame_offsets.$iter().flatten() {
+                            visit(& $($mutable)? offset.value)?;
+                        }
+                        Ok(())
+                    }
+                    Self::ElasticMatch { columns, search, options } => {
+                        for (_, boost) in columns.$iter() {
+                            visit(boost)?;
+                        }
+                        visit(search)?;
+                        visit(options)
+                    }
+                    Self::Null
+                    | Self::Literal(_)
+                    | Self::UserVariable(_)
+                    | Self::Boolean(_)
+                    | Self::Parameter(_)
+                    | Self::Column(_)
+                    | Self::InsertedValue(_)
+                    | Self::InsertSelectColumn { .. }
+                    | Self::OuterColumn { .. }
+                    | Self::OuterOutput { .. }
+                    | Self::Subquery { .. }
+                    | Self::SignedInteger { .. }
+                    | Self::UnsignedInteger { .. }
+                    | Self::MatchScore
+                    | Self::OutputRef { .. } => Ok(()),
+                }
+            }
+        }
+
+        impl Predicate {
+            pub fn $method<E>(
+                & $($mutable)? self,
+                mut visit: impl FnMut(& $($mutable)? Expr) -> Result<(), E>,
+            ) -> Result<(), E> {
+                match self {
+                    Self::NullTest { operand, .. }
+                    | Self::AutoIncrementNullTest { operand, .. }
+                    | Self::Not(operand)
+                    | Self::Truth(operand)
+                    | Self::Exists { query: operand, .. } => visit(operand),
+                    Self::Compare { left, right, .. } => {
+                        visit(left)?;
+                        visit(right)
+                    }
+                    Self::Like(operands) => operands.$iter().try_for_each(visit),
+                    Self::Logical { operands, .. } => operands.$iter().try_for_each(visit),
+                    Self::Between { subject, lower, upper, .. } => {
+                        visit(subject)?;
+                        visit(lower)?;
+                        visit(upper)
+                    }
+                    Self::Membership { subject, values, .. } => {
+                        visit(subject)?;
+                        values.$iter().try_for_each(visit)
+                    }
+                }
+            }
+        }
+    };
+}
+
+child_visitors!(try_for_each_child, iter);
+child_visitors!(try_for_each_child_mut, iter_mut, mut);
+
+macro_rules! child_helpers {
+    ($node:ty) => {
+        impl $node {
+            pub fn any_child(&self, mut test: impl FnMut(&Expr) -> bool) -> bool {
+                self.try_for_each_child(|child| if test(child) { Err(()) } else { Ok(()) })
+                    .is_err()
+            }
+
+            pub fn for_each_child(&self, mut visit: impl FnMut(&Expr)) {
+                let Ok(()) = self.try_for_each_child(|child| {
+                    visit(child);
+                    Ok::<_, std::convert::Infallible>(())
+                });
+            }
+
+            pub fn for_each_child_mut(&mut self, mut visit: impl FnMut(&mut Expr)) {
+                let Ok(()) = self.try_for_each_child_mut(|child| {
+                    visit(child);
+                    Ok::<_, std::convert::Infallible>(())
+                });
+            }
+        }
+    };
+}
+
+child_helpers!(Expr);
+child_helpers!(Predicate);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Aggregate, BoundFrameOffset, BoundParameter, Frame, SortKey, Window, WindowSpec};
+    use ::sql_types::postgres::{builtins::procedure, routines::routine, Oid};
+    use ::sql_types::query::{FrameBound, FrameUnit};
+
+    fn parameter(index: usize) -> Expr {
+        Expr::Parameter(BoundParameter::Prepare {
+            index,
+            sql_type: Some(Oid::INT4.sql_type()),
+        })
+    }
+
+    fn key(index: usize) -> SortKey {
+        SortKey {
+            expression: parameter(index),
+            descending: false,
+            nulls_first: false,
+        }
+    }
+
+    #[test]
+    fn replacement_visits_sort_keys_and_both_frame_offsets_once() {
+        let offset = |index| {
+            Some(Box::new(BoundFrameOffset {
+                value: parameter(index),
+                interval_unit: None,
+            }))
+        };
+        let mut tree = Expr::Row(vec![
+            Expr::Aggregate(Box::new(Aggregate {
+                function: routine(procedure::SUM_INT4).unwrap().into(),
+                distinct: false,
+                arguments: vec![parameter(0)],
+                order: vec![key(1)],
+                return_type: Some(Oid::INT8.sql_type()),
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+            })),
+            Expr::Window(Box::new(Window {
+                function: routine(procedure::ROW_NUMBER).unwrap().into(),
+                arguments: vec![],
+                return_type: Some(Oid::INT8.sql_type()),
+                nullable: false,
+                display_width: catalog_types::ColumnWidth::Default,
+                specification: WindowSpec {
+                    partition: vec![parameter(2)],
+                    order: vec![key(3)],
+                    sort_text: vec![],
+                },
+                frame: Frame {
+                    unit: FrameUnit::Rows,
+                    start: FrameBound::Preceding,
+                    end: FrameBound::Following,
+                },
+                frame_offsets: [offset(4), offset(5)],
+                frame_written: true,
+            })),
+        ]);
+        for index in 0..6 {
+            assert!(tree.uses_parameter());
+            let result = tree.try_for_each_child_mut(|node| {
+                node.try_for_each_child_mut(|value| {
+                    if let Expr::Parameter(BoundParameter::Prepare { index, .. }) = value {
+                        let position = *index;
+                        *value = Expr::Null;
+                        return Err(position);
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(result, Err(index));
+        }
+        assert!(!tree.uses_parameter());
+    }
+}

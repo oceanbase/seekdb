@@ -21,3 +21,8 @@ ALTER TABLE scoring ALTER COLUMN points DROP DEFAULT;
 INSERT INTO scoring(id) VALUES (5);
 SELECT * FROM scoring ORDER BY id;
 DROP TABLE scoring;
+CREATE TABLE write_defaults(id INT PRIMARY KEY, n INT DEFAULT 12);
+INSERT INTO write_defaults VALUES (1,DEFAULT), (2,5);
+UPDATE write_defaults SET n=DEFAULT WHERE id=2;
+SELECT id,n FROM write_defaults ORDER BY id;
+DROP TABLE write_defaults;

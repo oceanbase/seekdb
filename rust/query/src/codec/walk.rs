@@ -192,14 +192,8 @@ impl<C: Catalog> Context<'_, C> {
 
     fn predicate(&mut self, p: &mut Predicate) -> Result<(), Error<C::Error>> {
         match p {
-            Predicate::Truth(e)
-            | Predicate::Not(e)
-            | Predicate::NullTest { operand: e, .. }
-            | Predicate::Exists { query: e, .. } => self.expr(e),
             Predicate::Compare { operator, left, right, .. } => {
                 self.comparison(*operator, left, std::slice::from_ref(right))?;
-                self.expr(left)?;
-                self.expr(right)
             }
             Predicate::Between {
                 subject,
@@ -210,21 +204,17 @@ impl<C: Catalog> Context<'_, C> {
             } => {
                 self.comparison(operators[0], subject, std::slice::from_ref(lower))?;
                 self.comparison(operators[1], subject, std::slice::from_ref(upper))?;
-                self.expr(subject)?;
-                self.expr(lower)?;
-                self.expr(upper)
             }
             Predicate::Membership {
                 subject, values, operator, ..
             } => {
                 self.comparison(*operator, subject, values)?;
-                self.expr(subject)?;
-                self.expressions(values)
             }
-            Predicate::Logical { operands, .. } => self.expressions(operands),
-            Predicate::Like(values) => self.expressions(values),
-            Predicate::AutoIncrementNullTest { .. } => Err(Error::Unsupported),
+            Predicate::AutoIncrementNullTest { .. } => return Err(Error::Unsupported),
+            Predicate::Truth(_) | Predicate::Not(_) | Predicate::NullTest { .. }
+            | Predicate::Exists { .. } | Predicate::Logical { .. } | Predicate::Like(_) => {}
         }
+        p.try_for_each_child_mut(|child| self.expr(child))
     }
 
     fn expressions(&mut self, values: &mut [Expr]) -> Result<(), Error<C::Error>> {
@@ -233,8 +223,8 @@ impl<C: Catalog> Context<'_, C> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<(), Error<C::Error>> {
         match expr {
-            Expr::Column(c) => self.column(c, 0),
-            Expr::OuterColumn { levels, value } if *levels > 0 => self.column(value, *levels),
+            Expr::Column(c) => return self.column(c, 0),
+            Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call {
                 function,
                 operands,
@@ -279,79 +269,34 @@ impl<C: Catalog> Context<'_, C> {
                             return Err(Error::InvalidDefinition);
                         }
                     }
-                    _ => {}
+                    Function::Cast => {}
                 }
-                self.expressions(operands)
             }
-            Expr::Arithmetic(a) => {
-                self.expr(&mut a.left)?;
-                self.expr(&mut a.right)
-            }
-            Expr::Negate(v)
-            | Expr::Collate { value: v, .. }
-            | Expr::Quantified { query: v, .. } => self.expr(v),
-            Expr::Predicate(p) => self.predicate(p),
-            Expr::Case(c) => {
-                if let Some(v) = &mut c.operand {
-                    self.expr(v)?;
-                }
-                for arm in &mut c.arms {
-                    self.expressions(arm)?;
-                }
-                self.expr(&mut c.otherwise)
-            }
+            Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
                 self.call(a.function, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
-                self.expressions(&mut a.arguments)?;
-                for key in &mut a.order {
-                    self.expr(&mut key.expression)?;
-                }
-                Ok(())
             }
             Expr::Window(w) => {
                 self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
-                self.expressions(&mut w.arguments)?;
-                self.expressions(&mut w.specification.partition)?;
-                for key in &mut w.specification.order {
-                    self.expr(&mut key.expression)?;
-                }
-                for bound in w.frame_offsets.iter_mut().flatten() {
-                    self.expr(&mut bound.value)?;
-                }
-                Ok(())
             }
-            Expr::Row(items) => self.expressions(items),
-            Expr::Numeric { operands, .. }
-            | Expr::Power { operands, .. }
-            | Expr::Logarithm { operands, .. }
-            | Expr::Round { operands, .. }
-            | Expr::Truncate { operands, .. }
-            | Expr::Bitwise { operands, .. }
-            | Expr::StringEdit { operands, .. }
-            | Expr::StringLength { operands, .. }
-            | Expr::CaseConversion { operands, .. }
-            | Expr::Concat { operands, .. }
-            | Expr::IfNull { operands, .. }
-            | Expr::NullIf { operands, .. }
-            | Expr::Coalesce { operands, .. } => self.expressions(operands),
+            Expr::Row(_) | Expr::Case(_) | Expr::Coalesce { .. }
+            | Expr::Collate { .. } | Expr::Quantified { .. } | Expr::ConvertCharset { .. } => {}
             Expr::Null
             | Expr::Boolean(_)
             | Expr::Literal(_)
             | Expr::SignedInteger { .. }
-            | Expr::UnsignedInteger { .. } => Ok(()),
-            Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => Ok(()),
+            | Expr::UnsignedInteger { .. } => {}
+            Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => {}
             Expr::OuterOutput { index, levels, .. }
-                if *levels > 0 && index.0 < self.scope(*levels)?.targets =>
-            {
-                Ok(())
-            }
-            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries => Ok(()),
+                if *levels > 0 && index.0 < self.scope(*levels)?.targets => {}
+            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries => {}
             Expr::OutputRef { .. }
             | Expr::OuterOutput { .. }
             | Expr::Subquery { .. }
-            | Expr::OuterColumn { .. } => Err(Error::InvalidDefinition),
-            _ => Err(Error::Unsupported),
+            | Expr::OuterColumn { .. } => return Err(Error::InvalidDefinition),
+            _ => return Err(Error::Unsupported),
         }
+        expr.try_for_each_child_mut(|child| self.expr(child))
     }
 }
 

@@ -93,8 +93,7 @@ fn implicit_name(mut expr: &query::Expr) -> &'static str {
         Expr::Call {
             function: Function::NullIf(_),
             ..
-        }
-        | Expr::NullIf { .. } => "nullif",
+        } => "nullif",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
         _ => "?column?",

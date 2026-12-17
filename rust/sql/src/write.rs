@@ -58,7 +58,7 @@ pub fn prepare_write<T>(
         } else {
             catalog_types::RelationLookup::Missing
         })
-    }, parameters, Some(resolver));
+    }, parameters, resolver);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.

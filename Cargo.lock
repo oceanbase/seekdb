@@ -87,7 +87,6 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
- "json",
  "parser",
  "query",
  "sql-error",

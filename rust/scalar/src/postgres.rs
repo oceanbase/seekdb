@@ -378,10 +378,14 @@ pub(super) fn unary(
                 let number = value.absolute(result).map_err(Error::Decimal)?;
                 Ok(ScalarValue::decimal_with_type(result, number)?)
             }
-            _ => {
-                let abs = super::numeric_function(view, result, None)?;
-                convert(context, abs, result, source, result)
+            ScalarValueView::Signed { value, .. }
+                if matches!(result.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) =>
+            {
+                let width = result.integer_width().ok_or(Error::TypeMismatch)?;
+                super::exact_to_integer(width, i128::from(value).abs(), OverflowPolicy::Error)
+                    .map_err(|_| Error::NumericFunctionOverflow)
             }
+            _ => Err(Error::TypeMismatch),
         },
         Implementation::Length | Implementation::Octets => {
             let len = match view {
@@ -391,13 +395,15 @@ pub(super) fn unary(
                 }
                 ScalarValueView::Text { bytes: b, .. } => {
                     let s = std::str::from_utf8(b).map_err(|_| Error::InvalidText)?;
-                    if source == Oid::BPCHAR {
-                        s.trim_end_matches(' ')
-                    } else {
-                        s
+                    let mut rest = if source == Oid::BPCHAR { s.trim_end_matches(' ') } else { s };
+                    let mut count = 0;
+                    while !rest.is_empty() {
+                        context.control.check().map_err(Error::Interrupted)?;
+                        let (chunk, tail) = rest.split_at(rest.floor_char_boundary(4096));
+                        count += chunk.chars().count();
+                        rest = tail;
                     }
-                    .chars()
-                    .count()
+                    count
                 }
                 _ => return Err(Error::TypeMismatch),
             };

@@ -73,14 +73,6 @@ struct ValuesAlias<'a> {
 const VALUES_ALIAS_RELATION: RelationIndex = RelationIndex(1);
 
 impl DuplicateKeyScope<'_, '_> {
-    pub(crate) fn is_row_alias_column(&self, column: &Var) -> bool {
-        column.relation == VALUES_ALIAS_RELATION
-            && self.alias.as_ref().is_some_and(|alias| matches!(
-                column.identity, crate::ColumnIdentity::Output(crate::OutputOrdinal(index))
-                    if index < alias.target_columns.len()
-            ))
-    }
-
     pub(crate) fn bind_column(
         &self,
         path: &[Node],
@@ -546,23 +538,19 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Constant(_)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
-        | OperandInput::DefaultColumn(_)
         | OperandInput::InsertedColumn(_) => true,
-        OperandInput::Arithmetic(_, operands) => operands
+        OperandInput::BinaryOperator { operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Call(call) => call.scalar_arguments()
             .is_some_and(|args| args.iter().all(|value| is_insert_scalar(value, allow_predicate))),
-        OperandInput::QualifiedOperator(_, _, operands) | OperandInput::Numeric(_, _, operands)
-        | OperandInput::CaseConversion(_, _, operands) | OperandInput::StringLength(_, _, operands)
-        | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
-        | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
-        | OperandInput::CharsetFunction { values: operands, .. } => operands
+        OperandInput::Coalesce(operands) | OperandInput::NullIf(operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::NamedCast(value, ..) | OperandInput::Cast { value, .. } | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
-        OperandInput::NumericSigns(value, _) | OperandInput::WeightString(value, _) =>
-            is_insert_scalar(value, allow_predicate),
+        OperandInput::NamedCast(value, ..)
+        | OperandInput::UnaryOperator(_, value)
+        | OperandInput::ConvertCharset { value, .. }
+        | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),
         OperandInput::Predicate(predicate) if allow_predicate => {
             !matches!(predicate.as_ref(), PredicateInput::Exists(_) | PredicateInput::QueryComparison(..))

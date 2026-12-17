@@ -29,7 +29,7 @@ pub(crate) enum Parameters<'a> {
 }
 
 pub(crate) struct Snapshot<'a, F> {
-    resolver: Option<::catalog::Resolver<'a, 'a>>,
+    resolver: ::catalog::Resolver<'a, 'a>,
     lookup: RefCell<F>,
     inference: ParameterInference,
     pub(crate) needs_procedure_labels: std::cell::Cell<bool>,
@@ -40,7 +40,7 @@ impl<'a, F> Snapshot<'a, F> {
     pub(crate) fn new(
         lookup: F,
         parameters: Parameters<'a>,
-        resolver: Option<::catalog::Resolver<'a, 'a>>,
+        resolver: ::catalog::Resolver<'a, 'a>,
     ) -> Self {
         Self {
             resolver,
@@ -58,19 +58,19 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     }
 
     fn current_schema(&self) -> error::Result<Option<&str>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.current_schema()?)
+        Ok(self.resolver.current_schema()?)
     }
 
     fn builtin_namespace(&self, schema: Option<&str>) -> error::Result<bool> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.builtin_namespace(schema)?)
+        Ok(self.resolver.builtin_namespace(schema)?)
     }
 
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.type_oid(schema, name)?)
+        Ok(self.resolver.type_oid(schema, name)?)
     }
 
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.ok_or(::catalog::Error::InvalidCatalog)?.collation_oid(None, name)?)
+        Ok(self.resolver.collation_oid(None, name)?)
     }
 
     fn require_procedure_labels(&self) {
@@ -78,38 +78,23 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
     }
 
     fn procedure_oids(&self, name: &str) -> error::Result<Vec<Oid>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .procedure_oids(name)?)
+        Ok(self.resolver.procedure_oids(name)?)
     }
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .builtin_type(name)?)
+        Ok(self.resolver.builtin_type(name)?)
     }
 
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .cast(from, to)?)
+        Ok(self.resolver.cast(from, to)?)
     }
 
     fn preference(&self, ty: Oid) -> error::Result<(u8, bool)> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .type_preference(ty)?)
+        Ok(self.resolver.type_preference(ty)?)
     }
 
     fn candidates(&self, name: CallName<'_>, args: &[Option<Oid>]) -> error::Result<Vec<Routine>> {
-        Ok(self
-            .resolver
-            .ok_or(::catalog::Error::InvalidCatalog)?
-            .candidates(name, args)?)
+        Ok(self.resolver.candidates(name, args)?)
     }
 }
 
@@ -118,11 +103,11 @@ where
     F: FnMut(&TableName<'_>) -> error::Result<RelationLookup>,
 {
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
-        if self.resolver.is_some() { left == right } else { left.eq_ignore_ascii_case(right) }
+        left == right
     }
 
     fn builtins(&self) -> Option<&dyn binding::catalog::Builtins> {
-        self.resolver.map(|_| self as _)
+        Some(self)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {

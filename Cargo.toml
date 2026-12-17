@@ -70,7 +70,6 @@ executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
 io-types = { path = "rust/io-types" }
 fulltext = { path = "rust/fulltext" }
-json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }

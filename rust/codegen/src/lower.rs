@@ -522,7 +522,12 @@ mod tests {
             length: 19,
             precision: 19,
         };
-        let negate = |operand| Expr::Negate(Box::new(operand));
+        // The binder folds a leading minus into the integer or decimal literal.
+        let below_bigint = Expr::Literal(Box::new(query::Literal {
+            bytes: Box::from(b"-9223372036854775809".as_slice()),
+            form: query::LiteralForm::Decimal,
+            return_type: sql_types::SqlType::decimal(19, 0).unwrap(),
+        }));
         assert_eq!(
             eval(signed(i32::MAX.into())),
             ScalarValue::integer(i32::MAX)
@@ -530,12 +535,12 @@ mod tests {
         assert_eq!(eval(signed(i64::MAX)), ScalarValue::bigint(i64::MAX));
         let boundary = i64::MIN.unsigned_abs();
         assert_eq!(
-            eval(negate(unsigned(boundary))),
+            eval(signed(i64::MIN)),
             ScalarValue::bigint(i64::MIN)
         );
         for (expr, expected) in [
             (unsigned(boundary), "9223372036854775808"),
-            (negate(unsigned(boundary + 1)), "-9223372036854775809"),
+            (below_bigint, "-9223372036854775809"),
         ] {
             let result = eval(expr);
             assert_eq!(
@@ -543,6 +548,57 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn narrow_arithmetic_overflow_is_checked_before_the_outer_call() {
+        use query::BoundParameter;
+        use sql_types::postgres::{builtins::procedure, routines::routine};
+
+        let parameter = |index| Expr::Parameter(BoundParameter::Prepare {
+            index,
+            sql_type: Some(Oid::INT4.sql_type()),
+        });
+        let call = |oid, left, right| Expr::Call {
+            function: routine(oid).unwrap().into(),
+            operands: Box::new([left, right]),
+            return_type: Oid::INT4.sql_type(),
+            nullable: true,
+        };
+        let sum = call(procedure::INT4PL, parameter(0), parameter(1));
+        let difference = call(procedure::INT4MI, sum, parameter(1));
+        let expression = Lowering::new(&[]).expression(&difference).unwrap();
+        let evaluate = |value| {
+            let values = [ScalarValue::integer(value), ScalarValue::integer(1)];
+            expression.evaluate_without_row(&values, Default::default())
+        };
+        assert_eq!(evaluate(42), Ok(ScalarValue::integer(42)));
+        assert_eq!(evaluate(i32::MAX), Err(scalar::Error::SignedOutOfRange {
+            width: sql_types::IntegerWidth::I32,
+            value: i64::from(i32::MAX) + 1,
+        }));
+    }
+
+    #[test]
+    fn convert_using_preserves_target_type_and_input_bytes() {
+        use query::BoundParameter;
+        use sql_types::SqlType;
+
+        let bytes = "水".as_bytes();
+        let target = SqlType::varchar(3, TextCollation::C);
+        let expression = Expr::ConvertCharset {
+            value: Box::new(Expr::Parameter(BoundParameter::Prepare {
+                index: 0,
+                sql_type: Some(Oid::BYTEA.sql_type()),
+            })),
+            return_type: target.clone(),
+        };
+        let compiled = Lowering::new(&[]).expression(&expression).unwrap();
+        let evaluate = |value| compiled.evaluate_without_row(&[value], Default::default());
+        let expected = ScalarValue::text(bytes.into(), TextCollation::C).unwrap();
+        assert_eq!(compiled.result_type(), &target);
+        assert_eq!(evaluate(ScalarValue::binary(bytes.into())), Ok(expected));
+        assert_eq!(evaluate(ScalarValue::NULL), Ok(ScalarValue::NULL));
     }
 
     #[test]

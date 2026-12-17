@@ -257,12 +257,8 @@ fn find_output_column(
                 continue;
             }
             // Shared expressions with equal bound operands can carry plan cache constraints.
-            if matches!(
-                (left, right),
-                (Expr::Arithmetic(_), Expr::Arithmetic(_))
-                    | (Expr::Bitwise { .. }, Expr::Bitwise { .. })
-                    | (Expr::Predicate(_), Expr::Predicate(_))
-            ) && (left.uses_parameter() || right.uses_parameter())
+            if matches!((left, right), (Expr::Predicate(_), Expr::Predicate(_)))
+                && (left.uses_parameter() || right.uses_parameter())
             {
                 return Ok(OutputReference::NeedsParameterEquality);
             }

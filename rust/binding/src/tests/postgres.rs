@@ -22,7 +22,7 @@ use ::sql_types::postgres::{
 use ::sql_types::SqlType;
 
 #[derive(Default)]
-struct Catalog {
+pub(super) struct Catalog {
     inference: ParameterInference,
     executable_operators_only: bool,
 }
@@ -669,4 +669,35 @@ fn having_uses_the_resolved_aggregate_and_comparison() {
     let error = declarations(r#"SELECT count(*) FROM db.tab GROUP BY "Id" HAVING secret > 0"#)
         .unwrap_err();
     assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+}
+
+#[test]
+fn named_window_collects_columns_nested_in_calls_and_casts() {
+    let sql = r#"SELECT row_number() OVER w FROM db.tab
+                 WINDOW w AS (PARTITION BY abs(secret) ORDER BY ("Id" + 1)::bigint)"#;
+    inspect_query(sql, |query| {
+        let columns: Vec<_> = query.named_window_columns.iter().map(|column| {
+            let ColumnRef::Column(column) = column else { panic!("expected an input column") };
+            column.catalog_id().unwrap().0
+        }).collect();
+        assert_eq!(columns, [20, 19]);
+    }).unwrap();
+}
+
+#[test]
+fn numeric_calls_use_catalog_signatures_and_report_missing_functions() {
+    let result = declarations("SELECT round(1::numeric/(1+2),8), round(1e0::float8)").unwrap();
+    assert_eq!(result, [Oid::NUMERIC.sql_type(), Oid::FLOAT8.sql_type()]);
+    for expression in ["power(2,3)", "round(1::float8,2)", "json_extract('{}', '$')"] {
+        let error = declarations(&format!("SELECT {expression}")).unwrap_err();
+        assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_FUNCTION, "{expression}");
+    }
+}
+
+#[test]
+fn repeated_aliases_compare_the_bound_parameter_positions() {
+    let error = declarations("SELECT abs($1::int4) AS x, abs($2::int4) AS x ORDER BY x")
+        .unwrap_err();
+    assert_eq!(diagnostic(&error).state, SqlState::AMBIGUOUS_COLUMN);
+    declarations("SELECT abs($1::int4) AS x, abs($1::int4) AS x ORDER BY x").unwrap();
 }

@@ -89,7 +89,7 @@ impl<'sql> WindowSpecInput<'sql> {
         allow_placeholder: bool,
     ) -> Option<Self> {
         let reference = spec.reference().map(Node::as_text);
-        let operand = |node| OperandInput::read_nested(node, context, false, depth);
+        let operand = |node| OperandInput::read_operand(node, context, depth);
         let frame = match spec.frame() {
             Some(frame) => Some(FrameInput::read(frame, context, depth, allow_placeholder)?),
             None => None,
@@ -294,37 +294,10 @@ pub(crate) struct NamedWindow<'sql> {
 
 pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ColumnRef> {
     fn collect(expression: &Expr, columns: &mut Vec<ColumnRef>) {
-        match expression {
-            Expr::Column(value) => columns.push(value.clone()),
-            Expr::Arithmetic(arithmetic) => {
-                collect(&arithmetic.left, columns);
-                collect(&arithmetic.right, columns);
-            }
-            Expr::Bitwise { operands, .. } | Expr::Round { operands, .. } | Expr::IfNull { operands, .. } | Expr::Coalesce { operands, .. } | Expr::NullIf { operands, .. }
-            | Expr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. } => {
-                for operand in operands {
-                    collect(operand, columns);
-                }
-            }
-            Expr::Case(case) => {
-                for value in case.expressions() {
-                    collect(value, columns);
-                }
-            }
-            Expr::Negate(value) | Expr::Cast { value, .. } | Expr::Collate { value, .. } => collect(value, columns),
-            Expr::Predicate(predicate) => {
-                predicate.any_operand(|operand| {
-                    collect(operand, columns);
-                    false
-                });
-            }
-            Expr::Row(items) => {
-                for item in items {
-                    collect(item, columns);
-                }
-            }
-            _ => (),
+        if let Expr::Column(value) = expression {
+            columns.push(value.clone());
         }
+        expression.for_each_child(|child| collect(child, columns));
     }
     let mut columns = Vec::new();
     for window in windows {

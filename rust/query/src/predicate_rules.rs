@@ -82,17 +82,7 @@ impl Predicate {
 }
 
 fn matching_constant_types(left: &Expr, right: &Expr) -> bool {
-    fn folded_literal(value: &Expr) -> &Expr {
-        if let Expr::Negate(operand) = value {
-            if matches!(operand.as_ref(), Expr::Literal(literal)
-                if matches!(literal.form, super::LiteralForm::Decimal | super::LiteralForm::Double))
-            {
-                return operand;
-            }
-        }
-        value
-    }
-    match (folded_literal(left), folded_literal(right)) {
+    match (left, right) {
         (Expr::Null, Expr::Null)
         | (
             Expr::Parameter(BoundParameter::Prepare { .. }),

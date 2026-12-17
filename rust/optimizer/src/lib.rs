@@ -22,12 +22,13 @@ use query::{Expr, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Sou
 use sql_types::query::SetOperator;
 
 pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    // Named window columns track dependencies. Each bound window call
+    // already carries the resolved partition, ordering and frame.
     if query.options.calc_found_rows
         || query.options.straight_join
         || query.lock.is_some()
         || query.output_target.is_some()
         || !query.having.is_empty()
-        || !query.named_window_columns.is_empty()
         || query
             .grouping
             .as_ref()

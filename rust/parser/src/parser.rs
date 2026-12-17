@@ -123,6 +123,61 @@ mod tests {
     }
 
     #[test]
+    fn convert_using_is_distinct_from_ordinary_calls_and_casts() {
+        let expression = |sql: &str| parse(
+            sql.as_bytes(), SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
+            ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
+        );
+        for sql in ["CONVERT('abc' USING utf8)", "convert('abc' USING 'utf8')"] {
+            let parsed = expression(sql).unwrap();
+            let (value, charset) = parsed.root().convert_charset().unwrap();
+            assert_eq!(value.literal().unwrap().text, b"abc");
+            assert_eq!(charset, b"utf8");
+        }
+        for sql in [r#""convert"('abc', 'utf8')"#, "s.convert('abc', 'utf8')", "convert('abc', char)"] {
+            let parsed = expression(sql).unwrap();
+            assert!(parsed.root().convert_charset().is_none(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn load_assignments_keep_file_variable_references_and_expression_order() {
+        use crate::BinaryOperator::{Add, LogicalAnd};
+        let source = b"LOAD DATA INFILE 'in.csv' INTO TABLE t (@field) SET \
+                       a = CAST(@field AS CHAR(1)), \
+                       b = CASE WHEN @field IN (10, NULL) AND NOT @skip THEN @field + 1 END, \
+                       c = @field NOT BETWEEN 10 AND @limit";
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let mut assignments = parsed.root().load_data_assignments().unwrap();
+        assert_eq!(assignments.len(), 3);
+        let (_, cast) = assignments.next().unwrap();
+        assert_eq!(cast.cast_parts().unwrap().0.user_variable_reference().unwrap(), b"field");
+        let (_, case) = assignments.next().unwrap();
+        let case = case.case_expression().unwrap();
+        assert!(case.otherwise().is_none());
+        let (condition, value) = case.arms().next().unwrap();
+        let (operator, left, right) = condition.binary_expression().unwrap();
+        assert_eq!(operator, LogicalAnd);
+        let (subject, values, negated) = left.membership_list().unwrap();
+        assert!(!negated);
+        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
+        assert_eq!(values[0].literal().unwrap().integer, 10);
+        assert_eq!(values[1].kind(), Kind::Null);
+        assert_eq!(right.logical_negation().unwrap().user_variable_reference().unwrap(), b"skip");
+        let (operator, left, _) = value.binary_expression().unwrap();
+        assert_eq!(operator, Add);
+        assert_eq!(left.user_variable_reference().unwrap(), b"field");
+        let (_, range) = assignments.next().unwrap();
+        let (subject, low, high, negated) = range.between_expression().unwrap();
+        assert!(negated);
+        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
+        assert_eq!(low.literal().unwrap().integer, 10);
+        assert_eq!(high.user_variable_reference().unwrap(), b"limit");
+    }
+
+    #[test]
     fn substr_is_an_ordinary_postgres_function() {
         let parse_expression = |sql: &str, postgres| {
             parse(

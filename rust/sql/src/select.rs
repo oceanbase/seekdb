@@ -250,7 +250,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 
 /// Resolve and authorize one SELECT. A view stores this tree before rewrite.
 pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
-    resolver: Option<::catalog::Resolver<'_, '_>>,
+    resolver: ::catalog::Resolver<'_, '_>,
     schema: &'sql [u8],
     query: QuerySource<'sql>,
     purpose: SelectPurpose<'_>,
@@ -310,7 +310,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
 /// Admit the SQL clauses implemented by the native read pipeline.
 /// Compile a SELECT against catalog metadata and the caller's SELECT privileges.
 pub fn prepare_select<C: ReadCatalog>(
-    resolver: Option<::catalog::Resolver<'_, '_>>,
+    resolver: ::catalog::Resolver<'_, '_>,
     schema: &[u8],
     query: QuerySource<'_>,
     parameters: crate::catalog::Parameters<'_>,
@@ -331,9 +331,7 @@ pub fn prepare_select<C: ReadCatalog>(
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
     if needs_procedure_labels || plan.columns.iter().any(|c| c.descriptor.sql_type.oid() == sql_types::Oid::REGPROC) {
-        let labels = std::sync::Arc::new(crate::catalog::ProcedureLabels::load(
-            resolver.ok_or_else(sql_error::unsupported)?,
-        )?);
+        let labels = std::sync::Arc::new(crate::catalog::ProcedureLabels::load(resolver)?);
         for column in &mut plan.columns {
             if column.descriptor.sql_type.oid() == sql_types::Oid::REGPROC {
                 column.procedure_labels = Some(labels.clone());
@@ -346,7 +344,7 @@ pub fn prepare_select<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, C: ReadCatalog> {
-    resolver: Option<::catalog::Resolver<'a, 'a>>,
+    resolver: ::catalog::Resolver<'a, 'a>,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Table>>,
 }
@@ -363,8 +361,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         if call.function.operator.is_some() {
             return Err(sql_error::unsupported());
         }
-        let resolver = self.resolver.ok_or_else(sql_error::unsupported)?;
-        Ok(resolver.aggregate(call.function.oid)?)
+        Ok(self.resolver.aggregate(call.function.oid)?)
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>) -> error::Result<ScanTable<C::Table>> {

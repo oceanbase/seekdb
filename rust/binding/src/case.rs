@@ -84,7 +84,7 @@ pub(crate) struct CaseInput<'sql> {
 impl<'sql> CaseInput<'sql> {
     pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let syntax = node.case_expression()?;
-        let read = |node| OperandInput::read_nested(node, context, false, depth + 1);
+        let read = |node| OperandInput::read_operand(node, context, depth + 1);
         let operand = match syntax.operand() {
             Some(operand) => Some(read(operand)?),
             None => None,

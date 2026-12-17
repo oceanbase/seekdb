@@ -124,7 +124,7 @@ pub(crate) fn select_plan(
     relation: Relation,
     parameters: crate::catalog::Parameters<'_>,
 ) -> error::Result<crate::CompiledQuery<Relation, ()>> {
-    crate::prepare_select(Some(access.resolver()?), PG_CATALOG, query, parameters, || {
+    crate::prepare_select(access.resolver()?, PG_CATALOG, query, parameters, || {
         Ok(View {
             relation,
             rows: Vec::new(),

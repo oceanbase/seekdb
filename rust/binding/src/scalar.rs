@@ -12,127 +12,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::namespace::LookupError;
-use crate::arithmetic::NumericSigns;
-use crate::arithmetic::BindArithmeticOperator;
-use crate::arithmetic::BindArithmetic;
 use std::borrow::Cow;
 
-use ::sql_types::cast::{CastSyntax, CastTarget, StringCastKind};
-use ::sql_types::{Oid, SqlType};
+use ::sql_types::{IntegerWidth, Oid, SqlType};
 use charset::TextCollation;
-use parser::expression::ScalarFunction;
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
-use query::{
-    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction,
-    StringLengthKind, TrimFunction,
-};
 
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{
-    bind_catalog_column, bind_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace,
+    bind_catalog_column, bind_column, bind_outer_column, bind_subquery, FulltextMatches, LookupError,
+    Namespace,
 };
 use crate::predicate::PredicateInput;
 use crate::tail::{catalog_output_column, OutputReference};
-use crate::type_rules::merge_string_collation;
-use crate::types::{self, ColumnWidth, StringShape};
+use crate::types;
 use crate::{
-    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator,
-    BoundParameter, ColumnScope, Expr, LiteralForm, ParameterLookup,
-    BindingContext, ColumnRef,
+    ordinary_column_path, BindingContext, BoundParameter, ColumnScope, Expr, LiteralForm,
+    ParameterLookup,
 };
-use ::sql_types::{IntegerWidth, LobSize};
 
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
-pub use query::CastOutput;
-
-/// Outer None rejects an unsupported charset. A valid cast may produce
-/// bytes or a non-string type, both of which carry no text collation.
-pub(crate) fn cast_target_collation(
-    target: CastSyntax,
-    charset: &[u8],
-    context: BindingContext<'_>,
-    catalog: &impl crate::CatalogSnapshot,
-) -> Option<Option<TextCollation>> {
-    match target {
-        CastSyntax::String {
-            kind: StringCastKind::Char,
-            ..
-        } => {
-            if charset.is_empty() {
-                Some(Some(context.cast_default_collation))
-            } else {
-                catalog.charset_collation(charset).map(Some)
-            }
-        }
-        _ => Some(None),
-    }
-}
-
-fn decimal_cast_type(precision: u8, scale: u8) -> (SqlType, ColumnWidth) {
-    let declaration = SqlType::decimal(precision, scale).expect("bound DECIMAL cast");
-    (declaration, ColumnWidth::Length(precision.into()))
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum DefaultColumnScope<'a> {
-    Disabled,
-    Statement,
-    Projection(&'a dyn Fn() -> bool),
-}
-
-impl DefaultColumnScope<'_> {
-    fn allows_binding(self) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::Statement => true,
-            Self::Projection(allowed) => allowed(),
-        }
-    }
-}
-
-pub(crate) enum NumericPrefix {
-    Operator(&'static str),
-    Negations(usize),
-}
-
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
-    DefaultColumn(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     Parameter(usize),
     ViewVariable,
-    JsonValueDefaultNull,
-    Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
-    Numeric(NumericFunction, &'sql str, Box<[Self]>),
-    Round(&'sql str, Box<[Self]>),
-    Truncate(Box<[Self]>),
-    Power(&'sql str, Box<[Self]>),
-    Logarithm(&'sql str, Box<[Self]>),
-    CaseConversion(bool, &'sql str, Box<[Self]>),
-    StringLength(StringLengthKind, &'sql str, Box<[Self]>),
-    StringInteger(StringIntegerFunction, &'sql str, Box<[Self]>),
-    JsonDocument(
-        JsonDocumentFunction,
-        &'sql str,
-        Box<[Self]>,
-        Option<(CastSyntax, &'sql [u8])>,
-    ),
-    Trim(TrimFunction, &'sql str, Box<[Self]>),
-    StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
-    CharsetFunction {
-        function: StringEditFunction,
-        values: Box<[Self]>,
-        charset: Option<&'sql [u8]>,
+    BinaryOperator {
+        schema: Option<&'sql str>,
+        symbol: &'sql str,
+        operands: Box<[Self; 2]>,
     },
-    WeightString(Box<Self>, crate::weight_string::WeightString),
-    Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
-    IfNull(&'sql str, Box<[Self]>),
+    UnaryOperator(&'static str, Box<Self>),
+    ConvertCharset {
+        value: Box<Self>,
+        charset: &'sql [u8],
+    },
     Coalesce(Box<[Self]>),
-    NullIf(&'sql str, Box<[Self]>),
+    NullIf(Box<[Self]>),
     MatchAgainst(parser::FulltextMode, &'sql [Node], Box<Self>),
     ElasticMatch {
         columns: &'sql [Node],
@@ -140,15 +59,8 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NumericSigns(Box<Self>, NumericPrefix),
     NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
-    QualifiedOperator(&'sql str, &'sql str, Box<[Self]>),
     Call(Box<crate::function::CallInput<'sql>>),
-    Cast {
-        value: Box<Self>,
-        target: CastSyntax,
-        charset: &'sql [u8],
-    },
     Collate {
         value: Box<Self>,
         name: &'sql [u8],
@@ -161,7 +73,7 @@ pub(crate) enum OperandInput<'sql> {
 
 impl<'sql> OperandInput<'sql> {
     pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>) -> Option<Self> {
-        Self::read_nested(node, context, false, 0)
+        Self::read_operand(node, context, 0)
     }
 
     /// A PostgreSQL row constructor is one output column. Keep tuple predicate
@@ -182,7 +94,7 @@ impl<'sql> OperandInput<'sql> {
                 return Some(Self::Row(fields));
             }
         }
-        Self::read_nested(node, context, false, depth)
+        Self::read_operand(node, context, depth)
     }
 
     pub(crate) fn read_membership_operand(
@@ -193,18 +105,17 @@ impl<'sql> OperandInput<'sql> {
         if let Some(row) = node.row_expression() {
             let items = row
                 .iter()
-                .map(|item| Self::read_nested(item, context, false, depth))
+                .map(|item| Self::read_operand(item, context, depth))
                 .collect::<Option<Vec<_>>>()?;
             Some(Self::Row(items))
         } else {
-            Self::read_nested(node, context, false, depth)
+            Self::read_operand(node, context, depth)
         }
     }
 
-    pub(crate) fn read_nested(
+    pub(crate) fn read_operand(
         node: &'sql Node,
         context: BindingContext<'_>,
-        arithmetic_precision: bool,
         depth: usize,
     ) -> Option<Self> {
         if context.view_definition
@@ -213,26 +124,23 @@ impl<'sql> OperandInput<'sql> {
         {
             return Some(Self::ViewVariable);
         }
-        // CHAR(... USING ...) and CONVERT(... USING ...) carry a character
-        // set identifier, not a list of ordinary SQL expressions.
-        if let Some(parser::expression::CharsetFunction { function, values, charset }) = node.charset_function() {
-            let values = values.iter()
-                .map(|value| Self::read_operand(value, context, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::CharsetFunction { function, values, charset });
-        }
-        if context.catalog_types {
-            if let Some(call) = node.function_syntax() {
-                return crate::function::CallInput::read(call, context, depth);
+        if context.allow_inserted_values {
+            if let Some(column) = node.inserted_value_column() {
+                return ordinary_column_path(column, false)
+                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
+                    .map(Self::InsertedColumn);
             }
         }
-        if node.statement_timestamp().is_some()
-            || node.unqualified_function().is_some_and(|(name, _)| {
-                name.eq_ignore_ascii_case("from_unixtime")
-                    || name.eq_ignore_ascii_case("unix_timestamp")
-            })
-        {
-            return None;
+        // The character set after USING is an identifier.
+        if let Some((value, charset)) = node.convert_charset() {
+            if depth >= MAX_EXPRESSION_DEPTH {
+                return None;
+            }
+            let value = Self::read_operand(value, context, depth + 1)?;
+            return Some(Self::ConvertCharset { value: Box::new(value), charset });
+        }
+        if let Some(call) = node.function_syntax() {
+            return crate::function::CallInput::read(call, context, depth);
         }
         if let Some(literal) = node.literal() {
             if literal.kind == LiteralKind::Placeholder {
@@ -262,8 +170,8 @@ impl<'sql> OperandInput<'sql> {
                 || (literal.kind == LiteralKind::Binary && !charset.is_empty())
             {
                 let collation = match charset {
-                    "" => Some(context.connection_collation),
-                    name => Some(charset::CharacterSet::from_sql_name(name.as_bytes())?.default_collation()),
+                    "" => context.connection_collation,
+                    name => charset::CharacterSet::from_sql_name(name.as_bytes())?.default_collation(),
                 };
                 let (bytes, form) = if literal.kind == LiteralKind::Binary {
                     (Cow::Owned(parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
@@ -282,14 +190,7 @@ impl<'sql> OperandInput<'sql> {
                     },
                 ))));
             }
-            return numeric_literal(
-                literal.kind,
-                literal.integer,
-                literal.text,
-                context,
-                arithmetic_precision,
-            )
-            .map(Self::Constant);
+            return numeric_literal(literal.kind, literal.integer, literal.text).map(Self::Constant);
         }
         if let Some(path) = (if context.catalog_types {
             node.column_path().filter(|path| (1..=3).contains(&path.len()))
@@ -302,67 +203,32 @@ impl<'sql> OperandInput<'sql> {
             }
             return Some(Self::Column(path));
         }
-        if let Some(column) = node.default_value_column()
-            .filter(|_| !matches!(context.default_column_scope, DefaultColumnScope::Disabled))
-        {
-            return ordinary_column_path(column, false)
-                .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
-                .map(Self::DefaultColumn);
-        }
-        if context.allow_inserted_values {
-            if let Some(column) = node.inserted_value_column() {
-                return ordinary_column_path(column, false)
-                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
-                    .map(Self::InsertedColumn);
-            }
-        }
         if let Some(query) = node.scalar_query() {
             return Some(Self::Subquery(query));
         }
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
-        if context.catalog_types {
-            if let Some((symbol, operand)) = node.numeric_prefix() {
-                let operand = Self::read_nested(operand, context, arithmetic_precision, depth + 1)?;
-                if let ("-", Self::Constant(value)) = (symbol, &operand) {
-                    if let Some(negative) = negative_literal(value) {
-                        return Some(Self::Constant(negative));
-                    }
+        if let Some((symbol, operand)) = node.numeric_prefix() {
+            let operand = Self::read_operand(operand, context, depth + 1)?;
+            if let ("-", Self::Constant(value)) = (symbol, &operand) {
+                if let Some(negative) = negative_literal(value) {
+                    return Some(Self::Constant(negative));
                 }
-                return Some(Self::NumericSigns(Box::new(operand), NumericPrefix::Operator(symbol)));
             }
-        } else if let Some(signs) = node.numeric_signs() {
-            use parser::UnaryOperand;
-            let operand = match signs.operand {
-                UnaryOperand::Resolve(operand) => Self::read_nested(operand, context, arithmetic_precision, depth + 1)?,
-                UnaryOperand::MinimumInteger(span) => {
-                    let length = i16::try_from(span.len()).ok()?;
-                    Self::Constant(Expr::SignedInteger {
-                        value: i64::MIN,
-                        length,
-                        precision: crate::integral_literal_precision(
-                            length, context.infer_decimal_integer, arithmetic_precision, context.min_integer_precision,
-                        ),
-                    })
-                }
-                UnaryOperand::Literal { kind, integer, text } => Self::Constant(
-                    numeric_literal(kind, integer, text, context, arithmetic_precision)?,
-                ),
-            };
-            return Some(Self::NumericSigns(Box::new(operand), NumericPrefix::Negations(signs.negations)));
+            return Some(Self::UnaryOperator(symbol, Box::new(operand)));
         }
         if let Some((mode, columns, search)) = node.match_against() {
             use parser::FulltextMode;
             if !matches!(mode, FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase) {
                 return None;
             }
-            let search = Self::read_nested(search, context, false, depth + 1)?;
+            let search = Self::read_operand(search, context, depth + 1)?;
             return search.is_constant().then(|| Self::MatchAgainst(mode, columns, Box::new(search)));
         }
         if let Some((columns, search, options)) = node.elastic_match() {
-            let search = Self::read_nested(search, context, false, depth + 1)?;
-            let options = Self::read_nested(options, context, false, depth + 1)?;
+            let search = Self::read_operand(search, context, depth + 1)?;
+            let options = Self::read_operand(options, context, depth + 1)?;
             return (search.is_constant() && options.is_constant()).then(|| Self::ElasticMatch {
                 columns, search: Box::new(search), options: Box::new(options),
             });
@@ -370,181 +236,65 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
-        if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
-            let value = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::WeightString(Box::new(value), options));
-        }
-        if let Some(((target, charset), document, path, arguments)) = json_query_input(node) {
-            let mut operands = vec![
-                Self::read_nested(document, context, false, depth + 1)?,
-                Self::read_nested(path, context, false, depth + 1)?,
-            ];
-            operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
-            return Some(Self::JsonDocument(
-                JsonDocumentFunction::Query,
-                "json_query",
-                operands.into_boxed_slice(),
-                Some((target, charset)),
-            ));
-        }
-        if let Some(input) = json_value_input(node) {
-            let JsonValueInput::Call {
-                target,
-                charset,
-                arguments,
-            } = input
-            else {
-                // Nested calls use the host's expression-wide diagnostic order.
-                return (depth == 0).then_some(Self::JsonValueDefaultNull);
-            };
-            let operands = arguments
-                .into_iter()
-                .map(|argument| match argument {
-                    JsonValueArgument::Sql(node) => {
-                        Self::read_nested(node, context, false, depth + 1)
-                    }
-                    JsonValueArgument::Constant(value) => Some(Self::Constant(
-                        value.map_or(Expr::Null, json_option_integer),
-                    )),
-                })
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::JsonDocument(
-                JsonDocumentFunction::Value,
-                "json_value",
-                operands,
-                Some((target, charset)),
-            ));
-        }
-        if let Some((function, name, arguments)) = node.scalar_function() {
-            let operands = arguments
-                .iter()
-                .map(|arg| match function {
-                    ScalarFunction::Round => Self::read_operand(arg, context, depth + 1),
-                    ScalarFunction::StringEdit(
-                        StringEditFunction::Repeat
-                        | StringEditFunction::Space
-                        | StringEditFunction::Left
-                        | StringEditFunction::Right
-                        | StringEditFunction::Substring
-                        | StringEditFunction::SubstringIndex
-                        | StringEditFunction::Elt
-                        | StringEditFunction::MakeSet
-                        | StringEditFunction::ExportSet
-                        | StringEditFunction::Hex
-                        | StringEditFunction::Unhex
-                        | StringEditFunction::ConvertBase
-                        | StringEditFunction::ToBase64
-                        | StringEditFunction::FromBase64,
-                    )
-                    | ScalarFunction::StringInteger(
-                        StringIntegerFunction::Locate
-                        | StringIntegerFunction::Ascii
-                        | StringIntegerFunction::Ord,
-                    ) if arg.as_unary().is_some_and(|unary| {
-                        let operand = unary.operand();
-                        operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
-                    }) =>
-                    {
-                        Self::read_operand(arg, context, depth + 1)
-                    }
-                    _ => Self::read_nested(arg, context, false, depth + 1),
-                })
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(match function {
-                ScalarFunction::Numeric(function) => Self::Numeric(function, name, operands),
-                ScalarFunction::Round => Self::Round(name, operands),
-                ScalarFunction::Truncate => Self::Truncate(operands),
-                ScalarFunction::Power => Self::Power(name, operands),
-                ScalarFunction::Logarithm => Self::Logarithm(name, operands),
-                ScalarFunction::StringEdit(function) => Self::StringEdit(function, name, operands),
-                ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
-                ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
-                ScalarFunction::StringInteger(function) => {
-                    Self::StringInteger(function, name, operands)
-                }
-                ScalarFunction::JsonDocument(function) => {
-                    Self::JsonDocument(function, name, operands, None)
-                }
-                ScalarFunction::Lower | ScalarFunction::Upper => {
-                    Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
-                }
-                ScalarFunction::Concat => Self::Concat(crate::ConcatSyntax::Function(name), operands),
-                ScalarFunction::ConcatWs => Self::Concat(crate::ConcatSyntax::WithSeparator(name), operands),
-                ScalarFunction::IfNull => Self::IfNull(name, operands),
-                ScalarFunction::Coalesce => Self::Coalesce(operands),
-                ScalarFunction::NullIf => Self::NullIf(name, operands),
-            });
-        }
         if let Some((value, name)) = node.explicit_collation() {
-            let value = Self::read_nested(value, context, false, depth + 1)?;
+            let value = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::Collate { value: Box::new(value), name });
         }
-        if let Some((value, schema, name, params)) = node.named_cast().filter(|_| context.catalog_types) {
-            let operand = Self::read_nested(value, context, false, depth + 1)?;
+        if let Some((value, schema, name, params)) = node.named_cast() {
+            let operand = Self::read_operand(value, context, depth + 1)?;
             return Some(Self::NamedCast(Box::new(operand), schema, name, params));
-        }
-        if let Some((operand, target, charset)) = scalar_cast(node) {
-            let value = Self::read_nested(operand, context, false, depth + 1)?;
-            return Some(Self::Cast { value: Box::new(value), target, charset });
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
         }
-        if let Some((schema, symbol, args)) = node.qualified_operator() {
-            let operands = args.iter().map(|a| Self::read_nested(a, context, false, depth+1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::QualifiedOperator(schema, symbol, operands));
-        }
-        if let Some(predicate) = PredicateInput::read(node, context, depth) {
-            return Some(Self::Predicate(Box::new(predicate)));
-        }
-        let (operator, left, right) = node.binary_expression()?;
-        if operator == BinaryOperator::Concat {
-            let left = Self::read_nested(left, context, false, depth + 1)?;
-            let right = Self::read_nested(right, context, false, depth + 1)?;
-            return Some(Self::Concat(crate::ConcatSyntax::Operator, Box::new([left, right])));
-        }
-        let operator = ArithmeticOperator::from_syntax(operator)?;
-        let precision = operator.adjusts_literal_precision();
-        let left = Self::read_nested(left, context, precision, depth + 1)?;
-        let right = Self::read_nested(right, context, precision, depth + 1)?;
-        Some(Self::Arithmetic(operator, Box::new([left, right])))
-    }
-
-    pub(crate) fn read_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
-        Self::read_nested(node, context, false, depth)
+        let (schema, symbol, left, right) = if let Some((schema, symbol, args)) = node.qualified_operator() {
+            let [left, right] = args else { return None };
+            (Some(schema), symbol, left, right)
+        } else {
+            if let Some(predicate) = PredicateInput::read(node, context, depth) {
+                return Some(Self::Predicate(Box::new(predicate)));
+            }
+            let (operator, left, right) = node.binary_expression()?;
+            let symbol = match operator {
+                BinaryOperator::Add => "+",
+                BinaryOperator::Subtract => "-",
+                BinaryOperator::Multiply => "*",
+                BinaryOperator::Divide => "/",
+                BinaryOperator::Modulo => "%",
+                BinaryOperator::Concat => "||",
+                _ => return None,
+            };
+            (None, symbol, left, right)
+        };
+        let left = Self::read_operand(left, context, depth + 1)?;
+        let right = Self::read_operand(right, context, depth + 1)?;
+        Some(Self::BinaryOperator { schema, symbol, operands: Box::new([left, right]) })
     }
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
             Self::Constant(_) | Self::Parameter(_) => true,
-            Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
-            Self::NumericSigns(operand, _) | Self::Collate { value: operand, .. } => operand.is_constant(),
+            Self::BinaryOperator { schema: None, symbol, operands } if *symbol != "||" => {
+                operands.iter().all(Self::is_constant)
+            }
+            Self::UnaryOperator(_, operand) | Self::Collate { value: operand, .. } => operand.is_constant(),
             _ => false,
         }
     }
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::DefaultColumn(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
-            Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::QualifiedOperator(_, _, operands) | Self::Numeric(_, _, operands)
-            | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
-            | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
-            | Self::JsonDocument(_, _, operands, _)
-            | Self::IfNull(_, operands) | Self::Coalesce(operands)
-            | Self::NullIf(_, operands)
-            | Self::CharsetFunction { values: operands, .. } =>
-                operands.iter().any(Self::references_column),
-            Self::NamedCast(value, ..) | Self::Cast { value, .. } | Self::Collate { value, .. } =>
-                value.references_column(),
-            Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
+            Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
+            Self::Coalesce(operands) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
+            Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
+            | Self::Collate { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Call(call) => call.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
             Self::Row(items) => items.iter().any(Self::references_column),
-            _ => false,
+            Self::Constant(_) | Self::Parameter(_) | Self::ViewVariable | Self::Subquery(_) => false,
         }
     }
 
@@ -563,116 +313,6 @@ impl<'sql> OperandInput<'sql> {
         parameters: &impl crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let value = match self {
-            Self::DefaultColumn(path) => {
-                if matches!(context.default_column_scope, DefaultColumnScope::Disabled)
-                    || scope.set_output || context.view_definition
-                    || !matches!(
-                        location,
-                        ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On
-                            | ColumnScope::Order | ColumnScope::Group
-                            | ColumnScope::Having | ColumnScope::HavingAggregate
-                    )
-                {
-                    return Ok(None);
-                }
-                let supports_default = |column: &crate::Var| {
-                    let declaration = &column.column_type.sql_type;
-                    !column.generated
-                        && context.default_column_scope.allows_binding()
-                        && (declaration.is_numeric() || declaration.is_text())
-                };
-                let column = if let Some(duplicate) = scope.duplicate_key {
-                    let target =
-                        duplicate.bind_target_column(path, scope, context, false, parameters);
-                    if matches!(target, Err(LookupError::UnknownColumn(..))) {
-                        if let Ok(Some(source)) = duplicate.bind_select_column(
-                            path,
-                            context,
-                            false,
-                            parameters,
-                            supports_default,
-                        ) {
-                            return Ok(Some(Expr::DefaultColumn(Box::new(source))));
-                        }
-                    }
-                    target
-                } else if matches!(location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate) {
-                    match bind_column_reference(path, scope, context, location, parameters) {
-                        Ok(Some(reference)) => {
-                            let Expr::Column(value) = scope.target(&reference) else {
-                                return Ok(None);
-                            };
-                            Ok(value.clone())
-                        }
-                        Err(error) => match error.downcast::<LookupError>() {
-                            Ok(lookup) => Err(lookup),
-                            Err(_) => return Ok(None),
-                        },
-                        _ => return Ok(None),
-                    }
-                } else if location == ColumnScope::Order {
-                    let reference = bind_catalog_column(path, scope, context, location, parameters);
-                    if let (Err(LookupError::UnknownColumn(..)), [name]) = (&reference, *path) {
-                        match catalog_output_column(scope, name.as_text(), location, parameters) {
-                            Ok(OutputReference::Found(output)) => {
-                                let Expr::Column(value) = scope.target(&output) else {
-                                    return Ok(None);
-                                };
-                                Ok(value.clone())
-                            }
-                            Ok(OutputReference::Missing) => reference,
-                            _ => return Ok(None),
-                        }
-                    } else {
-                        reference
-                    }
-                } else if context.unicode_column_names {
-                    bind_catalog_column(path, scope, context, location, parameters)
-                } else {
-                    bind_column(path, scope, context, location)
-                };
-                let (column, outer_levels) = match column {
-                    Ok(ColumnRef::Column(column)) => (column, 0),
-                    Err(error @ LookupError::UnknownColumn(..)) => {
-                        let Ok(Some(Expr::OuterColumn { levels, value: ColumnRef::Column(column) })) =
-                            bind_outer_column(path, scope, context, location, error, parameters)
-                        else {
-                            return Ok(None);
-                        };
-                        (column, levels)
-                    }
-                    _ => return Ok(None),
-                };
-                let mut owner = scope;
-                for _ in 0..outer_levels {
-                    let Some(parent) = owner.query.and_then(|frame| frame.parent) else {
-                        return Ok(None);
-                    };
-                    owner = parent.namespace;
-                }
-                let row_alias = owner.duplicate_key.is_some_and(|duplicate| duplicate.is_row_alias_column(&column));
-                if !supports_default(&column)
-                    || (!row_alias && !owner.tables.iter().any(|table| {
-                        table.id == column.relation
-                            && matches!(
-                                table.relation,
-                                crate::RangeTableEntry::Table(_)
-                                    | crate::RangeTableEntry::Derived { .. }
-                                    | crate::RangeTableEntry::View { .. }
-                                    | crate::RangeTableEntry::CommonTable { .. }
-                            )
-                    }))
-                {
-                    return Ok(None);
-                }
-                let value = ColumnRef::Column(column);
-                let argument = if outer_levels == 0 {
-                    Expr::Column(value)
-                } else {
-                    Expr::OuterColumn { levels: outer_levels, value }
-                };
-                Expr::DefaultColumn(Box::new(argument))
-            }
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {
                     return Ok(None);
@@ -790,13 +430,12 @@ impl<'sql> OperandInput<'sql> {
                 Expr::Parameter(parameter)
             }
             Self::ViewVariable => return Err(sql_error::unsupported()),
-            Self::JsonValueDefaultNull => return Err(sql_error::unsupported()),
             Self::NamedCast(value, schema, name, modifiers) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 return crate::overload::explicit(catalog, value, *schema, name, modifiers).map(Some);
             }
-            Self::Arithmetic(operator, operands) => {
+            Self::BinaryOperator { schema, symbol, operands } => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -804,404 +443,57 @@ impl<'sql> OperandInput<'sql> {
                 let Some(right) = right.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                if let Some(catalog) = parameters.builtins() {
-                    if let Some(symbol) = crate::overload::symbol(*operator) {
-                        return crate::overload::operator(catalog, symbol, left, right).map(Some);
+                let Some(catalog) = parameters.builtins() else { return Ok(None) };
+                if let Some(schema) = schema {
+                    if !catalog.builtin_namespace(Some(schema))? {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::UNDEFINED_FUNCTION,
+                            format!("operator {schema}.{symbol} does not exist"),
+                        ).into());
                     }
                 }
-                return Ok(Arithmetic::bind(*operator, left, right, context));
+                crate::overload::operator(catalog, symbol, left, right)?
             }
-            Self::CharsetFunction {
-                function,
-                values,
-                charset,
-            } => {
-                let mut operands = Vec::with_capacity(values.len() + 1);
-                for value in values {
-                    let Some(mut value) = value.bind(scope, context, location, parameters)? else {
-                        return Ok(None);
-                    };
-                    if matches!(function, StringEditFunction::ConvertCharset) {
-                        crate::type_rules::bind_string_parameter(
-                            &mut value,
-                            Some(context.connection_collation),
-                        );
-                    }
-                    operands.push(value);
-                }
-                return Ok(bind_charset_function(
-                    *function,
-                    operands,
-                    *charset,
-                    parameters,
-                    Some(context),
-                ));
-            }
-            Self::WeightString(value, options) => {
+            Self::UnaryOperator(symbol, value) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                return Ok(options.bind(value, Some(context)));
+                let Some(catalog) = parameters.builtins() else { return Ok(None) };
+                crate::overload::unary_operator(catalog, symbol, value)?
             }
-            Self::QualifiedOperator(_, _, operands)
-            | Self::Numeric(_, _, operands)
-            | Self::Round(_, operands)
-            | Self::Truncate(operands)
-            | Self::Power(_, operands)
-            | Self::Logarithm(_, operands)
-            | Self::IfNull(_, operands)
-            | Self::Coalesce(operands)
-            | Self::NullIf(_, operands)
-            | Self::Concat(_, operands)
-            | Self::CaseConversion(_, _, operands)
-            | Self::StringLength(_, _, operands)
-            | Self::StringInteger(_, _, operands)
-            | Self::Trim(_, _, operands)
-            | Self::StringEdit(_, _, operands)
-            | Self::JsonDocument(_, _, operands, _) => {
-                let returning_collation = match self {
-                    Self::JsonDocument(_, _, _, Some((target, charset))) => {
-                        let Some(collation) =
-                            cast_target_collation(*target, charset, context, parameters)
-                        else {
-                            return Ok(None);
-                        };
-                        collation
-                    }
-                    _ => None,
+            Self::ConvertCharset { value, charset } => {
+                let Some(mut value) = value.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
                 };
+                let Some(collation) = parameters.charset_collation(charset) else {
+                    return Ok(None);
+                };
+                crate::type_rules::bind_string_parameter(&mut value, context.connection_collation);
+                let Some(width) = encoding_input_width(&value) else {
+                    return Ok(None);
+                };
+                Expr::ConvertCharset {
+                    value: Box::new(value),
+                    return_type: SqlType::varchar(width, collation),
+                }
+            }
+            Self::Coalesce(operands) | Self::NullIf(operands) => {
+                let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
-                    match operand.bind(scope, context, location, parameters) {
-                        Ok(Some(value)) => values.push(value),
-                        Ok(None) => return Ok(None),
-                        Err(error) => return Err(error),
-                    }
+                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    values.push(value);
                 }
-                if let Some(catalog) = parameters.builtins() {
-                    match self {
-                        Self::Coalesce(_) => {
-                            let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
-                            return Ok(Some(Expr::Coalesce { operands: values.into(), return_type: Some(ty.sql_type), nullable: ty.nullable, display_width: catalog_types::ColumnWidth::Default }));
-                        }
-                        Self::NullIf(_, _) => {
-                            return crate::overload::null_if(catalog, values).map(Some);
-                        }
-                        Self::Concat(crate::ConcatSyntax::Operator, _) => {
-                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
-                            return crate::overload::operator(catalog, "||", left, right).map(Some);
-                        }
-                        Self::QualifiedOperator(schema, symbol, _) => {
-                            if !catalog.builtin_namespace(Some(schema))? {
-                                return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                                    format!("operator {schema}.{symbol} does not exist")).into());
-                            }
-                            let [left, right] = <[_; 2]>::try_from(values).map_err(|_|sql_error::unsupported())?;
-                            return crate::overload::operator(catalog, symbol, left, right).map(Some);
-                        }
-                        _ => {}
-                    }
+                if matches!(self, Self::NullIf(_)) {
+                    return crate::overload::null_if(catalog, values).map(Some);
                 }
-                if matches!(self, Self::QualifiedOperator(..)) { return Ok(None) }
-                match self {
-                    Self::Numeric(function, name, _) => {
-                        let candidate_type = match function {
-                            NumericFunction::Abs
-                                if matches!(values.first(), Some(Expr::Null)) =>
-                            {
-                                Some((SqlType::NULL, -1, true))
-                            }
-                            NumericFunction::Abs => {
-                                crate::type_rules::bind_integer_parameter(&mut values[0]);
-                                abs_type(&values[0])
-                            }
-                            NumericFunction::Sign => sign_type(&values[0]),
-                            NumericFunction::Pi => numeric_result(Oid::FLOAT8.sql_type(), 8, 6, true),
-                            NumericFunction::Ceil
-                            | NumericFunction::Ceiling
-                            | NumericFunction::Floor => ceil_floor_type(&values[0]),
-                            NumericFunction::Exp
-                            | NumericFunction::Log2
-                            | NumericFunction::Log10
-                            | NumericFunction::Sin
-                            | NumericFunction::Cos
-                            | NumericFunction::Tan
-                            | NumericFunction::Cot
-                            | NumericFunction::Asin
-                            | NumericFunction::Acos
-                            | NumericFunction::Atan
-                            | NumericFunction::Atan2
-                            | NumericFunction::Degrees
-                            | NumericFunction::Radians => {
-                                let nullable = matches!(
-                                    function,
-                                    NumericFunction::Exp
-                                        | NumericFunction::Sin
-                                        | NumericFunction::Cos
-                                        | NumericFunction::Tan
-                                        | NumericFunction::Cot
-                                        | NumericFunction::Asin
-                                        | NumericFunction::Acos
-                                ) || (matches!(
-                                    function,
-                                    NumericFunction::Atan | NumericFunction::Atan2
-                                ) && values.len() == 1)
-                                    || values.iter().any(|value| {
-                                        value.operand_type().is_none() || value.nullable()
-                                    });
-                                values
-                                    .iter()
-                                    .all(|value| value.value_width() == 1)
-                                    .then(|| double_result_type(nullable))
-                            }
-                        };
-                        let Some((return_type, precision, nullable)) = candidate_type else {
-                            return Ok(None);
-                        };
-                        Expr::Numeric {
-                            function: *function,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            precision,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::Round(name, _) => {
-                        for value in &mut values {
-                            crate::type_rules::bind_integer_parameter(value);
-                        }
-                        let Some((return_type, precision, nullable)) = round_type(&values) else {
-                            return Ok(None);
-                        };
-                        Expr::Round {
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            precision,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::Truncate(_) => {
-                        let Some(result) = truncate_type(&values) else {
-                            return Ok(None);
-                        };
-                        let (return_type, precision, nullable) = result
-                            .map_or((None, -1, true), |(declaration, width, nullable)| {
-                                (Some(declaration), width, nullable)
-                            });
-                        Expr::Truncate {
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            precision,
-                            return_type,
-                        }
-                    }
-                    Self::Power(name, _) | Self::Logarithm(name, _) => {
-                        if values.iter().any(|value| value.value_width() != 1) {
-                            return Ok(None);
-                        }
-                        let nullable = values
-                            .iter()
-                            .any(|value| value.operand_type().is_none() || value.nullable());
-
-                        if matches!(self, Self::Logarithm(_, _)) {
-                            logarithm(name, values, Some(nullable))
-                        } else {
-                            let (return_type, precision, nullable) = double_result_type(nullable);
-                            Expr::Power {
-                                name: name.as_bytes().into(),
-                                operands: values.into_boxed_slice(),
-                                nullable,
-                                precision,
-                                return_type: Some(return_type),
-                            }
-                        }
-                    }
-                    Self::IfNull(name, _) => {
-                        let Some(result) = ifnull_type(&values) else {
-                            return Ok(None);
-                        };
-                        let (return_type, display_width, nullable) = result.map_or(
-                            (None, ColumnWidth::Default, true),
-                            |(declaration, width, nullable)| (Some(declaration), width, nullable),
-                        );
-                        Expr::IfNull {
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            display_width,
-                            return_type,
-                        }
-                    }
-                    Self::Coalesce(_) => {
-                        let Some(result) = coalesce_type(&values) else {
-                            return Ok(None);
-                        };
-                        let (return_type, display_width, nullable) = result.map_or(
-                            (None, ColumnWidth::Default, true),
-                            |(declaration, width, nullable)| (Some(declaration), width, nullable),
-                        );
-                        Expr::Coalesce {
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            display_width,
-                            return_type,
-                        }
-                    }
-                    Self::StringEdit(function, name, _) => {
-                        if *function == StringEditFunction::Substring {
-                            let [source, positions @ ..] = values.as_mut_slice() else { return Ok(None) };
-                            crate::type_rules::bind_string_parameter(source, Some(context.connection_collation));
-                            for position in positions {
-                                crate::type_rules::bind_integer_parameter(position);
-                            }
-                        }
-                        return Ok(bind_string_edit(*function, name, values, context));
-                    }
-                    Self::Trim(function, name, _) => {
-                        if values.iter().any(|value| value.value_width() != 1) {
-                            return Ok(None);
-                        }
-                        let Some(result) = values.last().and_then(|input| {
-                            string_result_type(input, context.connection_collation)
-                        }) else {
-                            return Ok(None);
-                        };
-                        let Some(return_type) = result.declaration() else {
-                            return Ok(None);
-                        };
-                        Expr::Trim {
-                            function: *function,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable: true,
-                            length: result.length,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::StringLength(kind, name, _) => {
-                        let [value] = values.as_mut_slice() else {
-                            return Ok(None);
-                        };
-                        let Some(result) = string_length_type(*kind, value) else {
-                            return Ok(None);
-                        };
-                        crate::type_rules::bind_string_parameter(
-                            value,
-                            Some(context.connection_collation),
-                        );
-                        let (return_type, precision, nullable) = result
-                            .map_or((None, -1, true), |(declaration, width, nullable)| {
-                                (Some(declaration), width, nullable)
-                            });
-                        Expr::StringLength {
-                            kind: *kind,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            precision,
-                            return_type,
-                        }
-                    }
-                    Self::StringInteger(function, name, _) => {
-                        let Some(result) =
-                            string_integer_type(*function, &values, context.connection_collation)
-                        else {
-                            return Ok(None);
-                        };
-                        let (return_type, precision, nullable) = result;
-                        Expr::StringInteger {
-                            function: *function,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable,
-                            precision,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::JsonDocument(function, name, _, returning) => {
-                        let operands = values.into_boxed_slice();
-                        let result = match returning {
-                            Some((target, _)) => json_returning(
-                                *function,
-                                *target,
-                                name,
-                                operands,
-                                returning_collation,
-                            ),
-                            _ => json_document(*function, name, operands),
-                        };
-                        let Some(value) = result else {
-                            return Ok(None);
-                        };
-                        value
-                    }
-                    Self::CaseConversion(uppercase, name, _) => {
-                        let Some(result) =
-                            case_conversion_type(&values[0], context.connection_collation)
-                        else {
-                            return Ok(None);
-                        };
-                        let Some(return_type) = result.declaration() else {
-                            return Ok(None);
-                        };
-                        Expr::CaseConversion {
-                            uppercase: *uppercase,
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable: true,
-                            length: result.length,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::Concat(syntax, _) => {
-                        let Some(result) =
-                            concat_type(&values, *syntax, context.connection_collation)
-                        else {
-                            return Ok(None);
-                        };
-                        if matches!(syntax, crate::ConcatSyntax::Function(_)) {
-                            for value in &mut values {
-                                crate::type_rules::bind_string_parameter(value, result.collation);
-                            }
-                        }
-                        let Some(return_type) = result.declaration() else {
-                            return Ok(None);
-                        };
-                        Expr::Concat {
-                            syntax: syntax.own_names(),
-                            operands: values.into_boxed_slice(),
-                            nullable: true,
-                            length: result.length,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    Self::NullIf(name, _) => {
-                        let Some((return_type, display_width)) = nullif_type(&values) else {
-                            return Ok(None);
-                        };
-                        Expr::NullIf {
-                            name: name.as_bytes().into(),
-                            operands: values.into_boxed_slice(),
-                            nullable: true,
-                            display_width,
-                            return_type: Some(return_type),
-                        }
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Self::NumericSigns(value, prefix) => {
-                let Some(value) = value.bind(scope, context, location, parameters)? else {
-                    return Ok(None);
-                };
-                match prefix {
-                    NumericPrefix::Operator(symbol) => {
-                        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
-                        crate::overload::unary_operator(catalog, symbol, value)?
-                    }
-                    NumericPrefix::Negations(count) => value.with_numeric_signs(*count),
+                let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
+                Expr::Coalesce {
+                    operands: values.into(),
+                    return_type: ty.sql_type,
+                    nullable: ty.nullable,
                 }
             }
             Self::Call(call) => return call.bind(scope, context, location, parameters),
@@ -1221,89 +513,22 @@ impl<'sql> OperandInput<'sql> {
                         return Ok(None);
                     };
                     if input.is_integer() {
-                        let Some(width) = encoding_input_width(&value, context.connection_collation)
-                        else {
+                        let Some(width) = encoding_input_width(&value) else {
                             return Ok(None);
                         };
                         width
                     } else if input.text_collation().is_some_and(|r| r.charset() == collation.charset()) {
-                        value.length()
+                        let Ok(width) = u32::try_from(value.length()) else {
+                            return Ok(None);
+                        };
+                        width
                     } else {
                         return Ok(None);
                     }
                 };
-                let Some(return_type) =
-                    types::string(StringShape::Varying, length, Some(collation))
-                else {
-                    return Ok(None);
-                };
                 Expr::Collate {
                     value: Box::new(value),
-                    target: query::CollationTarget::Known(return_type),
-                }
-            }
-            Self::Cast {
-                value,
-                target,
-                charset,
-            } => {
-                let Some(value) = value.bind(scope, context, location, parameters)? else {
-                    return Ok(None);
-                };
-                if value.value_width() != 1 {
-                    return Ok(None);
-                }
-                let mut nullable = value.operand_type().is_none() || value.nullable();
-                let Some(collation) = cast_target_collation(*target, charset, context, parameters)
-                else {
-                    return Ok(None);
-                };
-                let (return_type, width) = match *target {
-                    CastSyntax::Integer(integer) => {
-                        let Some((precision, may_be_null)) = integer_cast_metadata(&value) else {
-                            return Ok(None);
-                        };
-                        nullable = may_be_null;
-                        (
-                            SqlType::integer(integer).ok_or_else(sql_error::unsupported)?,
-                            ColumnWidth::declared(precision, precision.into()),
-                        )
-                    }
-                    CastSyntax::Decimal {
-                        precision, scale, ..
-                    } => decimal_cast_type(precision, scale),
-                    CastSyntax::Float { precision } => {
-                        let sql_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
-                            Oid::FLOAT4.sql_type()
-                        } else {
-                            Oid::FLOAT8.sql_type()
-                        };
-                        (sql_type, ColumnWidth::declared(precision.into(), 0))
-                    }
-                    CastSyntax::Double => (Oid::FLOAT8.sql_type(), ColumnWidth::Default),
-                    CastSyntax::String { length, .. } => {
-                        let (id, length) = if length > 0 {
-                            string_cast_type(length, collation)
-                        } else {
-                            let Some((length, _)) = inferred_string_cast_length(&value, collation) else {
-                                return Ok(None);
-                            };
-                            (StringShape::Varying, length)
-                        };
-                        let Some(output) = types::string(id, length, collation) else {
-                            return Ok(None);
-                        };
-                        (output, ColumnWidth::Length(length))
-                    }
-                };
-                Expr::Cast {
-                    value: Box::new(value),
-                    output: CastOutput::Known {
-                        target: target.target(),
-                        width,
-                        nullable,
-                        return_type,
-                    },
+                    target: SqlType::varchar(length, collation),
                 }
             }
             Self::Subquery(query) => {
@@ -1362,67 +587,25 @@ pub(crate) trait ExpressionScope: Sized {
 impl ExpressionScope for Expr {
     fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
-            Self::OuterColumn { .. } | Self::OuterOutput { .. } |
-            Self::Subquery { .. } | Self::Quantified { .. } => true,
-            Self::DefaultColumn(column) => column.uses_query_scope(scope),
-            Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
-            Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::Call { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
-                operands.iter().any(|value| value.uses_query_scope(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_query_scope(scope),
-            Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
-            Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
-            _ => false,
+            Self::OuterColumn { .. } | Self::OuterOutput { .. }
+            | Self::Subquery { .. } | Self::Quantified { .. } => true,
+            expr => expr.any_child(|child| child.uses_query_scope(scope)),
         }
     }
 
     fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::Aggregate(_) => true,
-            Self::Window(window) => window.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Arithmetic(expression) => {
-                expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
-            }
-            Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::Call { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
-                operands.iter().any(|value| value.has_aggregate(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.has_aggregate(scope),
-            Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
-            Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
-            _ => false,
+            expr => expr.any_child(|child| child.has_aggregate(scope)),
         }
     }
 
     fn has_window(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::Window(_) => true,
-            Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
-            Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::Call { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } =>
-                operands.iter().any(|value| value.has_window(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.has_window(scope),
-            Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
-            Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
-            _ => false,
+            expr => expr.any_child(|child| child.has_window(scope)),
         }
     }
-
 }
 
 fn bind_match_column<'sql>(
@@ -1439,1786 +622,41 @@ fn bind_match_column<'sql>(
     }
 }
 
-fn nullif_type(operands: &[Expr]) -> Option<(SqlType, ColumnWidth)> {
-    let [first, second] = operands else {
-        return None;
-    };
-    if second.operand_type().is_none() && !crate::set::is_null_output(second) {
-        return None;
-    }
-    Some((first.operand_type()?.clone(), first.width()))
-}
-
-fn string_length_type(
-    kind: StringLengthKind,
-    input: &Expr,
-) -> Option<Option<(SqlType, i16, bool)>> {
-    let characters = kind == StringLengthKind::Characters;
-    let nullable = if crate::set::is_null_output(input) {
-        if characters {
-            return Some(
-                input
-                    .try_return_type()
-                    .filter(|declaration| declaration.is_null())
-                    .map(|_| (SqlType::NULL, -1, true)),
-            );
-        }
-        true
-    } else if matches!(input, Expr::Parameter(BoundParameter::Prepare { .. })) {
-        true
-    } else {
-        let input_type = input.operand_type().or_else(|| match input {
-            Expr::Negate(value) => value.operand_type(),
-            _ => None,
-        })?;
-        let sql_type = input_type;
-        if !sql_type.is_binary_string()
-            && sql_type.text_collation().is_none()
-            && !input_type.is_numeric()
-        {
-            return None;
-        }
-        characters || input.nullable()
-    };
-    let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some(Some((Oid::INT8.sql_type(), precision, nullable)))
-}
-
-pub(crate) fn json_query_options(node: &parser::Node) -> [u64; 10] {
-    use parser::{JsonResponse, JsonScalars, JsonWrapper, NodeKind};
-    if node.kind() == NodeKind::Cast {
-        // CAST AS ARRAY uses JSON_QUERY with ASIS, WITHOUT ARRAY WRAPPER, and ERROR ON ERROR.
-        return [0, 2, 0, 0, 1, 1, 0, 1, 1, 0];
-    }
-    let options = parser::expression::json_options(node);
-    let scalars = match options.scalars {
-        JsonScalars::Allow => 0,
-        JsonScalars::Disallow => 1,
-        _ => 2,
-    };
-    let wrapper = match options.wrapper {
-        JsonWrapper::Without => 0,
-        JsonWrapper::WithoutArray => 1,
-        JsonWrapper::With => 2,
-        JsonWrapper::WithArray => 3,
-        JsonWrapper::Unconditional => 4,
-        JsonWrapper::Conditional => 5,
-        JsonWrapper::UnconditionalArray => 6,
-        JsonWrapper::ConditionalArray => 7,
-        _ => 8,
-    };
-    let response = |response| match response {
-        JsonResponse::Error => 0,
-        JsonResponse::Null => 1,
-        JsonResponse::Empty => 2,
-        JsonResponse::EmptyArray => 3,
-        JsonResponse::EmptyObject => 4,
-        _ => 5,
-    };
-    let mismatch = match options.on_mismatch {
-        JsonResponse::Error => 0,
-        JsonResponse::Null => 1,
-        JsonResponse::Dot => 3,
-        _ => 2,
-    };
-    [
-        options.truncate.into(), scalars, options.pretty.into(), options.ascii.into(), wrapper,
-        options.asis.into(), response(options.on_error), response(options.on_empty), mismatch,
-        options.multivalue.into(),
-    ]
-}
-
-pub(crate) fn json_value_options(node: &parser::Node) -> ([u64; 6], bool) {
-    use parser::expression::{json_empty_default, json_error_default, json_options};
-    use parser::{JsonResponse, LiteralKind};
-    let options = json_options(node);
-    let response = |response| match response {
-        JsonResponse::Error => 0,
-        JsonResponse::Null => 1,
-        JsonResponse::Default => 2,
-        _ => 3,
-    };
-    let has_null_default = |response, default: &parser::Node| {
-        response == JsonResponse::Default
-            && default.as_literal().is_some_and(|literal| literal.kind == LiteralKind::Null)
-    };
-    let default_null = has_null_default(options.on_empty, json_empty_default(node))
-        || has_null_default(options.on_error, json_error_default(node));
-    // The grammar has no JSON_VALUE mismatch clauses. Emit the engine's two defaults.
-    ([options.truncate.into(), options.ascii.into(), response(options.on_empty),
-      response(options.on_error), 3, 3], default_null)
-}
-
-pub(crate) fn json_option_integer(value: u64) -> Expr {
-    Expr::SignedInteger {
-        value: value as i64,
-        length: 1,
-        precision: 1,
-    }
-}
-
-pub(crate) fn json_query_input(
-    node: &Node,
-) -> Option<((CastSyntax, &[u8]), &Node, &Node, [u64; 10])> {
-    if node.kind() != NodeKind::JsonQuery {
-        return None;
-    }
-    let source = parser::expression::json_query_source(node);
-    let (target, charset) = json_returning_target(source.target)?;
-    let options = json_query_options(node);
-    let [_, _, _, _, _, asis, _, _, _, multivalue] = options;
-    if asis == 0 || multivalue != 0 {
-        return None;
-    }
-    let path = source.path?;
-    let text = path.as_literal()?.text;
-    if !text.is_empty() && json::Path::parse_mysql(text).is_err() {
-        return None;
-    }
-    Some(((target, charset), source.document?, path, options))
-}
-
-pub(crate) enum JsonValueArgument<'sql> {
-    Sql(&'sql Node),
-    Constant(Option<u64>),
-}
-
-pub(crate) enum JsonValueInput<'sql> {
-    DefaultNull,
-    Call {
-        target: CastSyntax,
-        charset: &'sql [u8],
-        arguments: [JsonValueArgument<'sql>; 10],
-    },
-}
-
-pub(crate) fn scalar_cast(node: &Node) -> Option<(&Node, CastSyntax, &[u8])> {
-    let (operand, declaration, charset) = node.scalar_cast_declaration()?;
-    Some((operand, declaration.bind()?, charset))
-}
-
-fn json_returning_target(syntax: &Node) -> Option<(CastSyntax, &[u8])> {
-    let (declaration, charset) = syntax.scalar_cast_target_declaration()?;
-    let target = declaration.bind()?;
-    match target {
-        CastSyntax::Integer(_)
-        | CastSyntax::Decimal { .. }
-        | CastSyntax::Float { .. }
-        | CastSyntax::Double => {}
-        CastSyntax::String {
-            kind: StringCastKind::Char,
-            ..
-        } => {}
-        _ => return None,
-    }
-    Some((target, charset))
-}
-
-pub(crate) fn json_value_input(node: &Node) -> Option<JsonValueInput<'_>> {
-    use parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning};
-    use JsonValueArgument::{Constant, Sql};
-    if node.kind() != NodeKind::JsonValue {
-        return None;
-    }
-    let ([truncate, ascii, on_empty, on_error, mismatch, mismatch_type], default_null) = json_value_options(node);
-    if default_null {
-        // This diagnostic takes precedence over errors in the target and operands.
-        return Some(JsonValueInput::DefaultNull);
-    }
-    let (target, charset) = json_returning_target(json_returning(node))?;
-    let default = |option, node| if option == 2 { Sql(node) } else { Constant(None) };
-    let integer = |value| Constant(Some(value));
-    let arguments = [
-        Sql(json_document(node)), Sql(json_path(node)), integer(truncate), integer(ascii),
-        integer(on_empty), default(on_empty, json_empty_default(node)), integer(on_error),
-        default(on_error, json_error_default(node)), integer(mismatch), integer(mismatch_type),
-    ];
-    Some(JsonValueInput::Call { target, charset, arguments })
-}
-
-pub(crate) fn json_returning(
-    function: JsonDocumentFunction,
-    target: CastSyntax,
-    name: &str,
-    operands: Box<[Expr]>,
-    returning_collation: Option<TextCollation>,
-) -> Option<Expr> {
-    if operands.iter().any(|operand| operand.value_width() != 1) {
-        return None;
-    }
-    let runtime_width = matches!(
-        target,
-        CastSyntax::Integer(_) | CastSyntax::String { length: ..=0, .. }
-    ) && matches!(
-        operands.first(),
-        Some(Expr::Parameter(_) | Expr::UserVariable(_))
-    );
-    if runtime_width {
-        return Some(Expr::JsonDocument {
-            function,
-            name: name.as_bytes().into(),
-            operands,
-            output: CastOutput::Deferred {
-                syntax: target,
-                collation: returning_collation,
-            },
-        });
-    }
-    let (return_type, display_width) = match target {
-        CastSyntax::Integer(integer) => {
-            let document = operands.first()?;
-            let precision = if crate::set::is_null_output(document) {
-                20
-            } else {
-                let input = document.operand_type()?;
-                match input {
-                    _ if input.is_text() && document.length() >= 0 => {
-                        document.length().min(21) as i16
-                    }
-                    _ => return None,
-                }
-            };
-            (
-                SqlType::integer(integer)?,
-                ColumnWidth::declared(precision, precision.into()),
-            )
-        }
-        CastSyntax::Decimal {
-            precision, scale, ..
-        } => decimal_cast_type(precision, scale),
-        CastSyntax::String { length, .. } => {
-            let length = if length > 0 {
-                length
-            } else {
-                let document = operands.first()?;
-                let input = document.operand_type()?;
-                match input {
-                    _ if input.is_varchar() && matches!(document, Expr::Literal(_)) => {
-                        inferred_string_cast_length(document, returning_collation)?.0
-                    }
-                    _ if input.text_collation().is_some() => document.length(),
-                    _ if crate::set::is_null_output(document) => 0,
-                    _ => return None,
-                }
-            };
-            (
-                types::string(StringShape::Varying, length, returning_collation)?,
-                ColumnWidth::Default,
-            )
-        }
-        CastSyntax::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS => {
-            (Oid::FLOAT4.sql_type(), ColumnWidth::Default)
-        }
-        CastSyntax::Float { .. } | CastSyntax::Double => (Oid::FLOAT8.sql_type(), ColumnWidth::Default),
-    };
-    Some(Expr::JsonDocument {
-        function,
-        name: name.as_bytes().into(),
-        operands,
-        output: CastOutput::Known {
-            target: target.target(),
-            return_type,
-            width: display_width,
-            nullable: true,
-        },
-    })
-}
-
-pub(crate) fn json_document(
-    function: JsonDocumentFunction, name: &str, operands: Box<[Expr]>,
-) -> Option<Expr> {
-    if operands.iter().any(|operand| operand.value_width() != 1) {
-        return None;
-    }
-    let (return_type, width) = match function {
-        JsonDocumentFunction::Valid
-        | JsonDocumentFunction::Length
-        | JsonDocumentFunction::Depth
-        | JsonDocumentFunction::StorageSize
-        | JsonDocumentFunction::StorageFree => {
-            let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-            (
-                Oid::INT4.sql_type(),
-                ColumnWidth::declared(precision, precision.into()),
-            )
-        }
-        JsonDocumentFunction::Type => (
-            SqlType::varchar("UNSIGNED INTEGER".len() as u32, TextCollation::DEFAULT),
-            ColumnWidth::Default,
-        ),
-        JsonDocumentFunction::Contains
-        | JsonDocumentFunction::ContainsPath
-        | JsonDocumentFunction::Overlaps
-        | JsonDocumentFunction::MemberOf => (Oid::INT4.sql_type(), ColumnWidth::declared(1, 1)),
-        JsonDocumentFunction::Unquote
-        | JsonDocumentFunction::Pretty
-        | JsonDocumentFunction::Quote => (
-            SqlType::text(LobSize::Long, TextCollation::DEFAULT),
-            ColumnWidth::Length(MAX_LONG_TEXT_LENGTH),
-        ),
-        // The other functions return JSON or require a RETURNING clause.
-        _ => return None,
-    };
-    Some(Expr::JsonDocument {
-        function,
-        name: name.as_bytes().into(),
-        operands,
-        output: CastOutput::Known {
-            target: CastTarget::Standard,
-            return_type,
-            width,
-            nullable: true,
-        },
-    })
-}
-
-fn string_integer_type(
-    function: StringIntegerFunction,
-    operands: &[Expr],
-    connection_collation: TextCollation,
-) -> Option<(SqlType, i16, bool)> {
-    if operands.iter().any(|operand| operand.value_width() != 1) {
-        return None;
-    }
-    if function == StringIntegerFunction::Coercibility {
-        known_collation_input(&operands[0])?;
-        let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-        return Some((Oid::INT8.sql_type(), precision, true));
-    }
-    if matches!(function, StringIntegerFunction::Ascii | StringIntegerFunction::Ord) {
-        let input = &operands[0];
-        let nullable = if crate::set::is_null_output(input) {
-            true
-        } else {
-            let input_type = input.operand_type()?;
-            if !input_type.is_numeric() {
-                string_result_type(input, connection_collation)?;
-            }
-            input.nullable()
-        };
-        let is_ord = function == StringIntegerFunction::Ord;
-        let integer = if is_ord {
-            IntegerWidth::I64
-        } else {
-            IntegerWidth::I32
-        };
-        let precision = character_code_precision(is_ord);
-        return Some((SqlType::integer(integer)?, precision, nullable));
-    }
-    if function == StringIntegerFunction::Field {
-        let mut collation = None;
-        for operand in operands
-            .iter()
-            .filter(|operand| !crate::set::is_null_output(operand))
-        {
-            if operand.operand_type()?.is_numeric() {
-                continue;
-            }
-            let text = string_result_type(operand, connection_collation)?;
-            let current = (text.collation, string_collation_rank(operand));
-            collation = Some(match collation {
-                Some(previous) => merge_string_collation(previous, current)?,
-                None => current,
-            });
-        }
-        return Some((Oid::INT8.sql_type(), 3, true));
-    }
-    let first = &operands[0];
-    let second = &operands[1];
-    string_pair_collation(first, &string_result_type(first, connection_collation)?, second, connection_collation)?;
-    if let Some(start) = operands.get(2) {
-        string_integer_input(start)?;
-    }
-    let nullable = [first, second]
-        .iter()
-        .any(|operand| operand.operand_type().is_none() || operand.nullable());
-    if function == StringIntegerFunction::FindInSet {
-        return None;
-    }
-    let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some((Oid::INT8.sql_type(), precision, nullable))
-}
-
-pub(crate) fn character_code_precision(is_ord: bool) -> i16 {
-    if is_ord { 21 } else { 3 }
-}
-
-pub(crate) fn character_constructor_width(value_count: usize) -> i32 {
-    const BYTES_PER_CODE: i32 = 4;
-    i32::try_from(value_count).unwrap_or(i32::MAX).saturating_mul(BYTES_PER_CODE)
-}
-
-pub(crate) fn bind_charset_function(
-    function: StringEditFunction,
-    mut operands: Vec<Expr>,
-    charset: Option<&[u8]>,
-    catalog: &impl crate::CatalogSnapshot,
-    context: Option<BindingContext<'_>>,
-) -> Option<Expr> {
-    let name: &[u8] = match function {
-        StringEditFunction::CharacterCodes => b"char",
-        StringEditFunction::ConvertCharset => b"convert",
-        _ => return None,
-    };
-    let collation = match charset {
-        Some(name) => Some(catalog.charset_collation(name)?),
-        // CHAR(n, ...) constructs raw bytes unless USING explicitly requests text.
-        None if function == StringEditFunction::CharacterCodes => None,
-        None => return None,
-    };
-    let (return_type, nullable) = if let Some(context) = context {
-        let (length, nullable) = match function {
-            StringEditFunction::CharacterCodes => {
-                for operand in &operands {
-                    string_integer_input(operand)?;
-                }
-                let nullable = operands
-                    .iter()
-                    .any(|operand| operand.operand_type().is_none() || operand.nullable());
-                (character_constructor_width(operands.len()), nullable)
-            }
-            StringEditFunction::ConvertCharset => {
-                let [value] = operands.as_slice() else { return None };
-                (encoding_input_width(value, context.connection_collation)?, true)
-            }
-            _ => return None,
-        };
-        (
-            types::string(StringShape::Varying, length, collation),
-            nullable,
-        )
-    } else {
-        (None, true)
-    };
-    if let Some(charset) = charset {
-        operands.push(text_literal(
-            Cow::Borrowed(charset), Some(TextCollation::DEFAULT), LiteralForm::Text,
-        )?);
-    }
-    Some(Expr::StringEdit {
-        function,
-        name: name.into(),
-        operands: operands.into_boxed_slice(),
-        nullable,
-        length: -1,
-        return_type,
-    })
-}
-
-/// Intermediate string bounds let nested width calculations run without
-/// allocating a declaration for every input. Only a bound result owns one.
-#[derive(Clone, Copy)]
-struct StringBounds {
-    shape: StringShape,
-    length: i32,
-    collation: Option<TextCollation>,
-}
-
-impl StringBounds {
-    fn new(shape: StringShape, length: i32, collation: Option<TextCollation>) -> Option<Self> {
-        if length < 0 && !matches!(shape, StringShape::Lob(_)) {
-            return None;
-        }
-        Some(Self {
-            shape,
-            length,
-            collation,
-        })
-    }
-
-    fn declaration(self) -> Option<SqlType> {
-        types::string(self.shape, self.length, self.collation)
-    }
-}
-
-fn bind_string_edit(
-    function: StringEditFunction,
-    name: &str,
-    operands: Vec<Expr>,
-    context: BindingContext<'_>,
-) -> Option<Expr> {
-    let result = string_edit_type(function, &operands, context)?;
-    Some(Expr::StringEdit {
-        function,
-        name: name.as_bytes().into(),
-        operands: operands.into_boxed_slice(),
-        nullable: true,
-        length: result.length,
-        return_type: Some(result.declaration()?),
-    })
-}
-
-fn string_edit_type(
-    function: StringEditFunction,
-    operands: &[Expr],
-    context: BindingContext<'_>,
-) -> Option<StringBounds> {
-    if operands.iter().any(|operand| operand.value_width() != 1) {
-        return None;
-    }
-    let source = &operands[0];
-    if matches!(
-        function,
-        StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
-    ) {
-        return string_choice_type(function, operands, context.connection_collation);
-    }
-    if matches!(
-        function,
-        StringEditFunction::Hex
-            | StringEditFunction::Unhex
-            | StringEditFunction::ConvertBase
-            | StringEditFunction::ToBase64
-            | StringEditFunction::FromBase64
-    ) {
-        return base_conversion_type(function, operands, context);
-    }
-    let connection_collation = context.connection_collation;
-    let output = string_result_type(source, connection_collation)?;
-    match function {
-        StringEditFunction::Replace => {
-            let pattern = string_result_type(&operands[1], connection_collation)?;
-            let replacement = string_result_type(&operands[2], connection_collation)?;
-            let scalar = if output.shape == StringShape::Varying {
-                StringShape::Varying
-            } else {
-                StringShape::Lob(LobSize::Long)
-            };
-            let length = if pattern.length >= replacement.length || pattern.length == 0 {
-                output.length
-            } else {
-                let length = i64::from(output.length / pattern.length)
-                    * i64::from(replacement.length)
-                    + i64::from(output.length % pattern.length);
-                let maximum = if scalar == StringShape::Varying {
-                    MAX_VARCHAR_LENGTH
-                } else {
-                    MAX_LONG_TEXT_LENGTH
-                };
-                length.min(i64::from(maximum)) as i32
-            };
-            StringBounds::new(scalar, length, output.collation)
-        }
-        StringEditFunction::Insert => {
-            let replacement = &operands[3];
-            let replacement_type = string_result_type(replacement, connection_collation)?;
-            let collation = if crate::set::is_null_output(source) {
-                replacement_type.collation
-            } else if crate::set::is_null_output(replacement) {
-                output.collation
-            } else {
-                let left = (output.collation, string_collation_rank(source));
-                let right = (
-                    replacement_type.collation,
-                    string_collation_rank(replacement),
-                );
-                merge_string_collation(left, right)?.0
-            };
-            StringBounds::new(
-                StringShape::Varying,
-                output.length.checked_add(replacement_type.length)?,
-                collation,
-            )
-        }
-        StringEditFunction::Repeat => {
-            let null_source = crate::set::is_null_output(source);
-            let supported_source = source.operand_type().is_some_and(|input| {
-                input.is_text()
-                    || input.is_varbinary()
-                    || ((input.is_integer() || input.is_decimal())
-                        && matches!(source, Expr::Column(_) | Expr::OuterColumn { .. }))
-            });
-            let source_width = match source {
-                Expr::SignedInteger { value, .. } if *value != 0 && *value != i64::MIN => {
-                    i32::from(crate::types::integer_display_precision(IntegerWidth::I64))
-                        + i32::from(*value < 0)
-                }
-                Expr::UnsignedInteger { length, .. } => i32::from(*length),
-                _ if supported_source || null_source => output.length,
-                _ => return None,
-            };
-            let width = match integer_width_input(&operands[1])? {
-                WidthInput::Literal(value) => Some(i64::from(source_width).checked_mul(value)?),
-                WidthInput::Null => None,
-                WidthInput::Dynamic => null_source.then_some(0),
-            };
-            let (scalar, length) =
-                StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type(output.collation);
-            StringBounds::new(scalar, length, output.collation)
-        }
-        StringEditFunction::Space => {
-            let width = match integer_width_input(source)? {
-                WidthInput::Literal(value) => value,
-                WidthInput::Null => 0,
-                WidthInput::Dynamic => i64::MAX,
-            };
-            let (scalar, length) = StringWidthClass::classify(width).result_type(Some(connection_collation));
-            StringBounds::new(scalar, length, Some(connection_collation))
-        }
-        StringEditFunction::LeftPad | StringEditFunction::RightPad => {
-            let count = integer_width_input(&operands[1])?;
-            let padding = &operands[2];
-            let collation = string_pair_collation(source, &output, padding, connection_collation)?;
-            let (scalar, length) = match count {
-                WidthInput::Literal(value) if value >= 0 => {
-                    let width = literal_padding_width(source, padding, value, collation, context)?;
-                    let (scalar, _) = StringWidthClass::classify(width).result_type(collation);
-                    (scalar, width.min(i64::from(MAX_VARCHAR_LENGTH)) as i32)
-                }
-                WidthInput::Literal(_) => return None,
-                WidthInput::Null | WidthInput::Dynamic => {
-                    (StringShape::Lob(LobSize::Long), MAX_VARCHAR_LENGTH)
-                }
-            };
-            StringBounds::new(scalar, length, collation)
-        }
-        StringEditFunction::Left => {
-            if matches!(context.order_parameter, crate::OrderParameter::Prepare) {
-                return None;
-            }
-            let (scalar, length) = match integer_width_input(&operands[1])? {
-                WidthInput::Literal(count) if count > 0 => {
-                    (StringShape::Varying, i32::try_from(count).ok()?)
-                }
-                WidthInput::Literal(_) | WidthInput::Null | WidthInput::Dynamic => {
-                    (StringShape::Fixed, 0)
-                }
-            };
-            StringBounds::new(scalar, length, output.collation)
-        }
-        StringEditFunction::Right => {
-            integer_width_input(&operands[1])?;
-            StringBounds::new(StringShape::Varying, output.length, output.collation)
-        }
-        StringEditFunction::Reverse => {
-            let (scalar, length) = match output.shape {
-                StringShape::Lob(LobSize::Tiny) if output.collation.is_some() => {
-                    (StringShape::Varying, 255)
-                }
-                StringShape::Lob(_) if output.collation.is_some() => (
-                    StringShape::Lob(LobSize::Long),
-                    MAX_LONG_TEXT_LENGTH / string_unit(output.collation),
-                ),
-                _ => (StringShape::Varying, output.length),
-            };
-            StringBounds::new(scalar, length, output.collation)
-        }
-        StringEditFunction::Substring => substring_type(operands, output),
-        StringEditFunction::SubstringIndex => {
-            integer_width_input(&operands[2])?;
-            let collation =
-                string_pair_collation(source, &output, &operands[1], connection_collation)?;
-            StringBounds::new(StringShape::Varying, output.length, collation)
-        }
-        StringEditFunction::Elt
-        | StringEditFunction::MakeSet
-        | StringEditFunction::ExportSet
-        | StringEditFunction::Hex
-        | StringEditFunction::Unhex
-        | StringEditFunction::ConvertBase
-        | StringEditFunction::ToBase64
-        | StringEditFunction::FromBase64
-        | StringEditFunction::CharacterCodes
-        | StringEditFunction::ConvertCharset
-        | StringEditFunction::WeightString => unreachable!(),
-    }
-}
-
-fn known_collation_input(input: &Expr) -> Option<()> {
-    (input.operand_type().is_some() || crate::set::is_null_output(input)).then_some(())
-}
-
-fn base_conversion_type(
-    function: StringEditFunction,
-    operands: &[Expr],
-    context: BindingContext<'_>,
-) -> Option<StringBounds> {
-    let source = &operands[0];
-    let source_scalar = source.operand_type();
-    let connection_collation = context.connection_collation;
-    let (scalar, length, collation) = match function {
-        StringEditFunction::Hex => {
-            let (scalar, length) = if crate::set::is_null_output(source) {
-                (StringShape::Varying, MAX_VARCHAR_LENGTH)
-            } else if source_scalar
-                .is_some_and(|scalar| scalar.is_numeric())
-            {
-                (StringShape::Varying, 300)
-            } else {
-                let text = string_result_type(source, connection_collation)?;
-                match text.shape {
-                    StringShape::Lob(LobSize::Tiny) if text.collation.is_some() => (
-                        StringShape::Lob(LobSize::Normal),
-                        WIDTH_FOR_TEXT_RESULT / string_unit(Some(connection_collation)),
-                    ),
-                    StringShape::Lob(_) if text.collation.is_some() => (
-                        StringShape::Lob(LobSize::Long),
-                        MAX_LONG_TEXT_LENGTH / string_unit(Some(connection_collation)),
-                    ),
-                    _ => (
-                        StringShape::Varying,
-                        text.length
-                            .saturating_mul(2)
-                            .saturating_add(1)
-                            .min(MAX_VARCHAR_LENGTH),
-                    ),
-                }
-            };
-            (scalar, length, Some(connection_collation))
-        }
-        StringEditFunction::Unhex => {
-            let (scalar, length) = match source_scalar {
-                Some(input) if input.is_text_lob() && input.lob_size() == Some(LobSize::Tiny) => {
-                    (StringShape::Varying, 383)
-                }
-                Some(input) if input.is_text_lob() => {
-                    (StringShape::Lob(LobSize::Long), MAX_LONG_TEXT_LENGTH)
-                }
-                _ => {
-                    let width = encoding_input_width(source, connection_collation)?;
-                    (StringShape::Varying, unhex_declared_width(width))
-                }
-            };
-            (scalar, length, None)
-        }
-        StringEditFunction::ConvertBase => {
-            if !source_scalar.is_some_and(|scalar| scalar.is_numeric()) {
-                string_result_type(source, connection_collation)?;
-            }
-            string_integer_input(&operands[1])?;
-            string_integer_input(&operands[2])?;
-            (StringShape::Varying, 64, Some(connection_collation))
-        }
-        StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
-            let width = encoding_input_width(source, connection_collation)?;
-            let character_width = i64::from(encoding_unit_width(source)?);
-            let encode = function == StringEditFunction::ToBase64;
-            let payload_width = if encode {
-                let characters = ((i64::from(width) + 2) / 3) * 4;
-                characters + (characters - 1).max(0) / 76
-            } else {
-                i64::from(width) * 3 / 4
-            };
-            let (length, lob) = base64_result_layout(payload_width, character_width, encode);
-            let scalar = if lob {
-                StringShape::Lob(LobSize::Long)
-            } else {
-                StringShape::Varying
-            };
-            let collation = encode.then_some(connection_collation);
-            (scalar, length, collation)
-        }
-        _ => return None,
-    };
-    StringBounds::new(scalar, length, collation)
-}
-
-/// Width for encoding functions after SQL display conversion. A numeric
-/// display digit and an opaque byte both cost one byte, for different reasons.
-pub(crate) fn encoding_unit_width(input: &Expr) -> Option<u8> {
+/// Width after converting the input to its SQL display representation.
+fn encoding_input_width(input: &Expr) -> Option<u32> {
     if crate::set::is_null_output(input) {
-        return Some(1); // empty payload
+        return Some(0);
     }
     let declaration = input.operand_type()?;
-    if let Some(unit) = declaration.max_bytes_per_unit() {
-        Some(unit)
-    } else if declaration.is_numeric() {
-        Some(1)
-    } else {
-        Some(declaration.collation()?.charset().max_bytes_per_char())
-    }
-}
-
-pub(crate) fn encoding_input_width(
-    source: &Expr,
-    connection_collation: TextCollation,
-) -> Option<i32> {
-    Some(match source {
+    let length = match input {
         Expr::SignedInteger { value, .. } => {
-            i32::from(crate::types::integer_display_precision(IntegerWidth::I64))
-                + i32::from(*value < 0)
+            i32::from(types::integer_display_precision(IntegerWidth::I64)) + i32::from(*value < 0)
         }
-        Expr::Column(_) | Expr::OuterColumn { .. } => match source.operand_type()? {
-            input if input.is_f32() => 12,
-            input if input.is_f64() => 23,
-            _ => string_result_type(source, connection_collation)?.length,
-        },
-        _ => string_result_type(source, connection_collation)?.length,
-    })
-}
-
-pub(crate) fn base64_result_layout(payload_width: i64, character_width: i64, encode: bool) -> (i32, bool) {
-    const MAX_BLOB_WIDTH: i64 = 16_777_216;
-    const MYSQL_VARCHAR_LIMIT: i64 = 65_535;
-
-    let width = payload_width * character_width;
-    let width = if encode { width.max(0) } else { width };
-    let width = width.min(MAX_BLOB_WIDTH) / character_width * character_width;
-    (width as i32, width >= MYSQL_VARCHAR_LIMIT)
-}
-
-pub(crate) fn unhex_declared_width(width: i32) -> i32 {
-    width / 2 + width % 2
-}
-
-fn string_integer_input(input: &Expr) -> Option<()> {
-    if crate::set::is_null_output(input)
-        || matches!(input, Expr::Parameter(BoundParameter::Prepare {
-            sql_type: Some(expected_type), ..
-        }) if expected_type.is_integer())
-    {
-        return Some(());
-    }
-    let scalar = exact_numeric_input_type(input)?;
-    (scalar.is_numeric() || scalar.is_char() || scalar.is_varchar() || scalar.is_varbinary())
-        .then_some(())
-}
-
-fn string_choice_type(
-    function: StringEditFunction,
-    operands: &[Expr],
-    connection_collation: TextCollation,
-) -> Option<StringBounds> {
-    use StringEditFunction::*;
-
-    string_integer_input(&operands[0])?;
-    let choices = if function == ExportSet && operands.len() == 5 {
-        string_integer_input(&operands[4])?;
-        &operands[1..4]
-    } else {
-        &operands[1..]
-    };
-    let mut scalar = StringShape::Varying;
-    let mut collation = None;
-    let mut length = 0i32;
-    let mut export_lengths = [0, 0, i32::from(choices.len() == 2)];
-    for (i, choice) in choices.iter().enumerate() {
-        if crate::set::is_null_output(choice) {
-            continue;
-        }
-        let result = string_result_type(choice, connection_collation)?;
-        let current = (result.collation, string_collation_rank(choice));
-        collation = Some(match collation {
-            Some(previous) => merge_string_collation(previous, current)?,
-            None => current,
-        });
-        let width = match choice {
-            Expr::SignedInteger { value, .. } if *value != i64::MIN => {
-                i32::from(crate::types::integer_display_precision(IntegerWidth::I64))
-                    + i32::from(*value < 0)
-            }
-            _ => result.length,
-        };
-        match function {
-            MakeSet => {
-                if result.collation.is_some()
-                    && matches!(
-                        result.shape,
-                        StringShape::Lob(LobSize::Normal | LobSize::Medium | LobSize::Long)
-                    )
-                {
-                    scalar = StringShape::Lob(LobSize::Long);
-                }
-                length = length.checked_add(width)?;
-            }
-            ExportSet => export_lengths[i] = width,
-            _ => length = length.max(width),
-        }
-    }
-    if function == ExportSet {
-        length = export_set_width(export_lengths[0], export_lengths[1], export_lengths[2]);
-    }
-    let collation = collation.and_then(|(rule, _)| rule);
-    (length >= 0).then_some(StringBounds::new(scalar, length, collation)?)
-}
-
-pub(crate) fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
-    // The operator stores the width in ObLength after computing all 64 bits.
-    on_width.max(off_width).wrapping_mul(64).wrapping_add(separator_width.wrapping_mul(63))
-}
-
-fn literal_padding_width(
-    source: &Expr, padding: &Expr, count: i64, collation: Option<TextCollation>, context: BindingContext<'_>,
-) -> Option<i64> {
-    let packet_limit = context.max_allowed_packet?;
-    let count = count.min(packet_limit);
-    if matches!(source, Expr::Column(_) | Expr::OuterColumn { .. }) {
-        return Some(count);
-    }
-    let (Expr::Literal(source), Expr::Literal(padding)) = (source, padding) else { return None };
-    if !matches!(source.form, LiteralForm::Text | LiteralForm::Hex)
-        || !matches!(padding.form, LiteralForm::Text | LiteralForm::Hex)
-    {
-        return None;
-    }
-    decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, collation)
-}
-
-pub(crate) fn decoded_padding_width(
-    source: &[u8], padding: &[u8], count: i64, packet_limit: i64, collation: Option<TextCollation>,
-) -> Option<i64> {
-    if count < 0 || packet_limit <= 0 {
-        return None;
-    }
-    let count = count.min(packet_limit);
-    let Some(rule) = collation else { return Some(count) };
-    let cs = rule.charset();
-    let count = usize::try_from(count).ok()?;
-    let (prefix, source_characters) = cs.prefix_by_chars(source, count).ok()?;
-    let width = if count <= source_characters {
-        prefix
-    } else if padding.is_empty() {
-        count
-    } else {
-        let remaining = count - source_characters;
-        let padding_characters = cs.char_count(padding).ok()?;
-        let repeated_bytes = (remaining / padding_characters).checked_mul(padding.len())?;
-        let trailing_bytes = cs.prefix_by_chars(padding, remaining % padding_characters).ok()?.0;
-        source.len().checked_add(repeated_bytes)?.checked_add(trailing_bytes)?
-    };
-    Some(i64::try_from(width).ok()?.min(packet_limit))
-}
-
-enum WidthInput {
-    Literal(i64),
-    Null,
-    Dynamic,
-}
-
-fn integer_width_input(input: &Expr) -> Option<WidthInput> {
-    match input {
-        Expr::SignedInteger { value, .. } => Some(WidthInput::Literal(*value)),
-        input if crate::set::is_null_output(input) => Some(WidthInput::Null),
-        Expr::Column(_)
-        | Expr::OuterColumn { .. }
-        | Expr::Arithmetic(_)
-        | Expr::Cast { .. }
-            if input
-                .operand_type()
-                .is_some_and(|input_type| input_type.is_integer()) =>
-        {
-            Some(WidthInput::Dynamic)
-        }
-        _ => None,
-    }
-}
-
-fn case_conversion_type(input: &Expr, connection_collation: TextCollation) -> Option<StringBounds> {
-    let result = string_result_type(input, connection_collation)?;
-    let id = match result.shape {
-        StringShape::Lob(LobSize::Tiny) => StringShape::Varying,
-        StringShape::Lob(_) => StringShape::Lob(LobSize::Long),
-        _ => return Some(result),
-    };
-    StringBounds::new(id, result.length, result.collation)
-}
-
-fn integer_string_width(precision: i16, integer: IntegerWidth) -> i32 {
-    if precision < 0 {
-        i32::from(crate::types::integer_display_precision(integer))
-    } else {
-        i32::from(precision)
-    }
-}
-
-fn string_result_type(input: &Expr, connection_collation: TextCollation) -> Option<StringBounds> {
-    if let Expr::Parameter(BoundParameter::Prepare {
-        sql_type: Some(expected),
-        ..
-    }) = input
-    {
-        if expected.is_varchar() || expected.is_varbinary() {
-            return StringBounds::new(
-                StringShape::Varying,
-                i32::from(u16::MAX),
-                expected.text_collation(),
-            );
-        }
-    }
-    let (scalar, length, collation) = if crate::set::is_null_output(input) {
-        (StringShape::Varying, 0, None)
-    } else {
-        let input_type = input.operand_type()?;
-        match input_type {
-            _ if input_type.is_char()
-                || input_type.is_varchar()
-                || input_type.is_varbinary() =>
-            {
-                (
-                    StringShape::Varying,
-                    input.width().length(input_type),
-                    input_type.collation(),
-                )
-            }
-            _ if let Some(size) = input_type.lob_size() => (
-                StringShape::Lob(size),
-                input.width().length(input_type),
-                input_type.collation(),
-            ),
-            id if let Some(integer) = id.integer_width() => (
-                StringShape::Varying,
-                integer_string_width(input.precision(), integer),
-                Some(connection_collation),
-            ),
-            _ if input_type.is_decimal() && input.precision() >= 0 && input_type.scale() >= 0 => {
-                let length = i32::from(input.precision()) + i32::from(input_type.scale() > 0) + 1;
-                (StringShape::Varying, length, Some(connection_collation))
-            }
-            _ => return None,
-        }
-    };
-    (length >= 0).then_some(StringBounds::new(scalar, length, collation)?)
-}
-
-// StringBounds uses None only for a resolved byte string.
-fn string_unit(collation: Option<TextCollation>) -> i32 {
-    match collation {
-        Some(rule) => rule.charset().max_bytes_per_char().into(),
-        None => 1,
-    }
-}
-
-const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
-const WIDTH_FOR_VARCHAR_RESULT: i32 = 512;
-const WIDTH_FOR_TEXT_RESULT: i32 = 65_535;
-const MAX_LONG_TEXT_LENGTH: i32 = 512 * 1024 * 1024 - 1;
-
-pub(crate) enum StringWidthClass {
-    Varchar,
-    Text,
-    LongText,
-}
-
-impl StringWidthClass {
-    pub(crate) fn classify(width: i64) -> Self {
-        if width <= i64::from(WIDTH_FOR_VARCHAR_RESULT) {
-            Self::Varchar
-        } else if width <= i64::from(WIDTH_FOR_TEXT_RESULT) {
-            Self::Text
-        } else {
-            Self::LongText
-        }
-    }
-
-    fn result_type(self, collation: Option<TextCollation>) -> (StringShape, i32) {
-        match self {
-            Self::Varchar => (StringShape::Varying, WIDTH_FOR_VARCHAR_RESULT),
-            Self::Text => (
-                StringShape::Lob(LobSize::Normal),
-                WIDTH_FOR_TEXT_RESULT / string_unit(collation),
-            ),
-            Self::LongText => (
-                StringShape::Lob(LobSize::Long),
-                MAX_LONG_TEXT_LENGTH / string_unit(collation),
-            ),
-        }
-    }
-}
-
-fn string_collation_rank(operand: &Expr) -> Option<u8> {
-    use query::CollationCoercibility::{Coercible, Explicit, Implicit, Numeric};
-    if operand.collation_coercibility() == Explicit {
-        return Some(Explicit as u8);
-    }
-    if matches!(
-        operand,
         Expr::Parameter(BoundParameter::Prepare { .. })
-    ) {
-        return Some(Coercible as u8);
-    }
-    if exact_numeric_input_type(operand)?.is_numeric() {
-        return Some(Numeric as u8);
-    }
-    match operand {
-        Expr::Column(_) | Expr::OuterColumn { .. } => Some(Implicit as u8),
-        Expr::StringEdit {
-            function: StringEditFunction::ConvertCharset,
-            ..
-        } => Some(Implicit as u8),
-        Expr::Literal(_)
-        | Expr::StringEdit {
-            function: StringEditFunction::CharacterCodes,
-            ..
-        } => Some(Coercible as u8),
-        Expr::Concat { .. } | Expr::Case(_) => {
-            Some(operand.collation_coercibility() as u8)
+            if declaration.is_varchar() || declaration.is_varbinary() => i32::from(u16::MAX),
+        Expr::Column(_) | Expr::OuterColumn { .. } if declaration.is_f32() => 12,
+        Expr::Column(_) | Expr::OuterColumn { .. } if declaration.is_f64() => 23,
+        _ if declaration.is_char() || declaration.is_varchar()
+            || declaration.is_varbinary() || declaration.lob_size().is_some() => input.length(),
+        _ if let Some(integer) = declaration.integer_width() => {
+            let precision = input.precision();
+            i32::from(if precision < 0 { types::integer_display_precision(integer) } else { precision })
         }
-        _ => None,
-    }
-}
-
-fn string_pair_collation(
-    left: &Expr,
-    left_type: &StringBounds,
-    right: &Expr,
-    connection_collation: TextCollation,
-) -> Option<Option<TextCollation>> {
-    let right_type = string_result_type(right, connection_collation)?;
-    if crate::set::is_null_output(left) {
-        Some(right_type.collation)
-    } else if crate::set::is_null_output(right) {
-        Some(left_type.collation)
-    } else {
-        merge_string_collation(
-            (left_type.collation, string_collation_rank(left)),
-            (right_type.collation, string_collation_rank(right)),
-        )
-        .map(|(collation, _)| collation)
-    }
-}
-
-fn concat_type(
-    operands: &[Expr],
-    syntax: crate::ConcatSyntax<&str>,
-    connection_collation: TextCollation,
-) -> Option<StringBounds> {
-    let mut length = 0i32;
-    let mut byte_length = 0i32;
-    let mut lob = false;
-    let mut numeric = false;
-    let mut text_collation = None;
-    let with_separator = matches!(syntax, crate::ConcatSyntax::WithSeparator(_));
-    for (index, operand) in operands.iter().enumerate() {
-        if crate::set::is_null_output(operand) {
-            continue;
-        }
-        let parameter;
-        let operand_type = match operand {
-            Expr::Parameter(BoundParameter::Prepare { .. })
-                if matches!(syntax, crate::ConcatSyntax::Function(_)) =>
-            {
-                parameter = crate::type_rules::string_parameter_type(Some(connection_collation))?;
-                &parameter
-            }
-            _ => exact_numeric_input_type(operand)?,
-        };
-        let display = numeric_input_width(operand);
-        let precision = display.precision(operand_type);
-        let width = match operand_type {
-            _ if operand_type.text_collation().is_some() || operand_type.is_binary_string() => {
-                lob |= matches!(
-                    operand_type.lob_size(),
-                    Some(LobSize::Normal | LobSize::Medium | LobSize::Long)
-                );
-                let rank = string_collation_rank(operand);
-                text_collation = Some(match text_collation {
-                    Some(previous) => {
-                        merge_string_collation(previous, (operand_type.collation(), rank))?
-                    }
-                    None => (operand_type.collation(), rank),
-                });
-                display.length(operand_type)
-            }
-            id if let Some(integer) = id.integer_width() => {
-                numeric = true;
-                integer_string_width(precision, integer)
-            }
-            _ if operand_type.is_decimal() && precision >= 0 && operand_type.scale() >= 0 => {
-                numeric = true;
-                // DECIMAL(p,p) prints a leading zero, e.g. -0.20.
-                i32::from(precision)
-                    + i32::from(operand_type.scale() > 0)
-                    + i32::from(precision == operand_type.scale())
-                    + 1
-            }
-            _ => return None,
-        };
-        if width < 0 {
-            return None;
-        }
-        // CONCAT_WS reserves the separator width for each argument after the separator.
-        let copies = if with_separator && index == 0 {
-            i32::try_from(operands.len() - 1).ok()?
-        } else {
-            1
-        };
-        length = length.checked_add(width.checked_mul(copies)?)?;
-        let byte_width = match operand {
-            Expr::Literal(literal)
-                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
-            {
-                i32::try_from(literal.bytes.len()).ok()?
-            }
-            _ if operand_type.max_chars().is_some() => width.checked_mul(i32::from(operand_type.max_bytes_per_unit()?))?,
-            _ => width,
-        };
-        byte_length = byte_length.checked_add(byte_width.checked_mul(copies)?)?;
-    }
-    let collation = text_collation.map_or(
-        numeric.then_some(connection_collation), |(collation, _)| collation,
-    );
-    let length = if collation.is_none() { byte_length } else { length };
-    let (scalar, length) = if with_separator {
-        (
-            if lob {
-                StringShape::Lob(LobSize::Long)
-            } else {
-                StringShape::Varying
-            },
-            length,
-        )
-    } else if lob {
-        (
-            StringShape::Lob(LobSize::Long),
-            MAX_LONG_TEXT_LENGTH / string_unit(collation),
-        )
-    } else {
-        (
-            StringShape::Varying,
-            if length == 0 {
-                MAX_VARCHAR_LENGTH
-            } else {
-                length.min(MAX_VARCHAR_LENGTH)
-            },
-        )
-    };
-    StringBounds::new(scalar, length, collation)
-}
-
-fn coalesce_type(operands: &[Expr]) -> Option<Option<(SqlType, ColumnWidth, bool)>> {
-    use crate::set::is_null_output;
-    let (declaration, width, _) = if let Some(common) =
-        crate::case::result_type(operands.iter())
-    {
-        let Some(common_type) = common else {
-            return Some(None);
-        };
-        common_type
-    } else {
-        let types = operands
-            .iter()
-            .filter(|operand| !is_null_output(operand))
-            .map(Expr::operand_type);
-        let mut has_real = false;
-        let mut unknown_scale = operands.iter().any(is_null_output);
-        for optional_type in types {
-            let candidate_column_type = optional_type?;
-            if !candidate_column_type.is_numeric() {
-                return None;
-            }
-            has_real |= candidate_column_type.is_floating();
-            unknown_scale |= candidate_column_type.scale() == -1;
-        }
-        if !has_real || !unknown_scale {
-            return None;
-        }
-        (Oid::FLOAT8.sql_type(), ColumnWidth::Default, true)
-    };
-    let nullable = operands.iter().all(Expr::nullable);
-    Some(Some((declaration, width, nullable)))
-}
-
-fn ifnull_type(operands: &[Expr]) -> Option<Option<(SqlType, ColumnWidth, bool)>> {
-    use crate::set::is_null_output;
-    let [first, second] = operands else {
-        return None;
-    };
-    let nullable = first.nullable() && second.nullable();
-    let (left, right) = match (is_null_output(first), is_null_output(second)) {
-        (true, true) => return Some(None),
-        (true, false) | (false, true) => {
-            let input = if is_null_output(first) { second } else { first };
-            let declaration = input.operand_type()?;
-            let result = if declaration.is_signed_integer()
-                && declaration.integer_bits() != Some(64)
-            {
-                Oid::INT8.sql_type()
-            } else if declaration.is_text_lob() && declaration.lob_size() != Some(LobSize::Long) {
-                SqlType::text(LobSize::Long, declaration.collation()?)
-            } else if declaration.is_char() {
-                types::string(
-                    StringShape::Varying,
-                    input.length(),
-                    declaration.collation(),
-                )?
-            } else if declaration.is_null() {
-                return None;
-            } else {
-                declaration.clone()
-            };
-            return Some(Some((result, input.width(), input.nullable())));
-        }
-        (false, false) => (first.operand_type()?, second.operand_type()?),
-    };
-    let length = first.length().max(second.length());
-    if left.is_text_lob() && right.is_text_lob() && left.collation() == right.collation() {
-        return Some(Some((
-            SqlType::text(LobSize::Long, left.collation()?),
-            ColumnWidth::Length(length),
-            nullable,
-        )));
-    }
-    if (left.is_varchar() && right.is_varchar() && left.text_collation() == right.text_collation())
-        || (left.is_varbinary() && right.is_varbinary())
-    {
-        let result = types::string(StringShape::Varying, length, left.collation())?;
-        return Some(Some((result, ColumnWidth::Length(length), nullable)));
-    }
-    let (base, promoted) = if left == right && left.is_integer() {
-        (left.clone(), first)
-    } else if (left.is_decimal() && (right.is_decimal() || right.is_integer()))
-        || (right.is_decimal() && left.is_integer())
-    {
-        (
-            Oid::NUMERIC.sql_type(),
-            if left.is_decimal() { first } else { second },
-        )
-    } else if (left.is_f64() && (right.is_f64() || right.is_integer()))
-        || (right.is_f64() && left.is_integer())
-    {
-        (Oid::FLOAT8.sql_type(), if left.is_f64() { first } else { second })
-    } else if left.is_f32() && right.is_f32() {
-        (Oid::FLOAT4.sql_type(), first)
-    } else {
-        return None;
-    };
-    let scale = if left.scale() < 0 || right.scale() < 0 {
-        -1
-    } else {
-        left.scale().max(right.scale())
-    };
-    let precision = match &base {
-        _ if base.is_decimal() && scale >= 0 => {
-            let integral =
-                (first.precision() - left.scale()).max(second.precision() - right.scale());
-            promoted.precision().max(integral + scale).min(81)
-        }
-        _ => promoted.precision(),
-    };
-    let declaration = types::number(base, precision, scale)?;
-    let width = ColumnWidth::declared(precision, precision.into());
-    Some(Some((declaration, width, nullable)))
-}
-
-fn numeric_result(
-    base: SqlType,
-    precision: i16,
-    scale: i16,
-    nullable: bool,
-) -> Option<(SqlType, i16, bool)> {
-    Some((types::number(base, precision, scale)?, precision, nullable))
-}
-
-fn double_result_type(nullable: bool) -> (SqlType, i16, bool) {
-    (Oid::FLOAT8.sql_type(), -1, nullable)
-}
-
-pub(crate) fn logarithm(
-    name: &str,
-    mut operands: Vec<Expr>,
-    nullable: Option<bool>,
-) -> Expr {
-    if operands.len() == 1 {
-        operands.insert(
-            0,
-            Expr::Literal(Box::new(crate::Literal {
-                bytes: b"2.718281828459045e0".as_slice().into(),
-                form: LiteralForm::Double,
-                return_type: Oid::FLOAT8.sql_type(),
-            })),
-        );
-    }
-    let name = if name.eq_ignore_ascii_case("ln") {
-        "log"
-    } else {
-        name
-    };
-    Expr::Logarithm {
-        name: name.as_bytes().into(),
-        operands: operands.into_boxed_slice(),
-        nullable: nullable.unwrap_or(true),
-        precision: -1,
-        return_type: nullable.map(|_| Oid::FLOAT8.sql_type()),
-    }
-}
-
-fn abs_type(input: &Expr) -> Option<(SqlType, i16, bool)> {
-    if crate::set::is_null_output(input) {
-        return Some(double_result_type(true));
-    }
-    let source = exact_numeric_input_type(input)?;
-    let id = match source {
-        _ if source.is_signed_integer() => Oid::INT8.sql_type(),
-        _ if source.is_floating() || source.is_text() => Oid::FLOAT8.sql_type(),
-        _ if source.is_decimal() => Oid::NUMERIC.sql_type(),
-        _ => return None,
-    };
-    let precision = if id == Oid::FLOAT8.sql_type() && source.scale() != -1 {
-        if (0..=30).contains(&source.scale()) {
-            17 + source.scale()
-        } else {
-            23
-        }
-    } else {
-        numeric_input_width(input).precision(source)
-    };
-    numeric_result(id, precision, source.scale(), input.nullable())
-}
-
-fn sign_type(mut input: &Expr) -> Option<(SqlType, i16, bool)> {
-    while let Expr::Negate(inner) = input {
-        input = inner;
-    }
-    let nullable = if crate::set::is_null_output(input) {
-        true
-    } else {
-        let input_type = input.operand_type()?;
-        if input_type.is_null() {
-            return None;
-        }
-        input.nullable()
-    };
-    let precision = crate::types::integer_display_precision(IntegerWidth::I64);
-    Some((Oid::INT8.sql_type(), precision, nullable))
-}
-
-fn ceil_floor_type(input: &Expr) -> Option<(SqlType, i16, bool)> {
-    let (declaration, precision, nullable) = abs_type(input)?;
-    let id = match &declaration {
-        _ if declaration.is_decimal()
-            && matches!(
-                input,
-                Expr::Column(ColumnRef::Column(_))
-                    | Expr::OuterColumn {
-                        value: ColumnRef::Column(_),
-                        ..
-                    }
-            ) =>
-        {
-            if precision < 0 || declaration.scale() < 0 {
-                return None;
-            }
-            // A fractional value can gain an integral digit when rounded away from zero.
-            if (declaration.scale() > 0 && precision - declaration.scale() <= 17)
-                || (declaration.scale() == 0 && precision <= 18)
-            {
-                Oid::INT8.sql_type()
-            } else {
-                Oid::NUMERIC.sql_type()
-            }
-        }
-        _ => declaration,
-    };
-    let precision = if id.is_f64() { 17 } else { precision };
-    numeric_result(id, precision, 0, nullable)
-}
-
-fn truncate_type(operands: &[Expr]) -> Option<Option<(SqlType, i16, bool)>> {
-    let [input, places] = operands else {
-        return None;
-    };
-    if crate::set::is_null_output(input) || crate::set::is_null_output(places) {
-        return Some(None);
-    }
-    let source = input.operand_type()?;
-    if source.is_null() {
-        return None;
-    }
-    let places_type = places.operand_type();
-    let scale = match places {
-        Expr::SignedInteger { value, .. } => Some((*value).clamp(-1, 30) as i16),
-        Expr::UnsignedInteger { value, .. } => Some((*value).min(30) as i16),
-        Expr::Negate(value)
-            if matches!(value.as_ref(), Expr::UnsignedInteger { value: 1.., .. }) =>
-        {
-            Some(-1)
-        }
-        Expr::Literal(_) | Expr::Boolean(_) | Expr::Parameter(_) => return None,
-        _ if source.is_numeric()
-            && places_type
-                .as_ref()
-                .is_some_and(|scale_type| scale_type.is_numeric()) =>
-        {
-            None
+        _ if declaration.is_decimal() && input.precision() >= 0 && declaration.scale() >= 0 => {
+            i32::from(input.precision()) + i32::from(declaration.scale() > 0) + 1
         }
         _ => return None,
     };
-    let scalar = match source {
-        _ if source.is_decimal() => Oid::NUMERIC.sql_type(),
-        _ if source.is_signed_integer() && scale.is_some() => Oid::INT8.sql_type(),
-        _ => Oid::FLOAT8.sql_type(),
-    };
-    let (precision, scale) = match (&scalar, scale) {
-        (_, Some(-1)) => (
-            numeric_input_width(input).precision(source) - source.scale(),
-            0,
-        ),
-        (id, _) if id.is_integer() => {
-            (numeric_input_width(input).precision(source), source.scale())
-        }
-        (base, Some(_)) if base.is_f64() => (-1, -1),
-        (base, Some(scale)) if base.is_decimal() => {
-            let precision = numeric_input_width(input).precision(source) - source.scale() + scale;
-            (if precision == 0 { 1 } else { precision }, scale)
-        }
-        (_, None) => (numeric_input_width(input).precision(source), source.scale()),
-        (_, Some(_)) => return None,
-    };
-    Some(Some(numeric_result(
-        scalar,
-        precision,
-        scale,
-        input.nullable() || places_type.is_none() || places.nullable(),
-    )?))
+    length.try_into().ok()
 }
 
-fn exact_numeric_input_type(input: &Expr) -> Option<&SqlType> {
-    static I64: SqlType = Oid::INT8.sql_type();
-    match input {
-        Expr::Parameter(BoundParameter::Prepare { .. }) => Some(&I64),
-        Expr::Negate(value) => value.operand_type(),
-        _ => input.operand_type(),
-    }
-}
-
-fn numeric_input_width(input: &Expr) -> ColumnWidth {
-    match input {
-        Expr::Negate(value) => value.width(),
-        _ => input.width(),
-    }
-}
-
-fn round_type(operands: &[Expr]) -> Option<(SqlType, i16, bool)> {
-    let input = operands.first()?;
-    let input_type = exact_numeric_input_type(input);
-    let scalar = match input_type {
-        Some(id) if id.is_signed_integer() => Oid::INT8.sql_type(),
-        Some(input) if input.is_decimal() => Oid::NUMERIC.sql_type(),
-        Some(_) => Oid::FLOAT8.sql_type(),
-        None if matches!(input, Expr::Null) => Oid::FLOAT8.sql_type(),
-        None => return None,
-    };
-    let scale_input = operands.get(1);
-    let requested_scale = match scale_input {
-        None | Some(Expr::Null) => Some(0),
-        Some(Expr::SignedInteger { value, .. }) => Some((*value).clamp(0, 30) as i16),
-        Some(Expr::UnsignedInteger { value, .. }) => Some((*value).min(30) as i16),
-        Some(Expr::Negate(value)) if matches!(value.as_ref(), Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }) => Some(0),
-        Some(Expr::Literal(_)) => return None,
-        Some(value)
-            if matches!(value, Expr::Parameter(_))
-                || value
-                    .operand_type()
-                    .is_some_and(|column_type| column_type.is_numeric()) =>
-        {
-            None
-        }
-        _ => return None,
-    };
-    let (precision, scale) = match &scalar {
-        id if let Some(integer) = id.integer_width() => {
-            (crate::types::integer_display_precision(integer), 0)
-        }
-        _ if scalar.is_decimal() => {
-            let column_type = input_type?;
-            let scale =
-                requested_scale.map_or(column_type.scale(), |scale| scale.min(column_type.scale()));
-            (
-                (numeric_input_width(input).precision(column_type) - column_type.scale()
-                    + scale
-                    + 1)
-                .clamp(-1, 65),
-                scale,
-            )
-        }
-        _ => {
-            let scale = requested_scale
-                .or_else(|| input_type.map(|column_type| column_type.scale()))
-                .unwrap_or(-1);
-            let precision = match scale {
-                0..=30 => 17 + scale,
-                -1 => -1,
-                _ => 23,
-            };
-            (precision, scale)
-        }
-    };
-    if matches!(input, Expr::Null) {
-        return Some((SqlType::NULL, -1, true));
-    }
-    numeric_result(
-        scalar,
-        precision,
-        scale,
-        operands
-            .iter()
-            .any(|operand| operand.operand_type().is_none() || operand.nullable()),
-    )
-}
-
-fn substring_type(operands: &[Expr], output: StringBounds) -> Option<StringBounds> {
-    fn literal_position(operand: &Expr) -> Option<Option<i64>> {
-        string_integer_input(operand)?;
-        Some(match operand {
-            Expr::SignedInteger { value, .. } => Some(*value),
-            _ => None,
-        })
-    }
-
-    let start = literal_position(&operands[1])?.unwrap_or(1);
-    let count = operands
-        .get(2)
-        .map(literal_position)
-        .unwrap_or(Some(None))?;
-    if !matches!(count, Some(1..=512)) {
-        let lob = match output.shape {
-            StringShape::Lob(LobSize::Tiny) => Some((
-                StringShape::Lob(LobSize::Normal),
-                WIDTH_FOR_TEXT_RESULT / string_unit(output.collation),
-            )),
-            StringShape::Lob(_) => Some((
-                StringShape::Lob(LobSize::Long),
-                MAX_LONG_TEXT_LENGTH / string_unit(output.collation),
-            )),
-            _ => None,
-        };
-        if let Some((scalar, length)) = lob {
-            return StringBounds::new(scalar, length, output.collation);
-        }
-    }
-
-    let width = i64::from(output.length);
-    let count = count.unwrap_or(width);
-    let mut length = substring_declared_width(width, start, count) as i32;
-    if let Expr::Literal(literal) = &operands[0] {
-        if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
-            let bytes = &literal.bytes;
-            use charset::substring::Unit;
-            let unit = match output.collation {
-                Some(rule) => Unit::Characters(rule.charset()),
-                None => Unit::Bytes,
-            };
-            // Literal descriptors historically report the selected byte width.
-            length = unit.range(bytes, start, count).ok()?.len().try_into().ok()?;
-        }
-    }
-    StringBounds::new(StringShape::Varying, length, output.collation)
-}
-
-pub(crate) fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
-    if width <= 0 || count <= 0 || start > width {
-        0
-    } else if start > 0 {
-        count.min(width - start + 1)
-    } else {
-        width
-    }
-}
-
-fn string_cast_type(length: i32, collation: Option<TextCollation>) -> (StringShape, i32) {
-    if collation.is_none() {
-        return (StringShape::Varying, length);
-    }
-    let unit = string_unit(collation);
-    let text = WIDTH_FOR_TEXT_RESULT / unit;
-    let medium = (16_777_216 - 1) / unit;
-    match length {
-        ..=WIDTH_FOR_VARCHAR_RESULT => (StringShape::Varying, length),
-        n if n <= text => (StringShape::Lob(LobSize::Normal), text),
-        n if n <= medium => (StringShape::Lob(LobSize::Medium), medium),
-        _ => (StringShape::Lob(LobSize::Long), MAX_LONG_TEXT_LENGTH / unit),
-    }
-}
-
-fn inferred_string_cast_length(
-    value: &Expr,
-    collation: Option<TextCollation>,
-) -> Option<(i32, bool)> {
-    if crate::set::is_null_output(value) {
-        return Some((0, false));
-    }
-    let column_type = value.operand_type()?;
-    let literal_length = match value {
-        Expr::Literal(literal) if literal.form == LiteralForm::Hex && literal.bytes.is_empty() => {
-            return Some((-1, false));
-        }
-        Expr::Literal(literal) if column_type.is_varchar() || column_type.is_varbinary() => {
-            let bytes = &literal.bytes;
-            let size = match collation {
-                None => bytes.len(),
-                Some(rule) => {
-                    let cs = rule.charset();
-                    cs.char_count(cs.trim_end_spaces(bytes)).ok()?
-                }
-            };
-            Some(size)
-        }
-        Expr::Literal(_) => return None,
-        Expr::SignedInteger { value, .. } => Some(value.to_string().len()),
-        Expr::UnsignedInteger { value, .. } => Some(value.to_string().len()),
-        Expr::Boolean(_) => Some(1),
-        _ => None,
-    };
-    if let Some(length) = literal_length {
-        return Some((i32::try_from(length).ok()?, true));
-    }
-    let length = match column_type {
-        id if let Some(integer) = id.integer_width() => i32::from(
-            value
-                .precision()
-                .max(crate::types::integer_display_precision(integer)),
-        ),
-        input if input.is_f32() => 12,
-        input if input.is_f64() => 23,
-        _ if column_type.is_decimal() && value.precision() > 0 => {
-            i32::from(value.precision()) + 1 + i32::from(column_type.scale() > 0)
-        }
-        _ if column_type.is_decimal() => 11,
-        _ if column_type.is_text() || column_type.is_binary_string() => {
-            return Some((
-                value.width().length(column_type),
-                column_type.max_chars().is_some(),
-            ));
-        }
-        _ => return None,
-    };
-    Some((length, false))
-}
-
-fn integer_cast_metadata(value: &Expr) -> Option<(i16, bool)> {
-    if crate::set::is_null_output(value) {
-        return Some((0, true));
-    }
-    let column_type = value.operand_type()?;
-    let length = match column_type {
-        id if let Some(integer) = id.integer_width() => {
-            let default = crate::types::integer_display_precision(integer);
-            if matches!(
-                value,
-                Expr::SignedInteger { .. }
-                    | Expr::UnsignedInteger { .. }
-                    | Expr::Boolean(_)
-            ) && value.precision() > 0
-            {
-                i32::from(value.precision())
-            } else {
-                i32::from(value.precision().max(default))
-            }
-        }
-        _ if column_type.is_char()
-            || column_type.is_varchar()
-            || column_type.is_varbinary() =>
-        {
-            value.width().length(column_type)
-        }
-        _ if column_type.is_decimal() && value.precision() > 0 && column_type.scale() >= 0 => {
-            i32::from(value.precision()) + i32::from(column_type.scale() > 0) + 1
-        }
-        _ => return None,
-    };
-    Some((i16::try_from(length.min(21)).ok()?, value.nullable()))
-}
-
-pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: Option<TextCollation>, form: LiteralForm) -> Option<Expr> {
-    let length = match collation {
-        Some(rule) => rule.charset().char_count(&text).ok()?,
-        None => text.len(),
-    };
+pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: TextCollation, form: LiteralForm) -> Option<Expr> {
+    let length = collation.charset().char_count(&text).ok()?;
     i32::try_from(text.len()).ok()?;
     Some(Expr::Literal(Box::new(crate::Literal {
         bytes: text.into_owned().into_boxed_slice(),
         form,
-        return_type: types::string(StringShape::Varying, i32::try_from(length).ok()?, collation)?,
+        return_type: SqlType::varchar(length.try_into().ok()?, collation),
     })))
 }
 
@@ -3272,13 +710,7 @@ fn decimal_literal(text: &[u8]) -> Option<Expr> {
     })))
 }
 
-pub(crate) fn numeric_literal(
-    kind: LiteralKind,
-    integer: u64,
-    text: &[u8],
-    context: BindingContext<'_>,
-    arithmetic_precision: bool,
-) -> Option<Expr> {
+fn numeric_literal(kind: LiteralKind, integer: u64, text: &[u8]) -> Option<Expr> {
     if kind == LiteralKind::Decimal {
         return decimal_literal(text);
     }
@@ -3290,22 +722,16 @@ pub(crate) fn numeric_literal(
             return_type: Oid::FLOAT8.sql_type(),
         })));
     }
-    let precision = integral_literal_precision(
-        length,
-        context.infer_decimal_integer,
-        arithmetic_precision,
-        context.min_integer_precision,
-    );
     match kind {
         LiteralKind::Integer => Some(Expr::SignedInteger {
             value: integer as i64,
             length,
-            precision,
+            precision: length,
         }),
         LiteralKind::Unsigned => Some(Expr::UnsignedInteger {
             value: integer,
             length,
-            precision,
+            precision: length,
         }),
         _ => None,
     }

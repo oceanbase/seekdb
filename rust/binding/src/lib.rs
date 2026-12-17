@@ -16,7 +16,6 @@ mod diagnostic;
 mod overload;
 mod function;
 mod statement;
-mod arithmetic;
 mod case;
 mod constraint;
 pub mod catalog;
@@ -49,7 +48,6 @@ pub mod types;
 mod update;
 mod values;
 mod view;
-mod weight_string;
 mod window;
 mod window_frame;
 
@@ -69,12 +67,11 @@ use cte::CteScope;
 use parser::{query::NamedTable, Node, NodeKind};
 
 pub use query::Aggregate;
-pub use arithmetic::{decimal_calculation, Arithmetic, ArithmeticOperator};
 pub use case::CaseExpr;
 pub use grouping::{BindingWarning, Grouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
-    bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
+    bind_load_assignment_target, bind_load_fields, BoundLoadColumn, BoundLoadField,
     bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
     LoadFieldScope, LoadFileFormat, LoadNames,
 };
@@ -90,13 +87,12 @@ pub use parameters::{
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
-pub use scalar::CastOutput;
 pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
     Query, RangeTableEntry, RelationRef, ValuesColumn,
-    ConcatSyntax, TargetEntry, Source, Sources,
+    TargetEntry, Source, Sources,
 };
 pub(crate) use query::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, Expr, Literal, Var, LiteralForm, RelationIndex, SourceId, ColumnRef};
 pub use tail::{Limit, SortKey, BoundTail, LimitValue, OrderParameter};
@@ -121,10 +117,7 @@ pub struct BindingContext<'a> {
     defer_predicate_rewrite: bool,
     pub sql_auto_is_null: bool,
     pub view_definitions: Option<&'a ViewDefinitions>,
-    pub infer_decimal_integer: bool,
-    pub min_integer_precision: i16,
     pub no_backslash_escapes: bool,
-    pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
     pub order_parameter: OrderParameter,
     pub(crate) unicode_column_names: bool,
@@ -139,7 +132,6 @@ pub struct BindingContext<'a> {
     pub anonymous_view_sequence: Option<&'a Cell<i64>>,
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
-    pub(crate) default_column_scope: scalar::DefaultColumnScope<'a>,
     pub allow_into: bool,
     pub(crate) into_restriction: IntoRestriction,
     pub allow_found_rows: bool,
@@ -153,7 +145,6 @@ pub struct BindingContext<'a> {
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: charset::TextCollation,
     pub cast_default_collation: charset::TextCollation,
-    pub(crate) max_allowed_packet: Option<i64>,
 }
 
 impl<'a> BindingContext<'a> {
@@ -191,10 +182,7 @@ impl Default for BindingContext<'_> {
             defer_predicate_rewrite: false,
             sql_auto_is_null: false,
             view_definitions: None,
-            infer_decimal_integer: false,
-            min_integer_precision: 0,
             no_backslash_escapes: false,
-            div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
             order_parameter: OrderParameter::Unsupported,
             unicode_column_names: false,
@@ -209,7 +197,6 @@ impl Default for BindingContext<'_> {
             anonymous_view_sequence: None,
             max_query_block_name_len: 20,
             allow_inserted_values: false,
-            default_column_scope: scalar::DefaultColumnScope::Disabled,
             allow_into: true,
             into_restriction: IntoRestriction::None,
             allow_found_rows: true,
@@ -220,7 +207,6 @@ impl Default for BindingContext<'_> {
             values_target: &[],
             connection_collation: charset::TextCollation::DEFAULT,
             cast_default_collation: charset::TextCollation::DEFAULT,
-            max_allowed_packet: None,
         }
     }
 }
@@ -250,14 +236,13 @@ enum QueryUse {
 pub(crate) enum IntoRestriction {
     None,
     Derived,
-    Nested,
 }
 
 impl QueryUse {
     fn rejects_into(self, context: BindingContext<'_>) -> bool {
         match (self, context.into_restriction) {
             (Self::Select, _) => false,
-            (_, IntoRestriction::Nested) | (Self::Derived, IntoRestriction::Derived) => true,
+            (Self::Derived, IntoRestriction::Derived) => true,
             _ => context.allow_into,
         }
     }
@@ -606,38 +591,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             }
             ProjectionInput::Expression(input) => {
                 let fields = Namespace { output: Some(&projection), ..namespace };
-                // The compatibility resolver can revisit DEFAULT through a projection alias.
-                let allows_default = || {
-                    let projection_name = item.alias().map(Node::as_text).or_else(|| {
-                        if !matches!(&input, OperandInput::DefaultColumn(_)) {
-                            return None;
-                        }
-                        let span = item.expression().span();
-                        let source = original_sql.get(span.start..span.end)?;
-                        source.is_ascii().then(|| {
-                            projection::names(item, source, false).alias
-                        })
-                    });
-                    let matches_alias = |name: &[u8]| {
-                        projection_name.is_none_or(|alias| catalog.identifier_names_equal(name, alias))
-                    };
-                    let independent = |expression: &Node| {
-                        !expression.references_unqualified_column(&matches_alias)
-                    };
-                    query.grouping().is_none_or(|group| {
-                        group.keys().all(|key| independent(key.expression))
-                    }) && query.having().map(parser::AstExpr::as_node).is_none_or(independent)
-                        && query.order().all(|key| independent(key.expression))
-                };
-                let projection_context = BindingContext {
-                    default_column_scope: match context.default_column_scope {
-                        scalar::DefaultColumnScope::Disabled => scalar::DefaultColumnScope::Disabled,
-                        _ => scalar::DefaultColumnScope::Projection(&allows_default),
-                    },
-                    ..context
-                };
                 let Some(value) =
-                    input.bind(&fields, projection_context, ColumnScope::FieldList, catalog)?
+                    input.bind(&fields, context, ColumnScope::FieldList, catalog)?
                 else {
                     return Ok(None);
                 };
@@ -1249,27 +1204,6 @@ fn matches_qualifiers(
                 && matches(table.as_text(), visible_table)
         }
         _ => unreachable!("column path has at most three parts"),
-    }
-}
-
-pub fn integral_literal_precision(
-    token_length: i16,
-    infer_decimal_integer: bool,
-    arithmetic: bool,
-    minimum: i16,
-) -> i16 {
-    if !infer_decimal_integer {
-        token_length
-    } else if !arithmetic {
-        20
-    } else {
-        let precision = match token_length {
-            ..=4 => 4,
-            5..=8 => 8,
-            9..=16 => 16,
-            _ => 20,
-        };
-        minimum.max(precision)
     }
 }
 

@@ -129,43 +129,8 @@ pub(crate) fn bind_assignment(
     Ok(Assignment { column, target_type, value })
 }
 
-pub(crate) fn bind_integer_parameter(expression: &mut Expr) {
-    constrain_parameter(expression, Some(Oid::INT8.sql_type()));
-}
-
-pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<SqlType> {
-    crate::types::string(
-        crate::types::StringShape::Varying,
-        i32::from(u16::MAX),
-        collation,
-    )
-}
-
-pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: Option<TextCollation>) {
-    constrain_parameter(expression, string_parameter_type(collation));
-}
-
-type RankedCollation = (Option<TextCollation>, Option<u8>);
-
-/// Equally strong bytes win over text. Two different text rules at equal
-/// strength conflict; they cannot silently turn the expression into bytes.
-pub(crate) fn merge_string_collation(
-    left: RankedCollation, right: RankedCollation,
-) -> Option<RankedCollation> {
-    if left.0 == right.0 {
-        return Some((left.0, left.1.zip(right.1).map(|(l, r)| l.min(r))));
-    }
-    if let (Some(a), Some(b)) = (left.0, right.0) {
-        if a.charset() != b.charset() {
-            return None; // requires an explicit conversion
-        }
-    }
-    match left.1?.cmp(&right.1?) {
-        std::cmp::Ordering::Less => Some(left),
-        std::cmp::Ordering::Greater => Some(right),
-        std::cmp::Ordering::Equal if left.0.is_none() || right.0.is_none() => Some((None, left.1)),
-        std::cmp::Ordering::Equal => None,
-    }
+pub(crate) fn bind_string_parameter(expression: &mut Expr, collation: TextCollation) {
+    constrain_parameter(expression, Some(SqlType::varchar(u16::MAX.into(), collation)));
 }
 
 fn expression_text_collation(operand: &Expr) -> Option<TextCollation> {
@@ -176,10 +141,23 @@ pub(crate) fn common_text_collation<'a>(
     operands: impl IntoIterator<Item = &'a Expr>,
 ) -> Option<TextCollation> {
     let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
-    let ranked = |expr: &Expr| Some((Some(expression_text_collation(expr)?),
-        Some(expr.collation_coercibility() as u8)));
+    let ranked = |expr: &Expr| {
+        Some((expression_text_collation(expr)?, expr.collation_coercibility()))
+    };
     let first = ranked(text.next()?)?;
-    text.try_fold(first, |acc, operand| merge_string_collation(acc, ranked(operand)?))?.0
+    let (collation, _) = text.try_fold(first, |left, operand| {
+        let right = ranked(operand)?;
+        if left.0.charset() != right.0.charset() {
+            return None;
+        }
+        match left.1.cmp(&right.1) {
+            std::cmp::Ordering::Less => Some(left),
+            std::cmp::Ordering::Greater => Some(right),
+            std::cmp::Ordering::Equal if left.0 == right.0 => Some(left),
+            std::cmp::Ordering::Equal => None,
+        }
+    })?;
+    Some(collation)
 }
 
 pub(crate) fn comparison_type(left: &Expr, right: &Expr) -> ComparisonType {

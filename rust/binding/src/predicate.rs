@@ -69,18 +69,6 @@ pub(crate) fn logical_operands<'sql>(
     Some((logical, operands))
 }
 
-pub(crate) struct ImplicitLikeEscape {
-    pub(crate) text: &'static [u8],
-    pub(crate) replace_with: Option<&'static [u8]>,
-}
-
-pub(crate) fn implicit_like_escape(no_backslash_escapes: bool, binary_pattern: bool) -> ImplicitLikeEscape {
-    let text = if no_backslash_escapes { b"".as_slice() } else { b"\\".as_slice() };
-    // An omitted ESCAPE in this mode needs the binary-pattern rewrite as well.
-    let replace_with = (no_backslash_escapes && binary_pattern).then_some(b"\\\\".as_slice());
-    ImplicitLikeEscape { text, replace_with }
-}
-
 pub(crate) trait BindPredicate: Sized {
     fn like(
         operands: [Expr; 2],
@@ -97,31 +85,23 @@ pub(crate) trait BindPredicate: Sized {
 
 impl BindPredicate for Predicate {
     fn like(
-        [subject, mut pattern]: [Expr; 2],
+        [subject, pattern]: [Expr; 2],
         escape: Option<Expr>,
         negated: bool,
         binary_pattern: bool,
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
-            crate::scalar::text_literal(bytes.into(), Some(context.cast_default_collation), crate::LiteralForm::Text)
+            crate::scalar::text_literal(bytes.into(), context.cast_default_collation, crate::LiteralForm::Text)
         };
         let escape = if let Some(escape) = escape {
             escape
         } else {
-            let ImplicitLikeEscape { text, replace_with } = implicit_like_escape(context.no_backslash_escapes, binary_pattern);
-            let escape = literal(text)?;
-            if let Some(replacement) = replace_with {
-                pattern = Expr::StringEdit {
-                    function: parser::expression::StringEditFunction::Replace,
-                    name: b"replace".as_slice().into(),
-                    operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
-                    return_type: None,
-                    nullable: true,
-                    length: -1,
-                };
+            // Binary patterns in this mode require a replacement function.
+            if context.no_backslash_escapes && binary_pattern {
+                return None;
             }
-            escape
+            literal(if context.no_backslash_escapes { b"" } else { b"\\" })?
         };
         if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
             return None;
@@ -180,7 +160,7 @@ impl<'sql> PredicateInput<'sql> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
-        let read = |operand| OperandInput::read_nested(operand, context, false, depth + 1);
+        let read = |operand| OperandInput::read_operand(operand, context, depth + 1);
         if let Some(like) = node.like_expression() {
             return Some(Self::Like {
                 operands: [read(like.subject)?, read(like.pattern)?],

@@ -42,3 +42,10 @@ ROLLBACK;
 --start
 SELECT n,v FROM overloads WHERE i='2';
 DROP TABLE overloads;
+CREATE TABLE window_inputs (id integer primary key);
+INSERT INTO window_inputs VALUES (1), (2);
+SELECT id, row_number() OVER w AS rn FROM window_inputs WINDOW w AS (ORDER BY abs(id - 4)) ORDER BY id;
+SELECT id, row_number() OVER w AS rn FROM window_inputs WINDOW w AS (ORDER BY id DESC) ORDER BY id;
+SELECT coalesce(NULL::bool, abs(id) IN (2)) AS selected FROM window_inputs ORDER BY id;
+SELECT id FROM window_inputs WHERE coalesce(id BETWEEN 1 AND 1, false);
+DROP TABLE window_inputs;

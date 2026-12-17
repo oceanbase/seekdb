@@ -69,13 +69,8 @@ enum Key {
     Signed(i64),
     Bytes(Arc<[u8]>),
     Binary(BinaryOp, usize, usize),
-    Absolute(usize, SqlType),
-    ToText(usize, TextCollation),
     ConvertCharset(usize, TextCollation),
     ToBinary(usize),
-    ByteLength(usize),
-    CharacterLength(usize),
-    Concat(Vec<usize>, Option<TextCollation>, usize),
 }
 
 impl Key {
@@ -93,23 +88,10 @@ impl Key {
                 }
                 _ => return None,
             },
-            Binary(op, left, right) => Self::Binary(op.clone(), identity(left), identity(right)),
-            Absolute { input, result } => Self::Absolute(identity(input), result.clone()),
-            ToText { input, target } => Self::ToText(identity(input), *target),
+            Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
             // C++ shares the conversion and its warning across equal consumers of one row.
             ConvertCharset { input, target } => Self::ConvertCharset(identity(input), *target),
             ToBinary(input) => Self::ToBinary(identity(input)),
-            ByteLength(input) => Self::ByteLength(identity(input)),
-            CharacterLength(input) => Self::CharacterLength(identity(input)),
-            Concat {
-                inputs,
-                text_type,
-                max_bytes,
-            } => Self::Concat(
-                inputs.iter().map(identity).collect(),
-                *text_type,
-                *max_bytes,
-            ),
             _ => return None,
         })
     }

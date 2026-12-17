@@ -68,7 +68,7 @@ impl<'sql> CallInput<'sql> {
             syntax
                 .arguments
                 .iter()
-                .map(|value| OperandInput::read_nested(value, context, false, depth + 1))
+                .map(|value| OperandInput::read_operand(value, context, depth + 1))
                 .collect::<Option<Vec<_>>>()?
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
@@ -80,7 +80,7 @@ impl<'sql> CallInput<'sql> {
         if plain {
             match syntax.name {
                 "coalesce" => return Some(OperandInput::Coalesce(arguments.into())),
-                "nullif" => return Some(OperandInput::NullIf(syntax.name, arguments.into())),
+                "nullif" => return Some(OperandInput::NullIf(arguments.into())),
                 _ => {}
             }
         }

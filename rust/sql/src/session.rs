@@ -127,7 +127,7 @@ fn execution_parameters<'a>(
 fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
     -> error::Result<ReadPlan>
 {
-    crate::prepare_select(Some(access.resolver()?), b"", query, parameters, || Ok(access))
+    crate::prepare_select(access.resolver()?, b"", query, parameters, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
