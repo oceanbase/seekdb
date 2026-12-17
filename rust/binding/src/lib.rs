@@ -306,11 +306,10 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
         return None;
     }
     if let Some(limit) = query.limit() {
-        if limit.offset.is_some() {
-            return None;
+        for node in limit.count.into_iter().chain(limit.offset) {
+            node.literal()
+                .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
         }
-        limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
     }
     Some((parallel, timeout))
 }

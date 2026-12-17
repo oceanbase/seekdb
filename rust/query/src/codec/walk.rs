@@ -107,7 +107,9 @@ impl<C: Catalog> Context<'_, C> {
             self.expr(&mut key.expression)?;
         }
         if let Some(limit) = &mut q.limit {
-            self.expr(&mut limit.count.expression)?;
+            if let Some(count) = &mut limit.count {
+                self.expr(&mut count.expression)?;
+            }
             if let Some(offset) = &mut limit.offset {
                 self.expr(&mut offset.expression)?;
             }

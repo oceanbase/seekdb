@@ -62,7 +62,7 @@ impl<'a> Grouping<'a> {
 }
 
 pub struct Limit<'a> {
-    pub count: &'a Node,
+    pub count: Option<&'a Node>,
     pub offset: Option<&'a Node>,
 }
 
@@ -969,8 +969,9 @@ pub(crate) fn sort_null_placement(sort: &Node) -> NullPlacement {
         _ => NullPlacement::Default,
     }
 }
-pub(crate) fn limit_count(limit: &Node) -> &Node {
-    &limit.children[usize::from(limit.kind == Kind::CommaLimit)]
+pub(crate) fn limit_count(limit: &Node) -> Option<&Node> {
+    let count = &limit.children[usize::from(limit.kind == Kind::CommaLimit)];
+    (count.kind != Kind::Missing).then_some(count)
 }
 pub(crate) fn limit_has_offset(limit: &Node) -> bool {
     limit.children.len() == 2

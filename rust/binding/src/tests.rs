@@ -777,7 +777,7 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     assert!(matches!(bound.projection[0].expression, Expr::Literal(_)));
-    assert!(matches!(bound.limit.unwrap().count.expression, Expr::Parameter(_)));
+    assert!(matches!(bound.limit.unwrap().count.unwrap().expression, Expr::Parameter(_)));
 
     let sql = b"SELECT ?";
     let parsed = parse_query(sql);
@@ -2561,10 +2561,11 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     };
     assert!(matches!(operation.left, Expr::Column(ColumnRef::Column(Var { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))));
     let limit = query.limit.unwrap();
-    assert!(matches!(limit.count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
+    let count = limit.count.unwrap();
+    assert!(matches!(count.expression, Expr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
     assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
-    assert!(limit.count.cast_signed && offset.cast_signed);
+    assert!(count.cast_signed && offset.cast_signed);
 }
 
 #[test]

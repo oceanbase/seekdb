@@ -65,15 +65,26 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     }
 }
 
+fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> PhysicalNode<T, I> {
+    if limit.count.is_none() && limit.offset == 0 {
+        return node;
+    }
+    PhysicalNode::Limit {
+        input: Box::new(node),
+        count: limit.count.unwrap_or(u64::MAX),
+        offset: limit.offset,
+    }
+}
+
 pub(super) fn generate_scalar_subquery<'sql, T, I>(
-    spec: ProjectionSpec<'sql>, count: u64, child: LoweredQuery<'sql, T, I>,
+    spec: ProjectionSpec<'sql>, limit: optimizer::RowLimit, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
     };
     if !matches!(spec.projection.as_slice(), [TargetEntry { expression: Expr::Subquery { .. }, .. }]) {
         let input = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
-        let mut plan = project_query(spec, Lowering::new(&[]).with_scalars(1), input, count)?;
+        let mut plan = project_query(spec, Lowering::new(&[]).with_scalars(1), input, limit)?;
         plan.parameter_types.extend(child.parameter_types);
         return Ok(plan);
     }
@@ -84,8 +95,8 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
     let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
-    if count == 0 {
-        plan = PhysicalNode::Limit { input: Box::new(plan), count };
+    if limit.count == Some(0) || limit.offset != 0 {
+        plan = apply_limit(plan, limit);
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..value.clone() }]);
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
@@ -95,7 +106,7 @@ pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     input: PhysicalNode<T, I>,
-    count: u64,
+    limit: optimizer::RowLimit,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
@@ -366,9 +377,7 @@ pub(super) fn project_query<'sql, T, I>(
             }
         }
     }
-    if count != u64::MAX {
-        root = PhysicalNode::Limit { input: Box::new(root), count };
-    }
+    root = apply_limit(root, limit);
     if has_hidden_columns {
         if output.columns().len() > visible_width {
             output = RowLayout::new(output.columns()[..visible_width].to_vec());
@@ -511,7 +520,7 @@ mod tests {
             ..Default::default()
         };
         let lowered =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, 0).unwrap();
+            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit { count: Some(0), offset: 0 }).unwrap();
         for (index, expected) in targets.iter().enumerate() {
             let column = lowered.plan.output.column(index).unwrap();
             assert_eq!(&column.sql_type, expected);
@@ -579,7 +588,7 @@ mod tests {
             ..Default::default()
         };
         let plan =
-            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, u64::MAX)
+            project_query::<(), ()>(spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit::default())
                 .unwrap()
                 .plan;
         let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {

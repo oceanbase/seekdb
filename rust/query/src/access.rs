@@ -205,7 +205,7 @@ impl<'sql> Query<'sql> {
                 .chain(self.grouping.iter().flat_map(|g| &g.keys))
                 .any(|key| test(&key.expression))
             || self.limit.as_ref().is_some_and(|limit| {
-                test(&limit.count.expression)
+                limit.count.as_ref().is_some_and(|v| test(&v.expression))
                     || limit
                         .offset
                         .as_ref()

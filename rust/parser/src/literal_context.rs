@@ -221,7 +221,9 @@ impl<'a> Collector<'a> {
         }
         if query_has_limit(node) {
             let limit = query_limit(node);
-            self.collect(limit_count(limit), scope)?;
+            if let Some(count) = limit_count(limit) {
+                self.collect(count, scope)?;
+            }
             if limit_has_offset(limit) {
                 self.collect(limit_offset(limit), scope)?;
             }

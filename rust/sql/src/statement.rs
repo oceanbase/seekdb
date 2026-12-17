@@ -415,7 +415,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let integer = |node: &Node| node.literal()
             .filter(|literal| matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned))
             .map(|literal| literal.integer);
-        integer(limit.count).zip(limit.offset.map_or(Some(0), integer))
+        limit.count.map_or(Some(1), integer).zip(limit.offset.map_or(Some(0), integer))
             .map(|(count, offset)| count != 0 && offset == 0)
     } else {
         Some(true)

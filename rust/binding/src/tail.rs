@@ -47,7 +47,12 @@ pub(crate) enum TailScope {
 
 pub(crate) struct TailInput<'sql> {
     order: Vec<SortInput<OrderInput<'sql>>>,
-    limit: Option<(OperandInput<'sql>, Option<OperandInput<'sql>>)>,
+    limit: Option<LimitInput<'sql>>,
+}
+
+struct LimitInput<'sql> {
+    count: Option<OperandInput<'sql>>,
+    offset: Option<OperandInput<'sql>>,
 }
 
 pub(crate) struct SortInput<T> {
@@ -140,7 +145,11 @@ impl<'sql> TailInput<'sql> {
                 Some(offset) => Some(operand(offset)?),
                 None => None,
             };
-            Some((operand(limit.count)?, offset))
+            let count = match limit.count {
+                Some(count) => Some(operand(count)?),
+                None => None,
+            };
+            Some(LimitInput { count, offset })
         } else {
             None
         };
@@ -187,7 +196,7 @@ impl<'sql> TailInput<'sql> {
             };
             order.push(key.bound(expression));
         }
-        let limit = if let Some((count, offset)) = &self.limit {
+        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
             let value = |input: &OperandInput<'sql>| {
                 input
                     .bind(scope, context, ColumnScope::Order, parameters)
@@ -203,8 +212,12 @@ impl<'sql> TailInput<'sql> {
                         })
                     })
             };
-            let Some(count) = value(count)? else {
-                return Ok(None);
+            let count = match count {
+                Some(count) => {
+                    let Some(count) = value(count)? else { return Ok(None) };
+                    Some(count)
+                }
+                None => None,
             };
             let offset = match offset {
                 Some(offset) => {

@@ -16,7 +16,7 @@
 
 mod logical_plan;
 
-pub use logical_plan::{LogicalPlan, ScalarProbe, SubqueryTest, Unsupported};
+pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
 
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
@@ -50,34 +50,30 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
             },
             _ => return Err(Unsupported),
         }
-    } else if !query.subqueries.is_empty() && !query.sources.roots.is_empty() {
-        if targets.iter().all(Option::is_some) && !(targets.len() == 1
-            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }))) {
+    } else if query.subqueries.is_empty() {
+        source(&mut query)?
+    } else if query.sources.roots.is_empty() && targets.as_slice() == [Some(SubqueryKind::Scalar)] {
+        if !query.filter.is_empty() || !query.order.is_empty() || query.grouping.is_some() || distinct {
+            return Err(Unsupported);
+        }
+        let child = query.subqueries.pop().ok_or(Unsupported)?;
+        LogicalPlan::ScalarSubquery { input: Box::new(optimize(child)?) }
+    } else {
+        // Semi-joins can stop on the first match. A paginated EXISTS needs
+        // a probe so the child applies its own OFFSET and LIMIT first.
+        let simple_exists = !query.sources.roots.is_empty()
+            && matches!(query.subqueries.as_slice(), [child] if child.limit.is_none())
+            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
+        if simple_exists || targets.iter().any(Option::is_none) {
+            subquery_filter(&mut query)?
+        } else {
             let mut outer = source(&mut query)?;
             if !query.filter.is_empty() {
                 outer = LogicalPlan::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };
             }
             let probes = plan_probes(&mut query, targets)?;
             LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
-        } else {
-            subquery_filter(&mut query)?
         }
-    } else if let Some(child) = query.subqueries.pop() {
-        if !query.subqueries.is_empty()
-            || targets.as_slice() != [Some(SubqueryKind::Scalar)]
-            || query.sources.single_root().is_some()
-            || !query.filter.is_empty()
-            || !query.order.is_empty()
-            || query.grouping.is_some()
-            || distinct
-        {
-            return Err(Unsupported);
-        }
-        LogicalPlan::ScalarSubquery {
-            input: Box::new(optimize(child)?),
-        }
-    } else {
-        source(&mut query)?
     };
     if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
@@ -120,28 +116,28 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
         };
     }
     if let Some(limit) = query.limit {
-        let count = limit_count(limit)?;
         root = LogicalPlan::Limit {
             input: Box::new(root),
-            count,
+            limit: row_limit(limit)?,
         };
     }
     Ok(root)
 }
 
-// Only quantified comparisons require the separate set-filter path.
-// Scalar, ARRAY and EXISTS results are lazy slots in the current row.
-fn limit_count(limit: query::Limit) -> Result<u64, Unsupported> {
-    if limit.offset.is_some() {
-        return Err(Unsupported);
-    }
-    match limit.count.expression {
+fn row_limit(limit: query::Limit) -> Result<RowLimit, Unsupported> {
+    let integer = |value: query::LimitValue| match value.expression {
         Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
         Expr::UnsignedInteger { value, .. } => Ok(value),
         _ => Err(Unsupported),
-    }
+    };
+    Ok(RowLimit {
+        count: limit.count.map(integer).transpose()?,
+        offset: limit.offset.map(integer).transpose()?.unwrap_or_default(),
+    })
 }
 
+// Only quantified comparisons require the separate set-filter path.
+// Scalar, ARRAY and EXISTS results are lazy slots in the current row.
 fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     let mut kinds = vec![None; query.subqueries.len()];
     if kinds.is_empty() { return kinds; }
@@ -196,7 +192,7 @@ fn plan_probes<'sql>(
         let nested = probe_kinds(&child);
         let children = plan_probes(&mut child, nested)?;
         let order = std::mem::take(&mut child.order);
-        let count = child.limit.take().map(limit_count).transpose()?.unwrap_or(u64::MAX);
+        let limit = child.limit.take().map(row_limit).transpose()?.unwrap_or_default();
         if !simple_subquery(&child) || child.options.distinct || child.projection.len() != 1 {
             return Err(Unsupported);
         }
@@ -224,7 +220,7 @@ fn plan_probes<'sql>(
                 RangeTableEntry::Generator { argument, .. } => !argument.references_outer(),
                 _ => false,
             });
-        Ok(ScalarProbe { kind, children, order, count, independent, input: source(&mut child)?, predicates: child.filter, target })
+        Ok(ScalarProbe { kind, children, order, limit, independent, input: source(&mut child)?, predicates: child.filter, target })
     }).collect()
 }
 

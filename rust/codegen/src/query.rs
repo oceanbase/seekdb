@@ -165,6 +165,9 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+    if matches!(node, LogicalPlan::OneRow) {
+        return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
+    }
     let mut inputs = Vec::new();
     while let LogicalPlan::Join { left, right, kind, conditions } = node {
         inputs.push((*right, kind, conditions));
@@ -281,7 +284,7 @@ fn lower_probes<C: PlanCatalog>(
         let mut child = Lowering::correlated(
             outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(), outer_slots.len(),
         ).with_scalars(probe.children.len());
-        if probe.kind == query::SubqueryKind::Scalar && probe.count == 1
+        if probe.kind == query::SubqueryKind::Scalar && probe.limit.count == Some(1) && probe.limit.offset == 0
             && probe.children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             let width = outer_slots.iter().map(Vec::len).sum();
@@ -292,7 +295,7 @@ fn lower_probes<C: PlanCatalog>(
             }
         }
         if probe.kind == query::SubqueryKind::Set && probe.children.is_empty()
-            && probe.count != 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
+            && probe.limit.count != Some(0) && probe.limit.offset == 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             let width = outer_slots.iter().map(Vec::len).sum();
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
@@ -312,7 +315,7 @@ fn lower_probes<C: PlanCatalog>(
             projection: vec![probe.target], filter: probe.predicates, order: probe.order,
             ..Default::default()
         };
-        let plan = lower::project_query(projection, child, root, probe.count)?;
+        let plan = lower::project_query(projection, child, root, probe.limit)?;
         parameters.extend(plan.parameter_types);
         let kind = match probe.kind {
             query::SubqueryKind::Scalar => ProbeKind::Scalar,
@@ -339,14 +342,10 @@ fn generate_block<'sql, C: PlanCatalog>(
     parent: &[Vec<u64>],
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     let mut spec = ProjectionSpec::default();
-    let mut count = u64::MAX;
+    let mut limit = optimizer::RowLimit::default();
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
-    if let LogicalPlan::Limit {
-        input,
-        count: limit,
-    } = node
-    {
-        count = limit;
+    if let LogicalPlan::Limit { input, limit: bounds } = node {
+        limit = bounds;
         node = *input;
     }
     if let LogicalPlan::Order {
@@ -385,16 +384,13 @@ fn generate_block<'sql, C: PlanCatalog>(
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
-        let (source, slots, origins) = if matches!(node, LogicalPlan::OneRow) {
-            (PhysicalNode::OneRow, Vec::new(), Vec::new())
-        } else {
-            join_inputs(node, parent, &mut Vec::new(), catalog, &mut parameters)?
-        };
+        let (source, slots, origins) =
+            join_inputs(node, parent, &mut Vec::new(), catalog, &mut parameters)?;
         let lowering = Lowering::correlated(
             parent.iter().chain(&slots).map(Vec::as_slice).collect(), parent.len(),
         );
         let root = PhysicalNode::BindOuter { input: Box::new(source) };
-        let mut plan = lower::project_query(spec, lowering, root, count)?;
+        let mut plan = lower::project_query(spec, lowering, root, limit)?;
         plan.parameter_types.extend(parameters);
         return Ok((plan, ColumnOrigins::Relations(origins)));
     }
@@ -421,7 +417,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 access: lower::scan_access(access),
             };
             Ok((
-                lower::project_query(spec, lowering, root, count)?,
+                lower::project_query(spec, lowering, root, limit)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -439,7 +435,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
-            let mut plan = lower::project_query(spec, lower, root, count)?;
+            let mut plan = lower::project_query(spec, lower, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
@@ -453,7 +449,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 outer: Box::new(outer_node(outer.source)),
                 inner: inner.source, predicates, test,
             };
-            let mut plan = lower::project_query(spec, lowering, root, count)?;
+            let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::SingleTable(outer.origin)))
         }
@@ -462,7 +458,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut parameters = Default::default();
             let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            let mut plan = lower::project_query(spec, lowering, root, count)?;
+            let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
@@ -486,7 +482,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 children.push(child.plan.root);
             }
             Ok((
-                lower::finish_set(spec, PhysicalNode::Append { children }, output, count, parameters)?,
+                lower::finish_set(spec, PhysicalNode::Append { children }, output, limit, parameters)?,
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }
@@ -498,29 +494,29 @@ fn generate_block<'sql, C: PlanCatalog>(
             let output = vec![lower::output_column(expr)?];
             let root = PhysicalNode::FunctionScan { function: lowering.expression(expr)?, ordinality: false };
             Ok((
-                lower::finish_set(spec, root, output, count, lowering.parameter_types())?,
+                lower::finish_set(spec, root, output, limit, lowering.parameter_types())?,
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
+            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
-            lower::generate_set_values(spec, cells, count)?,
+            lower::generate_set_values(spec, cells, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Inline { .. } => {
             let mut parameters = Default::default();
             let child = input(node, &[], &[], catalog, &mut parameters)?;
-            let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), count)?;
+            let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(vec![child.origin])))
         }
         LogicalPlan::ScalarSubquery { input } => {
             let (child, _) = generate(*input, catalog, false)?;
             Ok((
-                lower::generate_scalar_subquery(spec, count, child)?,
+                lower::generate_scalar_subquery(spec, limit, child)?,
                 ColumnOrigins::Relations(vec![]),
             ))
         }

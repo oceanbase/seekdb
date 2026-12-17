@@ -101,6 +101,22 @@ pub(super) fn limited<E>(
     Ok(rows)
 }
 
+// Pull skipped rows in bounded batches without counting them towards
+// LIMIT or requesting any rows beyond the end of the requested range.
+fn page<E>(
+    child: &mut Pull<'_, E>,
+    skip: &mut u64,
+    remaining: &mut u64,
+    max: NonZeroUsize,
+) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+    while *skip != 0 {
+        if limited(child, skip, max)?.is_none() {
+            return Ok(None);
+        }
+    }
+    limited(child, remaining, max)
+}
+
 fn send_rows<E>(
     mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
@@ -305,9 +321,9 @@ fn instantiate<R: StatementReader>(
     }
     // Do not read beyond a directly enclosing LIMIT. Filters, ordering and
     // DISTINCT between the nodes must see the complete input.
-    let (append, mut remaining) = match node {
-        PhysicalNode::Limit { input, count } if *count != 0 => (&**input, *count),
-        _ => (node, u64::MAX),
+    let (append, mut remaining, mut skip) = match node {
+        PhysicalNode::Limit { input, count, offset } if *count != 0 => (&**input, *count, *offset),
+        _ => (node, u64::MAX, 0),
     };
     if let PhysicalNode::Append { children } = append {
         let mut children = children.iter();
@@ -325,7 +341,7 @@ fn instantiate<R: StatementReader>(
                 reservation.resize(0)?;
                 let mut buffer = Vec::new();
                 instantiate(child, inputs, reader, control, eval, memory, &mut |source| {
-                    while let Some(batch) = limited(source, &mut remaining, NonZeroUsize::new(64).unwrap())? {
+                    while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
                         check()?;
                         for row in batch {
                             reservation.grow(row_bytes(&row))?;
@@ -625,14 +641,15 @@ fn instantiate<R: StatementReader>(
                 crate::groups::row_number(child, partition, input_layout, *output, memory, run)
             })
         }
-        PhysicalNode::Limit { input, count: 0 } => {
+        PhysicalNode::Limit { input, count: 0, .. } => {
             validate_tables(input, reader)?;
             run(&mut |_| Ok(None))
         }
-        PhysicalNode::Limit { input, count } => {
+        PhysicalNode::Limit { input, count, offset } => {
+            let mut skip = *offset;
             let mut remaining = *count;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                run(&mut |max| limited(child, &mut remaining, max))
+                run(&mut |max| page(child, &mut skip, &mut remaining, max))
             })
         }
     }

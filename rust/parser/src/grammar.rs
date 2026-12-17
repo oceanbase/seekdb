@@ -380,7 +380,7 @@ peg::parser! {
                 / kw("replace") { "replace" } / kw("insert") { "insert" }
                 / kw("left") { "left" } / kw("right") { "right" } / kw("mod") { "mod" } / kw("if") { "if" } / kw("repeat") { "repeat" }) &"("
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
-        rule implicit_alias_keyword() = kw("except") / kw("intersect") / kw("minus") / kw("window")
+        rule implicit_alias_keyword() = kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
         rule table_alias() -> Name = !(kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule number() -> Node
@@ -1159,13 +1159,19 @@ peg::parser! {
         }
         rule limit_value() -> Node = parameter() / type_size()
         rule limit_expr() -> Node = limit_value() / enabled(pl) value:column() { value }
-        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
+        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() (enabled(mode.postgres) (kw("row") / kw("rows")))? { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
             match tail {
                 Some((true, count)) => Node::new(Kind::CommaLimit, vec![first, count]),
                 Some((false, offset)) => Node::new(Kind::Limit, vec![first, offset]),
                 None => Node::new(Kind::Limit, vec![first]),
             }
         }
+        rule query_limit() -> Node
+            = enabled(mode.postgres) kw("offset") offset:limit_expr() (kw("row") / kw("rows"))?
+              count:(kw("limit") value:limit_expr() { value })? {
+                Node::new(Kind::Limit, vec![Node::optional(count), offset])
+            }
+            / value:limit() { value }
         rule lock_wait() -> Node
             = kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) }
             / start:position!() (kw("nowait") / kw("no_wait")) { Node::new(Kind::LockWait,vec![]).at(start,start) }
@@ -1447,7 +1453,7 @@ peg::parser! {
             rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()? into:select_into(level)? {?
+            limit:query_limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()? into:select_into(level)? {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
                 let mut value=value.finish(order.unwrap_or_default(),limit,lock,into,approximate,parameters)?;
                 value.with=with.or(value.with);Ok(value)

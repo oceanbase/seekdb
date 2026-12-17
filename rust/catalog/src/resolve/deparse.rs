@@ -332,9 +332,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             sql.push_str(&self.sort_keys(&q.order, KeyContext::QueryOrder)?);
         }
         if let Some(limit) = &q.limit {
-            sql.push_str(&format!(" LIMIT {}", self.expr(&limit.count.expression)?));
+            let separator = if self.pretty { "\n " } else { " " };
             if let Some(offset) = &limit.offset {
-                sql.push_str(&format!(" OFFSET {}", self.expr(&offset.expression)?));
+                sql.push_str(&format!("{separator}OFFSET {}", self.expr(&offset.expression)?));
+            }
+            if let Some(count) = &limit.count {
+                sql.push_str(&format!("{separator}LIMIT {}", self.expr(&count.expression)?));
             }
         }
         self.scopes.pop();
