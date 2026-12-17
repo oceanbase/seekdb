@@ -83,13 +83,32 @@ impl Array {
 
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
         let element = ty.array_element()?;
+        let mut elements = Vec::new();
+        let lower = Self::visit(input, ty, |item| {
+            elements.push(match item {
+                Some(value) => Some(normalize(value, element)?),
+                None => None,
+            });
+            Some(())
+        })?;
+        Some(Self { lower, elements })
+    }
+
+    /// Visit unescaped elements with a single scratch buffer. The caller
+    /// converts each non-null value to the declared element type. Discard
+    /// partial output if the syntax, dimensions or visitor are invalid.
+    pub fn visit(
+        input: &str,
+        ty: Oid,
+        mut accept: impl FnMut(Option<&str>) -> Option<()>,
+    ) -> Option<i32> {
+        ty.array_element()?;
         let mut input = input.trim();
         if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            let elements = input
-                .split_ascii_whitespace()
-                .map(|s| normalize(s, element).map(Some))
-                .collect::<Option<_>>()?;
-            return Some(Self { lower: 0, elements });
+            for item in input.split_ascii_whitespace() {
+                accept(Some(item))?;
+            }
+            return Some(0);
         }
         let bounds = if let Some(rest) = input.strip_prefix('[') {
             let (bounds, body) = rest.split_once("]=")?;
@@ -105,12 +124,13 @@ impl Array {
             .trim()
             .chars()
             .peekable();
-        let mut elements = Vec::new();
+        let mut count = 0i64;
+        let mut value = String::new();
         while chars.peek().is_some() {
             while chars.next_if(|c| c.is_whitespace()).is_some() {}
             let quoted = chars.next_if_eq(&'"').is_some();
             let mut escaped = false;
-            let mut value = String::new();
+            value.clear();
             let mut end = 0;
             while let Some(&c) = chars.peek() {
                 if quoted && c == '"' || !quoted && c == ',' {
@@ -140,13 +160,12 @@ impl Array {
                     return None;
                 }
             }
-            elements.push(
-                if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
-                    None
-                } else {
-                    Some(normalize(&value, element)?)
-                },
-            );
+            if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
+                accept(None)?;
+            } else {
+                accept(Some(&value))?;
+            }
+            count += 1;
             if let Some(next) = chars.next() {
                 if next != ',' || chars.peek().is_none() {
                     return None;
@@ -154,14 +173,36 @@ impl Array {
             }
         }
         if let Some((lo, hi)) = bounds {
-            if hi < lo || i64::from(hi) - i64::from(lo) + 1 != elements.len() as i64 {
+            if hi < lo || i64::from(hi) - i64::from(lo) + 1 != count {
                 return None;
             }
         }
-        Some(Self {
-            lower: bounds.map_or(1, |b| b.0),
-            elements,
-        })
+        Some(bounds.map_or(1, |b| b.0))
+    }
+
+    /// Write one element using the same quoting rules as the stored array.
+    pub fn write_element(f: &mut impl Write, value: Option<&str>) -> fmt::Result {
+        let Some(s) = value else {
+            f.write_str("NULL")?;
+            return Ok(());
+        };
+        if s.is_empty()
+            || s.eq_ignore_ascii_case("NULL")
+            || s.contains([',', '{', '}', '"', '\\'])
+            || s.contains(char::is_whitespace)
+        {
+            f.write_char('"')?;
+            for c in s.chars() {
+                if matches!(c, '"' | '\\') {
+                    f.write_char('\\')?;
+                }
+                f.write_char(c)?;
+            }
+            f.write_char('"')?;
+        } else {
+            f.write_str(s)?;
+        }
+        Ok(())
     }
 }
 
@@ -196,26 +237,7 @@ impl fmt::Display for Array {
             if index != 0 {
                 f.write_char(',')?;
             }
-            let Some(s) = element else {
-                f.write_str("NULL")?;
-                continue;
-            };
-            if s.is_empty()
-                || s.eq_ignore_ascii_case("NULL")
-                || s.contains([',', '{', '}', '"', '\\'])
-                || s.contains(char::is_whitespace)
-            {
-                f.write_char('"')?;
-                for c in s.chars() {
-                    if matches!(c, '"' | '\\') {
-                        f.write_char('\\')?;
-                    }
-                    f.write_char(c)?;
-                }
-                f.write_char('"')?;
-            } else {
-                f.write_str(s)?;
-            }
+            Self::write_element(f, element.as_deref())?;
         }
         f.write_char('}')
     }
