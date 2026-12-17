@@ -1,0 +1,12 @@
+first_count	second_count
+2	2
+first_count	second_count
+1	0
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Filter":"s.properties <> '{}'::jsonb","Node Type":"Filter","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Result","Plans":[{"Actual Loops":1,"Actual Rows":4.0,"Node Type":"Seq Scan","Relation Name":"issue","Rows Removed by Filter":1.0}]}]}]}]}}]
+option_id	usage_count
+blue	1
+red	2
+option_id	usage_count
+green	1
+option_id	usage_count
