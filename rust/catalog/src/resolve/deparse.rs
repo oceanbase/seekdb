@@ -411,7 +411,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 if self.pretty && (matches!(&target.expression, Expr::Collate { .. }
                     | Expr::Call { function: Function::ArrayMember | Function::ArrayComparison { .. }, .. })
-                    || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
+                    || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some())
+                    || matches!(&target.expression, Expr::Predicate(p)
+                        if matches!(&**p, Predicate::Logical { .. } | Predicate::Compare { .. })
+                        && !matches!(&**p, Predicate::Compare { right: Expr::Quantified { .. }, .. })))
                 {
                     if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                         text = body.to_owned();
@@ -888,10 +891,19 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let not = |negated: bool| if negated { "NOT " } else { "" };
         Ok(match p {
             Truth(e) => self.expr(e)?,
+            Not(Expr::Predicate(p)) if self.pretty && matches!(&**p, Compare { .. } | NullTest { .. }) => {
+                let inner = self.predicate(p)?;
+                format!("NOT {}", inner.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(&inner))
+            }
             Not(e) => format!("NOT ({})", self.expr(e)?),
             Compare { left, right, operator, .. } => {
                 let lhs = self.comparison_arg(left, right)?;
-                let rhs = self.comparison_arg(right, left)?;
+                let mut rhs = self.comparison_arg(right, left)?;
+                if self.pretty && matches!(right, Expr::Predicate(p)
+                    if matches!(&**p, Compare { right: Expr::Quantified { .. }, .. }))
+                {
+                    rhs = format!("({rhs})");
+                }
                 let op = self.comparison_symbol(*operator)?;
                 if self.pretty && op == "=" && matches!(right, Expr::Quantified { any: true, .. }) {
                     format!("({lhs} IN {})", rhs.strip_prefix("ANY ").ok_or(Error::InvalidCatalog)?)
@@ -912,7 +924,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 for operand in operands {
                     let text = self.expr(operand)?;
                     let simple = matches!(operand, Expr::Predicate(p)
-                        if matches!(p.as_ref(), Compare { .. } | NullTest { .. }));
+                        if matches!(p.as_ref(), Compare { .. } | NullTest { .. }
+                            | Logical { operator: LogicalOperator::And, .. })
+                            || matches!(p.as_ref(), Logical { operator: op, .. } if op == operator));
                     if self.pretty && simple {
                         if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                             terms.push(inner.to_owned());
@@ -953,6 +967,39 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             _ => return Err(Error::UnsupportedView),
         })
+    }
+
+    fn infix_operand(&mut self, arg: &'a Expr, parent: &str, right: bool) -> Result<String> {
+        let text = self.expr(arg)?;
+        if !self.pretty {
+            return Ok(text);
+        }
+        let precedence = |symbol: &str| match symbol {
+            "+" | "-" => 1,
+            "*" | "/" | "%" => 2,
+            "^" => 3,
+            _ => 0,
+        };
+        if let Expr::Call { function: Function::Procedure(p), operands, .. } = arg {
+            if let Some(oid) = p.operator.filter(|_| operands.len() == 2) {
+                let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
+                let child = precedence(&op);
+                let outer = precedence(parent);
+                if child > 0 && outer > 0 && (child > outer || (!right && child == outer)) {
+                    return Ok(text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&text).to_owned());
+                }
+            }
+        }
+        if parent == "#" {
+            if let Expr::Call { function: Function::CatalogCast { .. }, operands, return_type, .. } = arg {
+                if let [input] = operands.as_ref() {
+                    if return_type.oid() == sql_types::Oid::INT8 && input.sql_type().is_some_and(|ty| ty.oid() == sql_types::Oid::INT4) {
+                        return self.expr(input);
+                    }
+                }
+            }
+        }
+        Ok(text)
     }
 
     fn expr(&mut self, e: &'a Expr) -> Result<String> {
@@ -1135,7 +1182,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
                         match operands.as_ref() {
                             [a] => format!("({op}{})", self.expr(a)?),
-                            [a, b] => format!("({} {op} {})", self.expr(a)?, self.expr(b)?),
+                            [a, b] => format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.infix_operand(b, &op, true)?),
                             _ => return Err(Error::InvalidCatalog),
                         }
                     } else {

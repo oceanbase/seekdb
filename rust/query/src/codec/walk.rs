@@ -39,7 +39,8 @@ impl<C: Catalog> Context<'_, C> {
         self.levels.push(Scope {
             slots: Vec::with_capacity(q.relations.len()),
             targets: q.projection.len(),
-            subqueries: q.subqueries.len(),
+            subqueries: q.subqueries.iter().map(|child| child.projection.iter()
+                .map(|t| t.sql_type.clone()).collect()).collect(),
             cte_widths: Vec::new(),
         });
         // A non-recursive CTE can see earlier definitions, never itself.
@@ -276,6 +277,23 @@ impl<C: Catalog> Context<'_, C> {
         match p {
             Predicate::Compare { operator, left, right, .. } => {
                 match operator {
+                    ComparisonOperator::Catalog(procedure) if matches!(left, Expr::Row(_))
+                        && matches!(right, Expr::Quantified { .. }) => {
+                        let Expr::Row(fields) = left else { unreachable!() };
+                        let Expr::Quantified { query, .. } = right else { unreachable!() };
+                        let Expr::Subquery { index, width, .. } = query.as_ref() else {
+                            return Err(Error::InvalidDefinition);
+                        };
+                        let outputs = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidDefinition)?;
+                        let routine = self.catalog.resolve_procedure(*procedure).map_err(Error::Catalog)?;
+                        let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
+                        if fields.len() != *width || outputs.len() != *width || routine.comparison.is_none()
+                            || fields.iter().any(|arg| !arg.accepts_comparison_type(lhs))
+                            || outputs.iter().any(|ty| ty.as_ref().map(|t| t.oid()) != Some(rhs))
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
                     ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
                         if left.sql_type().is_some_and(|ty| {
@@ -746,7 +764,7 @@ impl<C: Catalog> Context<'_, C> {
             Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => {}
             Expr::OuterOutput { index, levels, .. }
                 if *levels > 0 && index.0 < self.scope(*levels)?.targets => {}
-            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries => {}
+            Expr::Subquery { index, .. } if *index < self.scope(0)?.subqueries.len() => {}
             Expr::OutputRef { .. }
             | Expr::OuterOutput { .. }
             | Expr::Subquery { .. }

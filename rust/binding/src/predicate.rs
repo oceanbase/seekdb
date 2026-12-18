@@ -374,6 +374,25 @@ impl<'sql> PredicateInput<'sql> {
                                 None => err,
                             })?
                     }
+                    Some(catalog) if matches!(left, Expr::Row(_)) => {
+                        // The current row comparison plan stores one operator.
+                        // Resolve each pair and require the same implementation.
+                        let Expr::Row(fields) = &left else { unreachable!() };
+                        let Expr::Subquery { index, .. } = &query else { return Ok(None) };
+                        let Some(frame) = scope.query else { return Ok(None) };
+                        let children = frame.state.subqueries.borrow();
+                        let output = &children[*index].projection;
+                        let mut common = None;
+                        for (field, target) in fields.iter().zip(output) {
+                            let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
+                            let selected = crate::overload::comparison_routine(catalog, *operator, pair)?;
+                            let procedure = query::ProcedureRef::from(selected);
+                            if common.replace(procedure).is_some_and(|prev| prev != procedure) {
+                                return Ok(None);
+                            }
+                        }
+                        query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
+                    }
                     _ => crate::comparison::resolve(parameters, *operator, &left, &query)?,
                 };
                 Predicate::Compare {

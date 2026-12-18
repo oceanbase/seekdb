@@ -140,7 +140,7 @@ enum Slot {
 struct Scope {
     slots: Vec<Slot>,
     targets: usize,
-    subqueries: usize,
+    subqueries: Vec<Vec<Option<SqlType>>>,
     // Only a WITH clause adds a level to a CommonTableRef.
     cte_widths: Vec<usize>,
 }
@@ -490,7 +490,7 @@ impl<C: Catalog> Context<'_, C> {
         self.levels.push(Scope {
             slots: vec![Slot::Arguments(args.to_vec())],
             targets: 0,
-            subqueries: 0,
+            subqueries: Vec::new(),
             cte_widths: Vec::new(),
         });
         self.expr(value)?;
@@ -509,7 +509,7 @@ impl<C: Catalog> Context<'_, C> {
         self.levels.push(Scope {
             slots: vec![Slot::Base(oid)],
             targets: 0,
-            subqueries: 0,
+            subqueries: Vec::new(),
             cte_widths: Vec::new(),
         });
         for value in values {
