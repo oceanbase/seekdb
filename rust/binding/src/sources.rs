@@ -1238,7 +1238,10 @@ impl<'sql> JoinInput<'sql> {
             }
             let right = right_row.using_value(name, parameters)?;
             let left = left_row.using_value(name, parameters)?;
-            if !comparable_columns(&left, &right) {
+            let mixed = !comparable_columns(&left, &right);
+            if mixed && !(parameters.builtins().is_some()
+                && left.descriptor().sql_type.is_numeric() && right.descriptor().sql_type.is_numeric())
+            {
                 return Ok(None);
             }
             let coalesced = if self.kind == JoinKind::Full {
@@ -1259,10 +1262,14 @@ impl<'sql> JoinInput<'sql> {
             } else {
                 None
             };
-            let left_expr = Expr::Column(left);
-            let right_expr = Expr::Column(right);
+            let mut left_expr = Expr::Column(left);
+            let mut right_expr = Expr::Column(right);
             let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
-            let operator = crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?;
+            let operator = if let Some(catalog) = parameters.builtins().filter(|_| mixed) {
+                crate::overload::comparison(catalog, Comparison::Eq, &mut left_expr, &mut right_expr)?
+            } else {
+                crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?
+            };
             conditions.push(Predicate::Compare {
                 operator, comparison_type, left: left_expr, right: right_expr,
             });
@@ -1340,6 +1347,19 @@ fn merge_columns(
             Some(key) => {
                 if let Some(merged) = &key.coalesced {
                     column.value = merged.value();
+                    column.star_value = merged.value();
+                } else if kind == JoinKind::Inner {
+                    // Either equal input can supply the merged column.
+                    // Prefer the one already declared with the common type.
+                    if let Some(other) = right.iter().find(|c| names_equal(&key.name, &c.name)) {
+                        let lhs = &column.value.descriptor().sql_type;
+                        let rhs = &other.value.descriptor().sql_type;
+                        if lhs != rhs && lhs.is_numeric() && rhs.is_numeric()
+                            && query::common_result_type(Some(lhs.clone()), Some(rhs.clone())).as_ref() == Some(rhs)
+                        {
+                            column = other.clone();
+                        }
+                    }
                 }
                 common.push(column);
             }
