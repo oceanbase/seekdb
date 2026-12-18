@@ -57,26 +57,28 @@ revision is in [UPSTREAM_VERSION](../../../tests/pg_regress/UPSTREAM_VERSION).
 
 ## Verification
 
-Run the following from the repository root with isolated servers.
-Set `REFERENCE_URL` to a PostgreSQL 19 connection string and `DATABASE_URL`
-to the product connection string. The differential runner uses temporary
-objects and compares SQLSTATE, message, character position, type OID,
-typmod, row values and affected row counts. Use a fresh database for the
-protocol cases.
+Run these checks from the repository root after building the release
+server. The integration suites start isolated instances. The native
+server suite uses the package workflow's `psycopg[binary]==3.2.10`.
 
 ```sh
 cargo test --offline --locked -p binding -p sql-function -p sql-types -p query -p rewrite -p optimizer -p codegen
 cargo test --offline --locked -p sql --lib stored_query
 ./build.py check-arch --offline
-(
-  cd tools/sqltest
-  go test -count=1 ../../tests/pgtest/protocol_test.go
-  go test -count=1 ../../tests/pgtest/semantics/differential_test.go
-)
+go -C tools/sqltest run . --test-root ../../tests/pgtest -j 8 --seekdb "$PWD/target/release/seekdb"
+python tests/recovery/native_server.py target/release/seekdb
 ```
 
-Run the release pgtest suite with eight workers. Inspect the retry and
-skip counts as well as the pass count. The focused restart cases are
+The pgtest cases use expected results from PostgreSQL 19. Append
+`dml.predicate_inputs dml.common_types` to the pgtest command for a
+focused run. The first case checks boolean inputs across SQL contexts,
+including error messages, SQLSTATE and affected row counts. The second
+also verifies type OIDs and type modifiers. The native suite checks
+Parse diagnostics and character positions, inferred parameter types,
+UPDATE RETURNING, portal lifetime and per-column formats.
+
+Inspect the retry and skip counts as well as the pass count.
+The focused restart cases are
 `dml.predicate_analysis`, `ddl.trigger_condition_order` and
 `recovery.generated_row_index`. For the upstream suite, retain the
 original SQL and expected output and distinguish prerequisite failures
