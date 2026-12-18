@@ -41,6 +41,33 @@ impl ToSqlText for InternalChar {
 }
 
 #[derive(Debug)]
+pub(super) struct ClockField(pub sql_types::postgres::time::Time);
+
+impl ToSql for ClockField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i64(self.0.micros);
+        if let Some(east) = self.0.east {
+            // The wire format uses seconds west of UTC.
+            out.put_i32(-east);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::TIME | Type::TIMETZ)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for ClockField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.extend_from_slice(self.0.to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct IntervalField(pub pg_interval::Interval);
 
 impl ToSql for IntervalField {

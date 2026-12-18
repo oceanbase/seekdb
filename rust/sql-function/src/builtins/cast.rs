@@ -567,6 +567,24 @@ fn convert_representation(
     let view = value.view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     match target {
+        Oid::TIME | Oid::TIME_WITH_TIME_ZONE => {
+            use sql_types::postgres::time::{Time, TimeError};
+            let input = render(context, view, source)?;
+            let east = if target == Oid::TIME_WITH_TIME_ZONE {
+                Some(zone.map(|z| z.offset_at_utc(0)).transpose()?.unwrap_or(0))
+            } else { None };
+            let clock = Time::parse(&input, east).map_err(|why| {
+                use sql_error::SqlState;
+                let (state, message) = match why {
+                    TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
+                        format!(r#"invalid input syntax for type {}: "{input}""#, target.display_name())),
+                    TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
+                        format!(r#"date/time field value out of range: "{input}""#)),
+                };
+                FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
+            })?;
+            Ok(text(clock.to_string()))
+        }
         Oid::UUID if source == Oid::UUID => Ok(value),
         Oid::UUID => {
             let id = sql_types::postgres::parse_uuid(

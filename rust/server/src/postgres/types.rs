@@ -161,6 +161,7 @@ enum TextOutput {
     Json,
     Network,
     Geometry,
+    Clock,
     Interval,
     Snapshot,
     Point,
@@ -175,6 +176,7 @@ impl ColumnEncoding {
             Oid::JSON | Oid::JSONB => TextOutput::Json,
             Oid::INET | Oid::CIDR => TextOutput::Network,
             Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => TextOutput::Geometry,
+            Oid::TIME | Oid::TIME_WITH_TIME_ZONE => TextOutput::Clock,
             Oid::INTERVAL => TextOutput::Interval,
             Oid::PG_SNAPSHOT => TextOutput::Snapshot,
             Oid::POINT => TextOutput::Point,
@@ -281,6 +283,11 @@ fn encode_value(
                 TextOutput::Geometry => {
                     let geometry = sql_types::postgres::Geometry::parse(text, oid).map_err(|_| sql_error::invalid_row())?;
                     encoder.encode_field(&super::catalog_value::GeometryField(geometry))
+                }
+                TextOutput::Clock => {
+                    let clock = sql_types::postgres::time::Time::parse(text, (oid == Oid::TIME_WITH_TIME_ZONE).then_some(0))
+                        .map_err(|_| sql_error::invalid_row())?;
+                    encoder.encode_field(&super::catalog_value::ClockField(clock))
                 }
                 TextOutput::Interval => {
                     let interval = sql::interval::parse(text).map_err(|_| sql_error::invalid_row())?;

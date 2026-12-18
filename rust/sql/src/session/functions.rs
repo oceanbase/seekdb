@@ -394,17 +394,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                 };
                 let step = 10_i64.pow(6 - precision);
                 let micros = (local.rem_euclid(DAY) + step / 2) / step * step;
-                let secs = micros / 1_000_000;
-                let mut result = format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
-                if micros % 1_000_000 != 0 {
-                    result.push_str(format!(".{:06}", micros % 1_000_000).trim_end_matches('0'));
-                }
-                if with_zone {
-                    let abs = offset.unsigned_abs();
-                    result.push_str(&format!("{}{:02}", if offset < 0 { '-' } else { '+' }, abs / 3600));
-                    if abs % 3600 != 0 { result.push_str(&format!(":{:02}", abs / 60 % 60)); }
-                    if abs % 60 != 0 { result.push_str(&format!(":{:02}", abs % 60)); }
-                }
+                let result = sql_types::postgres::time::Time { micros, east: with_zone.then_some(offset) }.to_string();
                 Ok(text(result))
             }
             (User, []) => Ok(text(self.session.settings.current_user())),

@@ -1,0 +1,152 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Clock input for TIME and TIMETZ. Unlike a timestamp, the clock has a
+//! distinct end-of-day value, and a fixed offset survives round trips.
+use std::fmt;
+
+#[derive(Debug)]
+pub struct Time {
+    pub micros: i64,
+    pub east: Option<i32>,
+}
+
+pub enum TimeError {
+    Syntax,
+    Range,
+}
+
+fn number(field: &str) -> Result<i64, TimeError> {
+    if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TimeError::Syntax);
+    }
+    field.parse().map_err(|_| TimeError::Range)
+}
+
+fn offset(zone: &str) -> Result<i32, TimeError> {
+    let hours = match zone.to_ascii_uppercase().as_str() {
+        "UTC" | "GMT" | "Z" => 0,
+        "EDT" => -4,
+        "EST" | "CDT" => -5,
+        "CST" | "MDT" => -6,
+        "MST" | "PDT" => -7,
+        "PST" => -8,
+        _ if zone.starts_with(['+', '-']) => {
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let parts = &zone[1..];
+            let (hours, minutes, seconds) = match parts.split_once(':') {
+                Some((h, rest)) => {
+                    let (m, s) = rest.split_once(':').unwrap_or((rest, "0"));
+                    (number(h)?, number(m)?, number(s)?)
+                }
+                None if parts.len() == 4 && parts.is_ascii() => {
+                    (number(&parts[..2])?, number(&parts[2..])?, 0)
+                }
+                None => (number(parts)?, 0, 0),
+            };
+            if seconds > 59 {
+                return Err(TimeError::Range);
+            }
+            if hours > 15 || minutes > 59 {
+                return Err(TimeError::Range);
+            }
+            return Ok(sign * (hours * 3600 + minutes * 60 + seconds) as i32);
+        }
+        _ => return Err(TimeError::Syntax),
+    };
+    Ok(hours * 3600)
+}
+
+impl Time {
+    pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
+        let input = input.trim();
+        let end = input
+            .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
+            .unwrap_or(input.len());
+        let mut fields = input[..end].split(':');
+        let mut hour = number(fields.next().ok_or(TimeError::Syntax)?)?;
+        let minute = number(fields.next().ok_or(TimeError::Syntax)?)?;
+        let seconds = fields.next().unwrap_or("0");
+        if fields.next().is_some() {
+            return Err(TimeError::Syntax);
+        }
+        let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+        let second = number(whole)?;
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(TimeError::Syntax);
+        }
+        let mut fraction = fraction.bytes().map(|b| i64::from(b - b'0'));
+        let mut micros = (0..6).fold(0, |part, _| part * 10 + fraction.next().unwrap_or(0));
+        let next = fraction.next().unwrap_or(0);
+        if next > 5 || (next == 5 && (micros % 2 != 0 || fraction.any(|d| d != 0))) {
+            micros += 1;
+        }
+        let mut zone = input[end..].trim();
+        if let Some(period) = zone
+            .get(..2)
+            .filter(|s| s.eq_ignore_ascii_case("am") || s.eq_ignore_ascii_case("pm"))
+        {
+            if !(1..=12).contains(&hour) {
+                return Err(TimeError::Range);
+            }
+            hour = hour % 12
+                + if period.eq_ignore_ascii_case("pm") {
+                    12
+                } else {
+                    0
+                };
+            zone = zone[2..].trim();
+        }
+        if hour > 24 || minute > 59 || second > 60 || (second == 60 && micros > 0) {
+            return Err(TimeError::Range);
+        }
+        let micros = ((hour * 60 + minute) * 60 + second) * 1_000_000 + micros;
+        if micros > 86_400_000_000 {
+            return Err(TimeError::Range);
+        }
+        let explicit = (!zone.is_empty()).then(|| offset(zone)).transpose()?;
+        Ok(Self {
+            micros,
+            east: default_east.map(|east| explicit.unwrap_or(east)),
+        })
+    }
+}
+
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.micros / 1_000_000;
+        write!(
+            f,
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )?;
+        let part = self.micros % 1_000_000;
+        if part != 0 {
+            write!(f, ".{}", format!("{part:06}").trim_end_matches('0'))?;
+        }
+        if let Some(east) = self.east {
+            let minutes = east.unsigned_abs() / 60;
+            write!(f, "{}{:02}", if east < 0 { '-' } else { '+' }, minutes / 60)?;
+            if east % 3600 != 0 {
+                write!(f, ":{:02}", minutes % 60)?;
+            }
+            if east % 60 != 0 {
+                write!(f, ":{:02}", east.unsigned_abs() % 60)?;
+            }
+        }
+        Ok(())
+    }
+}
