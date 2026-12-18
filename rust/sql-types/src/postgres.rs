@@ -15,6 +15,7 @@
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
 pub mod time;
+pub mod integer;
 use crate::SqlType;
 use std::cmp::Ordering;
 
@@ -394,7 +395,7 @@ pub const COLLATIONS: &[(Oid, &str, &str)] = &[
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
 pub fn parse_boolean(input: &str) -> Option<bool> {
-    let s = input.trim().to_ascii_lowercase();
+    let s = input.trim_ascii().to_ascii_lowercase();
     match s.as_str() {
         "" | "o" => None,
         "1" => Some(true),

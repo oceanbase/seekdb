@@ -112,6 +112,12 @@ impl<'sql> AssignmentInput<'sql> {
             let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
             return Err(sql_error::generated_column(name, false).into());
         }
+        if context.catalog_types && self.subscript.is_none() {
+            if let AssignmentValue::Scalar(expr) = &assignment.value {
+                crate::overload::validate_literal(expr, assignment.target.column_type.sql_type.base_type().oid(),
+                    Some(self.value_offset))?;
+            }
+        }
         Ok(Some(assignment))
     }
 }

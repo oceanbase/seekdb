@@ -121,31 +121,15 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<ScalarValue>) -> Resu
                 ));
                 diagnostic
             };
-            if matches!(field.ty, Oid::VARCHAR | Oid::BPCHAR) && field.logical.typmod() >= 4 {
-                let width = (field.logical.typmod() - 4) as usize;
-                if text.chars().skip(width).any(|ch| ch != ' ') {
-                    return Err(annotate(Diagnostic::error(
-                        SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                        format!("value too long for type {ty}({width})"),
-                    )));
-                }
-            }
-            let value =
-                scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
-                    let value = String::from_utf8_lossy(raw);
-                    annotate(match error {
-                        scalar::Error::IntegerDomainOutOfRange
-                        | scalar::Error::SignedOutOfRange { .. }
-                        | scalar::Error::FloatOutOfRange => Diagnostic::error(
-                            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                            format!("value \"{value}\" is out of range for type {ty}"),
-                        ),
-                        _ => Diagnostic::error(
-                            SqlState::INVALID_TEXT_REPRESENTATION,
-                            format!("invalid input syntax for type {ty}: \"{value}\""),
-                        ),
-                    })
-                })?;
+            let value = scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
+                annotate(match error {
+                    scalar::Error::Function(report) => *report,
+                    _ => Diagnostic::error(
+                        SqlState::INVALID_TEXT_REPRESENTATION,
+                        format!("invalid input syntax for type {ty}: \"{}\"", String::from_utf8_lossy(raw)),
+                    ),
+                })
+            })?;
             values.push(value);
         } else {
             values.push(ScalarValue::NULL);

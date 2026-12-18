@@ -18,7 +18,7 @@ use crate::{
 };
 use charset::TextCollation;
 use sql_types::{
-    postgres::{routines::SessionFunction, Array},
+    postgres::{integer::{self, IntegerError}, routines::SessionFunction, Array},
     IntegerWidth, Oid, SqlType,
 };
 use values::{DateRepresentation, FractionalSecondsMode, Temporal};
@@ -37,15 +37,10 @@ pub fn cast_integer(
         } => {
             let text =
                 decode_text(bytes, collation).map_err(|_| FunctionError::InvalidIntegerText)?;
-            let value = text
-                .trim_ascii()
-                .parse::<i128>()
-                .map_err(|e| match e.kind() {
-                    std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-                        FunctionError::IntegerDomainOutOfRange
-                    }
-                    _ => FunctionError::InvalidIntegerLiteral(target, text.into_owned()),
-                })?;
+            let value = integer::signed(&text).map_err(|e| match e {
+                IntegerError::Range => FunctionError::IntegerDomainOutOfRange,
+                IntegerError::Syntax => FunctionError::InvalidIntegerLiteral(target, text.into_owned()),
+            })?;
             exact_to_integer(target, value, overflow)
         }
         ScalarValueView::Signed { value, .. } => {
@@ -133,13 +128,51 @@ pub fn postgres_input(
 ) -> Result<ScalarValue, FunctionError> {
     let result = SqlType::from_catalog(target, modifier, target.default_collation())
         .ok_or(FunctionError::InvalidText)?;
-    convert_representation(
-        None,
-        text(value),
-        &Oid::TEXT.sql_type(),
-        Oid::UNKNOWN,
-        &result,
-    )
+    input_value(None, value, &result)
+}
+
+fn input_failure(ty: Oid, value: &str, reason: IntegerError) -> FunctionError {
+    use sql_error::{Diagnostic, SqlState};
+    let name = ty.display_name();
+    let report = match reason {
+        IntegerError::Syntax => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input syntax for type {name}: "{value}""#)),
+        IntegerError::Range => Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            format!(r#"value "{value}" is out of range for type {name}"#)),
+    };
+    FunctionError::Function(Box::new(report))
+}
+
+/// Run a type's text input, including its typmod. Unlike an explicit cast,
+/// character input can only discard excess spaces. Preserve operational
+/// failures so a caller doing soft validation cannot swallow them.
+pub fn input_value(
+    context: Option<&FunctionContext<'_>>,
+    value: String,
+    result: &SqlType,
+) -> Result<ScalarValue, FunctionError> {
+    let ty = result.oid();
+    if let Some(width) = result.max_chars()
+        .filter(|width| value.chars().skip(*width as usize).any(|ch| ch != ' '))
+    {
+        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::STRING_DATA_RIGHT_TRUNCATION,
+            format!("value too long for type {}({width})", ty.display_name()),
+        ))));
+    }
+    let input = text(value);
+    convert_representation(context, input.clone(), &Oid::TEXT.sql_type(), Oid::UNKNOWN, result)
+        .map_err(|error| {
+            let Ok(Some(bytes)) = input.as_bytes() else { return error };
+            let Ok(value) = std::str::from_utf8(bytes) else { return error };
+            match error {
+                FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
+                | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
+                FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
+                | FunctionError::Decimal(DecimalError::InvalidLiteral) => input_failure(ty, value, IntegerError::Syntax),
+                other => other,
+            }
+        })
 }
 
 pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, FunctionError> {
@@ -275,7 +308,8 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, FunctionError> {
             bytes, collation, ..
         } => {
             let text = decode_text(bytes, collation)?;
-            sql_types::postgres::parse_boolean(&text).ok_or(FunctionError::InvalidText)?
+            sql_types::postgres::parse_boolean(&text)
+                .ok_or_else(|| input_failure(Oid::BOOL, &text, IntegerError::Syntax))?
         }
         _ => return Err(FunctionError::TypeMismatch),
     };
@@ -709,9 +743,13 @@ fn convert_representation(
             }
             Ok(text(array.to_string()))
         }
-        Oid::INT2_VECTOR
-        | Oid::OID_VECTOR
-        | Oid::INET_ARRAY
+        Oid::INT2_VECTOR | Oid::OID_VECTOR => {
+            let input = render(context, view, source)?;
+            let element = target.array_element().ok_or(FunctionError::InvalidProgram)?;
+            integer::vector(&input, element).map(text)
+                .map_err(|(why, suffix)| input_failure(element, suffix, why))
+        }
+        Oid::INET_ARRAY
         | Oid::CIDR_ARRAY
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY
@@ -741,18 +779,7 @@ fn convert_representation(
                     *item = postgres_text(&number, Oid::NUMERIC)?;
                 }
             }
-            if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-                Ok(text(
-                    array
-                        .elements
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ))
-            } else {
-                Ok(text(array.to_string()))
-            }
+            Ok(text(array.to_string()))
         }
         Oid::ACLITEM => render(context, view, source)?
             .parse::<sql_types::postgres::acl::AclItem>()
@@ -983,6 +1010,11 @@ fn convert_representation(
                     return Err(FunctionError::IntegerDomainOutOfRange);
                 }
                 return Ok(ScalarValue::bigint(i64::from(n as u32)));
+            }
+            if target == Oid::OID {
+                let input = render(context, view, source)?;
+                let id = integer::oid(&input).map_err(|why| input_failure(target, &input, why))?;
+                return Ok(ScalarValue::bigint(i64::from(id)));
             }
             if target == Oid::REGTYPE {
                 let name = render(context, view, source)?;

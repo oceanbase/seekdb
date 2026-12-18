@@ -37,7 +37,7 @@ pub use manager::{FunctionManager, PrepareError};
 
 /// Value conversions shared with the scalar evaluator.
 pub mod conversion {
-    pub use crate::builtins::cast::{cast_integer, convert_value, postgres_input, postgres_text};
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text};
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -542,7 +542,18 @@ fn bind_rows<'sql, C: BindingCatalog>(
                             error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
                             break;
                         }
-                        Ok(Some(value)) => AssignmentValue::Scalar(value),
+                        Ok(Some(expr)) => {
+                            if context.catalog_types && subscript.is_none() {
+                                if let Err(diagnostic) = crate::overload::validate_literal(
+                                    &expr, column.column_type.sql_type.base_type().oid(),
+                                    Some(crate::boolean::offset(value)),
+                                ) {
+                                    error = Some(diagnostic);
+                                    break;
+                                }
+                            }
+                            AssignmentValue::Scalar(expr)
+                        }
                         Ok(None) => return None,
                         Err(diagnostic) => {
                             error = Some(inaccessible_column(diagnostic, table, catalog));

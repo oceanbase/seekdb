@@ -290,9 +290,7 @@ pub(super) fn common_at(
                 return Err(mismatch(from, target, index)?);
             }
         }
-        if let InputType::String(bytes) = InputType::of(expr) {
-            validate_input(bytes, target, position(index))?;
-        }
+        validate_literal(expr, target, position(index))?;
         coerce_common(catalog, expr, &result)?;
     }
     column_type(result, nullable)
@@ -549,26 +547,22 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 
 /// Validate immutable built-in input functions, even for dead branches.
 /// Keep the original expression for deparsing and dependency tracking.
-fn validate_input(bytes: &[u8], target: Oid, position: Option<usize>) -> error::Result<()> {
-    use sql_function::FunctionError;
-    if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8) {
+pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>) -> error::Result<()> {
+    if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
+        | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR)
+    {
         return Ok(());
     }
+    let InputType::String(bytes) = InputType::of(expr) else { return Ok(()) };
     let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-    let name = target.display_name();
-    let report = match sql_function::conversion::postgres_input(text.to_owned(), target, -1) {
-        Ok(_) => return Ok(()),
-        Err(FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange) =>
-            Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                format!(r#"value "{text}" is out of range for type {name}"#)),
-        Err(FunctionError::Function(report)) => *report,
-        Err(_) => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
-            format!(r#"invalid input syntax for type {name}: "{text}""#)),
-    };
-    Err(match position {
-        Some(offset) => report.at_offset(offset).into(),
-        None => report.into(),
-    })
+    match sql_function::conversion::postgres_input(text.to_owned(), target, -1) {
+        Ok(_) => Ok(()),
+        Err(sql_function::FunctionError::Function(report)) => Err(match position {
+            Some(offset) => report.at_offset(offset).into(),
+            None => (*report).into(),
+        }),
+        Err(_) => Err(sql_error::invalid_row()),
+    }
 }
 
 pub(crate) fn explicit(
@@ -642,9 +636,7 @@ pub(crate) fn explicit(
         _ => None,
     }.ok_or_else(invalid)?;
     let target = result_collation(target, std::iter::once(&value))?;
-    if let InputType::String(bytes) = InputType::of(&value) {
-        validate_input(bytes, builtin, Some(offset))?;
-    }
+    validate_literal(&value, builtin, Some(offset))?;
     coerce(catalog, value, target, Coercion::Explicit)
 }
 
