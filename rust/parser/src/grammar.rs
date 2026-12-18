@@ -73,18 +73,6 @@ pub fn anonymous_block(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<
     sql::anonymous_block(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
-pub struct TransitionLoop {
-    pub table: String,
-    pub format: Vec<u8>,
-    pub fields: Vec<String>,
-    pub info: bool,
-}
-
-pub fn transition_loop(text: &str) -> Option<TransitionLoop> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
-    sql::transition_loop(text.as_bytes(), mode, true, &Budget::lexical_scan(), &Diagnostics::default()).ok()
-}
-
 /// A single local composite, initialized by independent field assignments.
 pub struct RecordBody {
     pub schema: Option<String>,
@@ -3259,21 +3247,6 @@ peg::parser! {
                 Ok(RecordBody {schema,ty:ty.text,fields})
             }
 
-        pub rule transition_loop() -> TransitionLoop
-            = _ kw("declare") var:ident() kw("record") ";" _ kw("begin")
-              kw("for") row:ident() kw("in") kw("select") "*" _ kw("from") table:ident() kw("loop")
-              kw("raise") info:(kw("info") {true} / kw("notice") {false}) message:string()
-              fields:("," _ arg:ident() "." _ field:qualified_ident() { (arg.text, field.text) })* ";" _
-              kw("end") kw("loop") ";" _ kw("return") kw("null") ";" _ kw("end") (";" _)? {?
-                if var.text != row.text || fields.iter().any(|(arg, _)| *arg != var.text) {
-                    return Err("record variable");
-                }
-                Ok(TransitionLoop {
-                    table: table.text, format: message.as_text().to_vec(),
-                    fields: fields.into_iter().map(|(_, field)| field).collect(), info,
-                })
-            }
-
         rule text_search_kind() -> String
             = kw("text") kw("search") name:(kw("parser") { "parser" }
               / kw("configuration") { "configuration" } / kw("template") { "template" }
@@ -3404,7 +3377,11 @@ peg::parser! {
                     / kw("truncate") {(32, vec![])}) ++ kw("or"))
                 kw("on") table:relation_name()
                 properties:(enabled(constraint.is_some()) value:constraint_property() { value })*
-                old:(kw("referencing") kw("old") kw("table") kw("as")? alias:ident() { Node::name(alias) })?
+                refs:(kw("referencing") items:(
+                    image:(kw("old") {0} / kw("new") {1})
+                    level:(kw("table") {0} / kw("row")? {2}) kw("as")? alias:ident()
+                    { Node::name(alias).value(image | level) }
+                )+ { items })?
                 row:(kw("for") kw("each")?
                     level:(kw("statement") {0} / kw("row") {1}) {level})?
                 condition:(kw("when") "(" _ start:position!() expression:expr(0) value:syntax_text(<captured(start)>) ")" _ {
@@ -3420,7 +3397,7 @@ peg::parser! {
                     columns.extend(fields.into_iter().map(Node::name));
                 }
                 let mut children = vec![Node::name(name), Node::relation(table)?, Node::relation(function)?];
-                children.push(old.unwrap_or_else(|| Node::new(Kind::Missing, vec![])));
+                children.push(Node::new(Kind::ColumnList, refs.unwrap_or_default()));
                 children.push(Node::new(Kind::ColumnList, columns));
                 children.push(Node::optional(condition));
                 if constraint.is_some() {

@@ -101,7 +101,7 @@ impl Binding {
 pub(crate) struct CommonRows {
     pub name: Vec<u8>,
     pub columns: Vec<crate::SelectColumn>,
-    pub rows: Vec<Vec<values::ScalarValue>>,
+    pub rows: std::sync::Arc<Vec<Vec<values::ScalarValue>>>,
 }
 
 pub(crate) struct Access<'a> {
@@ -110,6 +110,7 @@ pub(crate) struct Access<'a> {
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub common: &'a [CommonRows],
+    pub transition_tables: &'a [CommonRows],
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
         &'a variables::SessionSettings,
@@ -182,7 +183,7 @@ impl Access<'_> {
             prepared: self.prepared,
             statement_settings: self.statement_settings,
             statement: self.statement,
-            common, bindings: Default::default(), settings: self.settings,
+            common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
         }
@@ -635,7 +636,7 @@ impl ReadCatalog for &Access<'_> {
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
         if source.schema.is_none() {
-            if let Some((slot, entry)) = self.common.iter().enumerate().find(|(_, c)| c.name == source.name) {
+            if let Some((slot, entry)) = self.common.iter().chain(self.transition_tables).enumerate().find(|(_, c)| c.name == source.name) {
                 return Ok(Some(ReadSource::Base(common_table(slot, entry)?)));
             }
         }

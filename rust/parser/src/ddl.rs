@@ -2886,13 +2886,19 @@ impl Node {
     }
 }
 
+pub enum TransitionName<'a> {
+    Old(&'a [u8]),
+    New(&'a [u8]),
+    Row,
+}
+
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
-    Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
+    Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
-// The low six bits carry PostgreSQL's tgtype event mask.
+// The low seven bits carry PostgreSQL's tgtype event mask.
 pub(crate) const TRIGGER_REPLACE: u64 = 1 << 7;
 
 impl Node {
@@ -2905,7 +2911,11 @@ impl Node {
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2),
                 replace: self.value & TRIGGER_REPLACE != 0, event: (self.value & !TRIGGER_REPLACE) as i64,
-                old_table: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
+                references: self.children[3].children.iter().map(|entry| match entry.value {
+                    0 => TransitionName::Old(entry.as_text()),
+                    1 => TransitionName::New(entry.as_text()),
+                    _ => TransitionName::Row,
+                }).collect(),
                 columns: &self.children[4].children,
                 condition: (self.children[5].kind == Kind::Where).then(|| (self.children[5].as_text(), &self.children[5].children[0])),
                 timing: self.children.get(6).filter(|n| n.kind == Kind::ConstraintTiming).map(Node::key_timing),

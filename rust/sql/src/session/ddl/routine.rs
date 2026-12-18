@@ -481,7 +481,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 statement_settings: None,
                 bindings: Default::default(),
-                common: &[],
+                common: &[], transition_tables: &[],
                 owner: Some(tx),
                 reads: None,
                 instance: &self.instance,

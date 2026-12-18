@@ -20,26 +20,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         source: String,
-        commands: &catalog::TriggerProgram,
         replace: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, commands, replace)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace)?))
     }
 
     pub fn create_trigger(
         &self,
         table: TableName<'_>,
         name: &str,
-        function: Oid,
-        event: i64,
-        arguments: &[&str],
-        old_table: Option<&str>,
-        columns: &[&str],
-        condition: Option<&str>,
-        replace: bool,
-        timing: Option<catalog::ConstraintTiming>,
+        definition: &catalog::TriggerDefinition<'_>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, old_table, columns, condition, replace, timing)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, definition)?))
     }
 
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {

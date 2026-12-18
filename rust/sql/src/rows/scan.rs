@@ -47,10 +47,10 @@ pub(crate) enum Probe {
 impl Access<'_> {
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
         if let ScanSource::Common(slot) = version.source {
-            let entry = self.common.get(slot).ok_or_else(sql_error::invalid_row)?;
+            let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
             return Ok(BaseRead::Virtual {
                 layout: RowLayout::new(entry.columns.iter().map(|column| column.descriptor.clone()).collect()),
-                rows: entry.rows.clone(),
+                rows: entry.rows.as_ref().clone(),
             });
         }
         if let ScanSource::Virtual(source) = version.source {

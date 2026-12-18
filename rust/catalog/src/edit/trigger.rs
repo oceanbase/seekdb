@@ -35,7 +35,6 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         source: String,
-        commands: &crate::TriggerProgram,
         replace: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
@@ -71,7 +70,7 @@ impl CatalogEdit<'_> {
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
             prosrc: source,
-            _body: serde_json::to_vec(commands).map_err(|_| Error::InvalidCatalog)?,
+            _body: Vec::new(),
         };
         if let Some(old) = previous {
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
@@ -103,15 +102,11 @@ impl CatalogEdit<'_> {
         &self,
         table: TableName<'_>,
         name: &str,
-        function: Oid,
-        event: i64,
-        arguments: &[&str],
-        old_table: Option<&str>,
-        columns: &[&str],
-        condition: Option<&str>,
-        replace: bool,
-        timing: Option<crate::ConstraintTiming>,
+        definition: &crate::TriggerDefinition<'_>,
     ) -> Result<(), Error> {
+        let crate::TriggerDefinition {
+            function, event, arguments, old_table, new_table, columns, condition, replace, timing,
+        } = *definition;
         check_name(name)?;
         let instead = event & 64 != 0;
         if !(4..=63).contains(&(event & !64)) || event & 33 == 33
@@ -138,20 +133,20 @@ impl CatalogEdit<'_> {
         if proc.prorettype != Oid::TRIGGER {
             return Err(Error::InvalidTriggerFunction(proc.proname));
         }
-        if old_table.is_some() && !matches!(event, 8 | 16) {
+        if (old_table.is_some() || new_table.is_some())
+            && (class.relkind == "v" || timing.is_some() || !columns.is_empty()
+                || !matches!(event & !1, 4 | 8 | 16)
+                || (old_table.is_some() && event & 4 != 0)
+                || (new_table.is_some() && event & 8 != 0)
+                || old_table == new_table)
+        {
             return Err(Error::UnsupportedConstraint);
         }
         let program = proc.trigger_program()?;
-        if condition.is_some() && (event & 1 == 0 || !matches!(program, crate::TriggerProgram::Block(_))) {
+        if matches!(program, crate::TriggerProgram::SuppressRedundantUpdates) && event != (16 | 2 | 1) {
             return Err(Error::UnsupportedConstraint);
         }
-        match program {
-            crate::TriggerProgram::SuppressRedundantUpdates if event == (16 | 2 | 1) => {}
-            crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
-            crate::TriggerProgram::Block(_) if old_table.is_none() => {}
-            _ => return Err(Error::UnsupportedConstraint),
-        }
-        if !columns.is_empty() && (event & 16 == 0 || old_table.is_some()) {
+        if !columns.is_empty() && event & 16 == 0 {
             return Err(Error::UnsupportedConstraint);
         }
         let mut attributes = Vec::new();
@@ -207,7 +202,7 @@ impl CatalogEdit<'_> {
             tgargs: args,
             tgqual: condition.map(str::to_owned),
             tgoldtable: old_table.map(str::to_owned),
-            tgnewtable: None,
+            tgnewtable: new_table.map(str::to_owned),
         };
         let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
         if tgconstraint != Oid::INVALID {

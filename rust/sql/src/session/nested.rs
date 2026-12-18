@@ -28,6 +28,7 @@ pub(super) struct NestedSql<'a> {
     session: &'a Session,
     tx: &'a Transaction,
     control: ExecContext<'a>,
+    relations: &'a [crate::rows::CommonRows],
 }
 
 impl<'a> NestedSql<'a> {
@@ -36,7 +37,13 @@ impl<'a> NestedSql<'a> {
             session,
             tx,
             control,
+            relations: &[],
         }
+    }
+
+    pub(super) fn with_relations(mut self, relations: &'a [crate::rows::CommonRows]) -> Self {
+        self.relations = relations;
+        self
     }
 
     fn statement<T>(
@@ -49,7 +56,8 @@ impl<'a> NestedSql<'a> {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
             let attempt: error::Result<_> = (|| {
-                let access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                access.transition_tables = self.relations;
                 let mut checks = DeferredChecks::default();
                 let value = execute(&access, &mut checks)?;
                 Ok((value, checks))

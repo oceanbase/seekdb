@@ -30,6 +30,80 @@ fn text(data: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(data).map_err(|_| sql_error::syntax())
 }
 
+fn validate_target<'a>(
+    target: &catalog::ResolvedRelation<'_, '_>, event: i64, references: &[parser::TransitionName<'a>],
+    columns: bool, condition: bool, constraint: bool,
+) -> error::Result<(Option<&'a str>, Option<&'a str>)> {
+    use sql_error::SqlState as State;
+    let unsupported = |message: &str| Diagnostic::error(State::FEATURE_NOT_SUPPORTED, message.to_owned());
+    let invalid = |message: &str| Diagnostic::error(State::INVALID_OBJECT_DEFINITION, message.to_owned());
+    let relation_error = |state, kind, detail: &str| {
+        let mut report = Diagnostic::error(state, format!(r#""{}" is a {kind}"#, target.name().table));
+        report.detail = Some(detail.to_owned());
+        report
+    };
+    let row = event & 1 != 0;
+    let instead = event & 64 != 0;
+    if target.is_view() {
+        if row && !instead {
+            return Err(relation_error(State::WRONG_OBJECT_TYPE, "view",
+                "Views cannot have row-level BEFORE or AFTER triggers.").into());
+        }
+        if event & 32 != 0 {
+            return Err(relation_error(State::WRONG_OBJECT_TYPE, "view", "Views cannot have TRUNCATE triggers.").into());
+        }
+    } else if instead {
+        return Err(relation_error(State::WRONG_OBJECT_TYPE, "table", "Tables cannot have INSTEAD OF triggers.").into());
+    }
+    if row && event & 32 != 0 {
+        return Err(unsupported("TRUNCATE FOR EACH ROW triggers are not supported").into());
+    }
+    if instead {
+        if !row { return Err(unsupported("INSTEAD OF triggers must be FOR EACH ROW").into()); }
+        if condition { return Err(unsupported("INSTEAD OF triggers cannot have WHEN conditions").into()); }
+        if columns { return Err(unsupported("INSTEAD OF triggers cannot have column lists").into()); }
+    }
+    if references.is_empty() { return Ok((None, None)); }
+    if constraint { return Err(sql_error::syntax()); }
+    if row && target.is_partitioned_table() {
+        return Err(relation_error(State::FEATURE_NOT_SUPPORTED, "partitioned table",
+            "ROW triggers with transition tables are not supported on partitioned tables.").into());
+    }
+    if references.iter().any(|r| matches!(r, parser::TransitionName::Row)) {
+        let mut report = unsupported("ROW variable naming in the REFERENCING clause is not supported");
+        report.hint = Some("Use OLD TABLE or NEW TABLE for naming transition tables.".into());
+        return Err(report.into());
+    }
+    if target.is_view() {
+        return Err(relation_error(State::WRONG_OBJECT_TYPE, "view", "Triggers on views cannot have transition tables.").into());
+    }
+    if row && !target.parent_oids()?.is_empty() {
+        return Err(unsupported("ROW triggers with transition tables are not supported on partitions").into());
+    }
+    if event & 2 != 0 { return Err(invalid("transition table name can only be specified for an AFTER trigger").into()); }
+    if event & 32 != 0 { return Err(unsupported("TRUNCATE triggers with transition tables are not supported").into()); }
+    if (event & 28).count_ones() > 1 {
+        return Err(unsupported("transition tables cannot be specified for triggers with more than one event").into());
+    }
+    if columns { return Err(unsupported("transition tables cannot be specified for triggers with column lists").into()); }
+    let (mut old, mut new) = (None, None);
+    for reference in references {
+        match reference {
+            parser::TransitionName::Old(name) => {
+                if event & 4 != 0 { return Err(invalid("OLD TABLE can only be specified for a DELETE or UPDATE trigger").into()); }
+                if old.replace(text(name)?).is_some() { return Err(invalid("OLD TABLE cannot be specified multiple times").into()); }
+            }
+            parser::TransitionName::New(name) => {
+                if event & 8 != 0 { return Err(invalid("NEW TABLE can only be specified for an INSERT or UPDATE trigger").into()); }
+                if new.replace(text(name)?).is_some() { return Err(invalid("NEW TABLE cannot be specified multiple times").into()); }
+            }
+            parser::TransitionName::Row => unreachable!(),
+        }
+    }
+    if old == new { return Err(invalid("OLD TABLE name and NEW TABLE name cannot be the same").into()); }
+    Ok((old, new))
+}
+
 pub(super) fn execute(
     session: &Session,
     tx: &engine::Transaction,
@@ -46,20 +120,12 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            let commands = if let Some(body) = parser::transition_loop(source) {
-                catalog::TriggerProgram::TransitionLoop {
-                    parts: super::routine::notice_parts(&body.format, body.fields.len())?,
-                    fields: body.fields, table: body.table, info: body.info,
-                }
-            } else {
-                parser::anonymous_block(source.as_bytes(), parser::StackBounds {
-                    low: 0, high: usize::MAX,
-                }).ok_or_else(|| Diagnostic::error(
-                    SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
-                ))?;
-                catalog::TriggerProgram::Block(source.into())
-            };
-            ddl.create_trigger_function(target, source.into(), &commands, replace)?;
+            parser::anonymous_block(source.as_bytes(), parser::StackBounds {
+                low: 0, high: usize::MAX,
+            }).ok_or_else(|| Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
+            ))?;
+            ddl.create_trigger_function(target, source.into(), replace)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {
@@ -69,13 +135,16 @@ pub(super) fn execute(
             function,
             event,
             columns,
-            old_table,
+            references,
             condition,
             arguments,
         } => {
             let target = resolver
                 .relation(object(table)?)?
                 .ok_or(catalog::Error::TableNotFound)?;
+            let (old_table, new_table) = validate_target(
+                &target, event, &references, !columns.is_empty(), condition.is_some(), timing.is_some(),
+            )?;
             let signature = object(function)?;
             let schema = (!signature.schema.is_empty()).then_some(signature.schema);
             let oid = resolver
@@ -89,7 +158,7 @@ pub(super) fn execute(
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
             let columns = columns.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
-            if let Some((source, expr)) = condition {
+            if let Some((source, expr)) = condition.filter(|_| event & 1 != 0) {
                 let table = target.open()?;
                 let columns = table.codec().columns();
                 if event & 2 != 0 && columns.iter().any(|column| column.generated) {
@@ -107,9 +176,21 @@ pub(super) fn execute(
                 }
                 session.validate_row_condition(tx, &table, event, text(source)?)?;
             }
-            let condition = condition.map(|(source, _)| text(source)).transpose()?;
-            ddl.create_trigger(target.name(), text(name)?, oid, event, &arguments,
-                old_table.map(text).transpose()?, &columns, condition, replace, timing.map(crate::ddl::definition::key_timing))?;
+            if let Some((source, expr)) = condition.filter(|_| event & 1 == 0) {
+                for name in ["old", "new"] {
+                    if let Some((row, _)) = expr.find_row_reference(name.as_bytes(), |_| true) {
+                        return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                            "statement trigger's WHEN condition cannot reference column values")
+                            .at_offset(row.span().start).into());
+                    }
+                }
+                session.statement_condition(tx, text(source)?, true)?;
+            }
+            ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
+                function: oid, event, arguments: &arguments, old_table, new_table, columns: &columns,
+                condition: condition.map(|(source, _)| text(source)).transpose()?,
+                replace, timing: timing.map(crate::ddl::definition::key_timing),
+            })?;
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Drop {

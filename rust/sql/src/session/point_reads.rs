@@ -366,7 +366,7 @@ mod tests {
             path: catalog::SearchPath::new(&names, "root"),
             statement_settings: None,
             bindings: Default::default(),
-            common: &[],
+            common: &[], transition_tables: &[],
             reads: None,
             owner: None,
             instance: &instance,

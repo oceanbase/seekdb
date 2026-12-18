@@ -39,7 +39,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,
-    pub(crate) transitions: Vec<TransitionReport>,
+    pub(crate) transitions: crate::session::trigger::TransitionTables,
     pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
@@ -69,13 +69,6 @@ pub(crate) enum RowInput {
     Delete { slot: usize, key: std::sync::Arc<scalar::PhysicalExpr>, seen: std::collections::HashSet<i64> },
     Projection(super::views::UpdateAction),
     Rule(Vec<(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)>),
-}
-
-/// Project a transition row as soon as it is available. For a loop whose
-/// only action is RAISE, the formatted output is all the AFTER trigger needs.
-pub(crate) struct TransitionReport {
-    format: scalar::FunctionNotice,
-    pub messages: Vec<String>,
 }
 
 impl Writer<'_> {
@@ -114,49 +107,12 @@ impl Writer<'_> {
             suppress: Vec::new(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
-            transitions: Vec::new(),
+            transitions: Default::default(),
             returned: None, return_old_xmin: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
         }
-    }
-
-    pub(crate) fn bind_transitions(
-        &mut self,
-        root: &Relation,
-        storage: &Relation,
-        event: catalog::TriggerEvent,
-    ) -> error::Result<()> {
-        let mut index = 0;
-        for action in root.statement_triggers(event, false) {
-            let catalog::TriggerProgram::TransitionLoop { fields, parts, .. } = &action.program else {
-                continue;
-            };
-            let mut arguments = Vec::with_capacity(fields.len());
-            for field in fields {
-                let (slot, column) = storage.codec().columns().iter().enumerate().find(|(_, c)| {
-                    c.visibility == catalog_types::ColumnVisibility::Visible && c.name == field.as_bytes()
-                }).ok_or_else(|| catalog::Error::UnknownAttribute(field.clone(), root.name.clone()))?;
-                let ty = column.column_type.sql_type.builtin().ok_or_else(sql_error::unsupported)?;
-                arguments.push(sql_types::postgres::NoticeArgument::Input((slot, ty)));
-            }
-            let format = scalar::FunctionNotice { arguments, parts: parts.clone() };
-            if let Some(report) = self.transitions.get_mut(index) {
-                report.format = format;
-            } else {
-                self.transitions.push(TransitionReport { format, messages: Vec::new() });
-            }
-            index += 1;
-        }
-        Ok(())
-    }
-
-    fn capture_old(&mut self, row: &[ScalarValue]) -> error::Result<()> {
-        for report in &mut self.transitions {
-            report.messages.push(report.format.render(row, None)?);
-        }
-        Ok(())
     }
 
     fn apply_rules(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<()> {
@@ -333,6 +289,7 @@ impl StatementRows<'_, '_> {
         if !self.writer.row_actions.is_empty() {
             self.writer.apply_rules(&[], &image)?;
         }
+        self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
         self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.into_owned();
@@ -446,7 +403,6 @@ impl StatementWriter for StatementRows<'_, '_> {
         if !self.writer.row_actions.is_empty() {
             self.writer.apply_rules(row, &[])?;
         }
-        self.writer.capture_old(row)?;
         let target = storage;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
@@ -474,6 +430,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.delete(storage.leaf()?, &values)
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         }
+        self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None)?;
         self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = row.to_vec();
@@ -551,7 +508,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         if source.oid() != dest.oid() {
             self.writer.record_departure(storage, source, before)?;
         }
-        self.writer.references.record(self.writer.resolver, dest, source.oid() != dest.oid(), Some(old), Some(&dest.parent_values(after)?))?;
+        let image = dest.parent_values(after)?;
+        self.writer.references.record(self.writer.resolver, dest, source.oid() != dest.oid(), Some(old), Some(&image))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         if source.oid() != dest.oid()
@@ -566,7 +524,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
         self.check_view(dest, after)?;
-        self.writer.capture_old(old)?;
+        self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
         if source.oid() != dest.oid() {
             self.writer.queue_after_row(storage, source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
             self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Insert, None, Some(after), &[])?;
@@ -574,7 +532,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
         }
         if let Some(rows) = &mut self.writer.returned {
-            let mut values = dest.parent_values(after)?.into_owned();
+            let mut values = image.to_vec();
             if self.writer.return_images {
                 let width = values.len();
                 values.extend_from_slice(old);
@@ -586,8 +544,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             });
         }
         if !self.writer.row_actions.is_empty() {
-            let new = dest.parent_values(after)?;
-            self.writer.apply_rules(old, &new)?;
+            self.writer.apply_rules(old, &image)?;
         }
         Ok(true)
     }

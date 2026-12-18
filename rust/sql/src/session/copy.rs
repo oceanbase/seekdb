@@ -267,6 +267,7 @@ impl Session {
                 let functions = super::functions::Calls::new(session, access);
                 let catalog = session.instance.catalog()?;
                 writer.prepare_references(catalog, table)?;
+                writer.transitions.bind(table, table, TriggerEvent::Insert)?;
                 session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
                 let count = functions.evaluate(|eval| {
                     use executor::StatementWriter;

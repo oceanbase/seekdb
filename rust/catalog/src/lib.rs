@@ -69,7 +69,7 @@ pub use rule::{ViewRule, RuleOutput, ImageExpression, InsertField, InsertProject
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 

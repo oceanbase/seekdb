@@ -908,6 +908,8 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     .split_terminator('\0').map(str::to_owned).collect(),
                 function: trigger.tgfoid,
                 program: function.trigger_program()?,
+                old_table: trigger.tgoldtable.clone(),
+                new_table: trigger.tgnewtable.clone(),
             });
         }
         triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));

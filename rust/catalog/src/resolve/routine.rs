@@ -48,7 +48,7 @@ impl Proc {
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
         }
-        serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)
+        Ok(crate::TriggerProgram::Block(self.prosrc.clone()))
     }
 
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {

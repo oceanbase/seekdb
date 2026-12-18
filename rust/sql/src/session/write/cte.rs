@@ -217,7 +217,7 @@ pub(in crate::session) fn walk_definitions(
         common.push(CommonRows {
             name: name.to_vec(),
             columns,
-            rows,
+            rows: rows.into(),
         });
         if let Some((_, step)) = terms {
             // The recursive term reads only the previous iteration. Keep
@@ -236,12 +236,12 @@ pub(in crate::session) fn walk_definitions(
                         "recursive query column types do not match the non-recursive term").into());
                 }
                 retain_iteration(control, &mut retained, &mut seen, &mut next)?;
-                result.append(&mut work.rows);
+                result.append(std::sync::Arc::make_mut(&mut work.rows));
                 if next.is_empty() {
-                    work.rows = result;
+                    work.rows = result.into();
                     break;
                 }
-                work.rows = next;
+                work.rows = next.into();
             }
         }
     }

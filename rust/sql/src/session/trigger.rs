@@ -14,11 +14,13 @@
 
 //! Statement scheduling and row chaining share one invocation contract.
 //! The PL adapter owns its variables and never sees an event queue.
-use super::{Notice, Session};
+mod transition;
+use super::Session;
 use crate::rows::{DeferredChecks, Writer};
 use catalog::{Relation, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 use engine::Transaction;
 use std::borrow::Cow;
+pub(crate) use transition::TransitionTables;
 use values::ScalarValue;
 
 /// The function receives the logical row type of its target. A view
@@ -132,6 +134,7 @@ impl StatementEvents {
 
 pub(super) struct Call<'a> {
     pub table: Target<'a>,
+    pub relations: Vec<crate::rows::CommonRows>,
     pub trigger: &'a TriggerDescriptor,
     pub event: TriggerEvent,
     pub old: Option<&'a [ScalarValue]>,
@@ -206,6 +209,7 @@ impl Session {
             }
             let call = Call {
                 table,
+                relations: Vec::new(),
                 trigger,
                 event,
                 old,
@@ -247,7 +251,6 @@ impl Session {
         assigned: &[u64],
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let mut reports = writer.transitions.iter();
         let timing = if before {
             TriggerTiming::Before
         } else {
@@ -259,22 +262,16 @@ impl Session {
                 && t.fires_on(event)
                 && t.matches_columns(event, assigned)
         }) {
-            if let TriggerProgram::TransitionLoop { info, .. } = &trigger.program {
-                let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
-                let severity = if *info { "INFO" } else { "NOTICE" };
-                for message in &report.messages {
-                    self.notices.borrow_mut().push(Notice::new(
-                        severity,
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        message.clone(),
-                    ));
+            if let Some(condition) = &trigger.condition {
+                if !self.statement_condition(writer.tx, condition, false)? {
+                    continue;
                 }
-                continue;
             }
             self.invoke_trigger(
                 writer.tx,
                 Call {
                     table,
+                    relations: writer.transitions.bindings(event, trigger)?,
                     trigger,
                     event,
                     old: None,
@@ -302,10 +299,14 @@ impl Session {
             .cascade_target(oid)?;
         let event = TriggerEvent::Truncate;
         for trigger in table.statement_triggers(event, before) {
+            if let Some(condition) = &trigger.condition {
+                if !self.statement_condition(tx, condition, false)? { continue; }
+            }
             self.invoke_trigger(
                 tx,
                 Call {
                     table: Target::Table(&table),
+                    relations: Vec::new(),
                     trigger,
                     event,
                     old: None,
@@ -335,6 +336,16 @@ impl AfterRow {
         tx: &Transaction,
         checks: &mut DeferredChecks,
     ) -> error::Result<()> {
+        self.fire_with_tables(session, tx, checks, &TransitionTables::default())
+    }
+
+    fn fire_with_tables(
+        &self,
+        session: &Session,
+        tx: &Transaction,
+        checks: &mut DeferredChecks,
+        tables: &TransitionTables,
+    ) -> error::Result<()> {
         let trigger = self
             .table
             .row_triggers(self.event)
@@ -342,6 +353,7 @@ impl AfterRow {
             .ok_or(catalog::Error::InvalidCatalog)?;
         let call = Call {
             table: Target::Table(&self.table),
+            relations: tables.bindings(self.event, trigger)?,
             trigger,
             event: self.event,
             old: self.old.as_deref(),
@@ -399,7 +411,12 @@ impl Writer<'_> {
 
     pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
         for row in self.after_rows.drain(..) {
-            row.fire(self.session, self.tx, &mut self.trigger_checks)?;
+            row.fire_with_tables(
+                self.session,
+                self.tx,
+                &mut self.trigger_checks,
+                &self.transitions,
+            )?;
         }
         Ok(())
     }

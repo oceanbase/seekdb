@@ -117,6 +117,7 @@ impl Datum {
 
 #[derive(Default)]
 struct BlockFrame {
+    relations: Vec<crate::rows::CommonRows>,
     function: Option<(String, Vec<usize>)>,
     // Keep only changed transition fields. Untouched columns retain their
     // exact physical values rather than round-tripping through PL text.
@@ -358,7 +359,7 @@ impl Session {
         };
         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-        let (output, rows) = NestedSql::new(self, tx, control)
+        let (output, rows) = NestedSql::new(self, tx, control).with_relations(&frame.relations)
             .query(query, (mode, &parameters), first_only, frame.checks.as_ref())
             .map_err(|err| parsed.locate(err))?;
         let columns = output.into_iter().map(|column| {
@@ -396,7 +397,7 @@ impl Session {
         let access = Access {
             statement: None, path: self.search_path(), prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)), statement_settings: None,
-            bindings: Default::default(), common: &[], owner: Some(tx), reads: None,
+            bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None,
             instance: &self.instance, snapshot: self.instance.engine().catalog_snapshot(tx)?,
         };
         let resolver = access.resolver()?;
@@ -442,7 +443,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some(oid));
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some(oid), Vec::new());
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
@@ -511,7 +512,7 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
-        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending), None)?;
+        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending), None, Vec::new())?;
         if !matches!(result, None | Some(Datum::Void)) {
             return Err(sql_error::syntax());
         }
@@ -550,6 +551,12 @@ impl Session {
         self.row_condition(tx, condition, &records, true).map(|_| ())
     }
 
+    pub(in crate::session) fn statement_condition(
+        &self, tx: &engine::Transaction, condition: &str, validate_only: bool,
+    ) -> error::Result<bool> {
+        self.row_condition(tx, condition, &BTreeMap::new(), validate_only)
+    }
+
     // Bind against the transition records at CREATE time without executing
     // volatile functions. Each firing sees the current candidate and GUCs.
     fn row_condition(
@@ -560,7 +567,7 @@ impl Session {
             prepared: Some(&self.statements),
             statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), &self.settings)),
             statement_settings: None,
-            bindings: Default::default(), common: &[], owner: Some(tx), reads: None, instance: &self.instance,
+            bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None, instance: &self.instance,
             snapshot: self.instance.engine().catalog_snapshot(tx)?,
         };
         let sql = format!("SELECT ({condition}\n)");
@@ -631,7 +638,7 @@ impl Session {
     ) -> error::Result<crate::session::trigger::Returned> {
         use crate::session::trigger::{Call, Returned};
         use catalog::{TriggerEvent, TriggerProgram, TriggerTiming};
-        let Call { table, trigger, event, old, new } = call;
+        let Call { table, trigger, event, old, new, relations } = call;
         let TriggerProgram::Block(source) = &trigger.program else {
             return Err(sql_error::unsupported());
         };
@@ -673,7 +680,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
-            variables, Some(pending), Some(trigger.function));
+            variables, Some(pending), Some(trigger.function), relations);
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         let returned = result?;
@@ -735,6 +742,7 @@ impl Session {
         variables: BTreeMap<String, Variable>,
         pending: Option<&mut crate::rows::DeferredChecks>,
         function: Option<Oid>,
+        relations: Vec<crate::rows::CommonRows>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
             source,
@@ -757,7 +765,7 @@ impl Session {
             Some((name, lines))
         } else { None };
         let mut frame = BlockFrame {
-            function,
+            function, relations,
             changes: BTreeMap::new(),
             variables,
             checks: pending.as_ref().map(|_| Default::default()),
@@ -793,7 +801,7 @@ impl Session {
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
             let control = self.block_control(tx, started)?;
-            let nested = NestedSql::new(self, tx, control);
+            let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations);
             let access = self.access_for(Some(tx), None)?;
             let resolver = access.resolver()?;
             let statement = match step {
@@ -939,7 +947,17 @@ impl Session {
                     let Datum::Text(sql) = self.block_query(&access, query, frame, control)? else {
                         return Err(sql_error::unsupported());
                     };
-                    let value = self.block_query(&access, sql.as_bytes(), &BlockFrame::default(), control)?;
+                    let parsed = parse(sql.as_bytes(), self.compile_settings())?;
+                    let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let (columns, rows) = nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())?;
+                    let [column] = columns.as_slice() else { return Err(sql_error::unsupported()) };
+                    let value = match rows.into_iter().next() {
+                        Some(mut row) => Datum::read(resolver, column.descriptor.sql_type.clone(),
+                            row.pop().ok_or_else(sql_error::invalid_row)?)?,
+                        None => Datum::Null,
+                    };
                     frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
                 }
                 BlockStatement::Noop => {}

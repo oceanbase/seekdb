@@ -325,11 +325,21 @@ pub enum TriggerEvent {
     Truncate = 32,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+pub struct TriggerDefinition<'a> {
+    pub function: Oid,
+    pub event: i64,
+    pub arguments: &'a [&'a str],
+    pub old_table: Option<&'a str>,
+    pub new_table: Option<&'a str>,
+    pub columns: &'a [&'a str],
+    pub condition: Option<&'a str>,
+    pub replace: bool,
+    pub timing: Option<crate::ConstraintTiming>,
+}
+
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
     Block(String),
-    TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
 
 pub struct TriggerDescriptor {
@@ -342,6 +352,8 @@ pub struct TriggerDescriptor {
     pub(crate) kind: i64,
     pub function: Oid,
     pub program: TriggerProgram,
+    pub old_table: Option<String>,
+    pub new_table: Option<String>,
     pub arguments: Vec<String>,
 }
 

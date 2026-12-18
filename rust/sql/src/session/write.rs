@@ -876,7 +876,7 @@ impl Session {
             returned: None,
             return_old_xmin: false,
             return_images: false,
-            transitions: Vec::new(),
+            transitions: Default::default(),
             statement,
             rows: row_store::RowWriter::new(engine.statement_writes(tx, statement)),
             engine,
@@ -930,6 +930,7 @@ impl Session {
             ModifyTarget::View(_) => None,
         };
         let target = plan.target.table.destination(relation.as_ref())?;
+        writer.transitions = Default::default();
         let events = plan.events(target);
         events.fire(writer, target, true, pending)?;
         let actions = std::mem::take(&mut plan.actions);
@@ -989,7 +990,10 @@ impl Session {
                     &child
                 };
                 writer.row_actions.clear();
-                writer.bind_transitions(table, relation, event)?;
+                writer.transitions.bind(table, relation, event)?;
+                if plan.conflict.as_ref().is_some_and(|c| c.update.is_some() && c.select_lock.is_none()) {
+                    writer.transitions.bind(table, relation, catalog::TriggerEvent::Update)?;
+                }
                 writer.prepare_references(catalog, relation)?;
                 self.prepare_row_actions(access, writer, relation, event, Some(target.table.stored()?))?;
                 changed += functions.evaluate(|eval| {
@@ -1132,7 +1136,7 @@ impl Session {
                 let child = catalog.resolver(&snapshot).with_search_path(access.path)
                     .cascade_target(action.child())?;
                 nested.prepare_references(catalog, &child)?;
-                nested.bind_transitions(&child, &child, event)?;
+                nested.transitions.bind(&child, &child, event)?;
                 self.prepare_row_actions(access, &mut nested, &child, event, None)?;
                 self.fire_statement(&nested, Target::Table(&child), event, true, &assigned, pending)?;
                 child

@@ -713,8 +713,14 @@ impl Resolver<'_, '_> {
             sql.push_str(" DEFERRABLE INITIALLY ");
             sql.push_str(if t.tginitdeferred != 0 { "DEFERRED" } else { "IMMEDIATE" });
         }
-        if let Some(alias) = t.tgoldtable {
-            sql.push_str(&format!(" REFERENCING OLD TABLE AS {}", quote(alias)));
+        if t.tgoldtable.is_some() || t.tgnewtable.is_some() {
+            sql.push_str(" REFERENCING");
+            if let Some(alias) = t.tgoldtable {
+                sql.push_str(&format!(" OLD TABLE AS {}", quote(alias)));
+            }
+            if let Some(alias) = t.tgnewtable {
+                sql.push_str(&format!(" NEW TABLE AS {}", quote(alias)));
+            }
         }
         let each = if t.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" };
         let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
