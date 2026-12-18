@@ -216,7 +216,7 @@ impl Conflict {
             .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet)));
         let action = write
             .node
-            .conflict_action(&names, &input_keys, &syntax, nulls_not_distinct, partial)
+            .conflict_action(&names, |i| input[i].visibility == catalog_types::ColumnVisibility::Visible, &input_keys, &syntax, nulls_not_distinct, partial)
             .ok_or_else(sql_error::unsupported)?;
         // EXCLUDED is bound to parameters in parent column order. Only
         // evaluate virtual fields actually referenced by the conflict action.

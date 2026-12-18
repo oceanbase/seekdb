@@ -700,7 +700,7 @@ impl Node {
 
     /// Bind EXCLUDED fields as typed parameters of a separate UPDATE plan.
     /// The target row keeps its regular UPDATE namespace.
-    pub fn conflict_action(&self, columns: &[&[u8]], keys: &[usize], expressions: &[&Self], nulls_not_distinct: bool, partial: bool) -> Option<Option<(Self, usize, Option<Self>)>> {
+    pub fn conflict_action(&self, columns: &[&[u8]], visible: impl Fn(usize) -> bool, keys: &[usize], expressions: &[&Self], nulls_not_distinct: bool, partial: bool) -> Option<Option<(Self, usize, Option<Self>)>> {
         let clause = self.children.iter().find(|n| n.kind == Kind::ConflictTarget)?;
         let Some(list) = clause.children.iter().find(|n| n.kind == Kind::AssignList) else {
             return Some(None);
@@ -713,6 +713,12 @@ impl Node {
         let internal = columns.len() + expressions.len();
         let mut external = 0;
         let mut guard = clause.children.iter().find(|n| n.kind == Kind::Where).map(Self::copy_subtree);
+        let table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.aliased_target();
+        let target = if crate::query::table_has_alias(&table) {
+            crate::query::table_alias(&table)
+        } else {
+            table.as_named_query_table()?.name
+        };
         let mut todo = vec![&mut assignments];
         todo.extend(guard.as_mut());
         while let Some(node) = todo.pop() {
@@ -723,6 +729,24 @@ impl Node {
                 *node = parameter(internal + slot);
                 continue;
             }
+            // Whole rows use the exposed relation's field order, including
+            // computed view columns. Never expose the physical row locator.
+            if let Some([row]) = node.wildcard_path() {
+                let excluded = row.as_text() == b"excluded";
+                if excluded || row.as_text() == target.as_text() {
+                    let mut fields = Vec::new();
+                    for (slot, name) in columns.iter().enumerate().filter(|(slot, _)| visible(*slot)) {
+                        fields.push(if excluded {
+                            parameter(slot)
+                        } else {
+                            let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(name).ok()?.to_owned()).value(1);
+                            Self::new(Kind::Column, vec![name])
+                        });
+                    }
+                    *node = Self::new(Kind::ExprList, fields);
+                    continue;
+                }
+            }
             if let Some([qualifier, field]) = node.column_path() {
                 if qualifier.as_text() == b"excluded" {
                     *node = parameter(columns.iter().position(|&name| name == field.as_text())?);
@@ -731,7 +755,6 @@ impl Node {
             }
             todo.extend(&mut node.children);
         }
-        let table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.aliased_target();
         let mut predicate = None;
         let mut terms = Vec::with_capacity(keys.len() + expressions.len());
         for &slot in keys {
