@@ -149,6 +149,18 @@ pub(super) enum Returned {
 }
 
 impl Session {
+    /// Count only the trigger function itself. WHEN evaluation and ordinary
+    /// PL calls observe the current depth without entering a new trigger.
+    fn invoke_trigger(
+        &self, tx: &Transaction, call: Call<'_>, pending: &mut DeferredChecks,
+    ) -> error::Result<Returned> {
+        let depth = self.trigger_depth.get();
+        self.trigger_depth.set(depth + 1);
+        let result = self.execute_trigger_function(tx, call, pending);
+        self.trigger_depth.set(depth);
+        result
+    }
+
     /// A BEFORE or INSTEAD OF chain passes each resulting NEW to its
     /// successor. OLD is always the unmodified input to the command.
     pub(crate) fn trigger_row<'a>(

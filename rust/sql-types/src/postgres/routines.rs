@@ -230,6 +230,7 @@ pub enum SessionFunction {
     DomainInput(Oid),
     RecordInput(Oid),
     BackendPid,
+    TriggerDepth,
     CurrentSetting,
     SetConfig,
     IsBlocked,

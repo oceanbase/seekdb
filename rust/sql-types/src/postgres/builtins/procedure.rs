@@ -103,6 +103,7 @@ macro_rules! builtin_procedures {
     ($callback:ident) => {
         $callback! {
             // Session functions
+            PG_TRIGGER_DEPTH = 3163: pg_trigger_depth() -> INT4, null Strict, Stable, Never, scalar(session), implementation Implementation::Session(SessionFunction::TriggerDepth);
             PG_BACKEND_PID = 2026: pg_backend_pid() -> INT4, null Strict, Stable, Never, scalar(pg_backend_pid), implementation Implementation::Session(SessionFunction::BackendPid);
             CURRENT_SETTING = 2077: current_setting(TEXT) -> TEXT, null Strict, Stable, Always, scalar(current_setting), implementation Implementation::Session(SessionFunction::CurrentSetting);
             CURRENT_SETTING_MISSING_OK = 3294: current_setting(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(current_setting_missing_ok), implementation Implementation::Session(SessionFunction::CurrentSetting);

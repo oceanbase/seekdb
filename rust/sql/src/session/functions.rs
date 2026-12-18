@@ -850,6 +850,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     Ok(ScalarValue::bigint(granted.into()))
                 }
             }
+            (TriggerDepth, []) => Ok(ScalarValue::integer(self.session.trigger_depth.get())),
             (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
             (BlockingPids, [pid]) => {
                 let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;

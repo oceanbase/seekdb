@@ -222,6 +222,7 @@ pub struct Session {
     statements: prepared::Statements,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
+    trigger_depth: std::cell::Cell<i32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -277,6 +278,7 @@ impl Session {
             statements: Default::default(),
             notices: Default::default(),
             block_depth: Default::default(),
+            trigger_depth: Default::default(),
         }
     }
 

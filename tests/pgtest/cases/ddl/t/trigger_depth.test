@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE nest(i int);
+CREATE TABLE depths(id serial, i int, d int);
+--delimiter //
+CREATE FUNCTION down() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO depths(i,d) VALUES(NEW.i,pg_trigger_depth());
+  IF NEW.i > 0 THEN INSERT INTO nest VALUES(NEW.i-1); END IF;
+  INSERT INTO depths(i,d) VALUES(-NEW.i,pg_trigger_depth());
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER visit BEFORE INSERT ON nest FOR EACH ROW EXECUTE FUNCTION down();
+SELECT pg_trigger_depth();
+INSERT INTO nest VALUES(2);
+SELECT * FROM depths ORDER BY id;
+SELECT pg_trigger_depth();
+--error 54001
+INSERT INTO nest VALUES(10000);
+SELECT pg_trigger_depth(),count(*) FROM nest;
+DROP TABLE nest,depths;
+DROP FUNCTION down();

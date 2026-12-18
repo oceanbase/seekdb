@@ -420,7 +420,7 @@ impl Session {
         let depth = self.block_depth.get();
         if depth >= 16 {
             return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                sql_error::SqlState::STATEMENT_TOO_COMPLEX,
                 "stack depth limit exceeded",
             )
             .into());
@@ -466,7 +466,7 @@ impl Session {
         let depth = self.block_depth.get();
         if depth >= 16 {
             return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "stack depth limit exceeded",
+                sql_error::SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded",
             ).into());
         }
         let resolver = access.resolver()?;
@@ -632,7 +632,7 @@ impl Session {
     }
 
     /// Adapt trigger arguments and the returned value at the PL boundary.
-    pub(in crate::session) fn invoke_trigger(
+    pub(in crate::session) fn execute_trigger_function(
         &self, tx: &engine::Transaction, call: crate::session::trigger::Call<'_>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<crate::session::trigger::Returned> {
@@ -644,7 +644,7 @@ impl Session {
         };
         let depth = self.block_depth.get();
         if depth >= 16 {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::STATEMENT_TOO_COMPLEX,
                 "stack depth limit exceeded").into());
         }
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
@@ -786,7 +786,7 @@ impl Session {
         started: std::time::Instant, depth: usize, caught: Option<&sql_error::Diagnostic>,
     ) -> error::Result<Option<Datum>> {
         if depth >= 16 {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::STATEMENT_TOO_COMPLEX,
                 "stack depth limit exceeded").into());
         }
         let tx = ddl.storage().transaction();
