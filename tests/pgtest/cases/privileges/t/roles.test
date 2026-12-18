@@ -1,0 +1,29 @@
+--disable_query_log
+-- CREATE ROLE / CREATE USER store PostgreSQL attributes; passwords become SCRAM verifiers.
+CREATE ROLE Alice LOGIN PASSWORD 'secret' VALID UNTIL '2030-01-01';
+SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit, rolvaliduntil, rolpassword IS NOT NULL AS scram FROM pg_authid WHERE rolname = 'alice';
+CREATE USER bob;
+SELECT rolcanlogin, rolconnlimit, rolpassword IS NULL AS nopassword FROM pg_authid WHERE rolname = 'bob';
+-- ALTER ROLE changes only the named attributes and can rename.
+ALTER ROLE bob RENAME TO robert;
+ALTER USER robert PASSWORD NULL NOLOGIN CONNECTION LIMIT 3 SUPERUSER;
+SELECT rolname, rolcanlogin, rolconnlimit, rolsuper, rolpassword IS NULL AS cleared FROM pg_authid WHERE rolname = 'robert';
+--enable_command_tag ONCE
+DROP ROLE alice, robert;
+SELECT count(*) FROM pg_authid;
+-- Name clashes, missing roles and the current role refuse the statement.
+--error 42710
+CREATE ROLE root;
+--error 42710
+ALTER ROLE root RENAME TO root;
+--error 42704
+DROP ROLE nobody;
+DROP ROLE IF EXISTS nobody;
+--error 0LP01
+DROP ROLE root;
+--error 42601
+ALTER ROLE root;
+--error 42601
+CREATE ROLE x SUPERUSER NOSUPERUSER;
+--error 42601
+ALTER ROLE root IN ROLE root;

@@ -1,0 +1,9 @@
+role	member	grantor	admin_option	inherit_option	set_option
+reader	alice	root	t	t	t
+reader	bob	alice	f	t	t
+count(*)
+0
+admin_option	inherit_option	set_option
+f	t	t
+count(*)
+0

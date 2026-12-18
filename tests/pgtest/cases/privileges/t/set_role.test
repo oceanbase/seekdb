@@ -1,0 +1,55 @@
+--disable_query_log
+SELECT current_user;
+SELECT session_user;
+SELECT current_role;
+SELECT user;
+CREATE ROLE alice LOGIN;
+CREATE ROLE bob;
+CREATE ROLE manager CREATEROLE;
+GRANT alice TO manager;
+--enable_command_tag ONCE
+SET ROLE alice;
+SELECT current_user;
+SELECT session_user;
+SET ROLE none;
+SELECT current_user;
+--enable_command_tag ONCE
+RESET ROLE;
+SET SESSION AUTHORIZATION alice;
+SELECT current_user;
+SELECT session_user;
+--enable_command_tag ONCE
+RESET SESSION AUTHORIZATION;
+SELECT current_user;
+SELECT session_user;
+-- A role without LOGIN cannot become the session user; an unknown role fails.
+--error 28000
+SET SESSION AUTHORIZATION bob;
+--error 42704
+SET ROLE nobody;
+-- Membership with the SET option is what allows a switch.
+SET ROLE manager;
+SET ROLE alice;
+RESET ROLE;
+-- Role changes follow the transaction.
+BEGIN;
+SET ROLE alice;
+SELECT current_user;
+ROLLBACK;
+SELECT current_user;
+BEGIN;
+SET LOCAL ROLE alice;
+SELECT current_user;
+COMMIT;
+SELECT current_user;
+-- `$user` in the search path follows the current role.
+CREATE SCHEMA alice;
+CREATE TABLE alice.t (id INT);
+INSERT INTO alice.t VALUES (1);
+--error 42P01
+SELECT id FROM t;
+SET ROLE alice;
+SELECT id FROM t;
+RESET ROLE;
+--error 42P01
+SELECT id FROM t;

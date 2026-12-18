@@ -1,0 +1,102 @@
+--disable_query_log
+CREATE TABLE t (id INT PRIMARY KEY, name TEXT);
+CREATE VIEW v AS SELECT id FROM t;
+CREATE SCHEMA s;
+CREATE TABLE s.w (id INT);
+CREATE ROLE alice LOGIN CREATEROLE;
+CREATE ROLE bob;
+GRANT SELECT (id), INSERT ON t TO alice, PUBLIC WITH GRANT OPTION;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO bob;
+GRANT USAGE, CREATE ON SCHEMA s TO alice;
+GRANT CONNECT, TEMP ON DATABASE test TO bob;
+REVOKE INSERT ON t FROM PUBLIC;
+REVOKE GRANT OPTION FOR SELECT ON t FROM alice;
+REVOKE ALL PRIVILEGES ON TABLE t FROM alice;
+REVOKE SELECT (id) ON t FROM alice, PUBLIC;
+REVOKE ALL ON SCHEMA s FROM alice RESTRICT;
+REVOKE CONNECT ON DATABASE test FROM PUBLIC;
+-- Privileges that the object kind lacks, unknown objects and unknown
+-- grantees fail before anything is written.
+--error 0LP01
+GRANT USAGE ON t TO alice;
+--error 0LP01
+GRANT CONNECT ON SCHEMA s TO alice;
+--error 0LP01
+GRANT SELECT (id) ON SCHEMA s TO alice;
+--error 0LP01
+GRANT SELECT (id) ON ALL TABLES IN SCHEMA public TO alice;
+--error 42P01
+GRANT SELECT ON missing TO alice;
+--error 3F000
+GRANT USAGE ON SCHEMA missing TO alice;
+--error 3D000
+GRANT CONNECT ON DATABASE missing TO alice;
+--error 3F000
+GRANT SELECT ON ALL TABLES IN SCHEMA missing TO alice;
+--error 42704
+GRANT SELECT ON t TO nobody;
+--error 42501
+GRANT SELECT ON pg_class TO alice;
+-- The grant option is checked against the current role.
+GRANT SELECT (id), UPDATE (id) ON t TO alice WITH GRANT OPTION;
+SET ROLE alice;
+--error 42501
+GRANT UPDATE (name) ON t TO bob;
+--error 42501
+GRANT SELECT ON t TO bob;
+GRANT SELECT (id) ON t TO bob WITH GRANT OPTION;
+REVOKE SELECT (id) ON t FROM bob;
+--error 42501
+GRANT SELECT ON pg_class TO bob;
+RESET ROLE;
+-- Default privileges are recorded per role, schema and object type.
+ALTER DEFAULT PRIVILEGES FOR ROLE root IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO alice WITH GRANT OPTION;
+ALTER DEFAULT PRIVILEGES FOR ROLE root IN SCHEMA public REVOKE INSERT ON TABLES FROM alice;
+ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO PUBLIC;
+SELECT r.rolname, d.defaclnamespace, defaclobjtype FROM pg_default_acl d JOIN pg_authid r ON r.oid = d.defaclrole ORDER BY defaclobjtype;
+--error 0LP01
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SCHEMAS TO alice;
+--error 3F000
+ALTER DEFAULT PRIVILEGES IN SCHEMA missing GRANT SELECT ON TABLES TO alice;
+SET ROLE alice;
+--error 42501
+ALTER DEFAULT PRIVILEGES FOR ROLE root GRANT SELECT ON TABLES TO alice;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;
+RESET ROLE;
+-- Role administration is checked against the current role as well.
+SET ROLE alice;
+--error 42501
+CREATE ROLE dave SUPERUSER;
+CREATE ROLE dave;
+GRANT dave TO bob;
+ALTER ROLE alice PASSWORD 'x';
+--error 42501
+ALTER ROLE bob VALID UNTIL '2030-01-01';
+--error 42501
+ALTER ROLE root RENAME TO boss;
+--error 42501
+ALTER ROLE bob RENAME TO bobby;
+ALTER ROLE dave RENAME TO david;
+--error 0LP01
+DROP ROLE alice;
+--error 42501
+DROP ROLE root;
+RESET ROLE;
+SET ROLE bob;
+--error 42501
+ALTER ROLE alice PASSWORD 'x';
+--error 42501
+CREATE ROLE dave;
+--error 42501
+GRANT alice TO bob;
+--error 42501
+DROP ROLE david;
+ALTER ROLE bob PASSWORD 'x';
+--error 42501
+ALTER ROLE bob LOGIN;
+RESET ROLE;
+SET ROLE alice;
+DROP ROLE bob;
+RESET ROLE;
+DROP ROLE david;
+SELECT count(*) FROM pg_authid;

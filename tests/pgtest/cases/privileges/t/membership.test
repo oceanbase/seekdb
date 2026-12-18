@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE ROLE reader;
+CREATE ROLE alice LOGIN;
+CREATE ROLE bob;
+CREATE ROLE carol;
+GRANT reader TO alice WITH ADMIN OPTION;
+SET ROLE alice;
+GRANT reader TO bob;
+-- Granting without the admin option, or naming an unknown role, fails.
+--error 42501
+GRANT alice TO bob;
+--error 42704
+GRANT reader TO nobody;
+--error 42704
+GRANT nobody TO bob;
+RESET ROLE;
+SELECT r.rolname AS role, m.rolname AS member, g.rolname AS grantor, admin_option, inherit_option, set_option FROM pg_auth_members mem JOIN pg_authid r ON r.oid = mem.roleid JOIN pg_authid m ON m.oid = mem.member JOIN pg_authid g ON g.oid = mem.grantor ORDER BY member, grantor;
+-- A cascading revoke also takes back the grants the member made.
+REVOKE reader FROM alice CASCADE;
+SELECT count(*) FROM pg_auth_members;
+GRANT reader TO carol WITH ADMIN OPTION;
+REVOKE ADMIN OPTION FOR reader FROM carol;
+SELECT admin_option, inherit_option, set_option FROM pg_auth_members;
+-- Revoking a membership that was never granted is a warning only.
+REVOKE reader FROM bob;
+-- Dropping a role drops every membership that names it.
+DROP ROLE carol;
+SELECT count(*) FROM pg_auth_members;

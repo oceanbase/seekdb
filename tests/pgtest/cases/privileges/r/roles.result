@@ -1,0 +1,9 @@
+rolname	rolsuper	rolinherit	rolcreaterole	rolcreatedb	rolcanlogin	rolreplication	rolbypassrls	rolconnlimit	rolvaliduntil	scram
+alice	f	t	f	f	t	f	f	-1	2030-01-01	t
+rolcanlogin	rolconnlimit	nopassword
+t	-1	t
+rolname	rolcanlogin	rolconnlimit	rolsuper	cleared
+robert	f	3	t	t
+DROP ROLE
+count(*)
+1
