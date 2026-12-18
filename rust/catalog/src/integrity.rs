@@ -77,6 +77,13 @@ impl Reader<'_> {
             }
             let database = self.require::<Database>(edge.dbid)?;
             let local = self.database(&database.datname)?;
+            if edge.deptype == "r" && edge.classid == Policy::DEF.oid {
+                let policy = local.require::<Policy>(edge.objid)?;
+                self.require::<Role>(edge.refobjid)?;
+                ensure(edge.refclassid == Role::DEF.oid && policy.polroles.trim_matches(['{', '}'])
+                    .split(',').any(|id| id == edge.refobjid.to_string()))?;
+                continue;
+            }
             if edge.deptype == "a" {
                 ensure(edge.refclassid == Role::DEF.oid)?;
                 let roles = match edge.classid {
@@ -623,6 +630,27 @@ impl Reader<'_> {
             self.require::<Namespace>(entry.pnnspid)?;
             ensure(edges.remove(&edge(address, Address::whole(Publication::DEF.oid, entry.pnpubid), Auto)))?;
             ensure(edges.remove(&edge(address, Address::namespace(entry.pnnspid), Auto)))?;
+        }
+        for p in self.all::<Policy>()? {
+            let address = Address::whole(Policy::DEF.oid, p.oid);
+            let owner = Address::relation(p.polrelid);
+            ensure(classes.contains_key(&p.polrelid) && p.polcmd == "*" && p.polpermissive == 1
+                && edges.remove(&edge(address, owner, Auto)))?;
+            let mut references = BTreeSet::new();
+            for text in [&p.polqual, &p.polwithcheck] {
+                if text.is_empty() { continue; }
+                let (exprs, refs) = query::codec::decode_expressions(p.polrelid, text.as_bytes(), &self.resolver())
+                    .map_err(|_| Error::InvalidCatalog)?;
+                ensure(exprs.len() == 1)?;
+                for dep in DependencyEdge::references(address, &refs, Some(p.polrelid))? {
+                    references.insert(dep.referenced);
+                }
+            }
+            for reference in references {
+                if reference != owner {
+                    ensure(edges.remove(&edge(address, reference, Normal)))?;
+                }
+            }
         }
         for t in self.all::<Trigger>()? {
             let address = Address::whole(Trigger::DEF.oid, t.oid);

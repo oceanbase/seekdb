@@ -1,0 +1,51 @@
+--disable_query_log
+create role shopper;
+create table products(id int primary key, label text);
+insert into products values(1,'a'),(2,'b');
+grant select,insert,update,delete on products to shopper;
+alter table products enable row level security;
+set role shopper;
+select count(*) from products;
+reset role;
+create policy odd_items on products to shopper using (id % 2 = 1);
+--kill
+--start
+set role shopper;
+select * from products;
+select count(*) from products where id=2;
+--error 42501
+insert into products values(4,'d');
+insert into products values(3,'c');
+update products set label='new';
+--error 42501
+update products set id=5+1 where id=1;
+delete from products where id=2;
+reset role;
+select * from products order by id;
+create role visitor;
+create policy visit on products to visitor using (id=2);
+--error 2BP01
+drop role visitor;
+drop owned by visitor;
+drop role visitor;
+drop policy odd_items on products;
+set role shopper;
+select count(*) from products;
+reset role;
+drop table products;
+drop role shopper;
+create role clerk;
+create table shelf(id int primary key, u int unique);
+insert into shelf values(1,1);
+alter table shelf enable row level security;
+create policy visible on shelf to clerk using(id>1) with check (u>0);
+grant all on shelf to clerk;
+set role clerk;
+--error 42501
+insert into shelf values(1,2) on conflict (id) do update set u=excluded.u;
+--error 42501
+insert into shelf values(2,1) on conflict (u) do update set id=excluded.id;
+reset role;
+select * from shelf;
+drop table shelf;
+drop role clerk;

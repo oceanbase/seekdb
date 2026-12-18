@@ -1178,6 +1178,14 @@ impl Writer<'_> {
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
+            id if id == Policy::DEF.oid => {
+                for dep in self.read.all::<SharedDependency>()? {
+                    if dep.dbid == Oid(self.read.db.0) && dep.classid == id && dep.objid == oid {
+                        self.remove(&dep)?;
+                    }
+                }
+                self.remove(&self.read.require::<Policy>(oid)?)?;
+            }
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
             id if id == Proc::DEF.oid => {
                 let row = self.read.require::<Proc>(oid)?;

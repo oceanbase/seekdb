@@ -15,6 +15,22 @@
 use super::Ddl;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn set_row_security(&self, table: catalog::TableName<'_>, enabled: bool) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.set_row_security(table, enabled)?))
+    }
+
+    pub fn create_policy(&self, table: catalog::TableName<'_>, name: &str, roles: &[catalog::Oid],
+        using: Option<query::Expr>, check: Option<query::Expr>) -> error::Result<()> {
+        self.execute(|edit| Ok(edit.create_policy(table, name, roles, using, check)?))
+    }
+
+    pub fn drop_policy(&self, table: catalog::TableName<'_>, name: &str) -> error::Result<()> {
+        self.execute(|edit| {
+            let root = edit.policy_for_drop(table, name)?;
+            self.delete_objects(&edit, &[root], catalog::DropBehavior::Restrict, &mut [])
+        })
+    }
+
     pub fn create_support(&self, name: catalog::TableName<'_>, definition: catalog::SupportDefinition) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_support(name, definition)?))
     }

@@ -320,7 +320,7 @@ impl Access<'_> {
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
                 // Point plans only store a relation version. Rebind the
                 // projection and predicate when grants are column-specific.
-                if r.is_view() || r.is_materialized_view() || r.is_partitioned_table() || r.has_ordinary_children()?
+                if r.policy_actor(self.actor()?, None)?.is_some() || r.is_view() || r.is_materialized_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()
                 {
                     Ok(None)
@@ -360,7 +360,7 @@ impl Access<'_> {
         self.read_relation(table_name(source)?, |r| {
             let access = r.column_access(self.actor()?, None, Privileges::SELECT, false)?;
             require_populated(&r)?;
-            Ok((r.open()?, access))
+            Ok((self.resolver()?.secure_rows(r.open()?, r.policy_actor(self.actor()?, None)?)?, access))
         })
     }
 
@@ -417,7 +417,8 @@ impl Access<'_> {
                         let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
                         let dest = self.locked_relation(target, mode, false, |r| {
                             r.authorize(self.actor()?, Some(relation.oid()), Privileges::INSERT)?;
-                            Ok(r.open_for_write(self.path)?)
+                            let actor = r.policy_actor(self.actor()?, Some(relation.oid()))?;
+                            Ok(self.resolver()?.secure_rows(r.open_for_write(self.path)?, actor)?)
                         })?
                             .filter(|r| r.oid() == rule.target).ok_or(
                                 engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
@@ -437,7 +438,8 @@ impl Access<'_> {
                     children.extend(family.leaves().iter().skip(1).cloned());
                 }
             }
-            Ok((relation.open_for_write(self.path)?, None))
+            let actor = relation.policy_actor(self.actor()?, None)?;
+            Ok((self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?, None))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         if table.is_system() {
@@ -531,7 +533,7 @@ pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Res
 }
 
 pub(crate) enum Source {
-    Stored(catalog::ScanSource, Snapshot),
+    Stored(catalog::ScanSource, Snapshot, Option<Oid>),
     Virtual(catalog::RelationVersion, VirtualSource),
     Common(catalog::RelationVersion, usize),
 }
@@ -554,7 +556,7 @@ impl ReadCatalog for &Access<'_> {
                 return Ok(ReadSource::Base(virtual_table(&r, view)?));
             }
             if !r.is_view() {
-                return Ok(ReadSource::Base(base_table(r, snapshot)?));
+                return Ok(ReadSource::Base(base_table(r, snapshot, self.actor()?, None)?));
             }
             Ok(ReadSource::View(view_metadata(&r)?))
         })
@@ -588,7 +590,7 @@ impl ReadCatalog for &Access<'_> {
                 }
                 Ok(ReadSource::View(Box::new(query)))
             } else {
-                Ok(ReadSource::Base(base_table(r, snapshot)?))
+                Ok(ReadSource::Base(base_table(r, snapshot, self.actor()?, via)?))
             }
         })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
@@ -596,9 +598,9 @@ impl ReadCatalog for &Access<'_> {
     fn prepare_scan(&mut self, source: Source, only: bool, filters: &[query::Predicate],
         virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<BindingId>
     {
-        let (source, snapshot) = match source {
+        let (source, snapshot, actor) = match source {
             Source::Common(version, slot) => return Ok(BindingId { version, source: ScanSource::Common(slot) }),
-            Source::Stored(source, snapshot) => (source, snapshot),
+            Source::Stored(source, snapshot, actor) => (source, snapshot, actor),
             Source::Virtual(version, source) => return Ok(BindingId { version, source: ScanSource::Virtual(source) }),
         };
         let resolver = self.instance.catalog()?.resolver(&snapshot);
@@ -610,6 +612,7 @@ impl ReadCatalog for &Access<'_> {
             _ => Vec::new(),
         };
         let table = source.open(resolver, only, &equal, virtuals)?;
+        let table = resolver.with_search_path(self.path).secure_rows(table, actor)?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
             // Lock only descendants actually included in the scan.
@@ -746,9 +749,10 @@ fn require_populated(relation: &catalog::ResolvedRelation<'_, '_>) -> error::Res
     Ok(())
 }
 
-fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot) -> error::Result<ReadTable<Source>> {
+fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, actor: Oid, via: Option<Oid>) -> error::Result<ReadTable<Source>> {
     require_populated(&relation)?;
     let name = relation.name().table.as_bytes().to_vec();
+    let policy = relation.policy_actor(actor, via)?;
     let catalog::ScanDefinition { mut columns, mut slots, virtuals, primary_key, hidden_key, source } = relation.scan_definition()?;
     // Explicit names can resolve system attributes. Star expansion and
     // NATURAL joins only use user attributes.
@@ -781,7 +785,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot) 
         virtuals, name, columns, slots, primary_key,
         ordinary_columns: true,
         fulltext_columns: false,
-        handle: Source::Stored(source, snapshot.clone()),
+        handle: Source::Stored(source, snapshot.clone(), policy),
     })
 }
 

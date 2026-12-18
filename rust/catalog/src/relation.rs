@@ -49,11 +49,18 @@ pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
     virtuals: query::VirtualColumns,
     pub has_rules: bool,
+    // None bypasses RLS. An empty policy list is default-deny.
+    pub(crate) policies: Option<Arc<[RowPolicy]>>,
     pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
     pub(crate) family: Option<Arc<[Relation]>>,
     pub(crate) mapping: Option<Arc<crate::partition::AttributeMap>>,
     pub(crate) ancestors: Option<Arc<[(Oid, crate::partition::PartitionMap)]>>,
     pub schema_name: Arc<str>,
+}
+
+pub(crate) struct RowPolicy {
+    pub using: Option<row_store::RowExpression>,
+    pub check: Option<row_store::RowExpression>,
 }
 
 pub struct RelationDescriptor {
@@ -285,6 +292,7 @@ impl Table {
             ancestors: Default::default(),
             has_rules: false,
             triggers: None,
+            policies: None,
             mapping: None,
             family: None,
             descriptor: Arc::new(RelationDescriptor {
@@ -356,6 +364,18 @@ impl Relation {
         let mut target = leaf.clone();
         target.triggers = self.triggers.clone();
         target
+    }
+
+    pub fn has_row_security(&self) -> bool { self.policies.is_some() }
+
+    pub fn policy_allows(&self, row: &[values::ScalarValue], new: bool) -> error::Result<bool> {
+        let Some(policies) = &self.policies else { return Ok(true) };
+        for policy in policies.iter() {
+            let expression = if new { policy.check.as_ref().or(policy.using.as_ref()) } else { policy.using.as_ref() };
+            let Some(expression) = expression else { return Ok(true) };
+            if expression.evaluate(row)? == values::ScalarValue::boolean(true) { return Ok(true); }
+        }
+        Ok(false)
     }
 
     pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
@@ -471,6 +491,7 @@ impl Relation {
             ancestors: Default::default(),
             has_rules: false,
             triggers: None,
+            policies: None,
             mapping: None,
             family: None,
             descriptor: Arc::new(RelationDescriptor {

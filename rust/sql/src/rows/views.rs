@@ -91,7 +91,7 @@ impl Access<'_> {
                         // The caller's own SELECT grants govern error details,
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
-                        base: relation.open_for_write(self.path)?,
+                        base: self.resolver()?.secure_rows(relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?)?,
                         actions: Vec::new(),
                         views: Vec::new(),
                     }

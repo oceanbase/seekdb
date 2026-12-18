@@ -555,6 +555,11 @@ impl Writer<'_> {
                 }
             }
         }
+        self.add_role_edges(db, object, roles, "a")
+    }
+
+    pub(super) fn add_role_edges(self, db: DatabaseId, object: ObjectAddress, roles: BTreeSet<Oid>,
+        kind: &str) -> Result<(), Error> {
         // Shared grants share the database/role OID allocator. Using a
         // local OID here would collide across databases in pg_shdepend.
         let allocator = Writer {
@@ -570,7 +575,7 @@ impl Writer<'_> {
                 objsubid: i64::from(object.sub_id),
                 refclassid: Role::DEF.oid,
                 refobjid: role,
-                deptype: "a".into(),
+                deptype: kind.into(),
             })?;
         }
         Ok(())

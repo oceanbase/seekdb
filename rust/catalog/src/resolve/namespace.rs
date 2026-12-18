@@ -283,6 +283,40 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((access, class.accepts(ty))))
     }
 
+    /// Attach policies only to this statement's relation, never to a
+    /// shared descriptor. RI actions use the owner's unfiltered relation.
+    pub fn secure_rows(self, mut table: Relation, actor: Option<Oid>) -> Result<Relation> {
+        let Some(actor) = actor else { return Ok(table) };
+        let mut policies = Vec::new();
+        let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let compile = |text: &str| -> Result<Option<row_store::RowExpression>> {
+            if text.is_empty() { return Ok(None); }
+            let (exprs, _) = query::codec::decode_expressions(table.oid(), text.as_bytes(), &self)
+                .map_err(|_| Error::InvalidCatalog)?;
+            let [mut expr] = exprs.try_into().map_err(|_| Error::InvalidCatalog)?;
+            for id in expr.called_functions() { self.require_execute(id)?; }
+            table.virtual_columns().expand_row(&mut expr);
+            Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
+        };
+        for policy in self.reader.children::<Policy>(Oid(3258), table.oid())? {
+            let mut applies = false;
+            for id in policy.polroles.trim_matches(['{', '}']).split(',') {
+                let role = Oid(id.parse().map_err(|_| Error::InvalidCatalog)?);
+                if role == Oid::INVALID || self.reader.role_privilege(actor, role, "USAGE")? {
+                    applies = true;
+                    break;
+                }
+            }
+            if applies {
+                policies.push(crate::relation::RowPolicy {
+                    using: compile(&policy.polqual)?, check: compile(&policy.polwithcheck)?,
+                });
+            }
+        }
+        table.policies = Some(policies.into());
+        Ok(table)
+    }
+
     pub fn native_btree_order(self, oid: Oid) -> Result<bool> {
         if oid < Oid(crate::FIRST) { return Ok(false); }
         let class = self.reader.require::<OperatorClass>(oid)?;
@@ -491,6 +525,15 @@ impl<'n> ResolvedRelation<'_, 'n> {
         check_reads: bool,
     ) -> Result<Option<crate::ColumnAccess>> {
         self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
+    }
+
+    pub fn policy_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Option<Oid>> {
+        if self.class.relrowsecurity == 0 { return Ok(None); }
+        let user = self.effective_actor(actor, via)?;
+        if self.reader.role_privilege(user, self.class.relowner, "USAGE")? {
+            return Ok(None);
+        }
+        Ok(Some(user))
     }
 
     fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {

@@ -24,7 +24,7 @@ pub(super) fn choose(
     table: &BindingId,
     filter: &[Predicate],
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
-    if table.is_virtual() {
+    if table.is_virtual() || access.resolve(table)?.has_row_security() {
         return Ok(None);
     }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));

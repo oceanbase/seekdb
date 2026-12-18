@@ -287,6 +287,7 @@ impl Writer<'_> {
 /// One execution of a write plan. Nested rules, COPY and referential
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
+    pub(crate) probing_conflict: bool,
     pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -297,11 +298,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, probing_conflict: false, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, view: None }
+        StatementRows { writer: self, probing_conflict: false, view: None }
     }
 }
 
@@ -324,6 +325,7 @@ impl StatementRows<'_, '_> {
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
+        check_policy(target, storage, row)?;
         let insert = || self.writer.rows.insert(leaf, row);
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         if let Some(targets) = arbiters {
@@ -390,6 +392,14 @@ impl StatementRows<'_, '_> {
     }
 }
 
+fn check_policy(target: &Relation, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+    if target.has_row_security() && !target.policy_allows(&leaf.parent_values(row)?, true)? {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+            format!(r#"new row violates row-level security policy for table "{}""#, target.name)).into());
+    }
+    Ok(())
+}
+
 impl StatementWriter for StatementRows<'_, '_> {
     type Storage = Relation;
     const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
@@ -419,7 +429,9 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .engine
                 .read(leaf.leaf()?.base.tablet, self.writer.snapshot, None)?;
             let mut rows = scan(storage, leaf, &read, selection)?;
-            while let Some(row) = rows.advance()? {
+            // The conflict guard checks USING on the conflicting row before
+            // evaluating user expressions. Hiding it here would cause a retry.
+            while let Some(row) = if self.probing_conflict { rows.advance_for_arbiter()? } else { rows.advance()? } {
                 consume(row)?;
             }
         }
@@ -516,6 +528,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 return Ok(false);
             }
         }
+        check_policy(storage, dest, after)?;
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         // A key-share holder allows non-key changes. Use final values

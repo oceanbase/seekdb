@@ -433,6 +433,35 @@ impl Session {
                 }
                 "DROP PUBLICATION"
             }
+            Policy(name, action) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let relation = resolver.relation(opclass::object_name(&name)?)?.ok_or(catalog::Error::TableNotFound)?;
+                let name = relation.name();
+                match action {
+                    parser::PolicyAction::Enable(enabled) => {
+                        ddl.set_row_security(name, enabled)?;
+                        "ALTER TABLE"
+                    }
+                    parser::PolicyAction::Drop(policy) => {
+                        ddl.drop_policy(name, std::str::from_utf8(policy)?)?;
+                        "DROP POLICY"
+                    }
+                    parser::PolicyAction::Create { name: policy, roles, using, check } => {
+                        let table = relation.open()?;
+                        let mut ids = Vec::new();
+                        for role in roles {
+                            let user = std::str::from_utf8(role.as_text())?;
+                            ids.push(if user == "public" { catalog::Oid::INVALID } else { resolver.role_id(user)? });
+                        }
+                        if ids.is_empty() { ids.push(catalog::Oid::INVALID); }
+                        let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Check);
+                        ddl.create_policy(name, std::str::from_utf8(policy)?, &ids,
+                            using.map(bind).transpose()?, check.map(bind).transpose()?)?;
+                        "CREATE POLICY"
+                    }
+                }
+            }
             Privileges(syntax) => {
                 use sql_types::postgres::acl::Privileges as Modes;
                 let mut columns = Vec::new();

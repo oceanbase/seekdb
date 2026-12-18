@@ -161,7 +161,14 @@ impl Session {
                     report.hint = Some("To enable copying to a view, provide an INSTEAD OF INSERT trigger.".into());
                     return Err(report.into());
                 }
-                (access.resolve(&write.handle)?, Some(write), None)
+                let table = access.resolve(&write.handle)?;
+                if table.has_row_security() {
+                    let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "COPY FROM not supported with row-level security");
+                    report.hint = Some("Use INSERT statements instead.".into());
+                    return Err(report.into());
+                }
+                (table, Some(write), None)
             }
         };
         let fields = fields(&table, syntax.columns)?;
@@ -304,6 +311,7 @@ impl Session {
             }
             let functions = super::functions::Calls::new(self, &access);
             while let Some(row) = rows.advance()? {
+                if !copy.table.policy_allows(row.values(), false)? { continue; }
                 if copy.json {
                     output.write_all(b"{")?;
                     for (index, field) in copy.fields.iter().enumerate() {

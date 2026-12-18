@@ -225,6 +225,11 @@ impl Reader<'_> {
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;
+        if edge.classid == Policy::DEF.oid {
+            let policy = local.require::<Policy>(edge.objid)?;
+            let table = local.require::<Class>(policy.polrelid)?;
+            return Ok(format!("target of policy {} on table {}", policy.polname, table.relname));
+        }
         let object = if edge.classid == DefaultAcl::DEF.oid {
             let acl = local.require::<DefaultAcl>(edge.objid)?;
             let kind = acl.kind()?.plural();

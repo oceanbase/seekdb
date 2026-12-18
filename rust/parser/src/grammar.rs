@@ -3413,6 +3413,20 @@ peg::parser! {
                 args.extend(exists);
                 Node::new(Kind::DropCast, args).value(behavior)
             }
+            / enabled(mode.postgres) kw("alter") kw("table") name:relation_name()
+                enable:(kw("enable") { true } / kw("disable") { false }) kw("row") kw("level") kw("security") {?
+                Ok(Node::new(Kind::RowSecurity, vec![Node::relation(name)?]).value(enable.into()))
+            }
+            / enabled(mode.postgres) kw("create") kw("policy") name:ident() kw("on") table:relation_name()
+                (kw("for") kw("all"))? roles:(kw("to") roles:pg_role_names() { roles })?
+                using:(kw("using") "(" _ e:expr(0) ")" _ { e })?
+                check:(kw("with") kw("check") "(" _ e:expr(0) ")" _ { e })? {?
+                Ok(Node::new(Kind::CreatePolicy, vec![Node::relation(table)?, Node::name(name),
+                    Node::new(Kind::Users, roles.unwrap_or_default()), Node::optional(using), Node::optional(check)]))
+            }
+            / enabled(mode.postgres) kw("drop") kw("policy") name:ident() kw("on") table:relation_name() {?
+                Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]))
+            }
             / enabled(mode.postgres) kw("create") kw("operator") kw("family") name:relation_name() kw("using") method:ident() {?
                 Ok(Node::new(Kind::CreateOperatorFamily, vec![Node::relation(name)?, Node::name(method)]))
             }

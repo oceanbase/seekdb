@@ -2842,6 +2842,28 @@ pub enum PartitionAction<'a> {
     Finalize,
 }
 
+pub enum PolicyAction<'a> {
+    Enable(bool),
+    Drop(&'a [u8]),
+    Create { name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
+}
+
+impl Node {
+    pub fn row_security(&self) -> Option<(TableNameSyntax<'_>, PolicyAction<'_>)> {
+        let action = match self.kind {
+            Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
+            Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
+            Kind::CreatePolicy => PolicyAction::Create {
+                name: self.children[1].as_text(), roles: &self.children[2].children,
+                using: self.children.get(3).filter(|n| n.kind != Kind::Missing),
+                check: self.children.get(4).filter(|n| n.kind != Kind::Missing),
+            },
+            _ => return None,
+        };
+        Some((TableNameSyntax::from_relation(&self.children[0]), action))
+    }
+}
+
 pub enum StatementTrigger<'a> {
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
     Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], old_table: Option<&'a [u8]>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },

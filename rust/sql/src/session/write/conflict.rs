@@ -317,6 +317,10 @@ impl Conflict {
             return Ok(inserted);
         };
         let mut image = table.route(&candidate)?.parent_values(&excluded)?;
+        if !table.policy_allows(&image, false)? {
+            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                format!(r#"new row violates row-level security policy for table "{}""#, table.name)).into());
+        }
         if !inserted {
             for (slot, program) in &self.excluded {
                 let value = program.evaluate(&image)?;
@@ -359,14 +363,21 @@ impl Conflict {
                 &combined
             };
             let mut found = false;
-            let (matched, _) = executor::execute_write_checked(
+            writer.probing_conflict = table.has_row_security();
+            let result = executor::execute_write_checked(
                 &update.operation, values, writer, table, eval, control, |writer, before| {
+                    if !table.policy_allows(before.values(), false)? {
+                        return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                            format!(r#"target row violates row-level security policy (USING expression) for table "{}""#, table.name)).into());
+                    }
                     found = true;
                     if self.guard.is_empty() { return Ok(true); }
                     let leaf = table.route(before.values())?;
                     writer.writer.reserve_old_key(leaf, &leaf.leaf_values(before.values())?)?;
                     Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
-                })?;
+                });
+            writer.probing_conflict = false;
+            let (matched, _) = result?;
             if !found {
                 // A concurrent transaction committed after the statement snapshot.
                 return Err(engine::TransactionError::Outcome(

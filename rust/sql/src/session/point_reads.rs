@@ -207,7 +207,7 @@ fn compile_template(
     ).ok()?;
     let base = analyzed.single_base_table()?;
     base.primary_key?;
-    let crate::rows::Source::Stored(source, _) = &base.handle else { return None };
+    let crate::rows::Source::Stored(source, _, None) = &base.handle else { return None };
     if source.is_partitioned() {
         return None;
     }

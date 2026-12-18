@@ -102,7 +102,7 @@ impl Access<'_> {
         });
         // Sorted system slots follow all stored columns. The physical key
         // travels separately even when no user values are selected.
-        let slots = slots.map(|s| &s[..s.partition_point(|&i| i < layout.len())]);
+        let slots = slots.filter(|_| !table.has_row_security()).map(|s| &s[..s.partition_point(|&i| i < layout.len())]);
         let reads = self.binding(version)?
             .leaves()
             .map(|(i, leaf)| {
@@ -127,19 +127,26 @@ impl Access<'_> {
 }
 
 pub(super) struct LeafCursor<'a> {
-    parent: &'a RowLayout,
+    parent: &'a Relation,
     table: &'a Relation,
     rows: crate::RowCursor<'a>,
 }
 
 impl<'a> LeafCursor<'a> {
+    pub(super) fn advance_for_arbiter(&mut self) -> error::Result<Option<values::Row>> {
+        Ok(self.rows.advance()?.map(|row| self.table.parent_row(self.parent.codec().layout(), row)).transpose()?)
+    }
+
     pub(super) fn advance(&mut self) -> error::Result<Option<values::Row>> {
         Ok(self.advance_with_writer()?.map(|(row, _)| row))
     }
 
     fn advance_with_writer(&mut self) -> error::Result<Option<(values::Row, Option<u32>)>> {
-        let Some((row, writer)) = self.rows.advance_with_writer()? else { return Ok(None) };
-        Ok(Some((self.table.parent_row(self.parent, row)?, writer)))
+        while let Some((row, writer)) = self.rows.advance_with_writer()? {
+            let row = self.table.parent_row(self.parent.codec().layout(), row)?;
+            if self.parent.policy_allows(row.values(), false)? { return Ok(Some((row, writer))); }
+        }
+        Ok(None)
     }
 }
 
@@ -155,7 +162,7 @@ pub(super) fn scan<'a>(
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
     };
     Ok(LeafCursor {
-        parent: parent.codec().layout(),
+        parent,
         table,
         rows: row_store::scan(table.codec(), read, first, last)?,
     })

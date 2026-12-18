@@ -163,6 +163,7 @@ impl CatalogEdit<'_> {
 
         let mut roots = BTreeSet::new();
         let mut grants = BTreeSet::new();
+        let mut policies = BTreeSet::new();
         for edge in read.all::<SharedDependency>()? {
             let shared_acl = edge.dbid == Oid::INVALID
                 && edge.classid == Database::DEF.oid
@@ -175,6 +176,12 @@ impl CatalogEdit<'_> {
                 continue;
             }
             match edge.deptype.as_str() {
+                "r" if edge.classid == Policy::DEF.oid => {
+                    if target.is_none() {
+                        policies.insert(edge.objid);
+                        writer.remove(&edge)?;
+                    }
+                }
                 "o" => {
                     roots.insert(ObjectAddress::whole(edge.classid, edge.objid));
                 }
@@ -182,6 +189,19 @@ impl CatalogEdit<'_> {
                     grants.insert(ObjectAddress::whole(edge.classid, edge.objid));
                 }
                 _ => return Err(Error::InvalidCatalog),
+            }
+        }
+        for id in policies {
+            let old = read.require::<Policy>(id)?;
+            self.lock_relation_path(read.require::<Class>(old.polrelid)?, AccessExclusive)?;
+            let members = old.polroles.trim_matches(['{', '}']).split(',')
+                .filter(|s| !sources.iter().any(|id| *s == id.to_string())).collect::<Vec<_>>();
+            if members.is_empty() {
+                roots.insert(ObjectAddress::whole(Policy::DEF.oid, id));
+            } else {
+                let mut new = old.clone();
+                new.polroles = format!("{{{}}}", members.join(","));
+                writer.change(Some(&old), Some(&new))?;
             }
         }
         for &object in &roots {
@@ -203,6 +223,7 @@ impl CatalogEdit<'_> {
         let read = writer.read;
         let id = object.object_id;
         match object.class_id {
+            kind if kind == Policy::DEF.oid && target.is_none() => {}
             kind if kind == Class::DEF.oid => {
                 let row = self.lock_relation_path(read.require::<Class>(id)?, AccessExclusive)?;
                 if let Some(owner) = target {
