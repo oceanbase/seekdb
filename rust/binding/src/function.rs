@@ -102,7 +102,7 @@ impl<'sql> CallInput<'sql> {
                 "greatest" | "least" if context.catalog_types => {
                     return Some(OperandInput::MinMax(syntax.name == "greatest", arguments.into()))
                 }
-                "coalesce" => return Some(OperandInput::Coalesce(arguments.into())),
+                "coalesce" => return Some(OperandInput::Coalesce(arguments.into(), syntax.arguments)),
                 "nullif" => return Some(OperandInput::NullIf(arguments.into())),
                 _ => {}
             }

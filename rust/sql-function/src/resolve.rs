@@ -16,7 +16,7 @@
 //! input type OIDs. None denotes an unknown literal or untyped parameter.
 
 mod coercion;
-pub use coercion::{conversion_path, ConversionPath};
+pub use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
 
 use sql_types::postgres::{
     routines::{CallName, Cast, Coercion, Routine},
@@ -244,6 +244,11 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         if hidden_by_fixed_signature(routine, &candidates, inputs.len()) {
             continue;
         }
+        if let Some(proc) = routine.builtin().filter(|p| p.args.contains(&Oid::ANYCOMPATIBLEARRAY)) {
+            if compatible_array(catalog, proc.args, inputs)?.is_none() {
+                continue;
+            }
+        }
         let mut array = None;
         let mut score = (0, 0);
         let mut conversions = Vec::with_capacity(inputs.len());
@@ -252,10 +257,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
             conversions.push(match source {
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
-                    let Some(element) = inputs.iter().flatten().find_map(|t| t.array_element()) else { continue 'candidate };
-                    if ty.category() == "A" || (ty != element && conversion_path(catalog, ty, element, Coercion::Implicit)?.is_none()) {
-                        continue 'candidate;
-                    }
+                    if ty.category() == "A" { continue 'candidate; }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
@@ -270,7 +272,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
                         if ty.category() != "A"
-                            || array.replace(ty).is_some_and(|previous| previous != ty)
+                            || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;
                         }

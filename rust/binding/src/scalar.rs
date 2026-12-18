@@ -58,7 +58,7 @@ pub(crate) enum OperandInput<'sql> {
     ArrayComparison(&'sql str, bool, Box<[Self]>),
     ArraySubquery(Box<Self>),
     MinMax(bool, Box<[Self]>),
-    Coalesce(Box<[Self]>),
+    Coalesce(Box<[Self]>, &'sql [Node]),
     NullIf(Box<[Self]>),
     MatchAgainst(parser::FulltextMode, &'sql [Node], Box<Self>),
     ElasticMatch {
@@ -67,7 +67,7 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
+    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize),
     Call(Box<crate::function::CallInput<'sql>>),
     Collate {
         value: Box<Self>,
@@ -312,7 +312,7 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some((value, schema, name, params)) = node.named_cast() {
             let operand = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::NamedCast(Box::new(operand), schema, name, params));
+            return Some(Self::NamedCast(Box::new(operand), schema, name, params, crate::boolean::offset(value)));
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
@@ -359,7 +359,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
+            | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
             Self::ArraySubquery(value) | Self::Field(value, ..) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
@@ -576,7 +576,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 return crate::overload::anonymous_record(fields).map(Some);
             }
-            Self::NamedCast(value, schema, name, modifiers) => {
+            Self::NamedCast(value, schema, name, modifiers, offset) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 // An explicit target supplies the element type before unknown
                 // literals and parameters default to text, even for ARRAY[].
@@ -605,7 +605,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                 }
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers).map(Some);
+                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset).map(Some);
             }
             Self::BinaryOperator { schema, symbol, operands } => {
                 let [left, right] = &**operands;
@@ -642,7 +642,7 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(operands) => {
+            | Self::Coalesce(operands, _) | Self::NullIf(operands) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
@@ -678,7 +678,9 @@ impl<'sql> OperandInput<'sql> {
                 if matches!(self, Self::NullIf(_)) {
                     return crate::overload::null_if(catalog, values).map(Some);
                 }
-                let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
+                let Self::Coalesce(_, source) = self else { return Err(sql_error::unsupported()) };
+                let ty = crate::overload::common_at(catalog, &mut values.iter_mut().collect::<Vec<_>>(),
+                    "COALESCE", |i| source.get(i).map(crate::boolean::offset))?;
                 Expr::Coalesce {
                     operands: values.into(),
                     return_type: ty.sql_type,

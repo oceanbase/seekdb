@@ -27,6 +27,7 @@ pub(crate) struct CaseInput<'sql> {
     operand: Option<OperandInput<'sql>>,
     arms: Vec<(OperandInput<'sql>, usize, OperandInput<'sql>)>,
     otherwise: OperandInput<'sql>,
+    source: &'sql Node,
 }
 
 impl<'sql> CaseInput<'sql> {
@@ -49,6 +50,7 @@ impl<'sql> CaseInput<'sql> {
             operand,
             arms,
             otherwise,
+            source: node,
         })
     }
 
@@ -112,7 +114,11 @@ impl<'sql> CaseInput<'sql> {
         if let Some(builtins) = catalog.builtins() {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
-            let result = crate::overload::common(builtins, values, "CASE")?;
+            let result = crate::overload::common_at(builtins, &mut values.collect::<Vec<_>>(), "CASE", |i| {
+                let syntax = self.source.case_expression()?;
+                let expr = if i == 0 { syntax.otherwise()? } else { syntax.arms().nth(i - 1)?.1 };
+                Some(crate::boolean::offset(expr))
+            })?;
             bound.return_type = Some(result.sql_type);
             bound.nullable = result.nullable;
             return Ok(Some(Expr::Case(Box::new(bound))));

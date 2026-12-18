@@ -37,7 +37,10 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     if from == to {
         return Ok(Some(ConversionPath::Identity));
     }
-    if let Some(rule) = catalog.cast(from, to)?.filter(|rule| rule.context <= context) {
+    if let Some(rule) = catalog
+        .cast(from, to)?
+        .filter(|rule| rule.context <= context)
+    {
         return Ok(Some(ConversionPath::Catalog(rule)));
     }
     if from == Oid::INT2_VECTOR && to == Oid::INT2_ARRAY {
@@ -47,7 +50,10 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     // Vector types have a distinct external representation.
     let array = (to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
         || (matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
-            && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY));
+            && matches!(
+                from,
+                Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
+            ));
     if array {
         if let (Some(src), Some(dst)) = (from.array_element(), to.array_element()) {
             return Ok(conversion_path(catalog, src, dst, context)?.map(|_| ConversionPath::Array));
@@ -56,4 +62,70 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     let io = (context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
         || (context == Coercion::Explicit && catalog.preference(from)?.0 == b'S');
     Ok(io.then_some(ConversionPath::InputOutput))
+}
+
+/// One step of PostgreSQL's select_common_type. Check the entire set
+/// for coercibility once the final candidate is known.
+pub fn common_candidate<C: FunctionCatalog + ?Sized>(
+    catalog: &C,
+    current: Oid,
+    next: Oid,
+) -> Result<Option<Oid>, C::Error> {
+    if current == next {
+        return Ok(Some(current));
+    }
+    let (category, preferred) = catalog.preference(current)?;
+    if category != catalog.preference(next)?.0 {
+        return Ok(None);
+    }
+    let advance = !preferred
+        && conversion_path(catalog, current, next, Coercion::Implicit)?.is_some()
+        && conversion_path(catalog, next, current, Coercion::Implicit)?.is_none();
+    Ok(Some(if advance { next } else { current }))
+}
+
+/// Extract actual element types from both scalar and array positions.
+/// PostgreSQL's compatible family permits widening, unlike anyarray.
+pub fn compatible_array<C: FunctionCatalog + ?Sized>(
+    catalog: &C,
+    args: &[Oid],
+    inputs: &[Option<Oid>],
+) -> Result<Option<Oid>, C::Error> {
+    let mut element = None;
+    for (&declared, &actual) in args.iter().zip(inputs) {
+        let Some(actual) = actual else { continue };
+        let next = match declared {
+            Oid::ANYCOMPATIBLEARRAY => {
+                let Some(ty) = actual.array_element() else {
+                    return Ok(None);
+                };
+                ty
+            }
+            Oid::ANYCOMPATIBLE => actual,
+            _ => continue,
+        };
+        element = match element {
+            Some(current) => common_candidate(catalog, current, next)?,
+            None => Some(next),
+        };
+        if element.is_none() {
+            return Ok(None);
+        }
+    }
+    let element = element.unwrap_or(Oid::TEXT);
+    let Some(array) = element.array_type() else {
+        return Ok(None);
+    };
+    for (&declared, &actual) in args.iter().zip(inputs) {
+        let Some(actual) = actual else { continue };
+        let target = match declared {
+            Oid::ANYCOMPATIBLEARRAY => array,
+            Oid::ANYCOMPATIBLE => element,
+            _ => continue,
+        };
+        if conversion_path(catalog, actual, target, Coercion::Implicit)?.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(array))
 }

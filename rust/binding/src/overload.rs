@@ -45,6 +45,10 @@ impl<'a> InputType<'a> {
     pub(super) fn of(expr: &'a Expr) -> Self {
         match expr {
             Expr::Literal(lit) if lit.form == LiteralForm::Text => Self::String(&lit.bytes),
+            Expr::Collate { value, target } => match Self::of(value) {
+                unknown @ (Self::String(_) | Self::Null) => unknown,
+                _ => Self::Known(target),
+            },
             Expr::Null => Self::Null,
             Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Self::Parameter(*index),
             Expr::Row(_) => Self::Row,
@@ -181,10 +185,14 @@ pub(crate) fn collate(
     let oid = catalog.collation_oid(name)?.ok_or_else(|| {
         Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!("collation \"{name}\" does not exist"))
     })?;
-    if matches!(value, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. })) {
+    if matches!(value, Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. })) {
         value = coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Implicit)?;
     }
-    let source = value.sql_type().ok_or_else(sql_error::unsupported)?;
+    let source = if matches!(value, Expr::Null) {
+        Oid::TEXT.sql_type()
+    } else {
+        value.sql_type().ok_or_else(sql_error::unsupported)?
+    };
     let target = source.with_collation_oid(oid).ok_or_else(|| {
         let name = source.builtin().map_or("this type", |ty| ty.display_name());
         Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!("collations are not supported by type {name}"))
@@ -250,18 +258,9 @@ pub(super) fn common_at(
             candidate = Some(next);
             continue;
         };
-        if current == next {
-            continue;
-        }
-        let (category, preferred) = catalog.preference(current)?;
-        if category != catalog.preference(next)?.0 {
+        candidate = resolve::common_candidate(catalog, current, next)?;
+        if candidate.is_none() {
             return Err(mismatch(current, next, index)?);
-        }
-        if !preferred
-            && allowed(catalog, current, next, Coercion::Implicit)?
-            && !allowed(catalog, next, current, Coercion::Implicit)?
-        {
-            candidate = Some(next);
         }
     }
     let target = candidate.unwrap_or(Oid::TEXT);
@@ -287,6 +286,9 @@ pub(super) fn common_at(
             if !allowed(catalog, from, target, Coercion::Implicit)? {
                 return Err(mismatch(from, target, index)?);
             }
+        }
+        if let InputType::String(bytes) = InputType::of(expr) {
+            validate_input(bytes, target, position(index))?;
         }
         coerce_common(catalog, expr, &result)?;
     }
@@ -410,6 +412,13 @@ pub(crate) fn coerce(
     target: SqlType,
     context: Coercion,
 ) -> error::Result<Expr> {
+    if target.collation_oid() == Oid::INVALID
+        && matches!(InputType::of(&value), InputType::String(_) | InputType::Null)
+    {
+        while let Expr::Collate { value: inner, .. } = value {
+            value = *inner;
+        }
+    }
     if target.range_subtype().is_some() {
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         if matches!(value, Expr::Null) { return Ok(value); }
@@ -532,12 +541,37 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
     })
 }
 
+/// Validate immutable built-in input functions, even for dead branches.
+/// Keep the original expression for deparsing and dependency tracking.
+fn validate_input(bytes: &[u8], target: Oid, position: Option<usize>) -> error::Result<()> {
+    use sql_function::FunctionError;
+    if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8) {
+        return Ok(());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+    let name = target.display_name();
+    let report = match sql_function::conversion::postgres_input(text.to_owned(), target, -1) {
+        Ok(_) => return Ok(()),
+        Err(FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange) =>
+            Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                format!(r#"value "{text}" is out of range for type {name}"#)),
+        Err(FunctionError::Function(report)) => *report,
+        Err(_) => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input syntax for type {name}: "{text}""#)),
+    };
+    Err(match position {
+        Some(offset) => report.at_offset(offset).into(),
+        None => report.into(),
+    })
+}
+
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
     value: Expr,
     schema: Option<&str>,
     name: &str,
     modifiers: &[parser::Node],
+    offset: usize,
 ) -> error::Result<Expr> {
     let oid = cast_type_oid(catalog, schema, name)?;
     let Some(builtin) = Oid::as_builtin(oid) else {
@@ -602,6 +636,9 @@ pub(crate) fn explicit(
         _ => None,
     }.ok_or_else(invalid)?;
     let target = result_collation(target, std::iter::once(&value))?;
+    if let InputType::String(bytes) = InputType::of(&value) {
+        validate_input(bytes, builtin, Some(offset))?;
+    }
     coerce(catalog, value, target, Coercion::Explicit)
 }
 
@@ -1134,24 +1171,7 @@ fn apply_signature(
             .zip(inputs)
             .find_map(|(arg, input)| if *arg == Oid::ANYARRAY { *input } else { None });
     let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
-            // Resolve the common element once. Untyped array inputs take
-            // their element type from a typed scalar, or text if all unknown.
-            let mut array = None;
-            let mut scalar = None;
-            for (declared, actual) in proc.args.iter().zip(inputs) {
-                let Some(ty) = *actual else { continue };
-                if *declared == Oid::ANYCOMPATIBLEARRAY {
-                    if array.replace(ty).is_some_and(|old| old != ty) {
-                        return Err(sql_error::unsupported());
-                    }
-                } else if *declared == Oid::ANYCOMPATIBLE {
-                    scalar = Some(ty);
-                }
-            }
-            match array {
-                Some(array) => array,
-                None => scalar.unwrap_or(Oid::TEXT).array_type().ok_or_else(sql_error::unsupported)?,
-            }
+        resolve::compatible_array(catalog, proc.args, inputs)?.ok_or_else(sql_error::unsupported)?
     } else { Oid::INVALID };
     let result = match proc.result {
         Oid::ANYARRAY => inputs[0]
