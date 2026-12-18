@@ -640,13 +640,11 @@ impl WritePlan {
         input: MutationInput<'_>,
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
-        mut merge: Option<&mut MergeRows>,
+        merge: Option<&mut MergeRows>,
     ) -> error::Result<u64> {
         let mut affected = std::collections::HashSet::new();
-        let parameters = input.parameters;
-        if matches!(input.batch, WriteBatch::Empty) { return Ok(0); }
-        let external = parameters;
-        let mut apply = |parameters: &[ScalarValue]| {
+        let external = input.parameters;
+        self.for_inputs(access, target, input, eval, control, merge, |parameters| {
             let table = match target {
                 Target::View(view) => {
                     let input_batch = input.batch;
@@ -694,7 +692,23 @@ impl WritePlan {
                 return Ok(result);
             }
             self.target.execute_joined(writer, table, parameters, width, eval, control)
-        };
+        })
+    }
+
+    /// A rule action uses the original query inputs, including joins.
+    /// Keep source iteration and duplicate-target handling in one place.
+    fn for_inputs(
+        &self,
+        access: &Access<'_>,
+        target: Target<'_>,
+        input: MutationInput<'_>,
+        eval: scalar::EvalContext<'_>,
+        control: ExecContext<'_>,
+        mut merge: Option<&mut MergeRows>,
+        mut apply: impl FnMut(&[ScalarValue]) -> error::Result<(u64, u64)>,
+    ) -> error::Result<u64> {
+        let parameters = input.parameters;
+        if matches!(input.batch, WriteBatch::Empty) { return Ok(0); }
         if let Some(row) = input.source {
             return apply(row).map(|counts| self.target.affected(counts));
         }
@@ -744,7 +758,7 @@ impl WritePlan {
         }
         if let (Some(state), Target::Table(table)) = (merge, target) {
             if state.locators.len() > first && !table.indexes().is_empty() {
-                writer.engine.heap_scan_positions(table.leaf()?.base.tablet, &mut state.locators[first..]);
+                access.instance.engine().heap_scan_positions(table.leaf()?.base.tablet, &mut state.locators[first..]);
             }
         }
         Ok(changed)
