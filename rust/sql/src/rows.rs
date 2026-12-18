@@ -721,7 +721,7 @@ impl ReadCatalog for &Access<'_> {
                     catalog.lock_relation(&self.instance.engine().catalog_transaction(tx), child.oid(), engine::ObjectLockMode::AccessShare, false)?;
                 }
                 let current = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = catalog.resolver(&current);
+                let resolver = catalog.resolver(&current).with_search_path(self.path);
                 for child in children {
                     let name = catalog::TableName { schema: &child.schema_name, table: &child.name };
                     if let Some(latest) = resolver.relation(name)? {
