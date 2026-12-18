@@ -29,6 +29,7 @@ use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod rule;
+use rule::RuleScope;
 mod view;
 pub(super) use view::ViewRows;
 mod conflict;
@@ -923,7 +924,7 @@ impl Session {
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
         let mut after = AfterQueue::default();
-        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params)?;
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, RuleScope::Statement)?;
         after.finish(access, writer, pending)?;
         Ok(result)
     }
@@ -947,6 +948,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue,
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
+        scope: RuleScope,
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
@@ -963,9 +965,9 @@ impl Session {
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
-                crate::WriteSource { node: &body, ..write }, params);
+                crate::WriteSource { node: &body, ..write }, params, scope.with_clause());
         }
-        let mut plan = self.bind_mutation(access, writer, write, types)?;
+        let mut plan = self.bind_mutation(access, writer, write, types, scope)?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         self.run_mutation(access, writer, control, pending, after, &mut plan,
             MutationInput { parameters: &parameters, ..Default::default() }, write.node.merge_actions().is_some())
@@ -973,6 +975,7 @@ impl Session {
 
     fn bind_mutation(
         &self, access: &Access<'_>, writer: &Writer<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
+        scope: RuleScope,
     ) -> error::Result<WritePlan> {
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
@@ -982,6 +985,8 @@ impl Session {
             return Err(TxFailure::StaleWrite.into());
         }
         let plan = plan?;
+        let scope = if write.node.has_command_with() { scope.with_clause() } else { scope };
+        plan.check_rule_scope(access, scope)?;
         if writer.tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
         Ok(plan)
     }

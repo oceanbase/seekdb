@@ -73,7 +73,7 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params)?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, super::RuleScope::Definition)?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }

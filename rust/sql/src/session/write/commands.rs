@@ -99,6 +99,7 @@ impl Command {
         writer: &Writer<'_>,
         part: QuerySource<'_>,
         types: Parameters<'_>,
+        rule_scope: super::RuleScope,
     ) -> error::Result<Self> {
         let inputs = part
             .node
@@ -120,7 +121,7 @@ impl Command {
                 source: part.source,
                 settings: part.settings,
             };
-            let plan = writer.session.bind_mutation(scope, writer, write, types)?;
+            let plan = writer.session.bind_mutation(scope, writer, write, types, rule_scope)?;
             Operation::Write {
                 plan: Box::new(plan),
                 merge: part.node.merge_actions().is_some(),
@@ -433,7 +434,7 @@ impl Session {
         let mut commands = Vec::new();
         let common =
             super::cte::walk_definitions(access, query, params.0, control, &[], |scope, part| {
-                let command = Command::bind(scope, writer, part, params.0)?;
+                let command = Command::bind(scope, writer, part, params.0, super::RuleScope::Definition)?;
                 let columns = command.columns().to_vec();
                 commands.push(command);
                 Ok((columns, Vec::new()))
@@ -448,6 +449,7 @@ impl Session {
                 ..query
             },
             params.0,
+            super::RuleScope::With,
         )?);
 
         let mut results = Results {

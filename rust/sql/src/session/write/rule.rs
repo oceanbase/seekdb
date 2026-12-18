@@ -128,3 +128,73 @@ impl Session {
         Ok(())
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RuleScope {
+    Statement,
+    With,
+    Definition,
+}
+
+impl RuleScope {
+    pub(super) fn with_clause(self) -> Self {
+        match self {
+            Self::Definition => self,
+            _ => Self::With,
+        }
+    }
+}
+
+impl super::WritePlan {
+    pub(super) fn check_rule_scope(
+        &self,
+        access: &crate::rows::Access<'_>,
+        scope: RuleScope,
+    ) -> error::Result<()> {
+        use catalog::TriggerEvent::{Delete, Insert, Update};
+        use executor::plan::write::WriteOperation;
+        use sql_error::{Diagnostic, SqlState};
+        let conflict = self.conflict.is_some()
+            || matches!(
+                self.target.operation,
+                WriteOperation::Insert {
+                    on_conflict_do_nothing: true,
+                    ..
+                }
+            );
+        if scope == RuleScope::Statement && !conflict {
+            return Ok(());
+        }
+        let mut extra = !self.target.also.is_empty();
+        let mut update = false;
+        if let super::ModifyTarget::Table(id) = &self.target.table {
+            let binding = access.binding(id)?;
+            let table = &binding.table;
+            extra |= !binding.update_actions.is_empty();
+            if table.has_rules {
+                let event = match self.target.kind {
+                    crate::WriteKind::Insert => Insert,
+                    crate::WriteKind::Update => Update,
+                    crate::WriteKind::Delete => Delete,
+                };
+                let resolver = access.resolver()?;
+                extra |= resolver
+                    .row_rules(table.oid(), event)?
+                    .iter()
+                    .any(|rule| rule.target.is_some())
+                    || resolver.table_update_rule(table.oid(), event)?.is_some();
+                update = conflict && !resolver.row_rules(table.oid(), Update)?.is_empty();
+            }
+        }
+        let reason = if conflict && (extra || update) {
+            "INSERT with ON CONFLICT clause cannot be used with table that has INSERT or UPDATE rules"
+        } else if !extra || scope == RuleScope::Statement {
+            return Ok(());
+        } else if scope == RuleScope::Definition {
+            "DO ALSO rules are not supported for data-modifying statements in WITH"
+        } else {
+            "WITH cannot be used in a query that is rewritten by rules into multiple queries"
+        };
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, reason.to_owned()).into())
+    }
+}

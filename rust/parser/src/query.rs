@@ -342,6 +342,14 @@ impl Node {
         false
     }
 
+    /// Inline INSERT planning pushes a leading WITH into the SELECT.
+    /// Rewrite restrictions apply to a command WITH, never to the
+    /// SELECT's own WITH in INSERT INTO t WITH ... SELECT ...
+    pub fn has_command_with(&self) -> bool {
+        self.with_clause().0.is_some()
+            || child(self, Kind::InsertQuery).is_some_and(|source| source.value != 0)
+    }
+
     pub fn requires_cte_materialization(&self) -> bool {
         if self.materialized_with_clause().is_recursive() { return true; }
         let Some(clause) = self.with_clause().0 else { return false };

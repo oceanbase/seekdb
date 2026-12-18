@@ -1967,11 +1967,13 @@ peg::parser! {
                 // A materialized CTE belongs to the command. Its
                 // rows feed the source once for the entire INSERT.
                 let mut command_with = None;
+                let mut inline_command_with = false;
                 if let Some(cte) = with {
                     if replace { return Err("WITH requires INSERT"); }
                     if cte.requires_cte_materialization() {
                         command_with = Some(cte);
                     } else if values.kind == Kind::Select && !values.children.iter().any(|n| n.kind == Kind::WithClause) {
+                        inline_command_with = true;
                         values.children.push(cte);
                     } else {
                         return Err("WITH requires a single INSERT query source");
@@ -1982,6 +1984,11 @@ peg::parser! {
                 Node::insert(replace, ignore.is_some(), table, target_alias, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
                     .map(|mut node| {
                         node.children.extend(command_with);
+                        if inline_command_with {
+                            if let Some(source) = node.children.iter_mut().find(|n| n.kind == Kind::InsertQuery) {
+                                source.value = 1;
+                            }
+                        }
                         match conflict {
                             Some((Some((keys, predicate)), (select, action))) => {
                                 let mut parts = vec![keys];
