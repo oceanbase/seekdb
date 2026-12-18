@@ -200,6 +200,17 @@ impl<'s> Resolver<'s, '_> {
         for (target, field) in query.projection.iter_mut().zip(fields) {
             target.display_name = field.attname.into_bytes().into();
         }
+        // Plain column projections need no synthetic aliases. Use the
+        // same identifier and line layout for both pg_get_viewdef modes,
+        // retaining redundant predicate parentheses in the default mode.
+        if !pretty && matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
+            && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)))
+        {
+            let mut out = Definition::new(self, None);
+            out.pretty = true;
+            out.keep_predicate_parens = true;
+            return Ok(Some(format!(" {};", out.select(&query, None)?)));
+        }
         self.render_view(&query, pretty).map(Some)
     }
 
@@ -360,6 +371,7 @@ struct Definition<'a, 's, 'p> {
     joins: Vec<JoinNames>,
     fields: Option<&'a BTreeMap<u64, String>>,
     pretty: bool,
+    keep_predicate_parens: bool,
     rebind: bool,
     expand_rows: bool,
     show_operators: bool,
@@ -389,7 +401,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -938,7 +950,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let mut terms = Vec::with_capacity(filters.len());
         for filter in filters {
             let text = self.predicate(filter)?;
-            if self.pretty && matches!(filter, Predicate::Compare { .. } | Predicate::NullTest { .. })
+            if self.pretty && !self.keep_predicate_parens && matches!(filter, Predicate::Compare { .. } | Predicate::NullTest { .. })
                 && !matches!(filter, Predicate::Compare { right: Expr::Quantified { .. }, .. })
             {
                 if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
