@@ -30,7 +30,7 @@ pub use codegen::{ColumnDefault, WriteColumn};
 /// INSTEAD OF trigger owns its output layout and its trigger descriptors.
 pub(crate) enum ModifyTarget<T> {
     Table(T),
-    View(Box<TriggerView>),
+    View(std::sync::Arc<TriggerView>),
 }
 
 pub(crate) struct TriggerView {
@@ -38,7 +38,7 @@ pub(crate) struct TriggerView {
     pub name: String,
     pub layout: sql_types::RowLayout,
     pub triggers: Vec<catalog::TriggerDescriptor>,
-    pub defaults: Vec<Option<query::Expr>>,
+    pub defaults: Vec<Option<std::sync::Arc<query::Expr>>>,
 }
 
 impl<T> ModifyTarget<T> {

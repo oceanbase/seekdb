@@ -670,9 +670,11 @@ impl WritePlan {
                     let mut events = StatementEvents::default();
                     events.include(Target::Table(target), operation);
                     events.bind(&mut nested, target)?;
-                    events.fire(&nested, Target::Table(target), true, &mut writer.trigger_checks)?;
+                    let mut after = AfterQueue::default();
+                    after.begin(&nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
                     executor::execute_write(operation, parameters, &mut nested.direct(), target, eval, control)?;
-                    AfterQueue::default().finish(access, &mut nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
+                    after.submit(&mut nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
+                    after.finish(access, &nested, &mut writer.trigger_checks)?;
                 }
                 return Ok(result);
             }
@@ -901,6 +903,18 @@ impl Session {
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
+        params: (binding::state::Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<WriteResult> {
+        let mut after = AfterQueue::default();
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params)?;
+        after.finish(access, writer, pending)?;
+        Ok(result)
+    }
+
+    fn execute_mutation(
+        &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue,
+        write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
@@ -917,9 +931,9 @@ impl Session {
         }
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
-            let common = self.execute_definitions(access, writer, control, pending, write.into(), params)?;
+            let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
-            return self.execute_write(&access.with_common(&common), writer, control, pending,
+            return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
                 crate::WriteSource { node: &body, ..write }, params);
         }
         let plan = WritePlan::compile(access, write, types);
@@ -940,12 +954,11 @@ impl Session {
         let _active = self.use_relation(target.oid());
         writer.transitions = Default::default();
         let events = plan.events(target);
-        events.fire(writer, target, true, pending)?;
+        after.begin(writer, target, &events, pending)?;
         let actions = std::mem::take(&mut plan.actions);
         let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
         writer.merge = merge.is_some();
-        let mut after = AfterQueue::default();
-        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, &mut after, plan, relation.as_ref(), &parameters, merge.as_mut());
+        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), &parameters, merge.as_mut());
         let mut result = run(&mut plan)?;
         let mut changed = 0;
         for mut action in actions {
@@ -957,7 +970,7 @@ impl Session {
             }
             result.settings = extra.settings.or(result.settings);
         }
-        after.finish(access, writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
+        after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
         if let Some(merge) = merge {
             let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
             result.reply = Reply::Command("MERGE", Some(count + changed));

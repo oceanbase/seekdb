@@ -310,7 +310,9 @@ impl Session {
                     writer.prepare_references(session.instance.catalog()?, table)?;
                     writer.transitions.bind(table, table, TriggerEvent::Insert)?;
                 }
-                session.fire_statement(writer, target, TriggerEvent::Insert, true, &[], pending)?;
+                let events = super::trigger::StatementEvents::single(TriggerEvent::Insert);
+                let mut after = super::trigger::AfterQueue::default();
+                after.begin(writer, target, &events, pending)?;
                 let count = functions.evaluate(|eval| match target {
                     Target::Table(table) => copy.consume(source, &mut writer.direct(), table, eval, control),
                     Target::View(view) => {
@@ -320,8 +322,8 @@ impl Session {
                         copy.consume(source, &mut rows, view, eval, control)
                     }
                 })?;
-                let events = super::trigger::StatementEvents::single(TriggerEvent::Insert);
-                super::trigger::AfterQueue::default().finish(access, writer, target, &events, pending)?;
+                after.submit(writer, target, &events, pending)?;
+                after.finish(access, writer, pending)?;
                 Ok((count, functions.changes()))
             })?;
         self.publish_settings(changes);

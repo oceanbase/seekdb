@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Access, ExecContext, ScalarValue, Session, Writer};
+use super::{Access, AfterQueue, ExecContext, ScalarValue, Session, Writer};
 use binding::state::Parameters;
 use crate::rows::{CommonRows, DeferredChecks};
 use crate::session::{QueryRows, compile_read, functions};
@@ -36,10 +36,13 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
-        let common = self.execute_definitions(access, writer, control, pending, query, params)?;
+        let mut after = AfterQueue::default();
+        let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
         let body = query.node.without_with_clause();
-        self.collect_common_rows(&access.with_common(&common), control, pending,
-            QuerySource { node: &body, ..query }, params)
+        let result = self.collect_common_rows(&access.with_common(&common), control, pending,
+            QuerySource { node: &body, ..query }, params)?;
+        after.finish(access, writer, pending)?;
+        Ok(result)
     }
 
     /// Run data-modifying definitions once, even when nobody consumes their
@@ -50,6 +53,7 @@ impl Session {
         writer: &mut Writer<'_>,
         control: ExecContext<'_>,
         pending: &mut DeferredChecks,
+        after: &mut AfterQueue,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<Vec<CommonRows>> {
@@ -63,7 +67,7 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_write(scope, &mut writer.nested(), control, pending, write, params)?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params)?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }

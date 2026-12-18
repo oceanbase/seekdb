@@ -33,7 +33,7 @@ use values::ScalarValue;
 #[derive(Clone, Copy)]
 pub(crate) enum Target<'a> {
     Table(&'a Relation),
-    View(&'a crate::write::TriggerView),
+    View(&'a std::sync::Arc<crate::write::TriggerView>),
 }
 
 impl crate::write::ModifyTarget<Relation> {
@@ -118,36 +118,12 @@ impl StatementEvents {
         self.mask |= event as i64;
     }
 
-    pub fn fire(
-        &self,
-        writer: &Writer<'_>,
-        target: Target<'_>,
-        before: bool,
-        pending: &mut DeferredChecks,
-    ) -> error::Result<()> {
+    fn ordered(&self, before: bool) -> impl Iterator<Item = TriggerEvent> + '_ {
         use TriggerEvent::*;
-        if self.mask == 0 {
-            return Ok(());
-        }
-        let events = if before {
-            [Insert, Update, Delete]
-        } else {
-            [Delete, Update, Insert]
-        };
-        for event in events {
-            if self.mask & event as i64 != 0 {
-                writer.session.fire_statement(
-                    writer,
-                    target,
-                    event,
-                    before,
-                    &self.updated,
-                    pending,
-                )?;
-            }
-        }
-        Ok(())
+        let order = if before { [Insert, Update, Delete] } else { [Delete, Update, Insert] };
+        order.into_iter().filter(|&event| self.mask & event as i64 != 0)
     }
+
 }
 
 pub(super) struct Call<'a> {

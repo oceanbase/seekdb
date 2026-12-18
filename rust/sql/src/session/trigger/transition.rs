@@ -33,6 +33,22 @@ struct Image {
 }
 
 impl TransitionTables {
+    /// A command can have several writers for one target, including a
+    /// writable CTE that modifies the same relation as its consumer.
+    pub(super) fn append(&mut self, part: Self) {
+        if self.images.is_empty() {
+            *self = part;
+            return;
+        }
+        for image in part.images {
+            if let Some(current) = self.images.iter_mut().find(|i| i.event == image.event && i.old == image.old) {
+                Arc::make_mut(&mut current.table.rows).extend(Arc::unwrap_or_clone(image.table.rows));
+            } else {
+                self.images.push(image);
+            }
+        }
+    }
+
     pub(super) fn take_event(&mut self, event: TriggerEvent) -> Self {
         let images = self.images.extract_if(.., |i| i.event == event).collect();
         Self { images }

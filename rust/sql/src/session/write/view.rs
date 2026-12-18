@@ -16,7 +16,8 @@
 //! trigger function can turn that tuple into stored rows.
 use super::{Access, Target, Writer};
 use crate::rows::write::ReturnedRow;
-use crate::write::{TriggerView, ViewCheck};
+use crate::write::ViewCheck;
+type TriggerView = std::sync::Arc<crate::write::TriggerView>;
 use catalog::TriggerEvent;
 use executor::{ExecContext, ScanBounds, StatementWriter};
 use values::{Row, ScalarValue};

@@ -509,14 +509,14 @@ impl Access<'_> {
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         let table = match table {
             ModifyTarget::Table(table) => table,
-            ModifyTarget::View(mut target) => {
-                let columns = target.metadata.columns.iter().zip(target.defaults.drain(..)).map(|(column, expr)| {
+            ModifyTarget::View(target) => {
+                let columns = target.metadata.columns.iter().zip(target.defaults.iter().cloned()).map(|(column, expr)| {
                     WriteColumn {
                         primary: false,
                         id: column.id,
                         sql_type: column.column_type.sql_type.clone(),
                         default: match expr {
-                            Some(value) => ColumnDefault::Expression { value: value.into(), program: Default::default() },
+                            Some(value) => ColumnDefault::Expression { value, program: Default::default() },
                             None => ColumnDefault::Constant(values::ScalarValue::NULL),
                         },
                     }

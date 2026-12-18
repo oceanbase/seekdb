@@ -94,10 +94,10 @@ impl Access<'_> {
                 let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
                 let target = TriggerView {
                     metadata, layout, triggers, name: view.name().table.into(),
-                    defaults: view.view_defaults()?,
+                    defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
                 };
                 return Ok(ViewWrite {
-                    base: ModifyTarget::View(Box::new(target)),
+                    base: ModifyTarget::View(std::sync::Arc::new(target)),
                     children: Vec::new(),
                     base_reads: view.column_access(self.actor()?, None, Privileges::default(), true)?,
                     views: Vec::new(),

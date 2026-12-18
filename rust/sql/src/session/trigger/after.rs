@@ -20,9 +20,10 @@ use super::{
     Writer,
 };
 use crate::rows::{
-    Access,
     references::{Action, References, RowCheck},
+    Access,
 };
+use crate::write::ModifyTarget;
 use std::{collections::VecDeque, mem};
 
 pub(crate) enum RowEvent {
@@ -48,19 +49,12 @@ impl RowEvent {
 }
 
 impl StatementEvents {
-    fn after(&self) -> impl Iterator<Item = TriggerEvent> + '_ {
-        use TriggerEvent::*;
-        [Delete, Update, Insert]
-            .into_iter()
-            .filter(|&e| self.mask & e as i64 != 0)
-    }
-
     pub(in crate::session) fn bind(
         &self,
         writer: &mut Writer<'_>,
         table: &Relation,
     ) -> error::Result<()> {
-        for event in self.after() {
+        for event in self.ordered(false) {
             writer.transitions.bind(table, table, event)?;
         }
         Ok(())
@@ -83,7 +77,7 @@ enum Event {
 /// event for a growing set moves to the end of the queue each time a
 /// cascade writes that target. Older entries become cheap no-ops.
 struct Batch {
-    table: Relation,
+    target: ModifyTarget<Relation>,
     event: TriggerEvent,
     transitions: TransitionTables,
     actor: catalog::Oid,
@@ -104,7 +98,7 @@ impl AfterQueue {
 
     fn open(
         &mut self,
-        table: &Relation,
+        target: Target<'_>,
         event: TriggerEvent,
         actor: catalog::Oid,
         assigned: Vec<u64>,
@@ -112,7 +106,10 @@ impl AfterQueue {
     ) -> usize {
         let index = self.batches.len();
         self.batches.push(Batch {
-            table: table.clone(),
+            target: match target {
+                Target::Table(t) => ModifyTarget::Table(t.clone()),
+                Target::View(v) => ModifyTarget::View(v.clone()),
+            },
             event,
             actor,
             assigned,
@@ -132,54 +129,89 @@ impl AfterQueue {
         });
     }
 
-    pub(in crate::session) fn finish(
-        mut self,
-        access: &Access<'_>,
+    fn batch(&self, target: Target<'_>, event: TriggerEvent) -> Option<usize> {
+        self.batches
+            .iter()
+            .rposition(|b| !b.closed && b.event == event && b.target.target().oid() == target.oid())
+    }
+
+    /// Register all operations before running the producer. Even a zero-row
+    /// write participates in statement triggers. CTEs and their consumers
+    /// share the same BEFORE flag and transition sets for each operation.
+    pub(in crate::session) fn begin(
+        &mut self,
+        writer: &Writer<'_>,
+        target: Target<'_>,
+        events: &StatementEvents,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        for event in events.ordered(true) {
+            if self.batch(target, event).is_none() {
+                let actor = catalog::Oid(writer.session.execution_settings().current_role());
+                self.open(
+                    target,
+                    event,
+                    actor,
+                    events.updated.clone(),
+                    TransitionTables::default(),
+                );
+                writer.session.fire_statement(
+                    writer,
+                    target,
+                    event,
+                    true,
+                    &events.updated,
+                    pending,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::session) fn submit(
+        &mut self,
         writer: &mut Writer<'_>,
         target: Target<'_>,
         events: &StatementEvents,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         self.collect(writer, pending);
-        let session = writer.session;
-        let catalog = access.instance.catalog()?;
-        if writer
-            .after_rows
-            .iter()
-            .all(|r| matches!(r, RowEvent::Trigger(..)))
-        {
-            self.probes.validate(catalog, writer, pending)?;
-            pending.finish_indexes(session, &session.instance, writer.tx)?;
-            for row in writer.after_rows.drain(..) {
-                if let RowEvent::Trigger(table, row) = row {
-                    row.fire(session, writer.tx, pending, &table, &writer.transitions)?;
-                }
-            }
-            return events.fire(writer, target, false, pending);
-        }
-
-        let Target::Table(root) = target else {
-            return Err(sql_error::invalid_row());
-        };
-        let actor = catalog::Oid(session.execution_settings().current_role());
-        for event in events.after() {
-            self.open(
-                root,
-                event,
-                actor,
-                events.updated.clone(),
-                writer.transitions.take_event(event),
-            );
-        }
         for row in writer.after_rows.drain(..) {
             let group = match &row {
-                RowEvent::Trigger(_, r) => self.batches.iter().position(|b| b.event == r.event),
+                RowEvent::Trigger(_, r) => self.batch(target, r.event),
                 RowEvent::Reference(_) | RowEvent::Check(_) => None,
             };
             self.events.push_back(Event::Row(group, row));
         }
-        for index in 0..self.batches.len() {
+        for event in events.ordered(false) {
+            let index = self
+                .batch(target, event)
+                .ok_or_else(sql_error::invalid_row)?;
+            let batch = &mut self.batches[index];
+            batch
+                .transitions
+                .append(writer.transitions.take_event(event));
+            batch.assigned.clone_from(&events.updated);
             self.schedule(index);
+        }
+        Ok(())
+    }
+
+    pub(in crate::session) fn finish(
+        mut self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        let session = writer.session;
+        let catalog = access.instance.catalog()?;
+        if !self
+            .events
+            .iter()
+            .any(|entry| matches!(entry, Event::Row(_, RowEvent::Reference(_))))
+        {
+            mem::take(&mut self.probes).validate(catalog, writer, pending)?;
+            pending.finish_indexes(session, &session.instance, writer.tx)?;
         }
         while let Some(event) = self.events.pop_front() {
             match event {
@@ -216,7 +248,7 @@ impl AfterQueue {
                     session.with_execution_role(writer.tx, batch.actor, || {
                         session.fire_statement(
                             &statement,
-                            Target::Table(&batch.table),
+                            batch.target.target(),
                             batch.event,
                             false,
                             &batch.assigned,
@@ -251,10 +283,7 @@ impl AfterQueue {
         let session = writer.session;
         let _active = session.use_relation(table.oid());
         session.with_execution_role(writer.tx, actor, || {
-            let existing = self
-                .batches
-                .iter()
-                .rposition(|b| !b.closed && b.table.oid() == table.oid() && b.event == event);
+            let existing = self.batch(Target::Table(&table), event);
             let assigned = action.assigned_columns();
             let index = if let Some(index) = existing {
                 let batch = &mut self.batches[index];
@@ -264,7 +293,7 @@ impl AfterQueue {
                 index
             } else {
                 self.open(
-                    &table,
+                    Target::Table(&table),
                     event,
                     actor,
                     assigned.clone(),
