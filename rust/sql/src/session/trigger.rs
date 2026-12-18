@@ -31,6 +31,15 @@ pub(crate) enum Target<'a> {
     View(&'a crate::write::TriggerView),
 }
 
+impl crate::write::ModifyTarget<Relation> {
+    pub(super) fn target(&self) -> Target<'_> {
+        match self {
+            Self::Table(table) => Target::Table(table),
+            Self::View(view) => Target::View(view),
+        }
+    }
+}
+
 impl<'a> Target<'a> {
     pub(super) fn oid(self) -> catalog::Oid {
         match self {

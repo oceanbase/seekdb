@@ -464,7 +464,7 @@ impl Access<'_> {
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
-            if insert && relation.recursive_insert_rule()? {
+            if insert && command != crate::write::ViewCommand::Copy && relation.recursive_insert_rule()? {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_OBJECT_DEFINITION,
                     format!(r#"infinite recursion detected in rules for relation "{}""#, name.table),
@@ -472,7 +472,7 @@ impl Access<'_> {
             }
             if let Some(kind) = kind.filter(|_| relation.is_view()) {
                 let schema = relation.name().schema.as_bytes().to_vec();
-                if insert {
+                if insert && command != crate::write::ViewCommand::Copy {
                     if let Some(rule) = relation.insert_projection()? {
                         let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
                         let dest = self.locked_relation(target, mode, false, |r| {

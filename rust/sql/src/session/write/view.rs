@@ -21,7 +21,7 @@ use catalog::TriggerEvent;
 use executor::{ExecContext, ScanBounds, StatementWriter};
 use values::{Row, ScalarValue};
 
-pub(super) struct ViewRows<'a, 'tx, 'read> {
+pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub writer: &'a mut Writer<'tx>,
     pub access: &'a Access<'read>,
     pub old: Option<&'a [ScalarValue]>,

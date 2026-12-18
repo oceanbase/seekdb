@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 /// The SQL command can differ from the operation on a particular row.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewCommand { Ordinary, Joined, Merge, Conflict }
+pub(crate) enum ViewCommand { Ordinary, Joined, Merge, Conflict, Copy }
 
 /// One layer of an automatic view write. The caller's permissions refer to
 /// this view's attribute numbers. Only after binding and checking those
@@ -238,7 +238,7 @@ impl WriteView {
                 let name = std::str::from_utf8(&self.metadata.columns[slot].name)?;
                 let verb = match self.command {
                     ViewCommand::Merge => "merge into",
-                    ViewCommand::Conflict => "insert into",
+                    ViewCommand::Conflict | ViewCommand::Copy => "insert into",
                     ViewCommand::Ordinary if insert => "insert into",
                     ViewCommand::Ordinary | ViewCommand::Joined => "update",
                 };

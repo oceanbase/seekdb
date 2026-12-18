@@ -81,7 +81,9 @@ impl Access<'_> {
             WriteKind::Update => catalog::TriggerEvent::Update,
             WriteKind::Delete => catalog::TriggerEvent::Delete,
         };
-        let rule = view.view_rule(event)?;
+        // COPY bypasses the rewrite system. Only an INSTEAD OF
+        // trigger on the named view can consume an input tuple.
+        let rule = if command == ViewCommand::Copy { None } else { view.view_rule(event)? };
         let mut partial_trigger_set = false;
         if !rule.as_ref().is_some_and(|rule| rule.instead) {
             let metadata = super::view_metadata(&view)?;
@@ -103,6 +105,14 @@ impl Access<'_> {
                 });
             }
             partial_trigger_set = command == ViewCommand::Merge && triggers.iter().any(instead);
+        }
+        if command == ViewCommand::Copy {
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::WRONG_OBJECT_TYPE,
+                format!(r#"cannot copy to view "{}""#, view.name().table),
+            );
+            report.hint = Some("To enable copying to a view, provide an INSTEAD OF INSERT trigger.".into());
+            return Err(report.into());
         }
         let mut query = view.view_query()?;
         if let Some(action) = rule.as_ref().filter(|a| a.instead) {

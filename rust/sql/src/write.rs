@@ -231,7 +231,7 @@ pub(crate) fn prepare_action<T>(
     })
 }
 
-fn check_default_privileges(resolver: catalog::Resolver<'_, '_>, columns: &[WriteColumn]) -> error::Result<()> {
+pub(crate) fn check_default_privileges(resolver: catalog::Resolver<'_, '_>, columns: &[WriteColumn]) -> error::Result<()> {
     // Lowering instantiates only defaults that a VALUES row or an explicit
     // DEFAULT assignment actually uses. An overridden default needs no grant.
     for column in columns {

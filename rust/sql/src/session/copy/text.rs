@@ -48,7 +48,7 @@ pub(super) fn read_rows(
         count += 1;
         values.clear();
         if let Err(mut diagnostic) = parse(copy, &line, &mut values) {
-            let location = format!("COPY {}, line {}", copy.table.name, count + u64::from(copy.header));
+            let location = format!("COPY {}, line {}", copy.table.target().name(), count + u64::from(copy.header));
             let context = diagnostic
                 .context
                 .take()
@@ -63,7 +63,7 @@ pub(super) fn read_rows(
             let text = String::from_utf8_lossy(&line);
             let end = text.floor_char_boundary(100);
             let suffix = if end < text.len() { "..." } else { "" };
-            let location = format!(r#"COPY {}, line {number}: "{}{suffix}""#, copy.table.name, &text[..end]);
+            let location = format!(r#"COPY {}, line {number}: "{}{suffix}""#, copy.table.target().name(), &text[..end]);
             diagnostic.context = Some(match diagnostic.context {
                 Some(inner) => format!("{inner}\n{location}"),
                 None => location,
@@ -80,7 +80,7 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<ScalarValue>) -> Resu
         return Ok(());
     }
     for field in &copy.fields {
-        let name = || String::from_utf8_lossy(&copy.table.codec().columns()[field.slot].name);
+        let name = || String::from_utf8_lossy(&copy.table.target().columns()[field.slot].name);
         let input = rest.take().ok_or_else(|| {
             Diagnostic::error(
                 SqlState::BAD_COPY_FILE_FORMAT,

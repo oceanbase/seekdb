@@ -15,7 +15,8 @@
 mod csv;
 mod text;
 
-use super::{Reply, Session, TransactionCommand};
+use super::{Reply, Session, TransactionCommand, trigger::Target, write::ViewRows};
+use crate::write::{ModifyTarget, ViewCommand};
 use catalog::{Relation, TriggerEvent};
 use catalog_types::ColumnVisibility;
 use executor::plan::write::WriteOperation;
@@ -35,7 +36,7 @@ struct Field {
 /// completion. A replayable input lets the normal statement retry loop handle
 /// row conflicts without asking the client to retransmit.
 pub struct CopyRequest {
-    table: Relation,
+    table: ModifyTarget<Relation>,
     fields: Vec<Field>,
     json: bool,
     predicate: Option<std::sync::Arc<scalar::PhysicalExpr>>,
@@ -57,10 +58,40 @@ impl CopyRequest {
     pub fn is_input(&self) -> bool {
         self.insert.is_some()
     }
+
+    fn consume<W: executor::StatementWriter<Error = error::Error>>(
+        &self, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
+        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+    ) -> error::Result<u64> {
+        let Some(WriteOperation::Insert { rows, .. }) = &self.insert else {
+            return Err(sql_error::invalid_row());
+        };
+        let mut count = 0;
+        text::read_rows(self, source, |values| {
+            let (_, written) = executor::execute_insert(rows, values, writer, target, eval, control,
+                |writer, row| {
+                    if let Some(predicate) = &self.predicate {
+                        let test = predicate.evaluate_with_values(row, &[], eval)?;
+                        if test.as_i64().map_err(scalar::Error::from)? != Some(1) {
+                            return Ok(false);
+                        }
+                    }
+                    let applied = writer.insert(target, row, false)?;
+                    // PostgreSQL COPY counts each tuple dispatched to an
+                    // INSTEAD OF chain, even when the chain returns NULL.
+                    Ok(applied || matches!(self.table, ModifyTarget::View(_)))
+                }).map_err(|e| {
+                    let table = self.table.target();
+                    crate::diagnostic::with_assignment_columns(e, table.name(), table.columns())
+                })?;
+            count += written;
+            Ok(())
+        })?;
+        Ok(count)
+    }
 }
 
-fn fields(table: &Relation, columns: &[parser::Node]) -> error::Result<Vec<Field>> {
-    let schema = table.codec().columns();
+fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node]) -> error::Result<Vec<Field>> {
     let visible = schema
         .iter()
         .enumerate()
@@ -79,7 +110,7 @@ fn fields(table: &Relation, columns: &[parser::Node]) -> error::Result<Vec<Field
                         SqlState::UNDEFINED_COLUMN,
                         format!(
                             "column \"{name}\" of relation \"{}\" does not exist",
-                            table.name
+                            table
                         ),
                     )
                 })?;
@@ -131,7 +162,7 @@ impl Session {
             name: syntax.table.table.as_text(),
             schema: syntax.table.schema.map(parser::Node::as_text),
         };
-        let (table, write, reads) = match syntax.direction {
+        let (table, fields, columns, rights, details) = match syntax.direction {
             CopyDirection::ToStdout => {
                 let (table, reads) = access.copy_source(source)?;
                 if table.is_partitioned() {
@@ -142,7 +173,8 @@ impl Session {
                     report.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
                     return Err(report.into());
                 }
-                (table, None, reads)
+                let fields = fields(table.codec().columns(), &table.name, syntax.columns)?;
+                (ModifyTarget::Table(table), fields, None, reads, Default::default())
             }
             _ => {
                 if self
@@ -152,33 +184,37 @@ impl Session {
                 {
                     return Err(error::transaction::Failure::ReadOnly.into());
                 }
-                let write = access.write_target(source, &crate::WriteKind::Insert, None)?;
-                if write.via_view {
-                    let mut report = Diagnostic::error(
-                        SqlState::WRONG_OBJECT_TYPE,
-                        format!("cannot copy to view \"{}\"", std::str::from_utf8(source.name)?),
-                    );
-                    report.hint = Some("To enable copying to a view, provide an INSTEAD OF INSERT trigger.".into());
-                    return Err(report.into());
-                }
-                let table = access.resolve(write.handle.stored()?)?;
-                if table.has_row_security() {
-                    let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-                        "COPY FROM not supported with row-level security");
-                    report.hint = Some("Use INSERT statements instead.".into());
-                    return Err(report.into());
-                }
-                (table, Some(write), None)
+                let write = access.action_target(source, &crate::WriteKind::Insert, ViewCommand::Copy)?;
+                let fields = fields(&write.catalog.columns, std::str::from_utf8(source.name)?, syntax.columns)?;
+                let details = write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id));
+                let table = match write.handle {
+                    ModifyTarget::Table(ref binding) => {
+                        let table = access.resolve(binding)?;
+                        if table.has_row_security() {
+                            let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                                "COPY FROM not supported with row-level security");
+                            report.hint = Some("Use INSERT statements instead.".into());
+                            return Err(report.into());
+                        }
+                        ModifyTarget::Table(table)
+                    }
+                    ModifyTarget::View(view) => ModifyTarget::View(view),
+                };
+                (table, fields, Some(write.columns), write.access, details)
             }
         };
-        let fields = fields(&table, syntax.columns)?;
+        let target = table.target();
         let predicate = if let Some(filter) = syntax.filter {
-            let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
+            let name = catalog::TableName { schema: target.schema()?, table: target.name() };
+            let metadata = match target {
+                Target::Table(t) => t.metadata(),
+                Target::View(v) => v.metadata.clone(),
+            };
             let bound = self.bind_row_expression(
-                name, access.resolver()?, table.metadata(), filter, ::ddl::ExpressionUse::Check,
+                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::Check,
             )?;
             let mut slots = Vec::new();
-            for column in table.codec().columns() {
+            for column in target.columns() {
                 if bound.references_column(CatalogColumnId(column.id)) {
                     if column.generated {
                         let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
@@ -186,7 +222,7 @@ impl Session {
                         report.detail = Some(format!("Column \"{}\" is a generated column.", std::str::from_utf8(&column.name)?));
                         return Err(report.into());
                     }
-                    if let Some(access) = write.as_ref().and_then(|write| write.access.as_ref()) {
+                    if let Some(access) = &rights {
                         access.require(column.id, sql_types::postgres::acl::Privileges::SELECT)?;
                     }
                 }
@@ -194,22 +230,19 @@ impl Session {
             }
             Some(codegen::row_expression(&bound, &slots)?)
         } else { None };
-        if let Some(columns) = reads.as_ref().or_else(|| write.as_ref()?.access.as_ref()) {
+        if let Some(rights) = rights {
             use sql_types::postgres::acl::Privileges;
-            let required = if write.is_some() { Privileges::INSERT } else { Privileges::SELECT };
+            let required = if columns.is_some() { Privileges::INSERT } else { Privileges::SELECT };
             for field in &fields {
-                columns.require(table.codec().columns()[field.slot].id, required)?;
+                rights.require(target.columns()[field.slot].id, required)?;
             }
         }
-        let details = write.as_ref().map(|write| {
-            write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id))
-        }).unwrap_or_default();
-        let insert = if let Some(write) = write {
+        let insert = if let Some(columns) = columns {
             let assignments = fields
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
-                    let column = &write.columns[field.slot];
+                    let column = &columns[field.slot];
                     Assignment {
                         column: CatalogColumnId(column.id),
                         target_type: column.sql_type.clone(),
@@ -221,10 +254,11 @@ impl Session {
                     }
                 })
                 .collect();
-            Some(
-                codegen::plan_write(BoundWrite::Insert { rows: vec![assignments], on_conflict_do_nothing: false }, &write.columns)?
-                    .operation,
-            )
+            let plan = codegen::plan_write(
+                BoundWrite::Insert { rows: vec![assignments], on_conflict_do_nothing: false }, &columns,
+            )?;
+            crate::write::check_default_privileges(access.resolver()?, &columns)?;
+            Some(plan.operation)
         } else {
             None
         };
@@ -261,37 +295,26 @@ impl Session {
         let (count, changes) =
             self.with_statement(copy.implicit, |session, access, writer, control, pending| {
                 source.rewind()?;
-                let plan = copy.insert.as_ref().ok_or_else(sql_error::invalid_row)?;
-                let table = &copy.table;
+                let target = copy.table.target();
                 writer.details.clone_from(&copy.details);
                 let functions = super::functions::Calls::new(session, access);
-                let catalog = session.instance.catalog()?;
-                writer.prepare_references(catalog, table)?;
-                writer.transitions.bind(table, table, TriggerEvent::Insert)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, true, pending)?;
-                let count = functions.evaluate(|eval| {
-                    use executor::StatementWriter;
-                    let WriteOperation::Insert { rows, .. } = plan else { return Err(sql_error::invalid_row()) };
-                    let mut count = 0;
-                    text::read_rows(&copy, source, |values| {
-                        let (_, written) = executor::execute_insert(rows, values, &mut writer.direct(), table, eval, control,
-                            |writer, row| {
-                                if let Some(predicate) = &copy.predicate {
-                                    let test = predicate.evaluate_with_values(row, &[], eval)?;
-                                    if test.as_i64().map_err(scalar::Error::from)? != Some(1) {
-                                        return Ok(false);
-                                    }
-                                }
-                                writer.insert(table, row, false)
-                            }).map_err(|e| crate::diagnostic::with_assignment_target(e, table))?;
-                        count += written;
-                        Ok(())
-                    })?;
-                    Ok(count)
+                if let Target::Table(table) = target {
+                    writer.prepare_references(session.instance.catalog()?, table)?;
+                    writer.transitions.bind(table, table, TriggerEvent::Insert)?;
+                }
+                session.fire_statement(writer, target, TriggerEvent::Insert, true, &[], pending)?;
+                let count = functions.evaluate(|eval| match target {
+                    Target::Table(table) => copy.consume(source, &mut writer.direct(), table, eval, control),
+                    Target::View(view) => {
+                        let mut rows = ViewRows {
+                            writer, access, checks: &[], eval, control, old: None, captured: &[],
+                        };
+                        copy.consume(source, &mut rows, view, eval, control)
+                    }
                 })?;
                 writer.fire_after_rows()?;
                 session.finish_writes(access, writer, pending)?;
-                session.fire_triggers(writer, table, TriggerEvent::Insert, false, pending)?;
+                session.fire_statement(writer, target, TriggerEvent::Insert, false, &[], pending)?;
                 Ok((count, functions.changes()))
             })?;
         self.publish_settings(changes);
@@ -300,26 +323,27 @@ impl Session {
 
     pub fn copy_to(&mut self, copy: CopyRequest, output: &mut impl Write) -> error::Result<()> {
         let result = (|| {
+            let table = copy.table.stored()?;
             let access = self.read_access()?;
             let base = self.instance.engine().read(
-                copy.table.leaf()?.base.tablet,
+                table.leaf()?.base.tablet,
                 &access.snapshot,
                 None,
             )?;
-            let mut rows = row_store::scan(copy.table.codec(), &base, None, None)?;
+            let mut rows = row_store::scan(table.codec(), &base, None, None)?;
             if copy.header {
                 csv::write_header(&copy, output)?;
             }
             let functions = super::functions::Calls::new(self, &access);
             while let Some(row) = rows.advance()? {
-                if !copy.table.policy_allows(row.values(), false)? { continue; }
+                if !table.policy_allows(row.values(), false)? { continue; }
                 if copy.json {
                     output.write_all(b"{")?;
                     for (index, field) in copy.fields.iter().enumerate() {
                         if index != 0 {
                             output.write_all(b",")?;
                         }
-                        let name = &copy.table.codec().columns()[field.slot].name;
+                        let name = &table.codec().columns()[field.slot].name;
                         serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
                         let value = functions.to_json(&row.values()[field.slot], field.ty)?;
                         write!(output, ":{value}")?;

@@ -842,18 +842,23 @@ pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::
 }
 
 pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {
+    with_assignment_columns(error, &table.name, table.codec().columns())
+}
+
+pub(crate) fn with_assignment_columns(
+    error: error::Error, name: &str, columns: &[catalog_types::Column],
+) -> error::Error {
     let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
         return error;
     };
-    let Some(column) = table.codec()
-        .columns()
+    let Some(column) = columns
         .iter()
         .find(|c| c.id == assignment.site.column)
     else {
         return error;
     };
     let mut diagnostic = assignment.diagnostic();
-    diagnostic.table = Some(table.name.to_string());
+    diagnostic.table = Some(name.to_string());
     diagnostic.column = Some(String::from_utf8_lossy(&column.name).into_owned());
     let base = column.column_type.sql_type.base_type();
     if let (AssignmentIssue::TooLong, Some(length)) = (assignment.issue, base.max_chars()) {

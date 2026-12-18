@@ -235,3 +235,61 @@ func TestMulticaIssueMetadata(t *testing.T) {
 		}
 	}
 }
+
+// COPY counts every row sent to INSTEAD OF, including a row suppressed by
+// the function. Verify the command tag separately from the stored rows.
+func TestCopyInsteadOf(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		result, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	exec(`BEGIN;
+CREATE TABLE copy_log(id int, note text);
+CREATE VIEW copy_dispatch AS SELECT 0 AS id, 'unused'::text AS note;
+ALTER VIEW copy_dispatch ALTER note SET DEFAULT 'default';
+CREATE FUNCTION dispatch_copy() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_LEVEL = 'STATEMENT' THEN
+    INSERT INTO copy_log VALUES (0,TG_WHEN);
+    RETURN NULL;
+  END IF;
+  IF NEW.id = 2 THEN RETURN NULL; END IF;
+  IF NEW.id = 9 THEN RAISE EXCEPTION 'bad shipment'; END IF;
+  INSERT INTO copy_log VALUES (NEW.id,NEW.note);
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER before_copy BEFORE INSERT ON copy_dispatch FOR EACH STATEMENT EXECUTE FUNCTION dispatch_copy();
+CREATE TRIGGER do_copy INSTEAD OF INSERT ON copy_dispatch FOR EACH ROW EXECUTE FUNCTION dispatch_copy();
+CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECUTE FUNCTION dispatch_copy();`)
+	copyRows := func(sql, input, want string) {
+		t.Helper()
+		tag, err := c.CopyFrom(ctx, strings.NewReader(input), sql)
+		if err != nil || tag.String() != want {
+			t.Fatalf("%s got tag %q, err %v", sql, tag, err)
+		}
+	}
+	copyRows("COPY copy_dispatch(id) FROM STDIN WHERE id > 0", "-1\n1\n2\n3\n", "COPY 3")
+	copyRows("COPY copy_dispatch FROM STDIN CSV HEADER", "id,note\n5,received\n", "COPY 1")
+	exec("SAVEPOINT before_error")
+	_, err := c.CopyFrom(ctx, strings.NewReader("8\n9\n"), "COPY copy_dispatch(id) FROM STDIN")
+	if report, ok := err.(*pgconn.PgError); !ok || report.Code != "P0001" || !strings.Contains(report.Where, "COPY copy_dispatch, line 2") {
+		t.Fatalf("unexpected trigger error %#v", err)
+	}
+	exec("ROLLBACK TO before_error")
+	rows := exec("SELECT id,note FROM copy_log ORDER BY id,note")[0].Rows
+	var got []string
+	for _, row := range rows {
+		got = append(got, string(row[0])+" "+string(row[1]))
+	}
+	want := []string{"0 AFTER", "0 AFTER", "0 BEFORE", "0 BEFORE", "1 default", "3 default", "5 received"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("copied rows %v, want %v", got, want)
+	}
+	exec("ROLLBACK")
+}

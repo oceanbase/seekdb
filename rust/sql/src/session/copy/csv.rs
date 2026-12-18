@@ -69,7 +69,7 @@ pub(super) fn write_header(copy: &CopyRequest, output: &mut impl Write) -> std::
         if i != 0 {
             output.write_all(b",")?;
         }
-        write_field(&copy.table.codec().columns()[field.slot].name, output)?;
+        write_field(&copy.table.target().columns()[field.slot].name, output)?;
     }
     output.write_all(b"\n")
 }

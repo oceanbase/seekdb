@@ -29,6 +29,7 @@ use super::trigger::{StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod view;
+pub(super) use view::ViewRows;
 mod conflict;
 pub(super) mod cte;
 use conflict::Conflict;
