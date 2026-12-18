@@ -22,6 +22,9 @@ use query::{
 use sql_types::{postgres::builtins::procedure, query::SetOperator};
 use std::collections::BTreeMap;
 
+mod join;
+use join::JoinNames;
+
 impl<'s> Resolver<'s, '_> {
     pub(crate) fn collation_name(self, oid: Oid) -> Result<String> {
         let collation = self.reader.require::<crate::records::Collation>(oid)?;
@@ -288,6 +291,7 @@ enum KeyContext {
 struct Definition<'a, 's, 'p> {
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
+    joins: Vec<JoinNames>,
     fields: Option<&'a BTreeMap<u64, String>>,
     pretty: bool,
     rebind: bool,
@@ -319,11 +323,11 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
-        self.scopes.push(q);
+        self.push_query(q)?;
         let mut sql = String::new();
         if !q.common_tables.is_empty() {
             let mut definitions = Vec::new();
@@ -454,7 +458,23 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
         }
         self.scopes.pop();
+        self.joins.pop();
         Ok(sql)
+    }
+
+    fn push_query(&mut self, q: &'a Query<'a>) -> Result<()> {
+        let names = if self.pretty && q.sources.nodes.iter().any(|(_, n)| matches!(n, Source::Join { .. })) {
+            JoinNames::build(self.resolver, q)?
+        } else {
+            JoinNames::default()
+        };
+        self.joins.push(names);
+        self.scopes.push(q);
+        Ok(())
+    }
+
+    fn join_names(&self, levels: usize) -> Result<&JoinNames> {
+        self.joins.iter().rev().nth(levels).ok_or(Error::InvalidCatalog)
     }
 
     fn scope(&self, levels: usize) -> Result<&'a Query<'a>> {
@@ -501,23 +521,30 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         match q.sources.get(id).ok_or(Error::InvalidCatalog)? {
             Source::Table(index) => {
                 let entry = q.relations.get(index.0).ok_or(Error::InvalidCatalog)?;
+                let mut joined_columns = None;
                 let mut sql = match entry {
                     RangeTableEntry::Table(t) if self.pretty => {
                         let mut sql = self.resolver.relation_label(t.id)?.ok_or(Error::InvalidCatalog)?;
                         if t.only { sql.insert_str(0, "ONLY "); }
                         let alias = self.visible_alias(0, index.0)?;
-                        if t.alias.is_some() || alias != display_name(&t.name, true)? {
+                        let columns = self.join_names(0)?.table_aliases(index.0)?;
+                        if columns.is_some() || t.alias.is_some() || alias != display_name(&t.name, true)? {
                             sql.push(' ');
                             sql.push_str(&alias);
+                        }
+                        if let Some(columns) = columns {
+                            sql.push_str(&columns);
                         }
                         sql
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
-                    RangeTableEntry::Derived { query, joined: true, .. } if self.pretty => {
-                        self.scopes.push(query);
+                    RangeTableEntry::Derived { query, joined: true, column_aliases, .. } if self.pretty => {
+                        self.push_query(query)?;
+                        joined_columns = self.join_names(0)?.output_aliases(query, column_aliases)?;
                         let body = self.source(query.sources.root_id().ok_or(Error::InvalidCatalog)?)?;
                         self.scopes.pop();
+                        self.joins.pop();
                         format!("({body})")
                     }
                     RangeTableEntry::Derived { query, .. } if self.pretty => {
@@ -538,7 +565,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 } else if let Some(alias) = self.alias(0, index.0)? {
                     sql.push_str(&format!(" AS {alias}"));
                 }
-                if let RangeTableEntry::Derived { column_aliases, .. } = entry {
+                if let Some(columns) = joined_columns {
+                    sql.push_str(&columns);
+                } else if let RangeTableEntry::Derived { column_aliases, .. } = entry {
                     if self.pretty && !column_aliases.is_empty() {
                         let labels = column_aliases.iter().map(|n| display_name(n, true)).collect::<Result<Vec<_>>>()?;
                         sql.push_str(&format!("({})", labels.join(", ")));
@@ -567,7 +596,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let separator = if self.pretty { "\n     " } else { " " };
                 let mut sql = format!("{left}{separator}{op} {right}");
                 if self.pretty && !keys.is_empty() {
-                    let names = keys.iter().map(|key| display_name(&key.name, true)).collect::<Result<Vec<_>>>()?;
+                    let names = self.join_names(0)?.keys(id)?;
                     sql.push_str(&format!(" USING ({})", names.join(", ")));
                     if let Some(alias) = using_alias {
                         sql.push_str(&format!(" AS {}", display_name(alias, true)?));
@@ -653,7 +682,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             keys.iter().find(|k| k.coalesced.as_ref().is_some_and(|c| c.index == *index))
                         {
                             if self.pretty {
-                                return display_name(&key.name, true);
+                                return self.join_names(levels)?.merged(*index);
                             }
                             let column = key.coalesced.as_ref().ok_or(Error::InvalidCatalog)?;
                             return Ok(format!("COALESCE({}, {})", self.column(&column.left, levels)?, self.column(&column.right, levels)?));
@@ -675,6 +704,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id)) if id.0 == crate::TABLE_OID_COLUMN => {
                 display_name(crate::TABLE_OID_NAME.as_bytes(), quote_minimally)?
+            }
+            (RangeTableEntry::Table(_), ColumnIdentity::Catalog(id))
+                if self.pretty && self.join_names(levels)?.column(index, id.0).is_some() => {
+                let label = self.join_names(levels)?.column(index, id.0).ok_or(Error::InvalidCatalog)?;
+                display_name(label.as_bytes(), true)?
             }
             (RangeTableEntry::Table(table), ColumnIdentity::Catalog(id)) => {
                 if let std::collections::btree_map::Entry::Vacant(slot) = self.columns.entry(table.id) {
