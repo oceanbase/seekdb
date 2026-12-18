@@ -350,7 +350,8 @@ impl Session {
 /// Freeze the event and its caller. Deferred execution resolves the trigger
 /// by OID again so DROP, RENAME and function replacements take effect.
 pub(crate) struct AfterRow {
-    deferred: Option<catalog::Oid>,
+    constraint: catalog::Oid,
+    timing: catalog::ConstraintTiming,
     actor: catalog::Oid,
     event: TriggerEvent,
     old: Option<Arc<[ScalarValue]>>,
@@ -460,8 +461,8 @@ impl Writer<'_> {
                 (old.map(Arc::<[ScalarValue]>::from), new.map(Arc::<[ScalarValue]>::from))
             });
             let row = AfterRow {
-                deferred: self.session.defers_constraint(trigger.constraint, trigger.constraint_timing)
-                    .then_some(trigger.constraint),
+                constraint: trigger.constraint,
+                timing: trigger.constraint_timing,
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
                 event,
                 old: old.clone(),

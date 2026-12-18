@@ -26,7 +26,7 @@ pub(super) struct Plan {
     constraint: Oid,
     index: Oid,
     tablet: engine::TabletId,
-    deferred: bool,
+    timing: ConstraintTiming,
     details: crate::diagnostic::RowDetails,
     style: sql_types::postgres::DateStyle,
 }
@@ -52,7 +52,7 @@ impl Plan {
                 index: index.oid,
                 tablet: table.index_target(index.oid)?.tablet,
                 relation: table.oid(),
-                deferred: writer.session.defers_constraint(constraint, index.timing),
+                timing: index.timing,
                 details: writer.details.clone(),
                 style: writer.date_style,
             }));
@@ -91,8 +91,8 @@ impl IndexRecheck {
     pub(crate) fn name(&self) -> &str {
         &self.plan.name
     }
-    pub(crate) fn deferred(&self) -> bool {
-        self.plan.deferred
+    pub(crate) fn deferred(&self, session: &crate::Session) -> bool {
+        session.defers_constraint(self.plan.constraint, self.plan.timing)
     }
     pub(super) fn relation(&self) -> Oid {
         self.plan.relation
@@ -160,7 +160,7 @@ impl IndexRecheck {
             false,
         )?;
         let snapshot = engine.catalog_snapshot(tx)?;
-        if plan.deferred && !catalog.resolver(&snapshot).has_index(plan.index)? {
+        if !catalog.resolver(&snapshot).has_index(plan.index)? {
             return Ok(());
         }
         let table = catalog.key_relation(&snapshot, plan.relation)?;

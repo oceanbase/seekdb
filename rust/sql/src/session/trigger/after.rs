@@ -20,21 +20,15 @@ use super::{
     Writer,
 };
 use crate::rows::{
-    references::{Action, DeferredReference, References, RowCheck},
+    references::{Action, References, RowCheck},
     Access,
 };
 use crate::write::ModifyTarget;
-use std::{collections::VecDeque, mem, sync::Arc};
+use std::{collections::BTreeSet, mem};
 
 pub(crate) enum RowEvent {
     Trigger(Relation, AfterRow),
     Reference(Box<Action>),
-    DeferredReference {
-        name: Arc<str>,
-        constraint: catalog::Oid,
-        relation: catalog::Oid,
-        check: DeferredReference,
-    },
     Check(Box<RowCheck>),
     Recheck(Box<crate::rows::IndexRecheck>),
 }
@@ -50,7 +44,6 @@ impl RowEvent {
                 .name
                 .as_str(),
             Self::Reference(action) => &action.name,
-            Self::DeferredReference { name, .. } => name,
             Self::Check(check) => &check.name,
             Self::Recheck(check) => check.name(),
         }
@@ -73,7 +66,7 @@ impl StatementEvents {
 #[derive(Default)]
 pub(in crate::session) struct AfterQueue {
     probes: References,
-    events: VecDeque<Event>,
+    events: Vec<Event>,
     batches: Vec<Batch>,
     streaming: Option<Vec<usize>>,
 }
@@ -160,7 +153,7 @@ impl AfterQueue {
         }
         let batch = &mut self.batches[index];
         batch.generation += 1;
-        self.events.push_back(Event::Statement {
+        self.events.push(Event::Statement {
             index,
             generation: batch.generation,
         });
@@ -205,51 +198,59 @@ impl AfterQueue {
         Ok(())
     }
 
-    /// Every producer, including a referential action, must split deferred
-    /// checks from runnable AFTER events before any of them can fire.
     fn queue_rows(
         &mut self,
         writer: &mut Writer<'_>,
         target: Target<'_>,
         pending: &mut DeferredChecks,
-    ) -> error::Result<()> {
+    ) {
         self.collect(writer, pending);
-        let constraints = &writer.session.constraints;
-        let mut snapshot = None;
         for row in writer.after_rows.drain(..) {
-            // Choose the queue only after all row events, including
-            // internal checks, have been ordered by trigger name.
-            let immediate = match row {
-                RowEvent::DeferredReference {
-                    relation,
-                    constraint,
-                    check,
-                    ..
-                } => {
-                    constraints.record_reference(constraint, relation, check);
-                    continue;
-                }
-                RowEvent::Trigger(ref table, r) if let Some(constraint) = r.deferred => {
-                    constraints.record_trigger(table.oid(), constraint, r);
-                    continue;
-                }
-                RowEvent::Recheck(check) if check.deferred() => {
-                    let current = match snapshot.as_ref() {
-                        Some(snapshot) => snapshot,
-                        None => snapshot.insert(writer.engine.catalog_snapshot(writer.tx)?),
-                    };
-                    let conflict = check.conflict(writer.engine, current)?;
-                    constraints.record_index(check, conflict);
-                    continue;
-                }
+            self.events.push(match row {
                 RowEvent::Trigger(table, row) => {
                     Event::Trigger(self.batch(target, row.event), table, row)
                 }
                 RowEvent::Reference(action) => Event::Reference(action),
                 RowEvent::Check(check) => Event::Check(check),
                 RowEvent::Recheck(check) => Event::Recheck(check),
-            };
-            self.events.push_back(immediate);
+            });
+        }
+    }
+
+    /// BEFORE triggers can change the mode for earlier rows, even across
+    /// producers in a writable CTE. Move all deferred events in order before
+    /// invoking the first immediate trigger of this generation.
+    fn prepare_round(&mut self, writer: &Writer<'_>) -> error::Result<()> {
+        let session = writer.session;
+        let constraints = &session.constraints;
+        let mut snapshot = None;
+        let mut locked = BTreeSet::new();
+        let separate = self.events.extract_if(.., |event| match event {
+            Event::Trigger(_, _, row) => session.defers_constraint(row.constraint, row.timing),
+            Event::Reference(action) => action.batchable || action.deferred(session),
+            Event::Check(check) => check.batchable() || check.deferred(session),
+            Event::Recheck(check) => check.deferred(session),
+            Event::Statement { .. } => false,
+        });
+        for event in separate {
+            match event {
+                Event::Trigger(_, table, row) => {
+                    constraints.record_trigger(table.oid(), row.constraint, row);
+                }
+                Event::Reference(action) if action.deferred(session) => action.defer(constraints),
+                Event::Reference(action) => self.probes.batch_action(*action)?,
+                Event::Check(check) if check.deferred(session) => check.defer(writer, &mut locked)?,
+                Event::Check(check) => self.probes.batch_check(*check)?,
+                Event::Recheck(check) => {
+                    let current = match snapshot.as_ref() {
+                        Some(snapshot) => snapshot,
+                        None => snapshot.insert(writer.engine.catalog_snapshot(writer.tx)?),
+                    };
+                    let conflict = check.conflict(writer.engine, current)?;
+                    constraints.record_index(check, conflict);
+                }
+                Event::Statement { .. } => unreachable!("statement triggers cannot be deferred"),
+            }
         }
         Ok(())
     }
@@ -261,7 +262,7 @@ impl AfterQueue {
         events: &StatementEvents,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        self.queue_rows(writer, target, pending)?;
+        self.queue_rows(writer, target, pending);
         for event in events.ordered(false) {
             let index = self
                 .batch(target, event)
@@ -284,6 +285,7 @@ impl AfterQueue {
     ) -> error::Result<()> {
         let session = writer.session;
         let catalog = access.instance.catalog()?;
+        self.prepare_round(writer)?;
         if !self
             .events
             .iter()
@@ -291,53 +293,57 @@ impl AfterQueue {
         {
             mem::take(&mut self.probes).validate(catalog, writer, pending)?;
         }
-        while let Some(event) = self.events.pop_front() {
-            match event {
-                Event::Recheck(check) => {
-                    session.in_trigger(|| check.validate(&session.instance, writer.tx))?;
-                }
-                Event::Check(check) => {
-                    session.in_trigger(|| check.validate(catalog, writer, pending))?;
-                }
-                Event::Reference(action) => {
-                    session.in_trigger(|| self.apply(access, writer, *action, pending))?;
-                }
-                Event::Trigger(index, table, row) => {
-                    let tables = if let Some(index) = index {
-                        let batch = &mut self.batches[index];
-                        if table.triggers().iter().any(|t| {
-                            t.oid == row.trigger && (t.old_table.is_some() || t.new_table.is_some())
-                        }) {
-                            // A function may retain its transition relation for
-                            // nested queries. Further writes need a new set.
-                            batch.closed = true;
-                        }
-                        &batch.transitions
-                    } else {
-                        &writer.transitions
-                    };
-                    row.fire(session, writer.tx, pending, &table, tables)?;
-                }
-                Event::Statement { index, generation } => {
-                    let batch = &mut self.batches[index];
-                    if batch.generation != generation {
-                        continue;
+        while !self.events.is_empty() {
+            for event in mem::take(&mut self.events) {
+                match event {
+                    Event::Recheck(check) => {
+                        session.in_trigger(|| check.validate(&session.instance, writer.tx))?;
                     }
-                    batch.closed = true;
-                    let mut statement = writer.nested();
-                    statement.transitions = mem::take(&mut batch.transitions);
-                    session.with_execution_role(writer.tx, batch.actor, || {
-                        session.fire_statement(
-                            &statement,
-                            batch.target.target(),
-                            batch.event,
-                            false,
-                            &batch.assigned,
-                            pending,
-                        )
-                    })?;
+                    Event::Check(check) => {
+                        session.in_trigger(|| check.validate(catalog, writer, pending))?;
+                    }
+                    Event::Reference(action) => {
+                        session.in_trigger(|| self.apply(access, writer, *action, pending))?;
+                    }
+                    Event::Trigger(index, table, row) => {
+                        let tables = if let Some(index) = index {
+                            let batch = &mut self.batches[index];
+                            if table.triggers().iter().any(|t| {
+                                t.oid == row.trigger
+                                    && (t.old_table.is_some() || t.new_table.is_some())
+                            }) {
+                                // A function may retain its transition relation for
+                                // nested queries. Further writes need a new set.
+                                batch.closed = true;
+                            }
+                            &batch.transitions
+                        } else {
+                            &writer.transitions
+                        };
+                        row.fire(session, writer.tx, pending, &table, tables)?;
+                    }
+                    Event::Statement { index, generation } => {
+                        let batch = &mut self.batches[index];
+                        if batch.generation != generation {
+                            continue;
+                        }
+                        batch.closed = true;
+                        let mut statement = writer.nested();
+                        statement.transitions = mem::take(&mut batch.transitions);
+                        session.with_execution_role(writer.tx, batch.actor, || {
+                            session.fire_statement(
+                                &statement,
+                                batch.target.target(),
+                                batch.event,
+                                false,
+                                &batch.assigned,
+                                pending,
+                            )
+                        })?;
+                    }
                 }
             }
+            self.prepare_round(writer)?;
         }
         self.probes.validate(catalog, writer, pending)
     }
@@ -400,7 +406,7 @@ impl AfterQueue {
                 )?;
             }
             action.apply(writer, &mut nested.direct(), catalog, &snapshot, &table)?;
-            self.queue_rows(&mut nested, Target::Table(&table), pending)?;
+            self.queue_rows(&mut nested, Target::Table(&table), pending);
             self.batches[index].transitions = nested.transitions;
             self.schedule(index);
             Ok(())

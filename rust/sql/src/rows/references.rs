@@ -17,7 +17,7 @@
 //! invoke user triggers can still validate multiple keys in one scan.
 use super::{DeferredChecks, Writer};
 use crate::session::trigger::RowEvent;
-use catalog::{DatabaseCatalog, ForeignKey, ReferenceAction, Relation};
+use catalog::{ConstraintTiming, DatabaseCatalog, ForeignKey, ReferenceAction, Relation};
 use engine::ObjectLockMode;
 use executor::StatementWriter;
 use std::collections::BTreeMap;
@@ -40,7 +40,6 @@ struct Plans {
 }
 
 struct Check {
-    deferred: bool,
     events: catalog::ReferenceEvents,
     key: Arc<ForeignKey>,
     slots: Vec<usize>,
@@ -83,6 +82,28 @@ pub(crate) struct RowCheck {
 }
 
 impl RowCheck {
+    pub(crate) fn batchable(&self) -> bool {
+        !self.leaf.has_triggers()
+    }
+
+    pub(crate) fn deferred(&self, session: &crate::Session) -> bool {
+        session.defers(&self.key)
+    }
+
+    pub(crate) fn defer(
+        self, writer: &Writer<'_>, locked: &mut std::collections::BTreeSet<catalog::Oid>,
+    ) -> error::Result<()> {
+        if locked.insert(self.key.parent) {
+            writer.session.statement_catalog()?.lock_relation(
+                &writer.engine.catalog_transaction(writer.tx), self.key.parent, ObjectLockMode::Share, false,
+            )?;
+        }
+        writer.session.constraints.record_reference(
+            self.key.oid, self.leaf.oid(), DeferredReference::Child(self.row),
+        );
+        Ok(())
+    }
+
     pub(crate) fn validate(
         self, catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<()> {
@@ -91,7 +112,6 @@ impl RowCheck {
 }
 
 struct ActionPlan {
-    deferred: bool,
     events: catalog::ReferenceEvents,
     key: Arc<ForeignKey>,
     slots: Vec<usize>,
@@ -99,6 +119,7 @@ struct ActionPlan {
 }
 
 pub(crate) struct Action {
+    pub(crate) batchable: bool,
     pub(crate) name: Arc<str>,
     key: Arc<ForeignKey>,
     changes: BTreeMap<Vec<u8>, (catalog::Oid, Option<Vec<ScalarValue>>)>,
@@ -184,8 +205,11 @@ impl ActionPlan {
         next: Option<Vec<ScalarValue>>, ordered: bool, queue: &mut Vec<RowEvent>,
     ) {
         let rule = if next.is_some() { self.key.update } else { self.key.delete };
-        let action = || Action { key: self.key.clone(), name, changes: BTreeMap::new() };
-        if !ordered && matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
+        let batchable = !ordered && matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction);
+        let action = || Action { batchable, key: self.key.clone(), name, changes: BTreeMap::new() };
+        // A later BEFORE trigger can still defer NO ACTION. Only batch
+        // probes that must run immediately regardless of constraint mode.
+        if batchable && (rule == ReferenceAction::Restrict || self.key.timing == ConstraintTiming::Immediate) {
             self.validation.get_or_insert_with(action).changes.insert(encoded, (parent, next));
         } else {
             let mut command = action();
@@ -260,12 +284,7 @@ impl References {
                     values, tablet: leaf.leaf()?.base.tablet, key: physical_key,
                     position: write_position()?,
                 };
-                if check.deferred {
-                    self.queued.push(RowEvent::DeferredReference {
-                        name: name.clone(), constraint: check.key.oid, relation: leaf.oid(),
-                        check: DeferredReference::Child(row),
-                    });
-                } else if leaf.has_triggers() {
+                if leaf.has_triggers() || check.key.timing != ConstraintTiming::Immediate {
                     self.queued.push(RowEvent::Check(Box::new(RowCheck {
                         name: name.clone(), key: check.key.clone(), leaf: leaf.clone(), row,
                     })));
@@ -300,16 +319,8 @@ impl References {
                 }
                 // The event belongs to the parent even when no child currently
                 // references this key. Its final-state probe runs at commit.
-                let rule = if next.is_some() { action.key.update } else { action.key.delete };
                 let parent = if moved_root.is_some() { action.key.parent } else { leaf.oid() };
-                if rule == ReferenceAction::NoAction && action.deferred {
-                    self.queued.push(RowEvent::DeferredReference {
-                        name, constraint: action.key.oid, relation: parent,
-                        check: DeferredReference::Parent { key },
-                    });
-                } else {
-                    action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
-                }
+                action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
             }
         }
         Ok(())
@@ -340,17 +351,10 @@ impl Writer<'_> {
                 let values = project(before, &slots);
                 let Some(encoded) = row_store::equality_key(&values)? else { continue };
                 catalog.lock_relation(&self.engine.catalog_transaction(self.tx), key.child, ObjectLockMode::RowExclusive, false)?;
-                let deferred = self.session.defers(&key);
-                if key.delete == ReferenceAction::NoAction && deferred {
-                    self.references.queued.push(RowEvent::DeferredReference {
-                        name, constraint: key.oid, relation: id, check: DeferredReference::Parent { key: encoded },
-                    });
-                } else {
-                    let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
-                        deferred, events, key: Arc::new(key), slots, validation: None,
-                    });
-                    action.schedule(name, encoded, id, None, source.has_triggers(), &mut self.references.queued);
-                }
+                let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
+                    events, key: Arc::new(key), slots, validation: None,
+                });
+                action.schedule(name, encoded, id, None, source.has_triggers(), &mut self.references.queued);
             }
         }
         Ok(())
@@ -388,13 +392,8 @@ impl Writer<'_> {
                 if !indexes.is_empty() { refs.plans.entry(id).or_default().indexes = indexes; }
             }
             for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())? {
-                let deferred = self.session.defers(&key);
                 if !target.is_partitioned() && (events.check_insert.is_some() || events.check_update.is_some()) {
-                    if deferred {
-                        catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
-                    }
                     refs.plans.entry(id).or_default().checks.push(Check {
-                        deferred,
                         events: events.clone(),
                         slots: slots(&key, false)?,
                         key: Arc::new(key.clone()),
@@ -405,7 +404,6 @@ impl Writer<'_> {
                 if events.on_update.is_some() || events.on_delete.is_some() {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
                     refs.plans.entry(id).or_default().actions.push(ActionPlan {
-                        deferred,
                         events,
                         slots: slots(&key, true)?,
                         key: Arc::new(key),
@@ -434,6 +432,29 @@ impl References {
             plans.checks.extend(other.checks);
             plans.actions.extend(other.actions);
         }
+    }
+
+    // Deferrable keys that are immediate at end of query can rejoin
+    // their original probe batch when no user trigger observes row order.
+    // The same constraint can occur in several writers in a single query.
+    pub(crate) fn batch_check(&mut self, check: RowCheck) -> error::Result<()> {
+        let plan = self.plans.get_mut(&check.leaf.oid())
+            .and_then(|p| p.checks.iter_mut().find(|c| Arc::ptr_eq(&c.key, &check.key)))
+            .ok_or_else(sql_error::invalid_row)?;
+        plan.rows.push(check.row);
+        Ok(())
+    }
+
+    pub(crate) fn batch_action(&mut self, action: Action) -> error::Result<()> {
+        let plan = self.plans.get_mut(&action.key.parent)
+            .and_then(|p| p.actions.iter_mut().find(|a| Arc::ptr_eq(&a.key, &action.key)))
+            .ok_or_else(sql_error::invalid_row)?;
+        if let Some(batch) = &mut plan.validation {
+            batch.changes.extend(action.changes);
+        } else {
+            plan.validation = Some(action);
+        }
+        Ok(())
     }
 
     pub(crate) fn validate(
@@ -515,6 +536,18 @@ fn validate_keys(
 }
 
 impl Action {
+    pub(crate) fn deferred(&self, session: &crate::Session) -> bool {
+        let update = self.changes.first_key_value().is_some_and(|(_, (_, next))| next.is_some());
+        let rule = if update { self.key.update } else { self.key.delete };
+        rule == ReferenceAction::NoAction && session.defers(&self.key)
+    }
+
+    pub(crate) fn defer(self, constraints: &super::ConstraintEvents) {
+        for (key, (relation, _)) in self.changes {
+            constraints.record_reference(self.key.oid, relation, DeferredReference::Parent { key });
+        }
+    }
+
     pub(crate) fn child(&self) -> catalog::Oid {
         self.key.child
     }
