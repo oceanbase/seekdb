@@ -400,7 +400,7 @@ impl Access<'_> {
     pub(crate) fn inherited_write(
         &self, source: TableReference<'_>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, None, None)
+        self.open_write(source, None, None, None)
     }
 
     pub(crate) fn write_target(
@@ -409,7 +409,14 @@ impl Access<'_> {
         kind: &crate::WriteKind,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), descendants)
+        self.open_write(source, Some(kind), descendants, None)
+    }
+
+    pub(crate) fn conflict_read(
+        &self, source: TableReference<'_>, lock: bool,
+    ) -> error::Result<WriteTable<BindingId>> {
+        let required = if lock { Privileges::SELECT.union(Privileges::UPDATE) } else { Privileges::SELECT };
+        self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required))
     }
 
     fn open_write(
@@ -417,6 +424,7 @@ impl Access<'_> {
         source: TableReference<'_>,
         kind: Option<&crate::WriteKind>,
         descendants: Option<&mut Vec<Relation>>,
+        rights: Option<Privileges>,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
         let mode = engine::ObjectLockMode::RowExclusive;
@@ -434,7 +442,7 @@ impl Access<'_> {
                 ).into());
             }
             if let Some(kind) = kind {
-                access = relation.column_access(self.actor()?, None, views::privilege(kind), true)?;
+                access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
             if insert && relation.recursive_insert_rule()? {
                 return Err(sql_error::Diagnostic::error(
@@ -458,7 +466,7 @@ impl Access<'_> {
                         return Ok((dest, Some((schema, rule.columns))));
                     }
                 }
-                let route = self.writable_view(relation, kind, 0)?;
+                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), 0)?;
                 base_reads = route.base_reads;
                 views = route.views;
                 actions = route.actions;

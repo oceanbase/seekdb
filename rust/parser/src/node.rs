@@ -737,8 +737,12 @@ impl Node {
         self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value != 0)
     }
 
+    pub fn conflict_lock(&self) -> bool {
+        self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value == 2)
+    }
+
     pub fn conflict_update(&self) -> bool {
-        self.children.iter().any(|n| n.kind == Kind::ConflictTarget
+        self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value == 0
             && n.children.iter().any(|c| c.kind == Kind::AssignList))
     }
 
@@ -801,6 +805,12 @@ impl Node {
             predicate = Self::binary("and".into(), predicate, self.conflict_predicate()?.copy_subtree()).ok()?;
         }
         let from = Self::new(Kind::FromList, vec![table]);
+        // A read-only conflict action binds just a target and a filter.
+        // Its scan is consumed directly and never invokes a row mutation.
+        if self.conflict_select() {
+            let guard = guard.map(|condition| Self::new(Kind::Delete, vec![from.copy_subtree(), condition]));
+            return Some(Some((Self::new(Kind::Delete, vec![from, Self::new(Kind::Where, vec![predicate])]), external, guard)));
+        }
         let guard = guard.map(|condition| Self::new(Kind::Update,
             vec![from.copy_subtree(), assignments.copy_subtree(), condition]));
         Some(Some((Self::new(Kind::Update, vec![

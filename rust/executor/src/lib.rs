@@ -108,4 +108,4 @@ mod tests {
 }
 
 mod write;
-pub use write::{execute_insert, execute_write, execute_write_checked, StatementWriter};
+pub use write::{read_images, execute_insert, execute_write, execute_write_checked, StatementWriter};

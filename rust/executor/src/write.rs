@@ -171,7 +171,7 @@ pub fn execute_insert<W: StatementWriter>(
     Ok((count, count))
 }
 
-fn read_images<W: StatementWriter>(
+pub fn read_images<W: StatementWriter>(
     input: &WriteRows,
     writer: &mut W,
     storage: &W::Storage,

@@ -47,6 +47,7 @@ impl Access<'_> {
         &self,
         view: ResolvedRelation<'_, '_>,
         kind: &WriteKind,
+        rights: Privileges,
         depth: usize,
     ) -> error::Result<ViewWrite> {
         if depth >= 64 {
@@ -77,7 +78,7 @@ impl Access<'_> {
                 let access = relation.column_access(
                     self.actor()?,
                     Some(view.oid()),
-                    privilege(kind),
+                    rights,
                     true,
                 )?;
                 let route = if relation.is_view() {
@@ -85,7 +86,7 @@ impl Access<'_> {
                     {
                         return Err(sql_error::unsupported());
                     }
-                    self.writable_view(relation, kind, depth + 1)?
+                    self.writable_view(relation, kind, rights, depth + 1)?
                 } else {
                     if relation.has_ordinary_children()? {
                         return Err(sql_error::unsupported());

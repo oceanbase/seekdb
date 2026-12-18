@@ -75,6 +75,30 @@ impl WriteView {
         })
     }
 
+    /// Map one named output back through the underlying view chain.
+    pub fn base_field(layers: &[Self], id: u64) -> Option<Expr> {
+        let (outer, rest) = layers.split_last()?;
+        let mut expr = outer.mapping.columns.get(id.checked_sub(1)? as usize)?.expression.clone();
+        if !rest.is_empty() {
+            let mut invalid = false;
+            expr.substitute_columns(&mut |var, level| {
+                let replacement = var.catalog_id().filter(|_| level == 0 && var.relation.0 == 0)
+                    .and_then(|id| Self::base_field(rest, id.0));
+                invalid |= replacement.is_none();
+                replacement
+            });
+            if invalid { return None; }
+        }
+        Some(expr)
+    }
+
+    pub fn base_id(layers: &[Self], mut id: u64) -> Option<u64> {
+        for layer in layers.iter().rev() {
+            id = layer.mapping.columns.get(id.checked_sub(1)? as usize)?.target.ok()?;
+        }
+        Some(id)
+    }
+
     pub fn target(&self, id: u64, insert: bool) -> error::Result<u64> {
         let slot = id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize;
         let field = self

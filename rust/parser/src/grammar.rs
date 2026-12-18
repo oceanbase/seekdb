@@ -1999,10 +1999,11 @@ peg::parser! {
                 keys:("(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
                     (Node::new(Kind::InsertColumns,keys),pred)
                 } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
-                action:(kw("nothing") { (false, None) }
-                    / enabled(keys.is_some()) kw("select") { (true, None) }
+                action:(kw("nothing") { (0u64, None) }
+                    / enabled(keys.is_some()) kw("select") lock:(kw("for") kw("update"))?
+                    guard:(kw("where") value:expr(0) { value })? { (if lock.is_some() { 2u64 } else { 1 }, Some((vec![],guard))) }
                     / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
-                    guard:(kw("where") value:expr(0) { value })? { (false, Some((list,guard))) }) {
+                    guard:(kw("where") value:expr(0) { value })? { (0u64, Some((list,guard))) }) {
                     (keys,action)
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?

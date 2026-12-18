@@ -60,6 +60,8 @@ pub(crate) struct CompiledWrite<T> {
     pub(crate) delete_key: Option<DeleteKey>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
+    pub(crate) views: Vec<WriteView>,
+    pub(crate) access: Option<catalog::ColumnAccess>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
@@ -168,6 +170,8 @@ pub(crate) fn prepare_action<T>(
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
         details,
+        views: table.views,
+        access: table.access,
         table: table.handle,
         kind: target.kind,
         operation,

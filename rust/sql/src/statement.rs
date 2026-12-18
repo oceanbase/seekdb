@@ -233,6 +233,10 @@ impl ParsedStatement<'_> {
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
+        if node.conflict_select() && node.returning_projection().is_none() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "ON CONFLICT DO SELECT requires a RETURNING clause").into());
+        }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
 }

@@ -23,7 +23,9 @@ pub(super) struct Conflict {
     keys: Vec<usize>,
     expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
+    projected: Vec<Option<std::sync::Arc<scalar::PhysicalExpr>>>,
     partial: bool,
+    select_lock: Option<bool>,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
     update: Option<crate::CompiledWrite<BindingId>>,
@@ -45,6 +47,10 @@ impl Conflict {
             return Err(sql_error::unsupported());
         }
         let columns = table.codec().columns();
+        let layers = &insert.target.views;
+        let input = layers.last().map_or(columns, |v| v.metadata.columns.as_slice());
+        let source_id = |id| crate::write::WriteView::base_id(layers, id);
+        let mut projected = Vec::new();
         let mut partition_nulls = false;
         use parser::query::ConflictTarget;
         let mut keys = Vec::new();
@@ -74,7 +80,7 @@ impl Conflict {
                         // Only DO NOTHING can use this arbiter. The index
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
-                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), excluded: Vec::new(), partial: false,
+                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), partial: false, select_lock: None,
                             guard: Vec::new(), nulls_not_distinct: false, update: None, parameters: Vec::new(),
                         });
                     }
@@ -117,7 +123,7 @@ impl Conflict {
                         }
                         continue;
                     };
-                    let slot = columns
+                    let slot = input
                         .iter()
                         .position(|c| {
                             c.visibility == catalog_types::ColumnVisibility::Visible
@@ -132,7 +138,8 @@ impl Conflict {
                                 ),
                             )
                         })?;
-                    keys.push(slot);
+                    let id = source_id(input[slot].id).ok_or_else(sql_error::unsupported)?;
+                    keys.push(columns.iter().position(|c| c.id == id).ok_or_else(sql_error::invalid_row)?);
                 }
                 keys.sort_unstable();
                 keys.dedup();
@@ -190,9 +197,7 @@ impl Conflict {
                 }
             }
         }
-        if write.node.conflict_select() {
-            return Err(sql_error::unsupported());
-        }
+        let select_lock = write.node.conflict_select().then(|| write.node.conflict_lock());
         if arbiters.is_empty() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
@@ -200,7 +205,10 @@ impl Conflict {
             )
             .into());
         }
-        let names = columns
+        let input_keys = keys.iter().map(|&slot| {
+            input.iter().position(|c| source_id(c.id) == Some(columns[slot].id)).ok_or_else(sql_error::unsupported)
+        }).collect::<error::Result<Vec<_>>>()?;
+        let names = input
             .iter()
             .map(|c| c.name.as_slice())
             .collect::<Vec<_>>();
@@ -208,7 +216,7 @@ impl Conflict {
             .any(|index| index.nulls_not_distinct && arbiters.contains(&index.tablet)));
         let action = write
             .node
-            .conflict_action(&names, &keys, &syntax, nulls_not_distinct, partial)
+            .conflict_action(&names, &input_keys, &syntax, nulls_not_distinct, partial)
             .ok_or_else(sql_error::unsupported)?;
         // EXCLUDED is bound to parameters in parent column order. Only
         // evaluate virtual fields actually referenced by the conflict action.
@@ -231,14 +239,31 @@ impl Conflict {
                 // Row blocks run in Writer::update, including UPDATE OF filtering.
                 // Other programs and statement triggers need separate setup.
                 let event = catalog::TriggerEvent::Update;
-                if table.row_triggers(event).any(|trigger|
+                if select_lock.is_none() && (table.row_triggers(event).any(|trigger|
                     !matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates))
                     || [true, false].into_iter().any(|before|
-                        table.statement_triggers(event, before).next().is_some())
+                        table.statement_triggers(event, before).next().is_some()))
                 {
                     return Err(sql_error::unsupported());
                 }
-                let mut params = columns
+                let ids = columns.iter().map(|c| c.id).collect::<Vec<_>>();
+                for (i, column) in input.iter().enumerate() {
+                    let reads = write.node.find_row_reference(b"excluded", |name| name == column.name).is_some();
+                    if reads {
+                        if let Some(acl) = &insert.target.access { acl.require_select(Some(column.id))?; }
+                    }
+                    if !layers.is_empty() {
+                        let field = if reads || input_keys.contains(&i) {
+                            let mut expr = crate::write::WriteView::base_field(layers, column.id)
+                                .ok_or_else(sql_error::unsupported)?;
+                            table.virtual_columns().expand_row(&mut expr);
+                            for oid in expr.called_functions() { access.resolver()?.require_execute(oid)?; }
+                            Some(codegen::row_expression(&expr, &ids)?)
+                        } else { None };
+                        projected.push(field);
+                    }
+                }
+                let mut params = input
                     .iter()
                     .map(|c| Some(c.column_type.sql_type.clone()))
                     .collect::<Vec<_>>();
@@ -262,7 +287,10 @@ impl Conflict {
                 }
                 let compile = |source| crate::write::prepare_action(
                     access.resolver()?, source, binding::state::Parameters::Prepared(&params),
-                    |name, kind| access.write_target(name, kind, None), true);
+                    |name, kind| match select_lock {
+                        Some(lock) => access.conflict_read(name, lock),
+                        None => access.write_target(name, kind, None),
+                    }, true);
                 let update = compile(
                     crate::WriteSource {
                         node: &node,
@@ -280,10 +308,11 @@ impl Conflict {
                             if slot.is_none() { *slot = inferred; }
                         }
                     }
-                    let executor::plan::write::WriteOperation::Update { rows, .. } = plan.operation else {
-                        return Err(sql_error::unsupported());
+                    use executor::plan::write::WriteOperation;
+                    guard = match plan.operation {
+                        WriteOperation::Update { rows, .. } | WriteOperation::Delete(rows) => rows.condition,
+                        _ => return Err(sql_error::unsupported()),
                     };
-                    guard = rows.condition;
                 }
                 Ok(update)
             })
@@ -293,7 +322,9 @@ impl Conflict {
             keys,
             expressions: programs,
             excluded,
+            projected,
             partial,
+            select_lock,
             guard,
             nulls_not_distinct,
             update,
@@ -341,7 +372,7 @@ impl Conflict {
             values.push(expression.evaluate(row)?);
         }
         let mut new_key = None;
-        if self.nulls_not_distinct || values.iter().all(|value| !value.is_null()) {
+        if self.select_lock.is_none() && (self.nulls_not_distinct || values.iter().all(|value| !value.is_null())) {
             let key = row_store::not_distinct_key(&values)?;
             if affected.contains(&key) {
                 let mut report = Diagnostic::error(
@@ -354,6 +385,16 @@ impl Conflict {
             new_key = Some(key);
         }
         if !inserted {
+            let projection;
+            let row = if self.projected.is_empty() {
+                row
+            } else {
+                projection = self.projected.iter().map(|expr| match expr {
+                    Some(expr) => expr.evaluate_with_context(row, eval),
+                    None => Ok(ScalarValue::NULL),
+                }).collect::<Result<Vec<_>, _>>()?;
+                &projection
+            };
             let combined;
             let values = if self.parameters.is_empty() && self.expressions.is_empty() {
                 row
@@ -364,24 +405,50 @@ impl Conflict {
             };
             let mut found = false;
             writer.probing_conflict = table.has_row_security();
-            let result = executor::execute_write_checked(
-                &update.operation, values, writer, table, eval, control, |writer, before| {
-                    if !table.policy_allows(before.values(), false)? {
-                        return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                            format!(r#"target row violates row-level security policy (USING expression) for table "{}""#, table.name)).into());
+            let mut check = |writer: &mut crate::rows::write::StatementRows<'_, '_>, before: &values::Row| -> error::Result<bool> {
+                if !table.policy_allows(before.values(), false)? {
+                    return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                        format!(r#"target row violates row-level security policy (USING expression) for table "{}""#, table.name)).into());
+                }
+                for view in &update.visibility {
+                    if !view.accepts(before.values(), eval)? {
+                        return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                            format!(r#"conflicting row is not visible through view "{}""#, view.name)).into());
                     }
-                    for view in &update.visibility {
-                        if !view.accepts(before.values(), eval)? {
-                            return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                                format!(r#"conflicting row is not visible through view "{}""#, view.name)).into());
-                        }
-                    }
-                    found = true;
-                    if self.guard.is_empty() { return Ok(true); }
+                }
+                found = true;
+                if self.select_lock == Some(true) || (self.select_lock.is_none() && !self.guard.is_empty()) {
                     let leaf = table.route(before.values())?;
                     writer.writer.reserve_old_key(leaf, &leaf.leaf_values(before.values())?)?;
-                    Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
+                }
+                Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
+            };
+            if self.select_lock.is_some() {
+                let executor::plan::write::WriteOperation::Delete(scan) = &update.operation else {
+                    return Err(sql_error::invalid_row());
+                };
+                let result = executor::read_images(scan, writer, table, values, eval, control);
+                writer.probing_conflict = false;
+                let mut rows = result?;
+                let Some(before) = rows.pop() else {
+                    return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
+                };
+                if !rows.is_empty() { return Err(sql_error::invalid_row()); }
+                if !check(writer, &before)? { return Ok(false); }
+                let leaf = table.route(before.values())?.oid();
+                let mut values = before.into_values();
+                if writer.writer.return_images {
+                    let width = values.len();
+                    values.extend_from_within(..width);
+                    values.extend_from_within(..width);
+                }
+                writer.writer.returned.as_mut().ok_or_else(sql_error::unsupported)?.push(crate::rows::write::ReturnedRow {
+                    row: values::Row::from_values(values), event: catalog::TriggerEvent::Update, old_xmin: None, table: leaf,
                 });
+                return Ok(true);
+            }
+            let result = executor::execute_write_checked(
+                &update.operation, values, writer, table, eval, control, check);
             writer.probing_conflict = false;
             let (matched, _) = result?;
             if !found {
