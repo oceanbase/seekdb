@@ -163,8 +163,16 @@ impl Parsed {
                     node.children.push(child);
                 }
             } else {
-                for child in &mut node.children {
-                    bind(child, names, used)?;
+                for (index, child) in node.children.iter_mut().enumerate() {
+                    // INSERT columns and SET destinations name table fields.
+                    // Only an array subscript within a destination is SQL.
+                    if node.kind == Kind::InsertColumns || (node.kind == Kind::Assignment && index == 0) {
+                        if child.kind == Kind::ArrayTarget {
+                            bind(&mut child.children[1], names, used)?;
+                        }
+                    } else {
+                        bind(child, names, used)?;
+                    }
                 }
             }
             Ok(())
