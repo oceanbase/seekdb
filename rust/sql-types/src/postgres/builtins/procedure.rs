@@ -116,6 +116,7 @@ macro_rules! builtin_procedures {
             HASHTEXT = 400: hashtext(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(hash_text);
             HASHTEXTEXTENDED = 448: hashtextextended(TEXT, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_text_extended);
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);
+            TIMEOFDAY = 274: timeofday() -> TEXT, null Strict, Volatile, Never, scalar(session), implementation Implementation::Session(SessionFunction::TimeOfDay);
             CLOCK_TIMESTAMP = 2649: clock_timestamp() -> TIMESTAMPTZ, null Strict, Volatile, Propagate, scalar(clock_timestamp);
             GEN_RANDOM_UUID = 3432: gen_random_uuid() -> UUID, null Strict, Volatile, Propagate, scalar(random_uuid);
             JSON_ARRAY_LENGTH = 3956: json_array_length(JSON) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);

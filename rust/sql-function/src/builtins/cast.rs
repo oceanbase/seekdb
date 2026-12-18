@@ -814,6 +814,19 @@ fn convert_representation(
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
             }
+            // The traditional PostgreSQL date style has a textual month
+            // and the year after the clock. A timestamp without time zone
+            // retains the wall fields, even when a zone is present.
+            if target == Oid::TIMESTAMP && literal.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+                let wall = literal.trim_end();
+                let wall = wall.rsplit_once(' ').and_then(|(prefix, zone)| {
+                    (zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("GMT"))
+                        .then_some(prefix)
+                }).unwrap_or(wall);
+                if let Ok(dt) = jiff::civil::DateTime::strptime("%a %b %d %T%.f %Y", wall) {
+                    literal = dt.strftime("%Y-%m-%d %T%.6f").to_string();
+                }
+            }
             // PG accepts single-digit month/day fields. Normalize at the
             // SQL boundary so storage still consumes canonical literals.
             if (8..10).contains(&literal.len()) {

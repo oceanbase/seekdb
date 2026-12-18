@@ -27,6 +27,15 @@ pub enum TimeZone {
 impl TimeZone {
     pub(crate) const DEFAULT: Self = Self::Fixed(FixedOffset::east_opt(8 * 3600).unwrap());
 
+    /// Numeric offsets have no zone abbreviation in PostgreSQL's wall clock output.
+    pub fn abbreviation(self) -> &'static str {
+        match self {
+            Self::Utc => "UTC",
+            Self::Gmt => "GMT",
+            Self::Fixed(_) => "",
+        }
+    }
+
     pub fn offset(self) -> FixedOffset {
         match self {
             Self::Utc | Self::Gmt => chrono::Offset::fix(&chrono::Utc),
