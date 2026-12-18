@@ -21,7 +21,7 @@ use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::{WriteView, ViewCheck};
+pub(crate) use view::{WriteView, ViewCheck, project_locator};
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
@@ -119,7 +119,7 @@ pub(crate) fn prepare_action<T>(
     let snapshot = Binder::new(resolver, parameters);
     let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
-        check_write_columns(access, &bound)?;
+        check_write_columns(access, &bound, input)?;
     }
     let mut checks = view::ViewChecks::default();
     let mut visibility = conflict.then(view::ViewChecks::default);
@@ -192,7 +192,7 @@ fn duplicate_assignment(table: &Table, id: u64) -> error::Error {
 
 /// Check the statement's own references before expanding generated
 /// expressions or filling omitted columns with defaults.
-fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite) -> error::Result<()> {
+fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite, schema: &Table) -> error::Result<()> {
     use sql_types::postgres::acl::Privileges;
     let mut reads = std::collections::BTreeSet::new();
     let filter = match write {
@@ -219,7 +219,11 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
         });
     }
     for id in reads {
-        access.require(id, Privileges::SELECT)?;
+        // Generated key equality is internal to a joined write. User
+        // references have already been checked on the source query.
+        if !schema.columns.iter().any(|c| c.id == id && c.name == crate::rows::HEAP_LOCATOR.as_bytes()) {
+            access.require(id, Privileges::SELECT)?;
+        }
     }
     Ok(())
 }

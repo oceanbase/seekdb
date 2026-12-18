@@ -323,7 +323,7 @@ impl WritePlan {
             return Ok(Self { target: root, conflict: None, returning: None, merge_matched: false, key_width: 0, source: None, children });
         };
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, 0, None, |inputs| {
+        Self::projected(access, input, types, 0, None, None, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             compile_write(access, crate::WriteSource { node: &node, ..write },
                 binding::state::Parameters::Prepared(inputs))
@@ -344,15 +344,17 @@ impl WritePlan {
         };
         let mut table = access.write_target((&target).into(), &kind, None)?;
         let relation = access.resolve(&table.handle)?;
-        let (key, nulls_not_distinct) = if let Some(locator) = crate::rows::heap_locator(&relation) {
-            table.catalog.columns.push(locator);
+        let locator = crate::rows::heap_locator(&relation);
+        let (key, nulls_not_distinct) = if let Some(mut field) = locator.clone() {
+            table.catalog.columns.push(field.clone());
+            for layer in &mut table.views { field = layer.add_locator(field); }
             (vec![crate::rows::HEAP_LOCATOR], false)
         } else {
             write_key(&relation)?
         };
-        let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct).ok_or_else(sql_error::unsupported)?;
+        let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct, locator.is_some()).ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, key.len(), returning, |inputs| {
+        Self::projected(access, input, types, key.len(), locator, returning, |inputs| {
             crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 binding::state::Parameters::Prepared(inputs), |_, _| Ok(table))
         })
@@ -365,12 +367,17 @@ impl WritePlan {
         input: crate::QuerySource<'_>,
         types: binding::state::Parameters<'_>,
         key_width: usize,
+        locator: Option<catalog_types::Column>,
         returning: Option<crate::QuerySource<'_>>,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(resolver, b"", input,
             crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
+        if let Some(column) = &locator {
+            analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
+        }
+        analyzed.write_locator = locator;
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,

@@ -429,6 +429,7 @@ pub(crate) enum SelectPurpose<'a> {
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
+    pub(crate) write_locator: Option<catalog_types::Column>,
     stored_owner: Option<catalog_types::Oid>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
@@ -552,6 +553,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     checks.enforce(&bound)?;
     Ok(AnalyzedSelect {
         query: bound,
+        write_locator: None,
         stored_owner: None,
         views,
         catalog,
@@ -591,7 +593,7 @@ pub(crate) fn plan_stored<C: ReadCatalog>(
         resolver.require_execute(oid)?;
     }
     AnalyzedSelect {
-        query, catalog, stored_owner: Some(owner), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_locator: None, stored_owner: Some(owner), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, timeout_hint_us: None,
     }.plan(resolver)
 }
@@ -605,6 +607,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
+        write_locator,
         stored_owner,
         views,
         mut catalog,
@@ -646,6 +649,9 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             }
         })?;
         checks.enforce(&bound)?;
+    }
+    if let Some(locator) = write_locator {
+        crate::write::project_locator(&mut bound, &locator)?;
     }
     rewrite::expand_virtuals(&mut bound, tables.iter().filter(|table| !table.virtuals.is_empty()).map(|table| {
         // A physical key (or tableoid on a keyless source) is never NULL

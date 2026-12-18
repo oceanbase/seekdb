@@ -30,6 +30,44 @@ pub(crate) struct WriteView {
     access: Option<catalog::ColumnAccess>,
 }
 
+fn locator_field(column: &catalog_types::Column) -> Expr {
+    Expr::Column(query::ColumnRef::Column(query::Var {
+        relation: query::RelationIndex(0),
+        identity: query::ColumnIdentity::Catalog(CatalogColumnId(column.id)),
+        column_type: column.column_type.clone(),
+        width: column.width, generated: false,
+    }))
+}
+
+/// The first projection of a joined mutation is reserved for row identity.
+/// Extend only its target branch, never other references in a self join.
+pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_types::Column) -> error::Result<()> {
+    fn field(source: &mut query::RangeTableEntry<'_>, column: &catalog_types::Column) -> error::Result<Expr> {
+        match source {
+            query::RangeTableEntry::Table(_) => Ok(locator_field(column)),
+            query::RangeTableEntry::View { query, .. } => {
+                let [base] = &mut query.relations[..] else { return Err(sql_error::unsupported()) };
+                let expression = field(base, column)?;
+                query.projection.push(query::TargetEntry {
+                    expression, sql_type: Some(column.column_type.sql_type.clone()),
+                    source_name: Default::default(), original_name: None,
+                    display_name: Default::default(), from_star: false,
+                    explicit_alias: false, parameter_template: None,
+                });
+                let mut output = column.clone();
+                output.id = query.projection.len() as u64;
+                Ok(locator_field(&output))
+            }
+            _ => Err(sql_error::unsupported()),
+        }
+    }
+    let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
+    let key = query.projection.first_mut().ok_or_else(sql_error::invalid_row)?;
+    key.expression = field(target, column)?;
+    key.sql_type = Some(column.column_type.sql_type.clone());
+    Ok(())
+}
+
 impl WriteView {
     pub fn denied(name: &str, kind: &WriteKind, detail: &str) -> error::Error {
         let (verb, action, event) = match kind {
@@ -73,6 +111,18 @@ impl WriteView {
             defaults,
             access,
         })
+    }
+
+    /// Extend the private mutation schema only. Propagate the source
+    /// locator through each layer without adding it to the stored view.
+    pub fn add_locator(&mut self, mut column: catalog_types::Column) -> catalog_types::Column {
+        let expression = locator_field(&column);
+        self.mapping.columns.push(catalog::ViewColumn {
+            expression, target: Ok(column.id),
+        });
+        column.id = self.mapping.columns.len() as u64;
+        self.metadata.columns.push(column.clone());
+        column
     }
 
     /// Map one named output back through the underlying view chain.
@@ -262,7 +312,7 @@ impl WriteView {
             }
         }
         if let Some(access) = &self.access {
-            super::check_write_columns(access, write)?;
+            super::check_write_columns(access, write, destination)?;
         }
         for oid in calls {
             resolver.require_execute(oid)?;
