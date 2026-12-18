@@ -67,7 +67,7 @@ impl JoinNames {
         // A full join's output cannot be qualified with either input name.
         // Keep those names unique across all FROM items in this scope.
         let unqualified = q.sources.nodes.iter().any(|(_, node)| {
-            matches!(node, Source::Join { kind: JoinKind::Full, keys, .. } if !keys.is_empty())
+            matches!(node, Source::Join { keys, .. } if keys.iter().any(|key| key.coalesced.is_some()))
         });
         for &root in &q.sources.roots {
             let mut names = BTreeMap::new();

@@ -949,6 +949,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
 
+            Expr::StatementTimestamp { with_zone: true, precision, .. }
+                if self.pretty && precision.digits() == 6 => "now()".into(),
             Expr::StatementTimestamp { with_zone, precision, .. } => {
                 let keyword = if *with_zone { "CURRENT_TIMESTAMP" } else { "LOCALTIMESTAMP" };
                 format!("{keyword}({})", precision.digits())

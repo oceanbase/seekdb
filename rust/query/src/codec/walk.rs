@@ -649,9 +649,9 @@ impl<C: Catalog> Context<'_, C> {
             return Err(Error::Unsupported);
         }
         match expr {
-            // A default is evaluated by the writer with transaction time.
-            // Index and CHECK programs do not carry an execution clock.
-            Expr::StatementTimestamp { .. } if self.row_expression && self.levels.is_empty() => return Ok(()),
+            // Query execution supplies transaction time, just as the writer
+            // does for defaults. Store the clock expression, never its value.
+            Expr::StatementTimestamp { .. } => return Ok(()),
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {

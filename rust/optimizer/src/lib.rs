@@ -585,13 +585,28 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                             for target in &mut query.projection {
                                 if matches!(&target.expression, Expr::Column(query::ColumnRef::Coalesced { index, .. }) if *index == key.index) {
                                     let ty = &key.column_type.sql_type;
-                                    if [&key.left, &key.right].iter().any(|c| &c.descriptor().sql_type != ty) {
-                                        return Err(Unsupported);
-                                    }
-                                    target.expression = Expr::Coalesce {
-                                        operands: Box::new([Expr::Column(key.left.clone()), Expr::Column(key.right.clone())]),
-                                        return_type: ty.clone(),
-                                        nullable: key.column_type.nullable,
+                                    let convert = |column: &query::ColumnRef| {
+                                        let value = Expr::Column(column.clone());
+                                        if &column.descriptor().sql_type == ty {
+                                            value
+                                        } else {
+                                            Expr::Call {
+                                                function: query::Function::Cast,
+                                                operands: Box::new([value]),
+                                                return_type: ty.clone(),
+                                                nullable: column.descriptor().nullable,
+                                                sql: None,
+                                            }
+                                        }
+                                    };
+                                    target.expression = match kind {
+                                        JoinKind::Right => convert(&key.right),
+                                        JoinKind::Full => Expr::Coalesce {
+                                            operands: Box::new([convert(&key.left), convert(&key.right)]),
+                                            return_type: ty.clone(),
+                                            nullable: key.column_type.nullable,
+                                        },
+                                        _ => convert(&key.left),
                                     };
                                 }
                             }

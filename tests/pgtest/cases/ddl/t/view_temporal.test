@@ -1,0 +1,17 @@
+--disable_query_log
+create table dd(x date, y int);
+create table dt(x timestamptz, z int);
+insert into dd values('2024-01-01',0);
+insert into dt values('2024-01-01',1);
+create view joined as select * from dd left join dt using(x);
+select attname, atttypid::regtype from pg_attribute where attrelid='joined'::regclass and attnum>0 order by attnum;
+SELECT x = '2024-01-01'::timestamptz AS local_midnight, y, z FROM joined;
+drop view joined;
+drop table dd, dt;
+create view clock_read as select now() as moment;
+--kill
+--start
+begin;
+select moment = now() as transaction_time from clock_read;
+commit;
+drop view clock_read;

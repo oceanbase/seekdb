@@ -1263,9 +1263,22 @@ impl<'sql> JoinInput<'sql> {
             {
                 return Ok(None);
             }
-            let coalesced = if self.kind == JoinKind::Full {
+            // Outer joins must return the preserved input even if only
+            // the nullable side has the common SQL type.
+            let converted = if let Some(catalog) = parameters.builtins().filter(|_| mixed) {
+                let mut args = [Expr::Column(left.clone()), Expr::Column(right.clone())];
+                let common = crate::overload::common(catalog, &mut args, "JOIN/USING")?;
+                let input = if self.kind == JoinKind::Right { &right } else { &left };
+                let cast = input.descriptor().sql_type != common.sql_type
+                    && (self.kind != JoinKind::Inner || right.descriptor().sql_type != common.sql_type);
+                let width = left.width().widest(right.width(), &common.sql_type);
+                (cast || self.kind == JoinKind::Full).then_some((common, width))
+            } else {
+                None
+            };
+            let coalesced = if self.kind == JoinKind::Full || converted.is_some() {
                 let Some((column_type, width)) =
-                    coalesced_column_type(&left, &right, context)
+                    converted.or_else(|| coalesced_column_type(&left, &right, context))
                 else {
                     return Ok(None);
                 };
