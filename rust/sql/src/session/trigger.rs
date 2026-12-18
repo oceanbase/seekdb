@@ -58,11 +58,75 @@ impl<'a> Target<'a> {
         }
     }
 
-    fn triggers(self) -> &'a [TriggerDescriptor] {
+    pub(super) fn triggers(self) -> &'a [TriggerDescriptor] {
         match self {
             Self::Table(t) => t.triggers(),
             Self::View(v) => &v.triggers,
         }
+    }
+}
+
+/// The set of statement triggers is determined by the planned actions,
+/// even for actions which match no rows. AFTER uses the reverse event
+/// order, preserving name order within each event.
+#[derive(Default)]
+pub(super) struct StatementEvents {
+    mask: i64,
+    updated: Vec<u64>,
+}
+
+impl StatementEvents {
+    pub fn include(
+        &mut self,
+        target: Target<'_>,
+        operation: &executor::plan::write::WriteOperation,
+    ) {
+        use executor::plan::write::WriteOperation;
+        let event = match operation {
+            WriteOperation::Insert { .. } => TriggerEvent::Insert,
+            WriteOperation::Delete(_) => TriggerEvent::Delete,
+            WriteOperation::Update { assignments, .. } => {
+                for assignment in assignments {
+                    let id = target.columns()[assignment.slot.0].id;
+                    if !self.updated.contains(&id) {
+                        self.updated.push(id);
+                    }
+                }
+                TriggerEvent::Update
+            }
+        };
+        self.mask |= event as i64;
+    }
+
+    pub fn fire(
+        &self,
+        writer: &Writer<'_>,
+        target: Target<'_>,
+        before: bool,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        use TriggerEvent::*;
+        if self.mask == 0 {
+            return Ok(());
+        }
+        let events = if before {
+            [Insert, Update, Delete]
+        } else {
+            [Delete, Update, Insert]
+        };
+        for event in events {
+            if self.mask & event as i64 != 0 {
+                writer.session.fire_statement(
+                    writer,
+                    target,
+                    event,
+                    before,
+                    &self.updated,
+                    pending,
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -171,8 +235,30 @@ impl Session {
         before: bool,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
+        self.fire_statement(writer, Target::Table(table), event, before, &[], pending)
+    }
+
+    pub(super) fn fire_statement(
+        &self,
+        writer: &Writer<'_>,
+        table: Target<'_>,
+        event: TriggerEvent,
+        before: bool,
+        assigned: &[u64],
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
         let mut reports = writer.transitions.iter();
-        for trigger in table.statement_triggers(event, before) {
+        let timing = if before {
+            TriggerTiming::Before
+        } else {
+            TriggerTiming::After
+        };
+        for trigger in table.triggers().iter().filter(|t| {
+            !t.row_level()
+                && t.timing() == timing
+                && t.fires_on(event)
+                && t.matches_columns(event, assigned)
+        }) {
             if let TriggerProgram::TransitionLoop { info, .. } = &trigger.program {
                 let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
                 let severity = if *info { "INFO" } else { "NOTICE" };
@@ -188,7 +274,7 @@ impl Session {
             self.invoke_trigger(
                 writer.tx,
                 Call {
-                    table: Target::Table(table),
+                    table,
                     trigger,
                     event,
                     old: None,

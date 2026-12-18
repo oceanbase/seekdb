@@ -29,7 +29,7 @@ pub(super) struct Conflict {
     pub(super) select_lock: Option<bool>,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
-    update: Option<crate::CompiledWrite<BindingId>>,
+    pub(super) update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
 }
 
@@ -239,12 +239,6 @@ impl Conflict {
         let mut conditions = Vec::new();
         let update = action
             .map(|(node, count, condition)| {
-                let event = catalog::TriggerEvent::Update;
-                if select_lock.is_none() && [true, false].into_iter().any(|before|
-                    table.statement_triggers(event, before).next().is_some())
-                {
-                    return Err(sql_error::unsupported());
-                }
                 let ids = columns.iter().map(|c| c.id).collect::<Vec<_>>();
                 for (i, column) in input.iter().enumerate() {
                     let reads = write.node.find_row_reference(b"excluded", |name| name == column.name).is_some();

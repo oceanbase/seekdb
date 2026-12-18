@@ -883,7 +883,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             let function = self.reader.require::<Proc>(trigger.tgfoid)?;
             let mut columns = Vec::new();
             for attr in trigger.update_attributes(self.reader)? {
-                columns.push(u64::try_from(attr._id)?);
+                columns.push(if self.is_view() { attr.attnum as u64 } else { u64::try_from(attr._id)? });
                 if !attr.attgenerated.is_empty() {
                     let value = self.reader.attribute_default(self.oid(), attr.attnum)?;
                     let expr = resolver.generation_expression(self.oid(), value.adbin.as_bytes())?;

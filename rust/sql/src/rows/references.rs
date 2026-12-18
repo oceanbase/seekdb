@@ -347,6 +347,14 @@ impl Action {
         self.key.child
     }
 
+    pub(crate) fn assigned_columns(&self) -> Vec<u64> {
+        if self.event() != Some(catalog::TriggerEvent::Update) { return Vec::new(); }
+        if self.changes.first_key_value().is_some_and(|(_, (_, values))| values.is_none()) {
+            if let Some(columns) = &self.key.delete_columns { return columns.to_vec(); }
+        }
+        self.key.columns.to_vec()
+    }
+
     /// Each writer processes one SQL event. SET NULL and SET DEFAULT
     /// always issue an UPDATE, including when initiated by a DELETE.
     pub(crate) fn event(&self) -> Option<catalog::TriggerEvent> {

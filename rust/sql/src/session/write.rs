@@ -25,7 +25,7 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
-use super::trigger::Target;
+use super::trigger::{StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod view;
@@ -317,7 +317,32 @@ impl Returning {
     }
 }
 
+impl ModifyTarget<crate::rows::BindingId> {
+    fn destination<'a>(&'a self, relation: Option<&'a catalog::Relation>) -> error::Result<Target<'a>> {
+        match self {
+            ModifyTarget::Table(_) => Ok(Target::Table(relation.ok_or_else(sql_error::invalid_row)?)),
+            ModifyTarget::View(view) => Ok(Target::View(view)),
+        }
+    }
+
+}
+
 impl WritePlan {
+    fn events(&self, target: Target<'_>) -> StatementEvents {
+        let mut events = StatementEvents::default();
+        if target.triggers().iter().any(|t| !t.row_level()) {
+            for plan in std::iter::once(self).chain(&self.actions) {
+                events.include(target, &plan.target.operation);
+                if let Some(conflict) = &plan.conflict {
+                    if let Some(update) = conflict.update.as_ref().filter(|_| conflict.select_lock.is_none()) {
+                        events.include(target, &update.operation);
+                    }
+                }
+            }
+        }
+        events
+    }
+
     pub(super) fn columns(&self) -> &[crate::SelectColumn] {
         self.returning.as_ref().map_or(&[], |output| &output.columns)
     }
@@ -899,13 +924,21 @@ impl Session {
         }
         let mut plan = plan?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
+        if writer.tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
+        let relation = match &plan.target.table {
+            ModifyTarget::Table(id) => Some(access.resolve(id)?),
+            ModifyTarget::View(_) => None,
+        };
+        let target = plan.target.table.destination(relation.as_ref())?;
+        let events = plan.events(target);
+        events.fire(writer, target, true, pending)?;
         let actions = std::mem::take(&mut plan.actions);
         let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
-        let mut run = |plan| self.execute_action(access, writer, control, pending, plan, &parameters, merge.as_mut());
-        let mut result = run(plan)?;
+        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, plan, relation.as_ref(), &parameters, merge.as_mut());
+        let mut result = run(&mut plan)?;
         let mut changed = 0;
-        for action in actions {
-            let extra = run(action)?;
+        for mut action in actions {
+            let extra = run(&mut action)?;
             let Reply::Command(_, Some(count)) = extra.reply else { return Err(sql_error::unsupported()) };
             changed += count;
             if let Some((_, rows)) = extra.returned {
@@ -913,6 +946,9 @@ impl Session {
             }
             result.settings = extra.settings.or(result.settings);
         }
+        writer.fire_after_rows()?;
+        pending.append(std::mem::take(&mut writer.trigger_checks));
+        events.fire(writer, plan.target.table.destination(relation.as_ref())?, false, pending)?;
         if let Some(merge) = merge {
             let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
             result.reply = Reply::Command("MERGE", Some(count + changed));
@@ -923,7 +959,7 @@ impl Session {
 
     fn execute_action(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
-        pending: &mut crate::rows::DeferredChecks, plan: WritePlan, parameters: &[ScalarValue],
+        pending: &mut crate::rows::DeferredChecks, plan: &mut WritePlan, relation: Option<&catalog::Relation>, parameters: &[ScalarValue],
         mut merge: Option<&mut MergeRows>,
     ) -> error::Result<WriteResult> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
@@ -931,17 +967,7 @@ impl Session {
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
-        if writer.tx.is_read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
-        let relation;
-        let destination = match &plan.target.table {
-            ModifyTarget::Table(id) => {
-                relation = access.resolve(id)?;
-                Target::Table(&relation)
-            }
-            ModifyTarget::View(view) => Target::View(view),
-        };
+        let destination = plan.target.table.destination(relation)?;
         let width = destination.columns().len();
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
@@ -966,9 +992,6 @@ impl Session {
                 writer.bind_transitions(table, relation, event)?;
                 writer.prepare_references(catalog, relation)?;
                 self.prepare_row_actions(access, writer, relation, event, Some(target.table.stored()?))?;
-                if index == 0 {
-                    self.fire_triggers(writer, table, event, true, pending)?;
-                }
                 changed += functions.evaluate(|eval| {
                     let result = if inherited_join {
                         if index == 0 {
@@ -987,16 +1010,14 @@ impl Session {
                     };
                     result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
                 })?;
-                writer.fire_after_rows()?;
                 self.finish_writes(access, writer, pending)?;
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
-            self.fire_triggers(writer, table, event, false, pending)?;
         } else {
             changed = functions.evaluate(|eval| plan.execute(access, writer, destination, parameters, eval, control, merge))?;
             pending.append(std::mem::take(&mut writer.trigger_checks));
         }
-        let returned = if let Some(output) = plan.returning {
+        let returned = if let Some(output) = plan.returning.take() {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let project = |image: values::Row, action, old_xmin: Option<u32>, leaf: catalog::Oid, system: bool| -> error::Result<values::Row> {
                 control.check()?;
@@ -1105,6 +1126,7 @@ impl Session {
         while let Some(action) = work.next_action() {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let event = action.event();
+            let assigned = action.assigned_columns();
             let mut nested = writer.nested();
             let child = if let Some(event) = event {
                 let child = catalog.resolver(&snapshot).with_search_path(access.path)
@@ -1112,7 +1134,7 @@ impl Session {
                 nested.prepare_references(catalog, &child)?;
                 nested.bind_transitions(&child, &child, event)?;
                 self.prepare_row_actions(access, &mut nested, &child, event, None)?;
-                self.fire_triggers(&nested, &child, event, true, pending)?;
+                self.fire_statement(&nested, Target::Table(&child), event, true, &assigned, pending)?;
                 child
             } else {
                 catalog.key_relation(&snapshot, action.child())?
@@ -1122,7 +1144,7 @@ impl Session {
             pending.append(std::mem::take(&mut nested.trigger_checks));
             work.append(nested.take_references());
             if let Some(event) = event {
-                self.fire_triggers(&nested, &child, event, false, pending)?;
+                self.fire_statement(&nested, Target::Table(&child), event, false, &assigned, pending)?;
             }
         }
         work.validate(catalog, writer, pending)?;

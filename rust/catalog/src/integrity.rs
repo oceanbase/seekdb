@@ -670,7 +670,8 @@ impl Reader<'_> {
                 && (if t.tgtype & 64 != 0 {
                     table.relkind == "v" && t.tgtype & 3 == 1 && t.tgattr.is_empty()
                         && t.tgqual.is_none() && t.tgconstraint == Oid::INVALID
-                } else { matches!(table.relkind.as_str(), "r" | "p") })
+                } else { matches!(table.relkind.as_str(), "r" | "p")
+                    || (table.relkind == "v" && t.tgtype & 33 == 0) })
                 && (4..=63).contains(&(t.tgtype & !64)) && t.tgtype & 33 != 33
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;

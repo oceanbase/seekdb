@@ -119,7 +119,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let class = self.lock_with_privilege(
-            table, if instead { &["v"] } else { &["r", "p"] }, ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
+            table, if instead { &["v"] } else if event & 33 == 0 { &["r", "p", "v"] } else { &["r", "p"] }, ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
         )?;
         let existing = self.find_trigger(&class, name)?;
         if let Some(old) = &existing {
@@ -151,7 +151,7 @@ impl CatalogEdit<'_> {
             crate::TriggerProgram::Block(_) if old_table.is_none() => {}
             _ => return Err(Error::UnsupportedConstraint),
         }
-        if !columns.is_empty() && (event & 17 != 17 || old_table.is_some()) {
+        if !columns.is_empty() && (event & 16 == 0 || old_table.is_some()) {
             return Err(Error::UnsupportedConstraint);
         }
         let mut attributes = Vec::new();
