@@ -294,6 +294,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
         PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
         PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
+        PhysicalNode::ProjectSet { .. } => write!(description, "Project set"),
         PhysicalNode::Append { children } => {
             writeln!(description, "Append")?;
             for child in children {
@@ -459,6 +460,26 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
         plan_observing_rewrite(resolver, self, |_| Ok(()))
     }
+}
+
+/// Stored SQL functions have no pre-authorized handles. Visit every base
+/// relation through the view expansion path, with the caller as the actor
+/// at the top level and the normal view security rules below it.
+pub(crate) fn plan_stored_select<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>, catalog: C, query: query::Query<'static>,
+    references: query::codec::References,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    for oid in query.called_functions() {
+        resolver.require_execute(oid)?;
+    }
+    AnalyzedSelect {
+        query,
+        views: references.relations.into_keys().collect(),
+        catalog,
+        tables: Vec::new(),
+        parallel: false,
+        timeout_hint_us: None,
+    }.plan(resolver)
 }
 
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.

@@ -253,21 +253,13 @@ impl Session {
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
-        let depth = self.block_depth.get();
-        if depth >= 16 {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
-                "stack depth limit exceeded",
-            )
-            .into());
-        }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.session_function(oid)?;
+        let (source, def) = resolver.session_function(oid)?;
         if matches!(def.body, query::FunctionBody::Query { .. }) {
-            let plan = self.routine_query(access, source.as_bytes(), &def.name, &names, &def.args,
-                def.result.oid(), &def.outputs)?;
+            let plan = self.routine_query(access, source.as_bytes(), &def)?;
             let mut rows = self.execute_routine_query(access, plan, args, false)?;
-            let row = rows.pop().ok_or_else(sql_error::invalid_row)?;
+            let Some(mut row) = rows.pop() else { return Ok(ScalarValue::NULL) };
+            if row.len() == 1 { return Ok(row.remove(0)); }
             let types = def.outputs.iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
             return Ok(scalar::record::construct(row, &types)?);
         }
@@ -275,14 +267,12 @@ impl Session {
         if owner.is_read_only() {
             return Err(super::TxFailure::ReadOnly.into());
         }
-        let variables = block_parameters(resolver, &names, &def.args, args)?;
+        let variables = block_parameters(resolver, &def.names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);
         let mut notices = Notices::default();
-        self.block_depth.set(depth + 1);
         let result =
             self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending);
-        self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
             if result?.is_some() {
@@ -298,51 +288,23 @@ impl Session {
         Ok(output.bind()?.1)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn routine_query(
-        &self, access: &Access<'_>, source: &[u8], name: &str, names: &[String],
-        types: &[SqlType], result: Oid, outputs: &[(String, Oid)],
-    ) -> error::Result<crate::session::ReadPlan> {
-        let parsed = parse(source, self.compile_settings())?;
-        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
-            return Err(sql_error::unsupported());
-        };
-        let plan = compile_read(access, query, Parameters::Routine { name, names, types })
-            .map_err(|err| parsed.locate(err))?;
-        let actual = plan.columns().iter().map(|col| col.descriptor.sql_type.oid());
-        let mismatch = if outputs.is_empty() {
-            actual.ne([result])
-        } else {
-            actual.ne(outputs.iter().map(|(_, ty)| *ty))
-        };
-        if mismatch {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_FUNCTION_DEFINITION,
-                format!("return type mismatch in function declared to return {}",
-                    access.resolver()?.format_type(result, None)?)).into());
-        }
-        Ok(plan)
-    }
-
     pub(in crate::session) fn block_rows(
         &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let depth = self.block_depth.get();
-        if depth >= 16 {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "stack depth limit exceeded",
-            ).into());
-        }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.session_function(oid)?;
+        let (source, def) = resolver.session_function(oid)?;
         if matches!(def.body, query::FunctionBody::Query { .. }) {
-            let plan = self.routine_query(access, source.as_bytes(), &def.name, &names, &def.args,
-                def.result.oid(), &def.outputs)?;
-            return self.execute_routine_query(access, plan, args, def.returns_set);
+            let plan = self.routine_query(access, source.as_bytes(), &def)?;
+            let mut rows = self.execute_routine_query(access, plan, args, def.returns_set)?;
+            if !def.returns_set && rows.is_empty() {
+                rows.push(vec![ScalarValue::NULL; def.outputs.len().max(1)]);
+            }
+            return Ok(rows);
         }
         let query::FunctionBody::Block { outputs, .. } = &def.body else {
             return Err(sql_error::invalid_row());
         };
-        let variables = block_parameters(resolver, &names, &def.args, args)?;
+        let variables = block_parameters(resolver, &def.names, &def.args, args)?;
         let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds {
             low: 0, high: usize::MAX,
         }).ok_or_else(sql_error::unsupported)?;
@@ -365,24 +327,17 @@ impl Session {
     fn execute_routine_query(
         &self, access: &Access<'_>, plan: crate::session::ReadPlan, parameters: &[ScalarValue], set: bool,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let depth = self.block_depth.get();
         let mut rows = Vec::new();
-        self.block_depth.set(depth + 1);
-        let result = functions::Calls::new(self, access).evaluate(|eval| {
+        functions::Calls::new(self, access).evaluate(|eval| {
             plan.execute(parameters, access, executor::ExecContext::default(), eval, |mut batches| {
                 let size = if set { NonZeroUsize::new(64).unwrap() } else { NonZeroUsize::MIN };
                 while let Some(batch) = batches.next_batch(size)? {
                     rows.extend(batch);
                     if !set && !rows.is_empty() { break; }
                 }
-                if !set && rows.is_empty() {
-                    rows.push(vec![ScalarValue::NULL; plan.columns().len()]);
-                }
                 Ok(())
             })
-        });
-        self.block_depth.set(depth);
-        result?;
+        })?;
         Ok(rows)
     }
 

@@ -44,6 +44,7 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
             IndexNestedLoopJoin(join) => return needs_row_order(&join.outer),
             NestedLoop { outer, .. } => return needs_row_order(outer),
             SubqueryFilter { outer, .. } => return earlier || needs_row_order(outer),
+            ProjectSet { .. } => true,
             Projection { .. } => false,
             _ => {
                 earlier = false;

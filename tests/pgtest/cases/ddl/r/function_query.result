@@ -1,0 +1,41 @@
+pick_one	pick_one	empty	add_values	read_param
+1	2	t	5	6
+range_pair
+2
+3
+range_pair
+4
+5
+range_data
+2
+3
+empty
+0
+strict_null
+0
+x
+2
+x	y
+2	two
+3	three
+no_rows
+0
+proname	pronargs	proargnames	proargmodes	proallargtypes	prorettype	proretset	args	result
+pair_table	1	{a,x,y}	{i,t,t}	{23,23,25}	2249	t	a integer	TABLE(x integer, y text)
+single_table	1	{a,x}	{i,t}	{23,23}	23	t	a integer	TABLE(x integer)
+pick_one
+2
+x	y
+3	three
+pick_one
+1
+pick_one
+2
+pick_one
+10
+x	y
+9	nine
+pinned_read
+13
+pinned_read
+13

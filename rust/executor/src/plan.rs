@@ -178,9 +178,11 @@ impl Projection {
             .map(|(expr, column)| {
                 let result_type = &column.sql_type;
                 // A multi-OUT routine supplies the otherwise missing layout
-                // of an anonymous record. The session constructs one value.
+                // of an anonymous record. SessionCall constructs one value
+                // or ProjectSet already packed the row in an input slot.
                 let record = result_type.oid() == sql_types::Oid::RECORD
-                    && matches!(expr.kind(), scalar::PhysicalExprKind::SessionCall {
+                    && matches!(expr.kind(), scalar::PhysicalExprKind::Input(_)
+                        | scalar::PhysicalExprKind::SessionCall {
                         function: sql_types::postgres::routines::SessionFunction::Block {
                             columns: 2.., returns_set: false, ..
                         }, ..
@@ -329,6 +331,14 @@ pub struct ScalarProbe<T, I> {
     pub outer_skip: usize,
 }
 
+/// A set-valued SELECT target contributes one column per output row.
+/// Multiple declared fields are packed into a single composite value.
+pub struct SetProjection {
+    pub slot: InputSlot,
+    pub function: Arc<PhysicalExpr>,
+    pub fields: Vec<SqlType>,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -340,6 +350,7 @@ pub enum PhysicalNode<T, I> {
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },
+    ProjectSet { input: Box<Self>, targets: Vec<SetProjection> },
     Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
@@ -372,6 +383,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::BindOuter { input }
             | Self::Filter { input, .. }
             | Self::Projection { input, .. }
+            | Self::ProjectSet { input, .. }
             | Self::Sort { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }

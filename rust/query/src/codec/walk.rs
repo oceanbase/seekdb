@@ -302,8 +302,8 @@ impl<C: Catalog> Context<'_, C> {
                 }
             }
             Function::Sql { oid, supplied, skipped } => {
-                // Scalar SQL bodies currently have a closed, builtin-only
-                // call graph. Check before loading to prevent cycles.
+                // Inline scalar programs must be closed. A stored SELECT
+                // holds an OID and loads the callee's header, never its plan.
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
                     return Err(Error::Unsupported);
                 }
@@ -319,7 +319,8 @@ impl<C: Catalog> Context<'_, C> {
                     Direction::Store => def.args.len(),
                     Direction::Load => supplied,
                 };
-                if def.returns_set || def.result.oid() != result.oid()
+                if (def.returns_set && (self.row_expression || self.levels.is_empty()))
+                    || def.result.oid() != result.oid()
                     || expected != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
                         v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
@@ -618,6 +619,8 @@ impl<C: Catalog> Context<'_, C> {
         match expr {
             // A default is evaluated by the writer with transaction time.
             // Index and CHECK programs do not carry an execution clock.
+            Expr::Parameter(BoundParameter::Prepare { index, sql_type: Some(ty) })
+                if self.routine_args.and_then(|args| args.get(*index)) == Some(ty) => return Ok(()),
             Expr::StatementTimestamp { .. } if self.row_expression && self.levels.is_empty() => return Ok(()),
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),

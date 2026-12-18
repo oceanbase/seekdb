@@ -390,6 +390,11 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
+        PhysicalNode::ProjectSet { input, targets } => {
+            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                project_sets(child, targets, params, eval, &check, run)
+            })
+        }
         PhysicalNode::Projection { input, expressions } => {
             let projection = Project::new(expressions);
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
@@ -905,6 +910,52 @@ fn evaluate_probe<R: StatementReader>(
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })
+}
+
+/// Append a column per set call to the input row. Sets start once per input,
+/// advance in lockstep, and contribute NULL after they are exhausted. The
+/// usual projection above this node evaluates expressions on each output.
+fn project_sets<E: From<Error>>(
+    child: &mut Pull<'_, E>, targets: &[crate::plan::SetProjection],
+    params: &[ScalarValue], eval: EvalContext<'_>,
+    check: &impl Fn() -> Result<(), E>, run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut input = Vec::new();
+    let mut sets = Vec::with_capacity(targets.len());
+    send_rows(Scan(|| loop {
+        check()?;
+        if sets.is_empty() {
+            let Some(mut batch) = child(NonZeroUsize::MIN)? else { return Ok(None) };
+            let Some(row) = batch.pop() else { continue };
+            input = row;
+            let context = EvalContext { outer: Some(&input), ..eval };
+            for target in targets {
+                sets.push(target.function.evaluate_set(params, context)?.fuse());
+            }
+        }
+        let mut result = input.clone();
+        let mut emitted = false;
+        for (iter, target) in sets.iter_mut().zip(targets) {
+            // Slot numbering follows expression order, which can interleave
+            // different set levels. Leave holes for the outer level to fill.
+            let slot = target.slot.0;
+            if slot >= result.len() { result.resize(slot + 1, ScalarValue::NULL); }
+            let Some(mut row) = iter.next() else {
+                result[slot] = ScalarValue::NULL;
+                continue;
+            };
+            emitted = true;
+            let fields = &target.fields;
+            if row.len() != fields.len().max(1) { return Err(Error::InvalidRow.into()); }
+            result[slot] = if fields.len() > 1 {
+                scalar::record::construct(row, fields)?
+            } else {
+                row.pop().ok_or(Error::InvalidRow)?
+            };
+        }
+        if emitted { return Ok(Some(result)); }
+        sets.clear();
+    }), run)
 }
 
 fn function_rows(

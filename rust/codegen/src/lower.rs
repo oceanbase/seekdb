@@ -115,6 +115,14 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
+    if query.projection.iter().any(|item| item.expression.contains_set_returning_call()) {
+        if !query.group_keys.is_empty() || query.projection.iter().any(|item| {
+            item.expression.contains_aggregate() || item.expression.contains_window()
+        }) {
+            return Err(LoweringError::Unsupported.into());
+        }
+        lowering.projected_sets = Some(Default::default());
+    }
     let mut slots = Vec::with_capacity(query.projection.len());
     let mut slot_expressions = Vec::with_capacity(query.projection.len());
     let mut columns = Vec::with_capacity(query.projection.len());
@@ -350,6 +358,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
+    if let Some(sets) = lowering.projected_sets.take() {
+        for targets in sets.levels {
+            root = PhysicalNode::ProjectSet { input: Box::new(root), targets };
+        }
+    }
     let final_projection = if !query.final_outputs.is_empty() {
         Some(projection::defer_outputs(&mut slots, &mut columns, &output, query.final_outputs)
             .map_err(LoweringError::from)?)
@@ -431,12 +444,12 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     item.expression.projection_column().ok_or(LoweringError::Unsupported)
 }
 
-// A scalar, multi-OUT SQL call constructs the anonymous record using its
+// A multi-OUT SQL call constructs the anonymous record using its
 // declared fields. Other uses of the record pseudo-type remain unsupported.
 fn sql_record(expr: &Expr, ty: &SqlType) -> bool {
     ty.oid() == sql_types::Oid::RECORD
         && matches!(expr, Expr::Call { sql: Some(def), .. }
-            if !def.returns_set && def.outputs.len() > 1
+            if def.outputs.len() > 1
                 && matches!(def.body, query::FunctionBody::Query { .. }))
 }
 

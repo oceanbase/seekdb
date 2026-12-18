@@ -1,0 +1,88 @@
+--disable_query_log
+CREATE TABLE routine_src(v int, label text);
+INSERT INTO routine_src VALUES (2,'two'),(1,'one'),(3,'three');
+CREATE FUNCTION pick_one(a int) RETURNS int LANGUAGE SQL AS $$SELECT v FROM routine_src WHERE v >= a ORDER BY v$$;
+CREATE FUNCTION add_values(a int) RETURNS int LANGUAGE SQL AS $$SELECT a+x FROM (VALUES (3)) t(x)$$;
+CREATE FUNCTION read_param(v int) RETURNS int LANGUAGE SQL AS $$SELECT v+$1 FROM routine_src WHERE v=read_param.v$$;
+SELECT pick_one(0),pick_one(2),pick_one(4) IS NULL AS empty,add_values(2),read_param(3);
+CREATE FUNCTION range_pair(a int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT a UNION ALL SELECT a+1$$;
+SELECT * FROM range_pair(2) ORDER BY 1;
+SELECT range_pair(4);
+CREATE FUNCTION range_data(a int DEFAULT 2) RETURNS SETOF int LANGUAGE SQL STRICT AS $$SELECT v FROM routine_src WHERE v >= $1 ORDER BY v$$;
+SELECT * FROM range_data() ORDER BY 1;
+SELECT count(*) AS empty FROM range_data(4);
+SELECT count(*) AS strict_null FROM range_data(NULL);
+CREATE FUNCTION single_table(a int) RETURNS TABLE(x int) LANGUAGE SQL AS $$SELECT a$$;
+SELECT x FROM single_table(2);
+CREATE FUNCTION pair_table(a int) RETURNS TABLE(x int, y text) LANGUAGE SQL AS $$SELECT v,label FROM routine_src WHERE v>=a ORDER BY v$$;
+SELECT * FROM pair_table(a=>2) ORDER BY x;
+SELECT count(*) AS no_rows FROM pair_table(4);
+SELECT proname,pronargs,proargnames,proargmodes,proallargtypes,prorettype,proretset,pg_get_function_arguments(oid) AS args,pg_get_function_result(oid) AS result FROM pg_proc WHERE proname IN ('single_table','pair_table') ORDER BY proname;
+--error 42P13
+CREATE OR REPLACE FUNCTION pair_table(a int) RETURNS TABLE(z int, y text) LANGUAGE SQL AS $$SELECT v,label FROM routine_src$$;
+--error 42P13
+CREATE FUNCTION invalid_rows() RETURNS TABLE(x int, y int) LANGUAGE SQL AS $$SELECT v,label FROM routine_src$$;
+--error 42P13
+CREATE FUNCTION invalid_rows() RETURNS TABLE(x int, y int) LANGUAGE SQL AS $$SELECT v FROM routine_src$$;
+--error 42P13
+CREATE FUNCTION invalid_rows() RETURNS int LANGUAGE SQL AS $$SELECT v,label FROM routine_src$$;
+--error 42P13
+CREATE FUNCTION invalid_rows() RETURNS int LANGUAGE SQL AS $$SELECT label FROM routine_src$$;
+--error 42P13
+CREATE FUNCTION invalid_rows() RETURNS TABLE(x int,x int) LANGUAGE SQL AS $$SELECT 1,2$$;
+--error 42601
+CREATE FUNCTION invalid_rows(OUT y int) RETURNS TABLE(x int) LANGUAGE SQL AS $$SELECT 1$$;
+--error 42P01
+CREATE FUNCTION missing_src() RETURNS int LANGUAGE SQL AS $$SELECT v FROM no_such_src$$;
+CREATE ROLE routine_reader;
+SET ROLE routine_reader;
+--error 42501
+SELECT pick_one(1);
+--error 42501
+SELECT * FROM pair_table(1);
+RESET ROLE;
+GRANT SELECT ON routine_src TO routine_reader;
+SET ROLE routine_reader;
+SELECT pick_one(2);
+SELECT * FROM pair_table(3);
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION pick_one(int) FROM PUBLIC;
+SET ROLE routine_reader;
+--error 42501
+SELECT pick_one(2);
+RESET ROLE;
+REVOKE SELECT ON routine_src FROM routine_reader;
+DROP ROLE routine_reader;
+PREPARE reader AS SELECT pick_one(1);
+EXECUTE reader;
+CREATE OR REPLACE FUNCTION pick_one(a int) RETURNS int LANGUAGE SQL AS $$SELECT v+1 FROM routine_src WHERE v>=a ORDER BY v$$;
+EXECUTE reader;
+DROP TABLE routine_src;
+--error 42P01
+EXECUTE reader;
+CREATE TABLE routine_src(v int, label text);
+INSERT INTO routine_src VALUES (9,'nine');
+EXECUTE reader;
+SELECT * FROM pair_table(3);
+DEALLOCATE reader;
+--delimiter //
+CREATE FUNCTION pinned_read(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT v+a FROM routine_src; END//
+--delimiter ;
+--kill
+--start
+SELECT pinned_read(4);
+--error 2BP01
+DROP TABLE routine_src;
+ALTER TABLE routine_src RENAME COLUMN v TO n;
+SELECT pinned_read(4);
+--error 42703
+SELECT pick_one(1);
+DROP FUNCTION pinned_read(int);
+DROP TABLE routine_src;
+DROP FUNCTION pair_table(int);
+DROP FUNCTION single_table(int);
+DROP FUNCTION range_data(int);
+DROP FUNCTION range_pair(int);
+DROP FUNCTION pick_one(int);
+DROP FUNCTION read_param(int);
+DROP FUNCTION add_values(int);

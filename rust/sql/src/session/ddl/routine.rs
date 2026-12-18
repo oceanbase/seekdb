@@ -151,7 +151,7 @@ impl Session {
         let mut inputs = args.iter();
         for param in &body.parameters {
             let arg = std::str::from_utf8(param.name)?.to_owned();
-            let ty = if param.mode == 'o' {
+            let ty = if matches!(param.mode, 'o' | 't') {
                 if param.default.is_some() {
                     return Err(invalid("only input parameters can have default values").into());
                 }
@@ -167,7 +167,7 @@ impl Session {
                 }
                 ty
             };
-            if matches!(param.mode, 'b' | 'o') {
+            if matches!(param.mode, 'b' | 'o' | 't') {
                 if !arg.is_empty() && outputs.iter().any(|(name, _)| *name == arg) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                         format!(r#"parameter name "{arg}" used more than once"#)).into());
@@ -204,7 +204,7 @@ impl Session {
         // Parameter defaults are analyzed without the routine's argument
         // namespace. Only the body can refer to other input parameters.
         let mut defaults = Vec::new();
-        for (node, ty) in body.parameters.iter().filter(|p| p.mode != 'o')
+        for (node, ty) in body.parameters.iter().filter(|p| !matches!(p.mode, 'o' | 't'))
             .map(|p| p.default).zip(&args) {
             if let Some(node) = node {
                 let scope = catalog_types::Table {
@@ -312,80 +312,85 @@ impl Session {
         } else {
             None
         };
-        let value = if !plpgsql && outputs.len() > 1 {
-            if body.standard { return Err(sql_error::unsupported()); }
-            self.routine_query(&self.read_access()?, body.source, name.table, &names, &args,
-                result.oid(), &outputs)?;
-            query::FunctionBody::Query { result: result.oid() }
+        let query = super::routine_query::RoutineQuery {
+            name: name.table, names: &names, types: &args, result: result.oid(), outputs: &outputs,
+        };
+        let value = if !plpgsql && (body.returns_set || outputs.len() > 1) {
+            query.definition(self, body.source, body.standard)?
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
-        } else {
-            let expr = if plpgsql && scalar.is_none() {
-                if result.builtin().is_some() { return Err(sql_error::unsupported()); }
-                let program = parser::record_body(
-                    body.source,
-                    parser::StackBounds {
-                        low: 0,
-                        high: usize::MAX,
-                    },
-                )
-                .ok_or_else(sql_error::unsupported)?;
-                if body.returns_set
-                    || resolver.type_oid(program.schema.as_deref(), &program.ty)?
-                        != Some(result.oid())
-                {
+        } else if plpgsql && scalar.is_none() {
+            if result.builtin().is_some() { return Err(sql_error::unsupported()); }
+            let program = parser::record_body(
+                body.source,
+                parser::StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .ok_or_else(sql_error::unsupported)?;
+            if body.returns_set
+                || resolver.type_oid(program.schema.as_deref(), &program.ty)?
+                    != Some(result.oid())
+            {
+                return Err(sql_error::unsupported());
+            }
+            let fields = resolver.composite_fields(result.oid())?;
+            let mut values = vec![query::Expr::Null; fields.len()];
+            let mut assigned = std::collections::BTreeSet::new();
+            for (field, expr) in program.fields {
+                let (slot, (_, ty)) = fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (n, _))| n == &field)
+                    .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                if !assigned.insert(slot) {
                     return Err(sql_error::unsupported());
                 }
-                let fields = resolver.composite_fields(result.oid())?;
-                let mut values = vec![query::Expr::Null; fields.len()];
-                let mut assigned = std::collections::BTreeSet::new();
-                for (field, expr) in program.fields {
-                    let (slot, (_, ty)) = fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (n, _))| n == &field)
-                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-                    if !assigned.insert(slot) {
-                        return Err(sql_error::unsupported());
-                    }
-                    values[slot] = self.bind_row_expression(
-                        name,
-                        resolver,
-                        scope.clone(),
-                        &expr,
-                        ddl::ExpressionUse::Assignment(ty.clone()),
-                    )?;
-                }
-                query::Expr::Call {
-                    function: query::Function::Record,
-                    return_type:result.clone(),
-                    operands: values.into(),
-                    nullable:false,
-                    sql: None,
-                }
-            } else {
-                let mut parsed = parser::parse(
-                    scalar.as_deref().unwrap_or(body.source),
-                    crate::statement::postgres_mode(self.compile_settings()),
-                    parser::ParseMode::Sql,
-                    parser::StackBounds {
-                        low: 0,
-                        high: usize::MAX,
-                    },
-                )
-                .map_err(|_| sql_error::syntax())?;
-                let expr = parsed
-                    .sql_function_body(&aliases)
-                    .ok_or_else(sql_error::unsupported)?;
-                self.bind_row_expression(
+                values[slot] = self.bind_row_expression(
                     name,
                     resolver,
-                    scope,
-                    expr,
+                    scope.clone(),
+                    &expr,
+                    ddl::ExpressionUse::Assignment(ty.clone()),
+                )?;
+            }
+            query::FunctionBody::Expression(Box::new(query::Expr::Call {
+                function: query::Function::Record,
+                return_type: result.clone(),
+                operands: values.into(),
+                nullable: false,
+                sql: None,
+            }))
+        } else {
+            let mut parsed = parser::parse(
+                scalar.as_deref().unwrap_or(body.source),
+                crate::statement::postgres_mode(self.compile_settings()),
+                parser::ParseMode::Sql,
+                parser::StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .map_err(|_| sql_error::syntax())?;
+            let expr = parsed.sql_function_body(&aliases);
+            if plpgsql || result.builtin().is_none() {
+                let value = self.bind_row_expression(
+                    name, resolver, scope, expr.ok_or_else(sql_error::unsupported)?,
                     ddl::ExpressionUse::Assignment(result.clone()),
-                )?
-            };
-            query::FunctionBody::Expression(Box::new(expr))
+                )?;
+                query::FunctionBody::Expression(Box::new(value))
+            } else {
+                let inline = match expr {
+                    Some(expr) if !expr.contains_subquery() =>
+                        query.inline(self, resolver, scope, expr, result.clone())?,
+                    _ => None,
+                };
+                match inline {
+                    Some(body) => body,
+                    None => query.definition(self, body.source, body.standard)?,
+                }
+            }
         };
         let volatility = match body.volatility {
             parser::FunctionVolatility::Immutable => Volatility::Immutable,

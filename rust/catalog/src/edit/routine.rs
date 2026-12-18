@@ -59,9 +59,11 @@ impl CatalogEdit<'_> {
         }
         if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
                 !def.plpgsql || def.returns_set == outputs.is_empty() || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
-            || def.parameters.iter().filter(|(mode, ..)| *mode != 'o')
+            || def.parameters.iter().filter(|(mode, ..)| !matches!(mode, 'o' | 't'))
                 .map(|(_, _, ty)| *ty).ne(def.args.iter().map(SqlType::oid))
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
+            || matches!(&def.body, query::FunctionBody::Query { stored, .. }
+                if def.plpgsql || stored.is_some() != def.standard)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
             || def
                 .body

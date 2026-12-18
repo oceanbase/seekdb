@@ -1,0 +1,17 @@
+only_x
+1
+k	v
+2	b
+k	v
+2	b
+k	v
+9	new
+k	v
+1	a
+2	b
+Warnings:
+NOTICE	00000	drop cascades to function early_sql(integer)
+k	v
+9	new
+k	v
+10	extra

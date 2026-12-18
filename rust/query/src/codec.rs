@@ -128,6 +128,30 @@ pub fn decode_definition<C: Catalog>(
     Ok((query, context.references))
 }
 
+/// A standard SQL body uses the stored SELECT format, with typed parameters
+/// scoped to this routine. Views and other catalog expressions reject them.
+pub fn encode_routine_query<C: Catalog>(
+    mut query: Query<'_>, args: &[SqlType], catalog: &C,
+) -> Result<String, Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.routine_args = Some(args);
+    context.query(&mut query)?;
+    let mut bytes = FORMAT.to_vec();
+    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)
+}
+
+pub fn decode_routine_query<C: Catalog>(
+    data: &str, args: &[SqlType], catalog: &C,
+) -> Result<(Query<'static>, References), Error<C::Error>> {
+    let data = data.as_bytes().strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
+    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut context = Context::new(catalog, Direction::Load);
+    context.routine_args = Some(args);
+    context.query(&mut query)?;
+    Ok((query, context.references))
+}
+
 enum Slot {
     Arguments(Vec<SqlType>),
     Base(Oid),
@@ -146,6 +170,7 @@ struct Context<'a, C> {
     catalog: &'a C,
     direction: Direction,
     row_expression: bool,
+    routine_args: Option<&'a [SqlType]>,
     column_map: Option<&'a BTreeMap<u64, u64>>,
     relations: BTreeMap<Oid, Relation>,
     references: References,
@@ -159,6 +184,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             catalog,
             direction,
             row_expression: false,
+            routine_args: None,
             column_map: None,
             relations: BTreeMap::new(),
             references: References::default(),
@@ -397,21 +423,33 @@ pub struct RoutineBody {
     pub notices: Vec<FunctionNotice>,
 }
 
+fn body_references<C: Catalog>(
+    value: &mut RoutineBody, args: &[SqlType], catalog: &C, direction: Direction,
+) -> Result<References, Error<C::Error>> {
+    match &mut value.result {
+        FunctionBody::Expression(expr) => Context::new(catalog, direction).body(expr, args),
+        FunctionBody::Query { .. } if !value.notices.is_empty() => Err(Error::InvalidDefinition),
+        FunctionBody::Query { stored: Some(data), .. } if direction == Direction::Store =>
+            Ok(decode_routine_query(data, args, catalog)?.1),
+        _ => Ok(References::default()),
+    }
+}
+
 pub fn encode_body<C: Catalog>(
     mut value: RoutineBody,
     args: &[SqlType],
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Store).body(expr, args)?;
-    }
+    let refs = body_references(&mut value, args, catalog, Direction::Store)?;
     let mut bytes = BODY.to_vec();
     format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
 }
 
-pub fn decode_body<C: Catalog>(
+/// Decode the body container without following further SQL call edges.
+/// For a stored SELECT, the caller obtains its direct references separately
+/// with decode_routine_query. Recursively loading callees here can cycle.
+pub fn decode_body_header<C: Catalog>(
     data: &[u8],
     args: &[SqlType],
     catalog: &C,
@@ -423,10 +461,7 @@ pub fn decode_body<C: Catalog>(
             return Err(Error::InvalidDefinition);
         }
     }
-    let mut refs = References::default();
-    if let FunctionBody::Expression(expr) = &mut value.result {
-        refs = Context::new(catalog, Direction::Load).body(expr, args)?;
-    }
+    let refs = body_references(&mut value, args, catalog, Direction::Load)?;
     Ok((value, refs))
 }
 

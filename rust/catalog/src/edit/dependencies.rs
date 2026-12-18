@@ -61,13 +61,17 @@ fn drop_dependents(
             continue;
         }
         let object = edge.dependent;
-        // A SELECT rule records a column edge instead of a redundant table
-        // edge. A whole-table DROP covers every such edge of the same rule.
-        if edge.referenced != root && object.class_id != Rewrite::DEF.oid {
+        // Stored SELECTs in views and functions record column edges instead
+        // of a redundant table edge. A whole-table DROP covers all columns.
+        if edge.referenced != root && ![Rewrite::DEF.oid, Proc::DEF.oid].contains(&object.class_id) {
             continue;
         }
         let id = object.object_id;
         let label = match object.class_id {
+            oid if oid == Proc::DEF.oid => {
+                if dropping(object) { continue; }
+                format!("function {}", resolver.object_name(Oid::REGPROCEDURE, id)?)
+            }
             oid if oid == DefaultExpr::DEF.oid => {
                 let value = read.require::<DefaultExpr>(id)?;
                 if dropping(ObjectAddress::relation(value.adrelid)) { continue; }
@@ -547,6 +551,10 @@ impl DependencyClosure<'_> {
                     resolver.format_type(Oid(oid), None)
                 }).collect::<Result<Vec<_>, Error>>()?;
                 tables.push(format!("function {}({})", resolver.function_label(proc.oid)?, args.join(",")));
+            } else if object.class_id == Proc::DEF.oid {
+                // Include indirect callers of a stored SELECT as well.
+                let item = format!("function {}", resolver.object_name(Oid::REGPROCEDURE, object.object_id)?);
+                if !tables.contains(&item) { tables.push(item); }
             }
             if dropping_schema && object.class_id == TypeDefinition::DEF.oid {
                 let ty = read.require::<TypeDefinition>(object.object_id)?;

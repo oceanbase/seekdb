@@ -15,6 +15,11 @@
 //! Client diagnostics shared by binding rules.
 use sql_error::{Diagnostic, SqlState};
 
+pub(crate) fn set_in(clause: &str) -> error::Error {
+    Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+        format!("set-returning functions are not allowed in {clause}")).into()
+}
+
 pub(crate) fn undefined_table(name: &[u8]) -> Diagnostic {
     Diagnostic::error(
         SqlState::UNDEFINED_TABLE,

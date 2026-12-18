@@ -81,7 +81,11 @@ pub struct SqlFunction {
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// Quoted SQL queries are analyzed again with the caller's snapshot.
-    Query { result: Oid },
+    Query {
+        result: Oid,
+        /// BEGIN ATOMIC retains catalog identities, quoted SQL uses prosrc.
+        stored: Option<String>,
+    },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
 }
@@ -90,7 +94,7 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Query { result } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Query { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
         }
     }
 }

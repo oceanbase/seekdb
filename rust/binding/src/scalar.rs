@@ -517,13 +517,15 @@ impl<'sql> OperandInput<'sql> {
                 let parameter = match parameters.parameter(index) {
                     ParameterLookup::Prepare(sql_type) => BoundParameter::Prepare { index, sql_type },
                     ParameterLookup::Value(parameter_type) => BoundParameter::Value { index, parameter_type },
-                    ParameterLookup::Missing if context.catalog_types && context.view_definition => {
+                    ParameterLookup::Missing if !context.catalog_types || !context.view_definition => {
+                        return Err(sql_error::invalid_parameters());
+                    }
+                    ParameterLookup::Missing | ParameterLookup::Undefined => {
                         return Err(sql_error::Diagnostic::error(
                             sql_error::SqlState::UNDEFINED_PARAMETER,
                             format!("there is no parameter ${}", index + 1),
                         ).into());
                     }
-                    ParameterLookup::Missing => return Err(sql_error::invalid_parameters()),
                     ParameterLookup::Unsupported => return Ok(None),
                 };
                 Expr::Parameter(parameter)
@@ -651,6 +653,9 @@ impl<'sql> OperandInput<'sql> {
                 if matches!(self, Self::NullIf(_)) {
                     return crate::overload::null_if(catalog, values).map(Some);
                 }
+                if values.iter().any(Expr::contains_set_returning_call) {
+                    return Err(crate::diagnostic::set_in("COALESCE"));
+                }
                 let ty = crate::overload::common(catalog, &mut values, "COALESCE")?;
                 Expr::Coalesce {
                     operands: values.into(),
@@ -659,7 +664,13 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::Call(call) => return call.bind(scope, context, location, parameters),
-            Self::Case(case) => return case.bind(scope, context, location, parameters),
+            Self::Case(case) => {
+                let value = case.bind(scope, context, location, parameters)?;
+                if value.as_ref().is_some_and(Expr::contains_set_returning_call) {
+                    return Err(crate::diagnostic::set_in("CASE"));
+                }
+                return Ok(value);
+            }
             Self::Collate { value, name, offset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 if let Some(catalog) = parameters.builtins() {

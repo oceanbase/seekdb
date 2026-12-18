@@ -67,6 +67,7 @@ pub enum ParameterLookup {
     Prepare(Option<SqlType>),
     Value(SqlType),
     Missing,
+    Undefined,
     Unsupported,
 }
 

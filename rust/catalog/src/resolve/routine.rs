@@ -63,11 +63,11 @@ impl Proc {
                     .collect::<Result<Vec<_>>>()?;
                 let modes = decode_text_array(modes).ok_or(Error::InvalidCatalog)?
                     .iter().map(|m| match m.as_bytes() {
-                        [mode @ (b'i' | b'o' | b'b' | b'v')] => Ok(char::from(*mode)),
+                        [mode @ (b'i' | b'o' | b'b' | b'v' | b't')] => Ok(char::from(*mode)),
                         _ => Err(Error::InvalidCatalog),
                     }).collect::<Result<Vec<_>>>()?;
                 if types.len() != modes.len() || types.iter().zip(&modes)
-                    .filter(|(_, mode)| **mode != 'o').map(|(ty, _)| ty).ne(&inputs) {
+                    .filter(|(_, mode)| !matches!(mode, 'o' | 't')).map(|(ty, _)| ty).ne(&inputs) {
                     return Err(Error::InvalidCatalog);
                 }
                 (types, modes)
@@ -84,29 +84,28 @@ impl Proc {
     }
 
     pub(crate) fn argument_names(&self) -> Result<Vec<String>> {
-        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| *mode != 'o')
+        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| !matches!(mode, 'o' | 't'))
             .map(|(_, name, _)| name).collect())
     }
 
     pub(crate) fn outputs(&self) -> Result<Vec<(String, Oid)>> {
-        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| matches!(mode, 'o' | 'b'))
+        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| matches!(mode, 'o' | 'b' | 't'))
             .map(|(_, name, ty)| (name, ty)).collect())
     }
 
 }
 
 impl Resolver<'_, '_> {
-    pub fn session_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
+    pub fn session_function(self, oid: Oid) -> Result<(String, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
         if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
-        Ok((proc.prosrc, names, function))
+        Ok((proc.prosrc, function))
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_definition(p)?.0)
+        Ok(self.function_header(&p)?.0)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
@@ -135,6 +134,18 @@ impl Resolver<'_, '_> {
     /// Keep signature dependencies separate from analyzed expressions until
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
+        let (function, mut refs, defaults) = self.function_header(p)?;
+        if let query::FunctionBody::Query { stored: Some(data), .. } = &function.body {
+            let (_, query_refs) = query::codec::decode_routine_query(data, &function.args, &self)
+                .map_err(|_| Error::InvalidCatalog)?;
+            refs.merge(query_refs);
+        }
+        Ok((function, refs, defaults))
+    }
+
+    // A call site only needs the callee's signature and executable body.
+    // Walk stored SELECTs when planning them or validating their own edges.
+    fn function_header(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
         if !p.user_defined() || p.prokind != ProcedureKind::Function || p.prosrc.is_empty() != p.prosqlbody.is_some()
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
@@ -165,12 +176,14 @@ impl Resolver<'_, '_> {
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
         let (query::codec::RoutineBody { result: body, notices, atomic }, refs) =
-            query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
+            query::codec::decode_body_header(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
+            || matches!(&body, query::FunctionBody::Query { stored, .. }
+                if p.prolang != Proc::SQL || stored.is_some() != p.prosqlbody.is_some())
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {
@@ -429,11 +442,23 @@ impl Resolver<'_, '_> {
         let mut objects = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         let relation = |id| self.relation_label(id)?.ok_or(Error::InvalidCatalog);
-        for dep in self.reader.incoming(ObjectAddress::procedure(oid))? {
+        // Stored SQL calls can form cycles. Follow each caller once while
+        // retaining its immediate parent for DROP RESTRICT diagnostics.
+        let mut functions = std::collections::BTreeSet::from([oid]);
+        let mut pending = self.reader.incoming(ObjectAddress::procedure(oid))?
+            .into_iter().rev().map(|dep| (dep, None)).collect::<Vec<_>>();
+        while let Some((dep, via)) = pending.pop() {
             let object = dep.edge()?.dependent;
             let id = object.object_id;
             let mut dependents = Vec::new();
             let label = match object.class_id {
+                class if class == Proc::DEF.oid => {
+                    if !functions.insert(id) { continue; }
+                    let label = format!("function {}", self.object_name(Oid::REGPROCEDURE, id)?);
+                    pending.extend(self.reader.incoming(object)?.into_iter().rev()
+                        .map(|dep| (dep, Some(label.clone()))));
+                    label
+                }
                 class if class == Class::DEF.oid => {
                     let kind = match self.reader.require::<Class>(id)?.relkind.as_str() {
                         "i" => "index",
@@ -478,7 +503,7 @@ impl Resolver<'_, '_> {
                 _ => return Err(Error::InvalidCatalog),
             };
             if seen.insert(label.clone()) {
-                objects.push(Dependent::from(label.clone()));
+                objects.push(Dependent { object: label.clone(), via });
             }
             for object in dependents {
                 if seen.insert(object.clone()) {

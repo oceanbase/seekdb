@@ -3060,7 +3060,11 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:(input_parameter() ** ("," _)) ")" _
-                result:(kw("returns") set:kw("setof")? ty:data_type() { (set.is_some(),ty) })?
+                result:(kw("returns") kw("table") "(" _
+                    fields:((name:ident() ty:data_type() {
+                        Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)]).value(4)
+                    }) ++ ("," _)) ")" _ { (true, Node::missing(), fields) }
+                    / kw("returns") set:kw("setof")? ty:data_type() { (set.is_some(),ty,vec![]) })?
                 options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
@@ -3079,7 +3083,12 @@ peg::parser! {
                     (None, Some(source)) => source,
                     _ => return Err("function body"),
                 };
-                let (set,result) = result.unwrap_or_else(|| (false,Node::missing()));
+                let (set,result,fields) = result.unwrap_or_else(|| (false,Node::missing(),vec![]));
+                let mut args = args;
+                if !fields.is_empty() && args.iter().any(|arg| matches!(arg.value, 1 | 2)) {
+                    return Err("OUT and INOUT arguments aren't allowed in TABLE functions");
+                }
+                args.extend(fields);
                 let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body,Node::optional(language)]).value(mode))
             }

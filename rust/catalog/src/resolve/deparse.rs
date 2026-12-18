@@ -680,6 +680,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
 
     fn expr(&mut self, e: &'a Expr) -> Result<String> {
         Ok(match e {
+            Expr::Parameter(query::BoundParameter::Prepare { index, .. }) => format!("${}", index + 1),
             Expr::Null => "NULL".into(),
             Expr::Boolean(b) => b.to_string(),
             Expr::SignedInteger { value, .. } => value.to_string(),

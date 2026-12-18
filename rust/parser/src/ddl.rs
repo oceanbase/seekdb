@@ -2590,7 +2590,7 @@ impl Node {
                 FunctionReference {
                     name: TableNameSyntax::from_relation(&target.children[0]),
                     args: (args.kind != Kind::Missing).then(||
-                        args.children.iter().filter(|arg| arg.value != 1).map(|arg| &arg.children[0]).collect()),
+                        args.children.iter().filter(|arg| !matches!(arg.value, 1 | 4)).map(|arg| &arg.children[0]).collect()),
                 }
             }).collect()))
         } else if kind == "functions" {
@@ -2801,14 +2801,14 @@ impl Node {
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| !matches!(arg.value, 1 | 4)).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
                 parameters: self.children[1].children.iter().map(|arg| FunctionParameter {
-                    mode: ['i', 'o', 'b', 'v'][arg.value as usize],
+                    mode: ['i', 'o', 'b', 'v', 't'][arg.value as usize],
                     name: arg.children.get(1).map_or(&[][..], Node::as_text),
                     ty: &arg.children[0],
                     default: arg.children.get(2),

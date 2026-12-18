@@ -1,0 +1,100 @@
+--disable_query_log
+CREATE FUNCTION spread_sql(n int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT * FROM generate_series(1,$1)$$;
+SELECT count(*) AS batch_count FROM spread_sql(130);
+SELECT 8 AS tag,spread_sql(2) AS a,spread_sql(3) AS b;
+SELECT 1 AS tag,spread_sql(0) AS none;
+CREATE TABLE s_input(n int);
+INSERT INTO s_input VALUES (0),(1),(2);
+SELECT n,spread_sql(n) AS item FROM s_input ORDER BY 1,2;
+SELECT n,spread_sql(n) AS item FROM s_input WHERE n > 1 ORDER BY 1,2;
+CREATE FUNCTION set_named(a int) RETURNS TABLE(k int, v int) LANGUAGE SQL AS $$SELECT a,a+1 UNION ALL SELECT a+2,a+3$$;
+SELECT set_named(1);
+SELECT * FROM set_named(1) WITH ORDINALITY;
+SELECT n, set_named(n) AS item FROM s_input WHERE n=2;
+CREATE FUNCTION promote_set(a int) RETURNS SETOF bigint LANGUAGE SQL AS $$SELECT a UNION ALL SELECT a+1$$;
+SELECT * FROM promote_set(4) ORDER BY 1;
+CREATE FUNCTION sum_rows() RETURNS int LANGUAGE SQL AS $$SELECT count(*) FROM s_input$$;
+SELECT sum_rows();
+CREATE FUNCTION head_row() RETURNS int LANGUAGE SQL AS $$SELECT generate_series(2,4)$$;
+SELECT head_row();
+CREATE FUNCTION nest_row() RETURNS int LANGUAGE SQL AS $$SELECT sum_rows()+1$$;
+SELECT nest_row();
+--error 42P13
+CREATE FUNCTION bad_t() RETURNS int LANGUAGE SQL AS $$SELECT NULL$$;
+--error 42P13
+CREATE FUNCTION bad_t() RETURNS int LANGUAGE SQL AS $$SELECT '1'$$;
+--error 42P13
+CREATE FUNCTION bad_t() RETURNS int LANGUAGE SQL AS $$SELECT '1'::text$$;
+--error 42P02
+CREATE FUNCTION bad_t() RETURNS int LANGUAGE SQL AS $$SELECT $1 FROM s_input$$;
+DROP FUNCTION spread_sql(int);
+DROP FUNCTION promote_set(int);
+DROP FUNCTION set_named(int);
+DROP FUNCTION sum_rows();
+--error 42883
+SELECT nest_row();
+DROP FUNCTION nest_row();
+DROP FUNCTION head_row();
+DROP TABLE s_input;
+CREATE FUNCTION expand_num(n int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT * FROM generate_series(1,$1)$$;
+CREATE FUNCTION count_one() RETURNS int LANGUAGE SQL AS $$SELECT count(*)$$;
+SELECT count_one();
+SELECT 1+expand_num(3) AS val;
+SELECT expand_num(3)+expand_num(2) AS val;
+SELECT expand_num(2) IS NULL AS missing;
+SELECT expand_num(0)+1 AS zero;
+SELECT expand_num(2)=2 AS is_two;
+SELECT 1 AS tag, expand_num(2)+1 AS a, expand_num(3)+2 AS b;
+CREATE TABLE in_set(n int);
+INSERT INTO in_set VALUES (0),(1),(2);
+SELECT n, n+expand_num(n) AS val FROM in_set ORDER BY 1,2;
+--error 0A000
+SELECT 1 WHERE expand_num(2)>0;
+--error 0A000
+SELECT count(expand_num(3));
+--error 0A000
+SELECT CASE WHEN TRUE THEN expand_num(2) ELSE 3 END;
+--error 0A000
+SELECT COALESCE(expand_num(3),1);
+--error 0A000
+SELECT 1 FROM in_set x JOIN in_set y ON x.n=expand_num(y.n);
+--error 0A000
+SELECT 1 FROM in_set HAVING expand_num(2)>0;
+DROP FUNCTION expand_num(int);
+DROP FUNCTION count_one();
+DROP TABLE in_set;
+CREATE FUNCTION sr(n int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT * FROM generate_series(1,$1)$$;
+CREATE FUNCTION times2(n int) RETURNS int LANGUAGE SQL AS $$SELECT $1*2$$;
+CREATE FUNCTION const1(n int) RETURNS int LANGUAGE SQL AS $$SELECT 1$$;
+SELECT times2(sr(3)) AS doubled;
+SELECT const1(sr(3)) AS tagged;
+SELECT sr(sr(3)) AS compound;
+SELECT sr(sr(2)), sr(3);
+--error 0A000
+SELECT * FROM sr(sr(3));
+CREATE FUNCTION non_arg() RETURNS SETOF int LANGUAGE SQL AS $$SELECT 1 WHERE FALSE$$;
+SELECT 1 AS k,non_arg() AS empty;
+CREATE TABLE keyed(k int primary key, n int);
+INSERT INTO keyed values(4,4),(7,1),(8,2);
+SELECT k, sr(n) AS item FROM keyed ORDER BY 1,2 LIMIT 4;
+SELECT k, sr(n)+1 AS item FROM keyed ORDER BY 1 LIMIT 4;
+SELECT DISTINCT sr(n) AS item FROM keyed ORDER BY 1;
+SELECT 9, sr(2) FROM keyed WHERE n=1;
+SELECT sr(4) AS items LIMIT 2 OFFSET 1;
+SELECT sr(3) AS items, sr(1) AS item2 ORDER BY 1 DESC;
+CREATE VIEW set_view AS SELECT sr(2) AS value;
+SELECT * FROM set_view;
+CREATE FUNCTION outer_q(a int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT 10+sr(a)$$;
+SELECT * FROM outer_q(3);
+--delimiter //
+CREATE FUNCTION outer_std(a int) RETURNS SETOF int LANGUAGE SQL BEGIN ATOMIC SELECT 10+sr(a); END//
+--delimiter ;
+SELECT * FROM outer_std(3);
+DROP FUNCTION times2(int);
+DROP FUNCTION const1(int);
+DROP FUNCTION non_arg();
+DROP FUNCTION outer_q(int);
+DROP FUNCTION outer_std(int);
+DROP VIEW set_view;
+DROP FUNCTION sr(int);
+DROP TABLE keyed;

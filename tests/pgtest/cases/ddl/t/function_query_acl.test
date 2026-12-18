@@ -1,0 +1,53 @@
+--disable_query_log
+CREATE TABLE inv_src(x int, tag text);
+INSERT INTO inv_src VALUES (1,'a'),(2,'b');
+CREATE FUNCTION late_sql(a int) RETURNS TABLE(k int,v text) LANGUAGE SQL AS $$SELECT x,tag FROM inv_src WHERE x >= a ORDER BY x$$;
+--delimiter //
+CREATE FUNCTION early_sql(a int) RETURNS TABLE(k int,v text) LANGUAGE SQL BEGIN ATOMIC SELECT x,tag FROM inv_src WHERE x >= a ORDER BY x; END//
+--delimiter ;
+CREATE ROLE inv_reader;
+GRANT SELECT(x) ON inv_src TO inv_reader;
+CREATE FUNCTION only_x() RETURNS int LANGUAGE SQL AS $$SELECT x FROM inv_src ORDER BY x$$;
+SET ROLE inv_reader;
+SELECT only_x();
+--error 42501
+SELECT * FROM late_sql(2);
+--error 42501
+SELECT * FROM early_sql(2);
+RESET ROLE;
+GRANT SELECT(tag) ON inv_src TO inv_reader;
+SET ROLE inv_reader;
+BEGIN READ ONLY;
+SELECT * FROM late_sql(2);
+SELECT * FROM early_sql(2);
+COMMIT;
+RESET ROLE;
+REVOKE SELECT(tag) ON inv_src FROM inv_reader;
+SET ROLE inv_reader;
+--error 42501
+SELECT * FROM early_sql(2);
+RESET ROLE;
+REVOKE SELECT(x) ON inv_src FROM inv_reader;
+DROP ROLE inv_reader;
+ALTER TABLE inv_src RENAME TO old_src;
+--error 42P01
+SELECT * FROM late_sql(1);
+CREATE TABLE inv_src(x int, tag text);
+INSERT INTO inv_src VALUES (9,'new');
+SELECT * FROM late_sql(1);
+SELECT * FROM early_sql(1);
+DROP TABLE old_src CASCADE;
+--error 42883
+SELECT * FROM early_sql(1);
+SELECT * FROM late_sql(1);
+DROP TABLE inv_src;
+CREATE TABLE inv_src(x int, tag text, extra int);
+INSERT INTO inv_src VALUES(10,'extra',1);
+SELECT * FROM late_sql(1);
+DROP TABLE inv_src;
+CREATE TABLE inv_src(x text, tag text);
+--error 42P13
+SELECT only_x();
+DROP TABLE inv_src;
+DROP FUNCTION late_sql(int);
+DROP FUNCTION only_x();

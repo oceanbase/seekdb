@@ -604,6 +604,10 @@ impl<'sql> SourceInput<'sql> {
                         return Ok(None);
                     };
                     let sql_type = if table.function_source {
+                        if argument.any_child(query::Expr::contains_set_returning_call) {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                                "set-returning functions must appear at top level of FROM").into());
+                        }
                         argument.sql_type().ok_or_else(sql_error::unsupported)?
                     } else {
                         sql_types::postgres::Oid::INT8.sql_type()

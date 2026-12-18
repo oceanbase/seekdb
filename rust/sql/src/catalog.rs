@@ -193,7 +193,7 @@ impl<F> ParameterFacts for Snapshot<'_, F> {
         match self.parameters {
             Parameters::Simple => ParameterLookup::Missing,
             Parameters::Routine { types, .. } => types.get(index).cloned()
-                .map_or(ParameterLookup::Missing, |ty| ParameterLookup::Prepare(Some(ty))),
+                .map_or(ParameterLookup::Undefined, |ty| ParameterLookup::Prepare(Some(ty))),
             Parameters::Prepared(types) => ParameterLookup::Prepare(
                 types
                     .get(index)

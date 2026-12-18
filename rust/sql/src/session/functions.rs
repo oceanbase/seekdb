@@ -152,6 +152,23 @@ pub(super) struct Calls<'a> {
 }
 
 impl<'a> Calls<'a> {
+    // A re-entrant call retains a complete read pipeline on the caller's
+    // stack. In debug builds a client thread can exhaust its native stack
+    // before reaching the routine limit. Grow only at this boundary.
+    fn routine_frame<T>(&self, run: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
+        const MAX_DEPTH: usize = 16;
+        const RESERVE: usize = 768 * 1024;
+        const STACK_SIZE: usize = 2 * 1024 * 1024;
+        let depth = self.session.block_depth.get();
+        if depth >= MAX_DEPTH {
+            return Err(Diagnostic::error(SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded").into());
+        }
+        self.session.block_depth.set(depth + 1);
+        let result = stacker::maybe_grow(RESERVE, STACK_SIZE, run);
+        self.session.block_depth.set(depth);
+        result
+    }
+
     pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
         Self {
             session,
@@ -353,8 +370,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
             }
-            (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
-                self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
+            (Block { oid, .. }, args) => self.routine_frame(|| self.session.call_block(
+                self.access, oid, args, self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(),
+            )),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
@@ -694,7 +712,8 @@ impl Calls<'_> {
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::Block { oid, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
+                let rows = self.routine_frame(|| self.session.block_rows(self.access, oid, args))
+                    .map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             // This installation has no extension control files or loader.

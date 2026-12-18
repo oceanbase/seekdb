@@ -147,6 +147,14 @@ impl<'sql> CallInput<'sql> {
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
         match overload::bind_function(builtins, self, arguments)? {
             BoundCall::Scalar(value) => {
+                if value.returns_set() && scope.query.is_some() {
+                    match location {
+                        ColumnScope::Where => return Err(crate::diagnostic::set_in("WHERE")),
+                        ColumnScope::On => return Err(crate::diagnostic::set_in("JOIN conditions")),
+                        ColumnScope::Having => return Err(crate::diagnostic::set_in("HAVING")),
+                        _ => {}
+                    }
+                }
                 if self.scalar_arguments().is_none() {
                     return Err(wrong_kind(format!(
                         "{} is not an aggregate or window function",
@@ -157,6 +165,10 @@ impl<'sql> CallInput<'sql> {
                 Ok(Some(value))
             }
             BoundCall::Aggregate(function, arguments, result_type) => {
+                if arguments.iter().any(Expr::contains_set_returning_call) {
+                    return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "aggregate function calls cannot contain set-returning function calls").into());
+                }
                 if arguments.is_empty() && !self.star {
                     return Err(wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function",

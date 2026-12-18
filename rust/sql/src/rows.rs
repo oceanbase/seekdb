@@ -206,6 +206,23 @@ impl Access<'_> {
         }
     }
 
+    /// CREATE FUNCTION checks names and types without acquiring the caller's
+    /// SELECT rights. Only return metadata here, never an executable handle.
+    pub(crate) fn routine_table(&self, source: TableReference<'_>)
+        -> error::Result<catalog_types::RelationLookup>
+    {
+        let table = self.locked_relation(table_name(source)?, engine::ObjectLockMode::AccessShare, false, |r| {
+            if let Some(view) = VirtualSource::resolve(&r) {
+                Ok(virtual_table(&r, view)?.columns)
+            } else if r.is_view() {
+                view_metadata(&r)
+            } else {
+                Ok(base_table(r.open_for_scan()?)?.columns)
+            }
+        })?;
+        Ok(table.map_or(catalog_types::RelationLookup::Missing, catalog_types::RelationLookup::Table))
+    }
+
     fn read_relation<T>(
         &self,
         name: catalog::TableName<'_>,

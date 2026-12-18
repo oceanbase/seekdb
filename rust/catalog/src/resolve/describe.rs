@@ -190,14 +190,21 @@ impl Resolver<'_, '_> {
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
         let body = if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
-            let query::FunctionBody::Expression(expr) = &function.body else {
-                return Err(Error::InvalidCatalog);
-            };
-            let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
-            if function.atomic {
-                format!("BEGIN ATOMIC\n SELECT {value};\nEND")
-            } else {
-                format!("RETURN {value}")
+            match &function.body {
+                query::FunctionBody::Expression(expr) => {
+                    let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+                    if function.atomic {
+                        format!("BEGIN ATOMIC\n SELECT {value};\nEND")
+                    } else {
+                        format!("RETURN {value}")
+                    }
+                }
+                query::FunctionBody::Query { stored: Some(data), .. } => {
+                    let (query, _) = query::codec::decode_routine_query(data, &function.args, &self)
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    format!("BEGIN ATOMIC\n {}\nEND", self.render_view(&query, false)?)
+                }
+                _ => return Err(Error::InvalidCatalog),
             }
         } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
             format!("AS '{}'", p.prosrc.replace('\'', "''"))
@@ -213,6 +220,15 @@ impl Resolver<'_, '_> {
 
     pub fn function_result(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        if p.proretset != 0 && p.proargmodes.is_some() {
+            let mut columns = Vec::new();
+            for (mode, name, ty) in p.parameters()? {
+                if mode == 't' {
+                    columns.push(format!("{} {}", identifier::quote(name), self.format_type(ty, None)?));
+                }
+            }
+            if !columns.is_empty() { return Ok(Some(format!("TABLE({})", columns.join(", ")))); }
+        }
         let ty = self.format_type(p.prorettype, None)?;
         Ok(Some(if p.proretset != 0 { format!("SETOF {ty}") } else { ty }))
     }
@@ -228,6 +244,7 @@ impl Resolver<'_, '_> {
         let mut input = 0usize;
         for (mode, name, oid) in p.parameters()? {
             let prefix = match mode {
+                't' => continue,
                 'o' => "OUT ",
                 'b' => "INOUT ",
                 'v' => "VARIADIC ",

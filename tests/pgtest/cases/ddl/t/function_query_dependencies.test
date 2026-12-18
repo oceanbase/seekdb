@@ -1,0 +1,83 @@
+--disable_query_log
+CREATE TABLE linked_src(n int);
+INSERT INTO linked_src VALUES(4),(5);
+CREATE FUNCTION dep_add(a int,b int DEFAULT 1) RETURNS int LANGUAGE SQL AS $$SELECT a+b$$;
+--delimiter //
+CREATE FUNCTION dep_read(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT dep_add(n) FROM linked_src WHERE n >= a ORDER BY n; END//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION dep_head(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT dep_read(a)+1; END//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION dep_set(a int) RETURNS SETOF int LANGUAGE SQL BEGIN ATOMIC SELECT dep_add(n) FROM linked_src WHERE n>=a ORDER BY n; END//
+--delimiter ;
+--kill
+--start
+SELECT dep_read(3),dep_read(6),dep_head(3);
+SELECT * FROM dep_set(3);
+CREATE ROLE dep_user;
+GRANT SELECT ON linked_src TO dep_user;
+REVOKE EXECUTE ON FUNCTION dep_add(int,int) FROM PUBLIC;
+SET ROLE dep_user;
+--error 42501
+SELECT dep_read(3);
+--error 42501
+SELECT dep_head(3);
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION dep_add(int,int) TO dep_user;
+SET ROLE dep_user;
+SELECT dep_head(3);
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION dep_add(int,int) FROM dep_user;
+REVOKE SELECT ON linked_src FROM dep_user;
+DROP ROLE dep_user;
+PREPARE dep_plan AS SELECT dep_head(3);
+EXECUTE dep_plan;
+CREATE OR REPLACE FUNCTION dep_add(a int,b int DEFAULT 2) RETURNS int LANGUAGE SQL AS $$SELECT a+b+10$$;
+EXECUTE dep_plan;
+SELECT * FROM dep_set(3);
+--error 2BP01
+DROP FUNCTION dep_add(int,int);
+DROP FUNCTION dep_add(int,int) CASCADE;
+--error 42883
+EXECUTE dep_plan;
+DEALLOCATE dep_plan;
+SELECT count(*) AS remaining FROM pg_proc WHERE proname IN ('dep_add','dep_read','dep_head','dep_set');
+DROP TABLE linked_src;
+CREATE FUNCTION walk_n(a int) RETURNS int LANGUAGE SQL AS $$SELECT a$$;
+--delimiter //
+CREATE OR REPLACE FUNCTION walk_n(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT CASE WHEN a > 0 THEN walk_n(a-1)+1 ELSE 0 END; END//
+--delimiter ;
+SELECT walk_n(3);
+--delimiter //
+CREATE FUNCTION step_n(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT walk_n(a); END//
+--delimiter ;
+--delimiter //
+CREATE OR REPLACE FUNCTION walk_n(a int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT CASE WHEN a>0 THEN step_n(a-1)+1 ELSE 0 END; END//
+--delimiter ;
+--kill
+--start
+SELECT step_n(4);
+DROP FUNCTION walk_n(int) CASCADE;
+SELECT count(*) FROM pg_proc WHERE proname IN ('walk_n','step_n');
+CREATE FUNCTION pair_n(a int) RETURNS SETOF int LANGUAGE SQL AS $$SELECT a UNION ALL SELECT a+1$$;
+--delimiter //
+CREATE FUNCTION atomic_pair(a int) RETURNS SETOF int LANGUAGE SQL BEGIN ATOMIC SELECT pair_n(a); END//
+--delimiter ;
+SELECT * FROM atomic_pair(3);
+DROP FUNCTION pair_n(int) CASCADE;
+SELECT count(*) FROM pg_proc WHERE proname IN ('pair_n','atomic_pair');
+CREATE FUNCTION depth_guard(n int) RETURNS int LANGUAGE SQL AS $$SELECT n$$;
+--delimiter //
+CREATE OR REPLACE FUNCTION depth_guard(n int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT depth_guard(n+1); END//
+--delimiter ;
+--error 54001
+SELECT depth_guard(1);
+SELECT 1 AS still_open;
+DROP FUNCTION depth_guard(int);
+CREATE FUNCTION late_guard(n int) RETURNS int LANGUAGE SQL AS $$SELECT n$$;
+CREATE OR REPLACE FUNCTION late_guard(n int) RETURNS int LANGUAGE SQL AS $$SELECT late_guard(n+1)$$;
+--error 54001
+SELECT late_guard(1);
+SELECT 2 AS still_open;
+DROP FUNCTION late_guard(int);

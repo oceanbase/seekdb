@@ -128,6 +128,7 @@ mod create_as;
 mod checks;
 mod foreign_key;
 mod routine;
+mod routine_query;
 mod support;
 mod trigger;
 mod block;

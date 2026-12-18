@@ -1,0 +1,37 @@
+dep_read	dep_read	dep_head
+5	NULL	6
+dep_set
+5
+6
+dep_head
+6
+dep_head
+6
+dep_head
+17
+dep_set
+16
+17
+Warnings:
+NOTICE	00000	drop cascades to 3 other objects
+remaining
+0
+walk_n
+3
+step_n
+4
+Warnings:
+NOTICE	00000	drop cascades to function step_n(integer)
+count
+0
+atomic_pair
+3
+4
+Warnings:
+NOTICE	00000	drop cascades to function atomic_pair(integer)
+count
+0
+still_open
+1
+still_open
+2

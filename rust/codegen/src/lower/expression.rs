@@ -51,9 +51,19 @@ struct GroupProjection {
     inputs: Vec<Expr>,
 }
 
+/// Calls at the same depth advance together. A parent starts a new set
+/// for each combination of rows produced by the level below it.
+#[derive(Default)]
+pub(super) struct ProjectedSets {
+    pub levels: Vec<Vec<executor::plan::SetProjection>>,
+    slots: usize,
+    height: usize,
+}
+
 pub(crate) struct Lowering<'a> {
     next_site: usize,
     grouped: Option<GroupProjection>,
+    pub(super) projected_sets: Option<ProjectedSets>,
     inputs: Vec<&'a [u64]>,
     outer_count: usize,
     scalar_count: usize,
@@ -66,7 +76,7 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, next_site: 0, grouped: None, projected_sets: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
@@ -236,6 +246,23 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if expression.returns_set() {
+            if let Some(sets) = &mut self.projected_sets {
+                // Only the set arguments of this call determine its level.
+                let siblings = std::mem::take(&mut sets.height);
+                let function = self.function_scan(expression)?;
+                let fields = expression.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect();
+                let sets = self.projected_sets.as_mut().ok_or(LoweringError::Unsupported)?;
+                let offset = self.inputs.iter().map(|ids| ids.len()).sum::<usize>() + self.scalar_count;
+                let slot = scalar::InputSlot(offset + sets.slots);
+                let ty = function.result_type().clone();
+                if sets.levels.len() == sets.height { sets.levels.push(Vec::new()); }
+                sets.levels[sets.height].push(executor::plan::SetProjection { function, fields, slot });
+                sets.height = siblings.max(sets.height + 1);
+                sets.slots += 1;
+                return Self::build(PhysicalExprKind::Input(slot), ty);
+            }
+        }
         self.lower_expression(expression, false)
     }
 
