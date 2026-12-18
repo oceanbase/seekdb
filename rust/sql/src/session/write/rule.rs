@@ -1,0 +1,130 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bind and evaluate stored RULE actions in the current transaction.
+
+use super::Session;
+
+impl Session {
+    pub(crate) fn evaluate_rule(
+        &self,
+        tx: &engine::Transaction,
+        expression: &scalar::PhysicalExpr,
+        row: &[values::ScalarValue],
+    ) -> error::Result<values::ScalarValue> {
+        let mut access = self.read_access()?;
+        access.owner = Some(tx);
+        access.snapshot = self.instance.engine().snapshot(Some(tx))?;
+        super::super::functions::Calls::new(self, &access)
+            .evaluate(|context| Ok(expression.evaluate_with_context(row, context)?))
+    }
+
+    pub(in crate::session) fn prepare_row_actions(
+        &self,
+        access: &crate::rows::Access<'_>,
+        writer: &mut crate::rows::Writer<'_>,
+        source: &catalog::Relation,
+        event: catalog::TriggerEvent,
+        binding: Option<&crate::rows::BindingId>,
+    ) -> error::Result<()> {
+        use crate::rows::{RowAction, RowInput};
+        let mut actions = Vec::new();
+        writer.update_rule = None;
+        writer.suppress.clear();
+        if source.has_rules {
+            let ids = source
+                .codec()
+                .columns()
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>();
+            if let Some(rule) = access.resolver()?.table_update_rule(source.oid(), event)? {
+                if writer.returned.is_some() || source.has_descendants() {
+                    return Err(sql_error::unsupported());
+                }
+                let slot = |id| {
+                    ids.iter()
+                        .position(|&column| column == id)
+                        .ok_or(catalog::Error::InvalidCatalog)
+                };
+                let key = slot(rule.key.ok_or(catalog::Error::InvalidCatalog)?.0)?;
+                let mut fields = Vec::new();
+                for (id, mut expr) in rule.assignments {
+                    source.virtual_columns().expand_row(&mut expr);
+                    for oid in expr.called_functions() {
+                        access.resolver()?.require_execute(oid)?;
+                    }
+                    fields.push((slot(id)?, codegen::row_expression(&expr, &ids)?));
+                }
+                writer.update_rule = Some(crate::rows::KeyUpdate { key, fields });
+            }
+            let delete = matches!(event, catalog::TriggerEvent::Delete);
+            for rule in access.resolver()?.row_rules(source.oid(), event)? {
+                let mut fields = Vec::new();
+                for (old, mut expr) in rule.fields {
+                    source.virtual_columns().expand_row(&mut expr);
+                    let program = codegen::row_expression(&expr, &ids)
+                        .map_err(|_| sql_error::unsupported())?;
+                    fields.push((old, program));
+                }
+                if let Some(dest) = rule.target {
+                    let target = access.rule_target(&dest, delete)?;
+                    let mut projection = Vec::new();
+                    for (id, (old, program)) in dest.columns.into_iter().zip(fields) {
+                        let slot = target
+                            .codec()
+                            .columns()
+                            .iter()
+                            .position(|c| c.id == id)
+                            .ok_or(catalog::Error::InvalidCatalog)?;
+                        projection.push((slot, old, program));
+                    }
+                    let input = if delete {
+                        let [(slot, true, key)]: [_; 1] = projection
+                            .try_into()
+                            .map_err(|_| sql_error::invalid_row())?
+                        else {
+                            return Err(sql_error::invalid_row());
+                        };
+                        RowInput::Delete {
+                            slot,
+                            key,
+                            seen: Default::default(),
+                        }
+                    } else {
+                        RowInput::Rule(projection)
+                    };
+                    actions.push((target, input));
+                } else {
+                    writer.suppress.extend(fields);
+                }
+            }
+        }
+        if let Some(binding) = binding {
+            for action in &access.binding(binding)?.update_actions {
+                actions.push((action.target.clone(), RowInput::Projection(action.clone())));
+            }
+        }
+        for (target, input) in actions {
+            let mut nested = writer.nested();
+            nested.prepare_references(self.instance.catalog()?, &target)?;
+            writer.row_actions.push(RowAction {
+                input,
+                target,
+                writer: nested,
+            });
+        }
+        Ok(())
+    }
+}

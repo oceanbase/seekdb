@@ -28,6 +28,7 @@ use crate::rows::{Access, Writer};
 use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
+mod rule;
 mod view;
 pub(super) use view::ViewRows;
 mod conflict;
