@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE SCHEMA locations;
+CREATE TABLE locations."Odd name"(i int);
+CREATE TABLE seen(rel oid);
+--delimiter //
+CREATE FUNCTION names_seen() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'relation % type %', TG_RELID::regclass, 23::regtype;
+  INSERT INTO seen VALUES(TG_RELID);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER show_names BEFORE INSERT ON locations."Odd name" FOR EACH ROW EXECUTE FUNCTION names_seen();
+INSERT INTO locations."Odd name" VALUES(1);
+ALTER TABLE locations."Odd name" RENAME TO renamed;
+INSERT INTO locations.renamed VALUES(2);
+SELECT rel::regclass, count(*) FROM seen GROUP BY rel;
+DROP TABLE locations.renamed,seen;
+DROP FUNCTION names_seen();
+DROP SCHEMA locations;

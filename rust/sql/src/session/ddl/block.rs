@@ -43,7 +43,13 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        let text = scalar::type_output(&value, ty.builtin().unwrap_or(Oid::TEXT))?;
+        // Keep regtype (including built-ins) numeric until a caller requests
+        // its display name. PL can reuse the same datum as a SQL parameter.
+        let output = match ty.builtin() {
+            Some(Oid::REGTYPE) => Oid::OID,
+            other => other.unwrap_or(Oid::TEXT),
+        };
+        let text = scalar::type_output(&value, output)?;
         Self::decode(resolver, ty, text, 0)
     }
 
@@ -139,15 +145,15 @@ impl Datum {
         Ok(result)
     }
 
-    fn fields(&self, resolver: Resolver<'_, '_>) -> error::Result<Vec<(String, &Self)>> {
+    fn fields(&self, resolver: Resolver<'_, '_>) -> error::Result<Vec<(String, Oid, &Self)>> {
         match self {
-            Self::Row(fields) | Self::AbsentRow(fields) => Ok(fields.iter().map(|(n, _, v)| (n.clone(), v)).collect()),
+            Self::Row(fields) | Self::AbsentRow(fields) => Ok(fields.iter().map(|(n, ty, v)| (n.clone(), ty.oid(), v)).collect()),
             Self::Named(oid, fields) => Ok(resolver
                 .composite_slots(*oid)?
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, slot)| {
-                    slot.map(|(name, _)| (name, fields.get(i).unwrap_or(&Self::Null)))
+                    slot.map(|(name, ty)| (name, ty.oid(), fields.get(i).unwrap_or(&Self::Null)))
                 })
                 .collect()),
             _ => Err(sql_error::unsupported()),
@@ -155,17 +161,39 @@ impl Datum {
     }
 
     fn display(&self, resolver: Resolver<'_, '_>) -> error::Result<String> {
+        self.format(resolver, None)
+    }
+
+    /// RAISE uses the output function of the expression's type. Preserve
+    /// numeric OIDs in records passed back as input to subsequent SQL.
+    fn format(&self, resolver: Resolver<'_, '_>, output: Option<Oid>) -> error::Result<String> {
+        let label = |ty, text: &str| -> error::Result<String> {
+            let id = text.parse().map_err(|_| sql_error::invalid_row())?;
+            Ok(resolver.object_name(ty, Oid(id))?)
+        };
         match self {
             Self::Null | Self::AbsentRow(_) | Self::UnassignedRow(_) => Ok("<NULL>".into()),
-            Self::Text(s) => Ok(s.clone()),
+            Self::Text(s) => match output {
+                Some(ty @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE
+                    | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR)) => label(ty, s),
+                Some(Oid::REGCLASS_ARRAY) => {
+                    let mut array = sql_types::postgres::Array::parse(s, Oid::REGCLASS_ARRAY)
+                        .ok_or_else(sql_error::invalid_row)?;
+                    for entry in array.elements.iter_mut().flatten() {
+                        *entry = label(Oid::REGCLASS, entry)?;
+                    }
+                    Ok(array.to_string())
+                }
+                _ => Ok(s.clone()),
+            },
             _ => {
                 let mut out = vec![b'('];
-                for (i, (_, value)) in self.fields(resolver)?.into_iter().enumerate() {
+                for (i, (_, ty, value)) in self.fields(resolver)?.into_iter().enumerate() {
                     if i > 0 {
                         out.push(b',');
                     }
                     if !matches!(value, Self::Null) {
-                        record::append(&mut out, value.display(resolver)?.as_bytes());
+                        record::append(&mut out, value.format(resolver, output.map(|_| ty))?.as_bytes());
                     }
                 }
                 out.push(b')');
@@ -419,7 +447,7 @@ impl BlockFrame<'_> {
             let fields = value.fields(resolver)?;
             let mut fields = fields.into_iter();
             for field in names {
-                let datum = fields.next().map_or(Datum::Null, |(_, v)| v.clone());
+                let datum = fields.next().map_or(Datum::Null, |(_, _, v)| v.clone());
                 self.assign_field(resolver, name, &field, datum)?;
             }
             Ok(())
@@ -584,18 +612,18 @@ impl Session {
         frame: &BlockFrame,
         control: executor::ExecContext<'_>,
     ) -> error::Result<Datum> {
+        Ok(self.block_scalar(access, source, frame, control)?.1)
+    }
+
+    fn block_scalar(
+        &self, access: &Access<'_>, source: &[u8], frame: &BlockFrame, control: executor::ExecContext<'_>,
+    ) -> error::Result<(Oid, Datum)> {
         let mut result = self.read_block_rows(access, source, true, control, frame)?;
-        let values = result.rows.next();
-        if values.is_none() {
-            return Ok(Datum::Null);
-        }
-        let row = result.record(access.resolver()?, values)?;
-        if let Datum::Row(mut fields) = row {
-            if let [(_, _, value)] = fields.as_mut_slice() {
-                return Ok(std::mem::replace(value, Datum::Null));
-            }
-        }
-        Err(sql_error::unsupported())
+        let [(_, ty)] = result.columns.as_slice() else { return Err(sql_error::unsupported()) };
+        let Some(mut row) = result.rows.next() else { return Ok((ty.oid(), Datum::Null)) };
+        if row.len() != 1 { return Err(sql_error::invalid_row()); }
+        let value = row.pop().ok_or_else(sql_error::invalid_row)?;
+        Ok((ty.oid(), Datum::read(access.resolver()?, ty.clone(), value)?))
     }
 
     /// Run a user routine after acquiring the RI probe snapshot. Earlier
@@ -1180,9 +1208,9 @@ impl Session {
                         .value
                         .fields(resolver)?
                         .into_iter()
-                        .find(|(n, _)| n == field)
+                        .find(|(n, _, _)| n == field)
                         .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?
-                        .1
+                        .2
                         .clone();
                     frame.assign_variable(resolver, name, value)?;
                 }
@@ -1199,11 +1227,11 @@ impl Session {
                         } else {
                             let arg = args.next().ok_or_else(sql_error::syntax)?;
                             if let Some(local) = frame.variables.get(&std::str::from_utf8(arg)?.to_ascii_lowercase()) {
-                                text.push_str(&local.value.display(resolver)?);
+                                text.push_str(&local.value.format(resolver, Some(local.ty))?);
                             } else {
                                 let query = [b"SELECT ".as_slice(), arg].concat();
-                                let value = self.block_query(&access, &query, frame, control)?;
-                                text.push_str(&value.display(resolver)?);
+                                let (ty, value) = self.block_scalar(&access, &query, frame, control)?;
+                                text.push_str(&value.format(resolver, Some(ty))?);
                             }
                         }
                     }
