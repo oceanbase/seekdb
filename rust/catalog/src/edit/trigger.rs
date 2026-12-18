@@ -14,6 +14,7 @@
 
 //! Statement triggers depend automatically on the table and normally on
 //! their function. Replacing the function preserves its identity.
+mod partition;
 use super::*;
 use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode;
@@ -103,7 +104,7 @@ impl CatalogEdit<'_> {
         table: TableName<'_>,
         name: &str,
         definition: &crate::TriggerDefinition<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Oid>, Error> {
         let crate::TriggerDefinition {
             function, event, arguments, old_table, new_table, columns, condition, replace, timing,
         } = *definition;
@@ -121,7 +122,10 @@ impl CatalogEdit<'_> {
             if !replace {
                 return Err(Error::TriggerExists(name.into(), class.relname));
             }
-            if old.tgisinternal != 0 || old.tgconstraint != Oid::INVALID || old.tgparentid != Oid::INVALID {
+            if old.tgisinternal != 0 || old.tgparentid != Oid::INVALID {
+                return Err(Error::InheritedTrigger(name.into(), class.relname));
+            }
+            if old.tgconstraint != Oid::INVALID {
                 return Err(Error::UnsupportedConstraint);
             }
         }
@@ -204,17 +208,31 @@ impl CatalogEdit<'_> {
             tgoldtable: old_table.map(str::to_owned),
             tgnewtable: new_table.map(str::to_owned),
         };
-        let object = ObjectAddress::whole(Trigger::DEF.oid, oid);
-        if tgconstraint != Oid::INVALID {
-            w.record_dependency(object, ObjectAddress::constraint(tgconstraint), DependencyKind::Internal)?;
-        }
+        self.store_trigger(&class, &trigger, &attributes, existing.as_ref())?;
+        Ok((class.relkind == "p" && (event & 1 != 0 || existing.is_some_and(|t| t.tgtype & 1 != 0)))
+            .then_some(oid))
+    }
+
+    fn store_trigger(
+        &self, class: &Class, trigger: &Trigger, attributes: &[i64], existing: Option<&Trigger>,
+    ) -> Result<(), Error> {
+        let w = self.writer();
+        let object = ObjectAddress::whole(Trigger::DEF.oid, trigger.oid);
         if let Some(old) = existing {
-            w.change(Some(&old), Some(&trigger))?;
+            w.change(Some(old), Some(trigger))?;
             for dependency in w.read.outgoing(object)? {
                 w.remove(&dependency)?;
             }
         } else {
-            w.insert(&trigger)?;
+            w.insert(trigger)?;
+        }
+        if trigger.tgconstraint != Oid::INVALID {
+            w.record_dependency(object, ObjectAddress::constraint(trigger.tgconstraint), DependencyKind::Internal)?;
+        }
+        if trigger.tgparentid != Oid::INVALID {
+            w.record_dependency(object, ObjectAddress::whole(Trigger::DEF.oid, trigger.tgparentid),
+                DependencyKind::PartitionPrimary)?;
+            w.record_dependency(object, ObjectAddress::relation(class.oid), DependencyKind::PartitionSecondary)?;
         }
         w.record_dependency(
             object,
@@ -223,17 +241,17 @@ impl CatalogEdit<'_> {
         )?;
         w.record_dependency(
             object,
-            ObjectAddress::procedure(function),
+            ObjectAddress::procedure(trigger.tgfoid),
             DependencyKind::Normal,
         )?;
-        for number in attributes {
+        for &number in attributes {
             w.record_dependency(object, ObjectAddress::column(class.oid, number)?, DependencyKind::Normal)?;
         }
         // PostgreSQL keeps this hint set after DROP until catalog maintenance.
         if class.relhastriggers == 0 {
             let mut next = class.clone();
             next.relhastriggers = 1;
-            w.change(Some(&class), Some(&next))?;
+            w.change(Some(class), Some(&next))?;
         }
         Ok(())
     }
@@ -245,12 +263,21 @@ impl CatalogEdit<'_> {
         let class = self.lock_definition(table, &["r", "p", "v"], ObjectLockMode::AccessExclusive)?;
         let current = self.find_trigger(&class, name)?
             .ok_or_else(|| Error::MissingTrigger(name.into(), class.relname.clone()))?;
-        if self.find_trigger(&class, dest)?.is_some() {
-            return Err(Error::TriggerExists(dest.into(), class.relname));
+        if current.tgparentid != Oid::INVALID {
+            let read = self.writer().read;
+            let parent = read.require::<Trigger>(current.tgparentid)?;
+            let rel = read.require::<Class>(parent.tgrelid)?;
+            return Err(Error::RenameChildTrigger(name.into(), class.relname, rel.relname));
         }
-        let mut renamed = current.clone();
-        renamed.tgname = dest.into();
-        self.writer().change(Some(&current), Some(&renamed))?;
+        self.visit_trigger_tree(&class, &current, ObjectLockMode::AccessExclusive, |owner, old| {
+            if self.find_trigger(owner, dest)?.is_some() {
+                return Err(Error::TriggerExists(dest.into(), owner.relname.clone()));
+            }
+            let mut renamed = old.clone();
+            renamed.tgname = dest.into();
+            self.writer().change(Some(old), Some(&renamed))?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -269,10 +296,18 @@ impl CatalogEdit<'_> {
                 return Err(Error::SystemTrigger(current.tgname));
             }
             found = true;
-            if current.tgenabled != change.mode.code() {
-                let mut next = current.clone();
-                next.tgenabled = change.mode.code().into();
-                w.change(Some(&current), Some(&next))?;
+            let apply = |_: &Class, old: &Trigger| -> Result<(), Error> {
+                if old.tgenabled != change.mode.code() {
+                    let mut next = old.clone();
+                    next.tgenabled = change.mode.code().into();
+                    w.change(Some(old), Some(&next))?;
+                }
+                Ok(())
+            };
+            if change.only || current.tgisinternal != 0 {
+                apply(&class, &current)?;
+            } else {
+                self.visit_trigger_tree(&class, &current, ObjectLockMode::ShareRowExclusive, apply)?;
             }
         }
         if let Some(name) = change.name.filter(|_| !found) {
@@ -288,6 +323,12 @@ impl CatalogEdit<'_> {
     ) -> Result<Option<ObjectAddress>, Error> {
         let class = self.lock_definition(table, &["r", "p", "v"], ObjectLockMode::AccessExclusive)?;
         let existing = self.find_trigger(&class, name)?;
+        if let Some(child) = existing.as_ref().filter(|t| t.tgparentid != Oid::INVALID) {
+            let read = self.writer().read;
+            let parent = read.require::<Trigger>(child.tgparentid)?;
+            let rel = read.require::<Class>(parent.tgrelid)?;
+            return Err(Error::DropChildTrigger(name.into(), class.relname, rel.relname));
+        }
         Ok(existing.map(|t| if t.tgconstraint == Oid::INVALID || t.tgisinternal != 0 {
             ObjectAddress::whole(Trigger::DEF.oid, t.oid)
         } else { ObjectAddress::constraint(t.tgconstraint) }))

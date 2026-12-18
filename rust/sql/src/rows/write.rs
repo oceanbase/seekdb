@@ -78,7 +78,34 @@ impl Writer<'_> {
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        self.session.trigger_row(self.tx, Target::Table(table), None, Some(row), &[], &mut self.trigger_checks)
+        let leaf = if table.is_partitioned() {
+            table.route(row).map_err(|e| crate::diagnostic::check_failure(
+                &self.details, self.date_style, e, table, row,
+            ))?
+        } else { table };
+        self.before_row(table, leaf, None, Some(row), &[])
+    }
+
+    /// OLD and NEW use the routed leaf's column order and type. Return
+    /// the image to the caller in the query target's column order.
+    fn before_row<'a>(
+        &mut self, root: &Relation, leaf: &Relation, old: Option<&'a [ScalarValue]>,
+        new: Option<&'a [ScalarValue]>, assigned: &[u64],
+    ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
+        let input = new.or(old).ok_or_else(sql_error::invalid_row)?;
+        if !leaf.has_triggers() {
+            return Ok(Some(std::borrow::Cow::Borrowed(input)));
+        }
+        let insert_root = old.is_none().then_some(root);
+        if root.oid() == leaf.oid() {
+            return self.session.trigger_row(self.tx, Target::Table(leaf), insert_root, old, new,
+                assigned, &mut self.trigger_checks);
+        }
+        let before = old.map(|row| leaf.leaf_values(row)).transpose()?;
+        let after = new.map(|row| leaf.leaf_values(row)).transpose()?;
+        let result = self.session.trigger_row(self.tx, Target::Table(leaf), insert_root,
+            before.as_deref(), after.as_deref(), &leaf.leaf_ids(assigned)?, &mut self.trigger_checks)?;
+        result.map(|row| Ok(std::borrow::Cow::Owned(leaf.parent_values(&row)?.into_owned()))).transpose()
     }
 
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -94,15 +121,14 @@ impl Writer<'_> {
     /// BEFORE may run SQL or suppress the change. Protect the input tuple
     /// before calling it, even if there will be no physical write.
     fn lock_before_trigger(
-        &self, table: &Relation, old: &[ScalarValue], updated: Option<&[u64]>,
+        &self, leaf: &Relation, old: &[ScalarValue], updated: Option<&[u64]>,
     ) -> error::Result<()> {
         use catalog::{TriggerEvent, TriggerTiming};
         use engine::RowLockMode;
         let event = if updated.is_some() { TriggerEvent::Update } else { TriggerEvent::Delete };
-        if !table.row_triggers(event).any(|t| t.timing() == TriggerTiming::Before) {
+        if !leaf.row_triggers(event).any(|t| t.timing() == TriggerTiming::Before) {
             return Ok(());
         }
-        let leaf = table.route(old)?;
         let mode = if let Some(assigned) = updated {
             let ids = leaf.leaf_ids(assigned)?;
             let writes = |slot: usize| ids.contains(&leaf.codec().columns()[slot].id);
@@ -324,7 +350,7 @@ impl StatementRows<'_, '_> {
             self.writer.apply_rules(&[], &image)?;
         }
         self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
-        self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
+        self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.into_owned();
             if super::has_heap_locator(target) {
@@ -431,15 +457,15 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.update_by_rule(storage, row, row)?;
             return Ok(false);
         }
-        self.writer.lock_before_trigger(storage, row, None)?;
-        if self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
+        let leaf = storage.route(row)?;
+        self.writer.lock_before_trigger(leaf, row, None)?;
+        if self.writer.before_row(storage, leaf, Some(row), None, &[])?.is_none() {
             return Ok(false);
         }
         if !self.writer.row_actions.is_empty() {
             self.writer.apply_rules(row, &[])?;
         }
-        let target = storage;
-        let storage = storage.route(row)?;
+        let storage = leaf;
         let values = storage.leaf_values(row)?;
         self.writer.check_reentry(storage, &values, catalog::TriggerEvent::Delete)?;
         self.writer.reserve_old_key(storage, &values)?;
@@ -467,7 +493,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         }
         self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None)?;
-        self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
+        self.writer.queue_after_row(storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = row.to_vec();
             if self.writer.return_images {
@@ -489,8 +515,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        self.writer.lock_before_trigger(storage, before, Some(assigned))?;
-        let Some(candidate) = self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
+        let source = storage.route(before)?;
+        self.writer.lock_before_trigger(source, before, Some(assigned))?;
+        let Some(candidate) = self.writer.before_row(storage, source, Some(before), Some(after), assigned)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and
@@ -507,11 +534,30 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = candidate.as_ref();
         let target_columns = assigned;
         let old = before;
-        let source = storage.route(before)?;
         let dest = storage.route(after)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, after))?;
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
+        let moved = source.oid() != dest.oid();
+        // Cross-partition UPDATE is one logical change, but the source
+        // DELETE must be visible to SQL in the destination BEFORE INSERT.
+        let moved_image;
+        let after = if moved {
+            self.writer.reserve_old_key(source, before)?;
+            if self.writer.before_row(storage, source, Some(old), None, &[])?.is_none() {
+                return Ok(false);
+            }
+            self.writer.check_reentry(source, before, catalog::TriggerEvent::Delete)?;
+            self.writer.record_departure(storage, source, before)?;
+            self.writer.rows.delete(source.leaf()?, before)?;
+            self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
+            let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
+                self.writer.references.record(self.writer.resolver, source, false, Some(old), None)?;
+                return Ok(false);
+            };
+            moved_image = image;
+            moved_image.as_ref()
+        } else { after };
         let values = dest.leaf_values(after)?;
         let mut ids = dest.leaf_ids(&written)?;
         for (slot, _) in dest.generated_columns() {
@@ -521,7 +567,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let assigned = ids.as_ref();
-        let normalized = self.writer.normalize(values, dest, Some(assigned))?;
+        let normalized = self.writer.normalize(values, dest, (!moved).then_some(assigned))?;
         let after = normalized.as_ref();
         for (prior, condition) in &self.writer.suppress {
             let new = dest.parent_values(after)?;
@@ -535,25 +581,22 @@ impl StatementWriter for StatementRows<'_, '_> {
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
         let primary = source.codec().primary_slot();
-        if source.oid() != dest.oid() || before[primary] != after[primary]
+        if !moved && (before[primary] != after[primary]
             || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
-                .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot]))
+                .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot])))
         {
             self.writer.reserve_old_key(source, before)?;
         }
-        if source.oid() != dest.oid() {
-            self.writer.record_departure(storage, source, before)?;
+        if !moved {
+            self.writer.check_reentry(source, before, catalog::TriggerEvent::Update)?;
         }
-        self.writer.check_reentry(source, before, catalog::TriggerEvent::Update)?;
         let image = dest.parent_values(after)?;
-        self.writer.references.record(self.writer.resolver, dest, source.oid() != dest.oid(), Some(old), Some(&image))?;
+        self.writer.references.record(self.writer.resolver, dest, moved, Some(old), Some(&image))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
-        if source.oid() != dest.oid()
-            || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()]
-        {
-            self.writer.rows.delete(source.leaf()?, before)?;
+        if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
+            if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
             self.writer.rows.insert(dest.leaf()?, after)
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         } else {
@@ -563,11 +606,10 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
         self.check_view(dest, after)?;
         self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
-        if source.oid() != dest.oid() {
-            self.writer.queue_after_row(storage, source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
-            self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Insert, None, Some(after), &[])?;
+        if moved {
+            self.writer.queue_after_row(dest, catalog::TriggerEvent::Insert, None, Some(after), &[])?;
         } else {
-            self.writer.queue_after_row(storage, dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
+            self.writer.queue_after_row(dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
         }
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.to_vec();

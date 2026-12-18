@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE log_rows(seq int GENERATED ALWAYS AS IDENTITY, target text, action text, v int, payload text);
+CREATE TABLE ledger(id int, label text) PARTITION BY RANGE (id);
+CREATE TABLE north PARTITION OF ledger FOR VALUES FROM (0) TO (10);
+--delimiter //
+CREATE FUNCTION observe_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_LEVEL = 'STATEMENT' THEN
+  INSERT INTO log_rows(target,action) VALUES(TG_TABLE_NAME,TG_WHEN||' '||TG_OP);
+  RETURN NULL;
+ END IF;
+ IF TG_OP = 'DELETE' THEN
+  INSERT INTO log_rows(target,action,v,payload) VALUES(TG_TABLE_NAME,TG_WHEN||' '||TG_OP,OLD.id,OLD.label);
+  RETURN OLD;
+ END IF;
+ INSERT INTO log_rows(target,action,v,payload) VALUES(TG_TABLE_NAME,TG_WHEN||' '||TG_OP,NEW.id,NEW.label);
+ IF TG_WHEN='BEFORE' THEN NEW.label:=NEW.label||'/t'; END IF;
+ RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER pre BEFORE INSERT OR UPDATE OR DELETE ON ledger FOR EACH ROW EXECUTE FUNCTION observe_write();
+CREATE TRIGGER post AFTER INSERT OR DELETE OR UPDATE OF label ON ledger FOR EACH ROW EXECUTE FUNCTION observe_write();
+CREATE TRIGGER stmt AFTER INSERT OR UPDATE OR DELETE ON ledger FOR EACH STATEMENT EXECUTE FUNCTION observe_write();
+CREATE TABLE south(label text, id int);
+ALTER TABLE ledger ATTACH PARTITION south FOR VALUES FROM (10) TO (20);
+CREATE TRIGGER extra AFTER INSERT ON south FOR EACH ROW EXECUTE FUNCTION observe_write();
+--kill
+--start
+INSERT INTO ledger VALUES(2,'one'),(12,'two') RETURNING *;
+INSERT INTO north VALUES(3,'three');
+UPDATE ledger SET label='change' WHERE id=12 RETURNING *;
+UPDATE ledger SET id=15 WHERE id=2 RETURNING *;
+DELETE FROM ledger WHERE id=3 RETURNING *;
+SELECT * FROM log_rows ORDER BY 1;
+SELECT * FROM ledger ORDER BY 1;
+ALTER TABLE ledger DETACH PARTITION south;
+--kill
+--start
+SELECT tgname FROM pg_trigger WHERE tgrelid='south'::regclass ORDER BY 1;
+DROP TABLE ledger,south;
+DROP FUNCTION observe_write();
+DROP TABLE log_rows;

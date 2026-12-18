@@ -181,6 +181,7 @@ impl Session {
         &self,
         tx: &Transaction,
         table: Target<'_>,
+        insert_root: Option<&Relation>,
         old: Option<&'a [ScalarValue]>,
         new: Option<&'a [ScalarValue]>,
         assigned: &[u64],
@@ -254,19 +255,23 @@ impl Session {
                 Returned::Tuple(row) if new.is_some() => candidate = Cow::Owned(row),
                 Returned::Tuple(_) => {}
             }
+            if let Some(root) = insert_root.filter(|_| trigger.inherited) {
+                let Target::Table(leaf) = table else { return Err(sql_error::invalid_row()) };
+                let image = leaf.parent_values(&candidate)?;
+                if !root.route(&image).is_ok_and(|dest| dest.oid() == leaf.oid()) {
+                    let mut error = sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "moving row to another partition during a BEFORE FOR EACH ROW trigger is not supported",
+                    );
+                    error.detail = Some(format!(
+                        r#"Before executing trigger "{}", the row was to be in partition "{}.{}"."#,
+                        trigger.name, leaf.schema_name, leaf.name,
+                    ));
+                    return Err(error.into());
+                }
+            }
         }
         Ok(Some(candidate))
-    }
-
-    pub(super) fn fire_triggers(
-        &self,
-        writer: &Writer<'_>,
-        table: &Relation,
-        event: TriggerEvent,
-        before: bool,
-        pending: &mut DeferredChecks,
-    ) -> error::Result<()> {
-        self.fire_statement(writer, Target::Table(table), event, before, &[], pending)
     }
 
     pub(super) fn fire_statement(
@@ -420,17 +425,18 @@ impl Writer<'_> {
     /// change to the database cannot retroactively change the decision.
     pub(crate) fn queue_after_row(
         &mut self,
-        table: &Relation,
         leaf: &Relation,
         event: TriggerEvent,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
         assigned: &[u64],
     ) -> error::Result<()> {
-        for (index, trigger) in table.row_triggers(event).enumerate() {
+        if !leaf.has_triggers() { return Ok(()); }
+        let assigned = leaf.leaf_ids(assigned)?;
+        for (index, trigger) in leaf.row_triggers(event).enumerate() {
             if trigger.timing() != TriggerTiming::After
                 || !trigger.mode.enabled(self.session.is_replica())
-                || !trigger.matches_columns(event, assigned)
+                || !trigger.matches_columns(event, &assigned)
             {
                 continue;
             }
@@ -443,7 +449,7 @@ impl Writer<'_> {
                 }
             }
             let row = AfterRow {
-                table: table.trigger_target(leaf),
+                table: leaf.clone(),
                 event,
                 old: old.map(<[_]>::to_vec),
                 new: new.map(<[_]>::to_vec),

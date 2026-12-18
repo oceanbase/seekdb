@@ -351,6 +351,7 @@ pub struct TriggerChange<'a> {
 }
 
 pub struct TriggerDescriptor {
+    pub inherited: bool,
     pub mode: sql_types::postgres::TriggerMode,
     pub constraint: Oid,
     pub constraint_timing: crate::ConstraintTiming,
@@ -402,14 +403,6 @@ impl Relation {
             table: self.name.clone(),
             column: String::from_utf8_lossy(&self.codec().columns()[slot].name).into_owned(),
         }
-    }
-
-    /// Use the statement's trigger descriptor with a routed leaf's
-    /// physical tuple layout, table name and composite type.
-    pub fn trigger_target(&self, leaf: &Self) -> Self {
-        let mut target = leaf.clone();
-        target.triggers = self.triggers.clone();
-        target
     }
 
     pub fn has_row_security(&self) -> bool { self.policies.is_some() }

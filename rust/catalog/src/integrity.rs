@@ -683,6 +683,14 @@ impl Reader<'_> {
                     && constraint.condeferrable == t.tgdeferrable && constraint.condeferred == t.tginitdeferred
                     && edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
             }
+            if t.tgparentid != Oid::INVALID {
+                let parent = self.require::<Trigger>(t.tgparentid)?;
+                ensure(table.relispartition != 0 && t.tgtype & 1 != 0
+                    && self.partition_link(t.tgrelid)?.inhparent == parent.tgrelid
+                    && parent.tgname == t.tgname && parent.tgfoid == t.tgfoid && parent.tgtype == t.tgtype
+                    && edges.remove(&edge(address, Address::whole(Trigger::DEF.oid, t.tgparentid), DependencyKind::PartitionPrimary))
+                    && edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::PartitionSecondary)))?;
+            }
             self.require::<Proc>(t.tgfoid)?.trigger_program()?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;

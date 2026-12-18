@@ -44,6 +44,7 @@ impl ViewRows<'_, '_, '_> {
         let Some(row) = writer.session.trigger_row(
             writer.tx,
             Target::View(view),
+            None,
             old,
             new,
             assigned,

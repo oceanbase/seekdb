@@ -82,6 +82,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             };
             let merged = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
             self.inherit_indexes(name)?;
+            self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), name)?))?;
             Ok(merged)
         })
     }
@@ -187,6 +188,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             if bound.is_some() {
                 self.inherit_indexes(child)?;
+                self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), child)?))?;
                 for key in keys {
                     self.validate_foreign_key(key)?;
                 }

@@ -862,7 +862,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
-        let mut table = self.open()?;
+        let mut table = self.open_with(Some(path))?;
         table.has_rules = self.class.relhasrules != 0;
         if self.class.relhastriggers != 0 {
             table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
@@ -895,6 +895,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 }
             }
             triggers.push(crate::TriggerDescriptor {
+                inherited: trigger.tgparentid != Oid::INVALID,
                 mode: sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled).ok_or(Error::InvalidCatalog)?,
                 constraint: trigger.tgconstraint,
                 constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
@@ -959,8 +960,22 @@ impl Reader<'_> {
 
 impl ResolvedRelation<'_, '_> {
     pub fn open(&self) -> Result<Relation> {
+        self.open_with(None)
+    }
+
+    fn open_with(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
         let descriptor = if self.class.relkind == "p" {
-            self.reader.open_parent(&self.class)?
+            self.reader.open_parent_with(&self.class, |class, leaf| {
+                if let Some(path) = write.filter(|_| class.relhastriggers != 0) {
+                    let child = ResolvedRelation {
+                        reader: self.reader,
+                        class: class.clone(),
+                        name: TableName { schema: &leaf.schema_name, table: &class.relname },
+                    };
+                    leaf.triggers = Some(child.trigger_descriptors(path, leaf.codec().columns())?.into());
+                }
+                Ok(())
+            })?
         } else {
             self.reader.cached_relation(&self.class, || self.table())?
         };

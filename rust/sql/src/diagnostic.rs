@@ -320,7 +320,17 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::MissingTrigger(..) | Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::DropChildTrigger(name, _, parent) => {
+                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
+                return Ok(report);
+            }
+            Catalog::RenameChildTrigger(_, _, parent) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.hint = Some(format!(r#"Rename the trigger on the partitioned table "{parent}" instead."#));
+                return Ok(report);
+            }
+            Catalog::TriggerExists(..) | Catalog::InheritedTrigger(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),

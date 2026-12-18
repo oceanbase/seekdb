@@ -185,6 +185,12 @@ impl Reader<'_> {
     }
 
     pub(crate) fn open_parent(self, class: &Class) -> Result<Relation> {
+        self.open_parent_with(class, |_, _| Ok(()))
+    }
+
+    pub(crate) fn open_parent_with(
+        self, class: &Class, mut prepare: impl FnMut(&Class, &mut Relation) -> Result<()>,
+    ) -> Result<Relation> {
         let schema = self.column_schema(class)?;
         let root = self.partition_children(class, &schema, false)?;
         let defaults = crate::relation::Defaults::load(class.oid, &schema, self)?;
@@ -212,9 +218,10 @@ impl Reader<'_> {
                 pending.push((id, children.into_iter()));
             } else {
                 let ns = self.require::<Namespace>(child.relnamespace)?;
-                let leaf = self.cached_relation(&child, || self.open(&child))?
+                let mut leaf = self.cached_relation(&child, || self.open(&child))?
                     .in_schema(&ns.nspname)
                     .under_parent(&codec)?;
+                prepare(&child, &mut leaf)?;
                 routing[*branch].targets.push(Target::Leaf(leaves.len()));
                 leaves.push(leaf);
             }

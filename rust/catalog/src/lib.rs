@@ -113,6 +113,12 @@ pub enum Error {
     TriggerExists(String, String),
     #[error(r#"trigger "{0}" for table "{1}" does not exist"#)]
     MissingTrigger(String, String),
+    #[error(r#"trigger "{0}" for relation "{1}" is an internal or a child trigger"#)]
+    InheritedTrigger(String, String),
+    #[error(r#"cannot rename trigger "{0}" on table "{1}""#)]
+    RenameChildTrigger(String, String, String),
+    #[error("cannot drop trigger {0} on table {1} because trigger {0} on table {2} requires it")]
+    DropChildTrigger(String, String, String),
     #[error(r#"permission denied: "{0}" is a system trigger"#)]
     SystemTrigger(String),
     #[error("function {0} must return type trigger")]

@@ -31,7 +31,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: &str,
         definition: &catalog::TriggerDefinition<'_>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, definition)?))
+        self.execute(|catalog| {
+            if let Some(id) = catalog.stage_trigger(table, name, definition)? {
+                self.with_catalog(|catalog| Ok(catalog.propagate_trigger(id, definition.replace)?))?;
+            }
+            Ok(())
+        })
     }
 
     pub fn rename_trigger(&self, table: TableName<'_>, name: &str, dest: &str) -> error::Result<()> {
