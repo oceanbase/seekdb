@@ -1413,7 +1413,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let name = self.resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
                     format!("'{}'::regclass", name.replace('\'', "''"))
                 }
-                Function::AssignmentCast | Function::CatalogCast { assignment: true, .. } => {
+                Function::AssignmentCast | Function::CatalogCast { context: ::sql_types::postgres::routines::Coercion::Assignment, .. } => {
                     self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
                 }
                 Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {

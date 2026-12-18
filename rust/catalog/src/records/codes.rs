@@ -40,11 +40,11 @@ pub(crate) enum CastMethod {
 
 impl CastMethod {
     pub(crate) fn builtin(cast: &sql_types::postgres::routines::Cast) -> Self {
-        use sql_types::Oid;
-        match (cast.source, cast.target) {
-            (Oid::JSON, Oid::JSONB) | (Oid::JSONB, Oid::JSON) => Self::InputOutput,
-            _ if cast.function == Oid::INVALID => Self::Binary,
-            _ => Self::Function,
+        use sql_types::postgres::routines::CastMethod as Method;
+        match cast.method {
+            Method::Function => Self::Function,
+            Method::Binary => Self::Binary,
+            Method::InputOutput => Self::InputOutput,
         }
     }
 }

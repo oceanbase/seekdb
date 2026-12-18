@@ -38,9 +38,19 @@ pub struct AggregateDefinition {
     pub initial_value: Option<String>,
 }
 
-/// A selected pg_cast edge. Zero castfunc denotes a binary coercion.
+/// A zero castfunc is ambiguous: both I/O and binary casts omit a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CastMethod {
+    Binary,
+    InputOutput,
+    Function,
+}
+
+/// One visible pg_cast edge. Its minimum context is independent of how
+/// a particular expression invokes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
+    pub method: CastMethod,
     pub oid: Oid,
     pub source: Oid,
     pub target: Oid,

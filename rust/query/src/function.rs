@@ -19,7 +19,7 @@ use crate::{CollationCoercibility, Expr};
 use ::sql_types::SqlType;
 use ::sql_types::postgres::{
     builtins::procedure,
-    routines::{routine, Cast, Implementation, NullBehavior, Routine, Volatility},
+    routines::{routine, Cast, Coercion, Implementation, NullBehavior, Routine, Volatility},
     Comparison, Oid,
 };
 
@@ -55,7 +55,7 @@ pub enum Function {
     RegprocLiteral,
     /// Retain the pg_cast identity for both written and assignment casts.
     /// Only the latter may be omitted from a stored SQL definition.
-    CatalogCast { cast: Cast, assignment: bool },
+    CatalogCast { cast: Cast, context: Coercion },
     NullIf(ComparisonOperator),
     MinMax { greatest: bool },
     ArrayConstructor,
@@ -325,7 +325,7 @@ impl From<ComparisonOperator> for SubjectComparison {
 impl SubjectComparison {
     pub fn is_immutable(self) -> bool {
         self.operator.is_immutable()
-            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, assignment: false }.is_immutable())
+            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, context: Coercion::Implicit }.is_immutable())
     }
 }
 

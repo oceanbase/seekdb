@@ -76,7 +76,13 @@ impl Resolver<'_, '_> {
             }
             _ => return Err(Error::InvalidCatalog),
         }
+        use ::sql_types::postgres::routines::CastMethod as Method;
         Ok(Some(ResolvedCast {
+            method: match row.castmethod {
+                CastMethod::Binary => Method::Binary,
+                CastMethod::InputOutput => Method::InputOutput,
+                CastMethod::Function => Method::Function,
+            },
             oid: row.oid,
             source: from,
             target: to,

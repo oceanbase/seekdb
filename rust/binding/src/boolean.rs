@@ -15,7 +15,8 @@
 //! Boolean coercion is part of analysis, before constant folding or qual splitting.
 //! Consumers such as CHECK and WHERE decide separately how to treat UNKNOWN.
 use crate::{catalog::Builtins, overload};
-use query::{BoundParameter, Expr, LiteralForm};
+use crate::overload::InputType;
+use query::Expr;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{
     postgres::{parse_boolean, routines::Coercion},
@@ -43,9 +44,9 @@ pub(crate) fn coerce(
         )
         .at_offset(position)
     };
-    match &value {
-        Expr::Literal(literal) if literal.form == LiteralForm::Text => {
-            let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
+    match InputType::of(&value) {
+        InputType::String(bytes) => {
+            let raw = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
             return parse_boolean(raw).map(Expr::Boolean).ok_or_else(|| {
                 Diagnostic::error(
                     SqlState::INVALID_TEXT_REPRESENTATION,
@@ -55,14 +56,10 @@ pub(crate) fn coerce(
                 .into()
             });
         }
-        Expr::Row(_)
-        | Expr::Call {
-            function: query::Function::Record,
-            ..
-        } => return Err(mismatch("record").into()),
-        Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. }) | Expr::Null => {}
-        _ => {
-            let ty = value.try_return_type().ok_or_else(sql_error::unsupported)?;
+        InputType::Row => return Err(mismatch("record").into()),
+        InputType::Parameter(_) | InputType::Null => {}
+        InputType::Unresolved => return Err(sql_error::unsupported()),
+        InputType::Known(ty) => {
             let source = ty.base_type().oid();
             if source != Oid::BOOL && !overload::can_assign(catalog, source, Oid::BOOL)? {
                 return Err(mismatch(&catalog.type_label(ty.oid())?).into());

@@ -15,13 +15,18 @@
 //! Initial pg_cast rows. Binary coercions have no supporting procedure.
 
 use super::{procedure, Oid};
-use crate::postgres::routines::{Cast, Coercion};
+use crate::postgres::routines::{Cast, CastMethod, Coercion};
 
 macro_rules! casts {
     ($($oid:literal: $from:ident => $to:ident, $context:ident, $proc:path;)+) => {
         pub const CASTS: &[Cast] = &[$(Cast {
             oid: Oid($oid), source: Oid::$from, target: Oid::$to,
             context: Coercion::$context, function: $proc,
+            method: match (Oid::$from, Oid::$to, $proc) {
+                (Oid::JSON, Oid::JSONB, _) | (Oid::JSONB, Oid::JSON, _) => CastMethod::InputOutput,
+                (_, _, Oid::INVALID) => CastMethod::Binary,
+                _ => CastMethod::Function,
+            },
         },)+];
     }
 }

@@ -226,7 +226,7 @@ impl<'a> Lowering<'a> {
                 let comparison = prepare_comparison(operator, ComparisonType::Value, &left, &right)?;
                 return Ok(PhysicalExprKind::NullIf(comparison, left, right));
             }
-            (CatalogCast { cast, assignment }, [value]) if cast.function != Oid::INVALID => {
+            (CatalogCast { cast, context }, [value]) if cast.method == sql_types::postgres::routines::CastMethod::Function => {
                 let signature = routine(cast.function).ok_or(LoweringError::Unsupported)?;
                 let mut arguments = vec![self.expression(value)?];
                 // pg_cast support functions may take a destination typmod
@@ -236,7 +236,7 @@ impl<'a> Lowering<'a> {
                     [_, Oid::INT4] | [_, Oid::INT4, Oid::BOOL] => {
                         arguments.push(PhysicalExpr::constant(ScalarValue::integer(result.typmod()), Oid::INT4.sql_type()));
                         if signature.args.len() == 3 {
-                            arguments.push(PhysicalExpr::constant(ScalarValue::boolean(!assignment), Oid::BOOL.sql_type()));
+                            arguments.push(PhysicalExpr::constant(ScalarValue::boolean(context == sql_types::postgres::routines::Coercion::Explicit), Oid::BOOL.sql_type()));
                         }
                     }
                     _ => return Err(LoweringError::Unsupported),
@@ -942,10 +942,11 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
     scalar::with_test_context(|context| {
         for oid in [Oid::VARCHAR, Oid::BPCHAR] {
             let cast = *CASTS.iter().find(|cast| cast.source == oid && cast.target == oid).unwrap();
-            let coerce = |value: &str, assignment| {
+            use sql_types::postgres::routines::Coercion::*;
+            let coerce = |value: &str, usage| {
                 let expr = Expr::Call {
                     sql: None,
-                    function: query::Function::CatalogCast { cast, assignment },
+                    function: query::Function::CatalogCast { cast, context: usage },
                     operands: Box::new([Expr::Parameter(BoundParameter::Prepare {
                         index: 0, sql_type: Some(oid.sql_type()),
                     })]),
@@ -956,9 +957,10 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
                 Lowering::new(&[]).expression(&expr).unwrap().evaluate_without_row(&[value], context)
             };
             let expected = ScalarValue::from_bytes(&oid.sql_type(), "海".as_bytes()).unwrap();
-            assert_eq!(coerce("海星", true), Err(scalar::Error::StringTooLong));
-            assert_eq!(coerce("海 ", true), Ok(expected.clone()));
-            assert_eq!(coerce("海星", false), Ok(expected));
+            assert_eq!(coerce("海星", Assignment), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海 ", Assignment), Ok(expected.clone()));
+            assert_eq!(coerce("海星", Implicit), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海星", Explicit), Ok(expected));
         }
     });
 }

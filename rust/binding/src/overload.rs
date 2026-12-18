@@ -30,11 +30,41 @@ use ::sql_types::postgres::routines::{
 };
 use ::sql_types::postgres::Oid;
 
-fn input(expr: &Expr) -> Option<Oid> {
-    match expr {
-        Expr::Literal(lit) if lit.form == LiteralForm::Text => None,
-        _ => expr.sql_type()?.base_type().builtin(),
+/// Preserve input identity until the consuming construct supplies a target.
+/// A named user type is known even if it has no built-in execution kernel.
+pub(super) enum InputType<'a> {
+    Known(&'a SqlType),
+    String(&'a [u8]),
+    Null,
+    Parameter(usize),
+    Row,
+    Unresolved,
+}
+
+impl<'a> InputType<'a> {
+    pub(super) fn of(expr: &'a Expr) -> Self {
+        match expr {
+            Expr::Literal(lit) if lit.form == LiteralForm::Text => Self::String(&lit.bytes),
+            Expr::Null => Self::Null,
+            Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Self::Parameter(*index),
+            Expr::Row(_) | Expr::Call { function: Function::Record, .. } => Self::Row,
+            Expr::Quantified { query, .. } => Self::of(query),
+            _ => expr.try_return_type().map_or(Self::Unresolved, Self::Known),
+        }
     }
+
+    fn base_oid(&self) -> Option<Oid> {
+        match self {
+            Self::Known(ty) => Some(ty.base_type().oid()),
+            Self::Row => Some(Oid::RECORD),
+            Self::Null | Self::String(_) | Self::Parameter(_) => None,
+            Self::Unresolved => Some(Oid::INVALID),
+        }
+    }
+}
+
+fn input(expr: &Expr) -> Option<Oid> {
+    InputType::of(expr).base_oid()
 }
 
 pub fn can_assign(catalog: &dyn Builtins, from: Oid, to: Oid) -> error::Result<bool> {
@@ -98,8 +128,8 @@ fn apply_conversion(
 ) -> error::Result<Expr> {
     match conversion {
         ArgumentConversion::Any => {
-            if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
-                catalog.parameter_inference().record_untyped(*index);
+            if let InputType::Parameter(index) = InputType::of(&value) {
+                catalog.parameter_inference().record_untyped(index);
             }
             Ok(value)
         }
@@ -110,7 +140,7 @@ fn apply_conversion(
             if cast.sql_function().is_some() {
                 return sql_cast(catalog, cast, value, result, Coercion::Implicit);
             }
-            checked_call(catalog, Function::CatalogCast { cast, assignment: false }, value, result)
+            checked_call(catalog, Function::CatalogCast { cast, context: Coercion::Implicit }, value, result)
         }
     }
 }
@@ -488,7 +518,7 @@ pub(crate) fn coerce(
         return Ok(value);
     }
     let function = if let Some(cast) = rule {
-        Function::CatalogCast { cast, assignment: context == Coercion::Assignment && value.sql_type().is_some() }
+        Function::CatalogCast { cast, context }
     } else if context == Coercion::Assignment && value.sql_type().is_some() {
         Function::AssignmentCast
     } else {
@@ -500,7 +530,7 @@ pub(crate) fn coerce(
             value = checked_call(catalog, function, value, target.without_typmod())?;
         }
         if let Some(modifier) = catalog.cast(to, to)? {
-            return checked_call(catalog, Function::CatalogCast { cast: modifier, assignment: context == Coercion::Assignment }, value, target);
+            return checked_call(catalog, Function::CatalogCast { cast: modifier, context }, value, target);
         }
         return call(Function::Cast, vec![value], target);
     }
@@ -1038,9 +1068,7 @@ pub(super) fn bind_function(
             }
         }
     }
-    let inputs = values.iter().map(|value| {
-        input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
-    }).collect::<Vec<_>>();
+    let inputs = values.iter().map(input).collect::<Vec<_>>();
     let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
         .into_iter().filter(|candidate| {
             let Candidate::Builtin(routine) = candidate else { return true };
