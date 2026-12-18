@@ -3114,6 +3114,27 @@ peg::parser! {
 
         rule sql_body() -> Node = string()
 
+        rule trigger_event() -> (u64, Vec<Node>, crate::Span)
+            = start:position!() event:(
+                kw("insert") { (4, 6, vec![]) } / kw("delete") { (8, 6, vec![]) }
+                / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? {
+                    (16, 6, cols.unwrap_or_default().into_iter().map(Node::name).collect())
+                }
+                / kw("truncate") { (32, 8, vec![]) }
+            ) end:position!() {
+                let (flag, len, columns) = event;
+                // UPDATE OF reads the following token to finish its list.
+                let span = if columns.is_empty() { crate::Span { start, end:start + len } }
+                    else { crate::Span { start:end, end:end+2 } };
+                (flag, columns, span)
+            }
+        rule trigger_property() -> Node
+            = constraint_property()
+            / start:position!() kind:(kw("not") kw("valid") { Kind::ConstraintNotValid }
+                / kw("no") kw("inherit") { Kind::ConstraintNoInherit }) end:position!() {
+                Node::new(kind, vec![]).at(start, end)
+            }
+
         rule trigger_security() -> bool
             = kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
 
@@ -3432,11 +3453,10 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0} / kw("instead") kw("of") {64})
-                events:((kw("insert") {(4, vec![])} / kw("delete") {(8, vec![])}
-                    / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? { (16, cols.unwrap_or_default()) }
-                    / kw("truncate") {(32, vec![])}) ++ kw("or"))
+                events:(trigger_event() ++ kw("or"))
                 kw("on") table:relation_name()
-                properties:(enabled(constraint.is_some()) value:constraint_property() { value })*
+                linked:(enabled(constraint.is_some()) kw("from") name:relation_name() { name })?
+                properties:(enabled(constraint.is_some()) value:trigger_property() { value })*
                 refs:(kw("referencing") items:(
                     image:(kw("old") {0} / kw("new") {1})
                     level:(kw("table") {0} / kw("row")? {2}) kw("as")? alias:ident()
@@ -3448,25 +3468,24 @@ peg::parser! {
                     Node::new(Kind::Where, vec![expression]).text(value.trim().to_owned())
                 })?
                 kw("execute") (kw("procedure") / kw("function")) function:relation_name() "(" _
-                args:((string() / number() / name:ident() { Node::name(name) }) ** ("," _)) ")" _ {?
+                args:((string() / number() / name:ident() { Node::name(name) }) ** ("," _)) ")" _ failure:position!() {?
                 let mut kind = timing | row.unwrap_or(0);
                 let mut columns = Vec::new();
-                for (event, fields) in events {
-                    if kind & event != 0 { return Err("distinct trigger events"); }
+                for (event, fields, span) in events {
+                    if kind & event != 0 {
+                        return Err(diagnostics.record("duplicate trigger events specified", span, failure));
+                    }
                     kind |= event;
-                    columns.extend(fields.into_iter().map(Node::name));
+                    columns.extend(fields);
                 }
                 let mut children = vec![Node::name(name), Node::relation(table)?, Node::relation(function)?];
                 children.push(Node::new(Kind::ColumnList, refs.unwrap_or_default()));
                 children.push(Node::new(Kind::ColumnList, columns));
                 children.push(Node::optional(condition));
-                if constraint.is_some() {
-                    if kind & 3 != 1 || replace.is_some() { return Err("AFTER ROW constraint trigger"); }
-                    let props = Node::new(Kind::ConstraintTiming, properties);
-                    if props.key_property_error().is_some() { return Err("valid constraint trigger timing"); }
-                    children.push(props);
-                }
-                children.extend(args);
+                children.push(Node::optional(linked.map(Node::relation).transpose()?));
+                if constraint.is_some() && kind & 3 != 1 { return Err("AFTER ROW constraint trigger"); }
+                children.push(Node::optional(constraint.map(|_| Node::new(Kind::ConstraintTiming, properties))));
+                children.push(Node::new(Kind::ExprList, args));
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }

@@ -129,7 +129,7 @@ pub(super) fn execute(
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {
-            timing, replace,
+            constraint, replace,
             name,
             table,
             function,
@@ -139,6 +139,26 @@ pub(super) fn execute(
             condition,
             arguments,
         } => {
+            let (timing, linked) = if let Some(constraint) = constraint {
+                if replace {
+                    return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "CREATE OR REPLACE CONSTRAINT TRIGGER is not supported").at_offset(0).into());
+                }
+                if let Some((offset, message)) = constraint.conflict {
+                    return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(offset).into());
+                }
+                if let Some((offset, property)) = constraint.unsupported {
+                    return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        format!("constraint triggers cannot be marked {property}")).at_offset(offset).into());
+                }
+                let linked = constraint.from.map(|source| {
+                    let name = object(source)?;
+                    let relation = resolver.relation(name)?
+                        .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+                    Ok::<_, error::Error>(relation.name())
+                }).transpose()?;
+                (Some(constraint.timing), linked)
+            } else { (None, None) };
             let target = resolver
                 .relation(object(table)?)?
                 .ok_or(catalog::Error::TableNotFound)?;
@@ -214,7 +234,7 @@ pub(super) fn execute(
                 binding::bind_trigger_condition(expr, input, context, &lookup)
             }).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
-                function: oid, event, arguments: &arguments, old_table, new_table, columns: &columns,
+                function: oid, linked, event, arguments: &arguments, old_table, new_table, columns: &columns,
                 condition: condition.as_ref(),
                 replace, timing: timing.map(crate::ddl::definition::key_timing),
             })?;

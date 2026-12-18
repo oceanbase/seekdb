@@ -24,6 +24,9 @@ impl CatalogEdit<'_> {
         let trigger = read.require::<Trigger>(oid)?;
         let root = read.require::<Class>(trigger.tgrelid)?;
         let tree = self.lock_hierarchy_with(root, ObjectLockMode::ShareRowExclusive, |_| Ok(()))?;
+        for child in &tree[1..] {
+            read.require_privileges(child, self.actor, Privileges::TRIGGER)?;
+        }
         self.copy_trigger(&trigger, &tree[1..], replace)
     }
 

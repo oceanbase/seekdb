@@ -326,6 +326,7 @@ pub enum TriggerEvent {
 }
 
 pub struct TriggerDefinition<'a> {
+    pub linked: Option<crate::TableName<'a>>,
     pub function: Oid,
     pub event: i64,
     pub arguments: &'a [&'a str],

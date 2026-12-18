@@ -28,10 +28,11 @@ impl From<crate::statement::SyntaxError> for error::Error {
     fn from(error: crate::statement::SyntaxError) -> Self {
         let mut diagnostic = match error.kind {
             parser::ParseErrorKind::Syntax => {
+                let description = error.description;
                 let message = match error.token.as_deref() {
-                    Some("") => "syntax error at end of input".to_owned(),
-                    Some(token) => format!(r#"syntax error at or near "{token}""#),
-                    None => "syntax error".to_owned(),
+                    Some("") => format!("{description} at end of input"),
+                    Some(token) => format!(r#"{description} at or near "{token}""#),
+                    None => description.to_owned(),
                 };
                 Diagnostic::error(SqlState::SYNTAX_ERROR, message)
             }

@@ -155,6 +155,7 @@ impl Reader<'_> {
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();
         let mut trigger_references = BTreeMap::<Address, Vec<Address>>::new();
+        let mut trigger_relations = BTreeMap::<Address, Vec<Address>>::new();
         let mut constraint_columns = BTreeMap::new();
         let mut key_columns = BTreeMap::<Oid, Vec<i32>>::new();
         for row in self.all::<Dependency>()? {
@@ -175,6 +176,8 @@ impl Reader<'_> {
             }
             if edge.kind == Normal && edge.dependent.class_id == Trigger::DEF.oid {
                 trigger_references.entry(edge.dependent).or_default().push(edge.referenced);
+            } else if edge.kind == Auto && edge.dependent.class_id == Trigger::DEF.oid {
+                trigger_relations.entry(edge.dependent).or_default().push(edge.referenced);
             } else {
                 ensure(edges.insert(edge))?;
             }
@@ -696,16 +699,26 @@ impl Reader<'_> {
                 ensure(table.relispartition != 0 && t.tgtype & 1 != 0
                     && self.partition_link(t.tgrelid)?.inhparent == parent.tgrelid
                     && parent.tgname == t.tgname && parent.tgfoid == t.tgfoid && parent.tgtype == t.tgtype
+                    && parent.tgconstrrelid == t.tgconstrrelid
                     && edges.remove(&edge(address, Address::whole(Trigger::DEF.oid, t.tgparentid), DependencyKind::PartitionPrimary))
                     && edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::PartitionSecondary)))?;
             }
             self.require::<Proc>(t.tgfoid)?.trigger_program()?;
-            ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
+            // FROM can refer to the target itself, yielding two auto edges.
+            let mut relations = trigger_relations.remove(&address).unwrap_or_default();
+            let mut expected = vec![Address::relation(t.tgrelid)];
+            if t.tgconstrrelid != Oid::INVALID {
+                ensure(t.tgconstraint != Oid::INVALID && classes.contains_key(&t.tgconstrrelid))?;
+                expected.push(Address::relation(t.tgconstrrelid));
+            }
+            relations.sort_unstable();
+            expected.sort_unstable();
+            ensure(relations == expected)?;
             let mut references = trigger_references.remove(&address).unwrap_or_default();
             references.sort_unstable();
             ensure(references == t.normal_dependencies(self)?)?;
         }
-        ensure(trigger_references.is_empty())?;
+        ensure(trigger_references.is_empty() && trigger_relations.is_empty())?;
         for p in self.all::<Proc>()? {
             self.verify_acl(&p)?;
             if !p.user_defined() {

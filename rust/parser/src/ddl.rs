@@ -2894,10 +2894,17 @@ pub enum TransitionName<'a> {
     Row,
 }
 
+pub struct ConstraintTrigger<'a> {
+    pub from: Option<TableNameSyntax<'a>>,
+    pub timing: ConstraintTiming,
+    pub conflict: Option<(usize, &'static str)>,
+    pub unsupported: Option<(usize, &'static str)>,
+}
+
 pub enum StatementTrigger<'a> {
     Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
     Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool, definer: bool },
-    Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
+    Create { constraint: Option<ConstraintTrigger<'a>>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
 
@@ -2927,8 +2934,25 @@ impl Node {
                 }).collect(),
                 columns: &self.children[4].children,
                 condition: (self.children[5].kind == Kind::Where).then(|| (self.children[5].as_text(), &self.children[5].children[0])),
-                timing: self.children.get(6).filter(|n| n.kind == Kind::ConstraintTiming).map(Node::key_timing),
-                arguments: &self.children[if self.children.get(6).is_some_and(|n| n.kind == Kind::ConstraintTiming) { 7 } else { 6 }..],
+                constraint: (self.children[7].kind == Kind::ConstraintTiming).then(|| {
+                    let nodes = &self.children[7].children;
+                    let props = ConstraintProperties::parse(nodes, true);
+                    ConstraintTrigger {
+                        from: (self.children[6].kind != Kind::Missing).then(|| relation(6)),
+                        timing: props.timing.unwrap_or_default(),
+                        conflict: props.conflict,
+                        unsupported: nodes.iter().find_map(|property| {
+                            let name = match property.kind {
+                                Kind::ConstraintNoInherit => "NO INHERIT",
+                                Kind::ConstraintNotValid => "NOT VALID",
+                                Kind::NotEnforced => "NOT ENFORCED",
+                                _ => return None,
+                            };
+                            Some((property.span().start, name))
+                        }),
+                    }
+                }),
+                arguments: &self.children[8].children,
             },
             Kind::RenameTrigger => StatementTrigger::Rename {
                 name: self.children[0].as_text(), table: relation(1), dest: self.children[2].as_text(),

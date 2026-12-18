@@ -108,7 +108,7 @@ impl CatalogEdit<'_> {
         definition: &crate::TriggerDefinition<'_>,
     ) -> Result<Option<Oid>, Error> {
         let crate::TriggerDefinition {
-            function, event, arguments, old_table, new_table, columns, condition, replace, timing,
+            function, linked, event, arguments, old_table, new_table, columns, condition, replace, timing,
         } = *definition;
         check_name(name)?;
         let instead = event & 64 != 0;
@@ -119,6 +119,10 @@ impl CatalogEdit<'_> {
         let class = self.lock_with_privilege(
             table, if instead { &["v"] } else if event & 33 == 0 { &["r", "p", "v"] } else { &["r", "p"] }, ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
         )?;
+        let tgconstrrelid = if let Some(name) = linked {
+            if timing.is_none() { return Err(Error::UnsupportedConstraint); }
+            self.lock_with_privilege(name, &["r", "p", "v", "f"], ObjectLockMode::AccessShare, Privileges::TRIGGER)?.oid
+        } else { Oid::INVALID };
         let existing = self.find_trigger(&class, name)?;
         if let Some(old) = &existing {
             if !replace {
@@ -200,7 +204,7 @@ impl CatalogEdit<'_> {
             tgtype: event,
             tgenabled: "O".into(),
             tgisinternal: 0,
-            tgconstrrelid: Oid::INVALID,
+            tgconstrrelid,
             tgconstrindid: Oid::INVALID,
             tgconstraint, tgdeferrable, tginitdeferred,
             tgnargs: arguments.len() as i64,
@@ -236,11 +240,12 @@ impl CatalogEdit<'_> {
                 DependencyKind::PartitionPrimary)?;
             w.record_dependency(object, ObjectAddress::relation(class.oid), DependencyKind::PartitionSecondary)?;
         }
-        w.record_dependency(
-            object,
-            ObjectAddress::relation(class.oid),
-            DependencyKind::Auto,
-        )?;
+        w.record_dependency(object, ObjectAddress::relation(class.oid), DependencyKind::Auto)?;
+        // A user constraint trigger has its own FROM link. It is not a
+        // foreign key and leaves pg_constraint.confrelid unset.
+        if trigger.tgconstrrelid != Oid::INVALID {
+            w.record_dependency(object, ObjectAddress::relation(trigger.tgconstrrelid), DependencyKind::Auto)?;
+        }
         for target in trigger.normal_dependencies(w.read)? {
             w.record_dependency(object, target, DependencyKind::Normal)?;
         }

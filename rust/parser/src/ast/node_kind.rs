@@ -544,6 +544,8 @@ pub enum NodeKind {
     ValidateConstraint,
     ConstraintTiming,
     ConstraintInitially,
+    ConstraintNotValid,
+    ConstraintNoInherit,
     ConstraintInheritance,
     PgInheritance,
     Enforced,

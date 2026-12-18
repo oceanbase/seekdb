@@ -22,6 +22,7 @@ pub(crate) struct StackBounds {
 }
 
 pub(crate) struct SyntaxError {
+    pub description: &'static str,
     pub token: Option<String>,
     pub kind: parser::ParseErrorKind,
     pub position: Option<usize>,
@@ -121,7 +122,11 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 } else {
                     None
                 };
-                SyntaxError { kind: failure.kind, position, token }
+                let description = match failure.diagnostic.detail.as_str() {
+                    "duplicate trigger events specified" => "duplicate trigger events specified",
+                    _ => "syntax error",
+                };
+                SyntaxError { kind: failure.kind, position, token, description }
             })?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
