@@ -18,7 +18,7 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
-use crate::session::trigger::{AfterRow, Modification, Target};
+use crate::session::trigger::{Modification, RowEvent, Target};
 
 pub(crate) struct Writer<'a> {
     pub(crate) nested_command: u64,
@@ -36,7 +36,7 @@ pub(crate) struct Writer<'a> {
     pub snapshot: &'a engine::Snapshot,
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
-    pub(crate) after_rows: Vec<(catalog::Relation, AfterRow)>,
+    pub(crate) after_rows: Vec<RowEvent>,
     pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,
@@ -176,8 +176,7 @@ impl Writer<'_> {
         self.check_reentry(leaf, &values, Modification::BeforeTrigger)
     }
 
-    /// None is a plain insert. An empty slice accepts any unique violation
-    /// for untargeted DO NOTHING, otherwise only inferred indexes arbitrate.
+    /// Share storage and the rollback boundary, but isolate per-target state.
     pub(crate) fn nested(&self) -> Self {
         Self {
             nested_command: self.nested_command,
@@ -583,6 +582,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
             let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
                 self.writer.references.record(self.writer.resolver, source, false, Some(old), None)?;
+                self.writer.queue_references();
                 return Ok(false);
             };
             moved_image = image;

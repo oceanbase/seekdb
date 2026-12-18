@@ -525,14 +525,20 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// A referential action already holds a write lock on the child by OID.
     /// Open its own trigger programs using the post-lock catalog snapshot.
     pub fn cascade_target(self, oid: Oid) -> Result<Relation> {
+        self.referential_target(oid).map(|(table, _)| table)
+    }
+
+    /// The internal referential command runs with the child owner's rights.
+    pub fn referential_target(self, oid: Oid) -> Result<(Relation, Oid)> {
         let class = self.reader.require::<Class>(oid)?;
+        let owner = class.relowner;
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let name = class.relname.clone();
         ResolvedRelation {
             reader: self.reader,
             class,
             name: TableName { schema: &ns.nspname, table: &name },
-        }.open_for_write(self.path)
+        }.open_for_write(self.path).map(|table| (table, owner))
     }
 
     /// A stored definition already resolved the object on the catalog snapshot.

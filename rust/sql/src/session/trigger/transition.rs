@@ -33,6 +33,11 @@ struct Image {
 }
 
 impl TransitionTables {
+    pub(super) fn take_event(&mut self, event: TriggerEvent) -> Self {
+        let images = self.images.extract_if(.., |i| i.event == event).collect();
+        Self { images }
+    }
+
     /// Inherited relations may have different column order and hidden
     /// attributes. Only the named target's visible columns enter the table.
     pub(crate) fn bind(

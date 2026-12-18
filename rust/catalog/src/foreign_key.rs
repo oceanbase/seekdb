@@ -125,12 +125,12 @@ const CHECK_UPDATE: Oid = Oid(1645);
 
 /// A self-reference can have two distinct UPDATE triggers. Keep each
 /// check and action independently selectable through pg_trigger.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct ReferenceEvents {
     pub check_insert: bool,
     pub check_update: bool,
-    pub on_delete: bool,
-    pub on_update: bool,
+    pub on_delete: Option<std::sync::Arc<str>>,
+    pub on_update: Option<std::sync::Arc<str>>,
 }
 
 impl Constraint {
@@ -332,8 +332,8 @@ impl DatabaseCatalog<'_> {
             match trigger.tgfoid {
                 CHECK_INSERT => enabled.check_insert = true,
                 CHECK_UPDATE => enabled.check_update = true,
-                _ if trigger.tgtype & crate::TriggerEvent::Delete as i64 != 0 => enabled.on_delete = true,
-                _ if trigger.tgtype & crate::TriggerEvent::Update as i64 != 0 => enabled.on_update = true,
+                _ if trigger.tgtype & crate::TriggerEvent::Delete as i64 != 0 => enabled.on_delete = Some(trigger.tgname.into()),
+                _ if trigger.tgtype & crate::TriggerEvent::Update as i64 != 0 => enabled.on_update = Some(trigger.tgname.into()),
                 _ => {}
             }
         }

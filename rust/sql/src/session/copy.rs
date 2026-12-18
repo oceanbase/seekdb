@@ -320,9 +320,8 @@ impl Session {
                         copy.consume(source, &mut rows, view, eval, control)
                     }
                 })?;
-                writer.fire_after_rows()?;
-                session.finish_writes(access, writer, pending)?;
-                session.fire_statement(writer, target, TriggerEvent::Insert, false, &[], pending)?;
+                let events = super::trigger::StatementEvents::single(TriggerEvent::Insert);
+                super::trigger::AfterQueue::default().finish(access, writer, target, &events, pending)?;
                 Ok((count, functions.changes()))
             })?;
         self.publish_settings(changes);

@@ -14,8 +14,11 @@
 
 //! Statement scheduling and row chaining share one invocation contract.
 //! The PL adapter owns its variables and never sees an event queue.
+mod after;
 mod condition;
 mod transition;
+pub(super) use after::AfterQueue;
+pub(crate) use after::RowEvent;
 pub(super) use condition::Conditions;
 use super::Session;
 use crate::rows::{DeferredChecks, Writer};
@@ -89,6 +92,10 @@ pub(super) struct StatementEvents {
 }
 
 impl StatementEvents {
+    pub(super) fn single(event: TriggerEvent) -> Self {
+        Self { mask: event as i64, updated: Vec::new() }
+    }
+
     pub fn include(
         &mut self,
         target: Target<'_>,
@@ -173,12 +180,16 @@ impl Session {
         let _active = self.use_relation(call.table.oid());
         let actor = call.trigger.definer.unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
         self.with_execution_role(tx, actor, || {
-            let depth = self.trigger_depth.get();
-            self.trigger_depth.set(depth + 1);
-            let result = self.execute_trigger_function(tx, call, pending);
-            self.trigger_depth.set(depth);
-            result
+            self.in_trigger(|| self.execute_trigger_function(tx, call, pending))
         })
+    }
+
+    fn in_trigger<T>(&self, call: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
+        let depth = self.trigger_depth.get();
+        self.trigger_depth.set(depth + 1);
+        let result = call();
+        self.trigger_depth.set(depth);
+        result
     }
 
     /// A BEFORE or INSTEAD OF chain passes each resulting NEW to its
@@ -441,7 +452,13 @@ impl Writer<'_> {
         new: Option<&[ScalarValue]>,
         assigned: &[u64],
     ) -> error::Result<()> {
-        if !leaf.has_triggers() { return Ok(()); }
+        let start = self.after_rows.len();
+        self.queue_references();
+        let has_actions = self.after_rows.len() != start;
+        if !leaf.has_triggers() {
+            if has_actions { self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name())); }
+            return Ok(());
+        }
         let assigned = leaf.leaf_ids(assigned)?;
         for trigger in leaf.row_triggers(event) {
             if trigger.timing() != TriggerTiming::After
@@ -472,22 +489,16 @@ impl Writer<'_> {
                 self.trigger_checks
                     .record_trigger(leaf.oid(), trigger.constraint, row);
             } else {
-                self.after_rows.push((leaf.clone(), row));
+                self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));
             }
+        }
+        if has_actions {
+            self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name()));
         }
         Ok(())
     }
 
-    pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
-        for (table, row) in self.after_rows.drain(..) {
-            row.fire(
-                self.session,
-                self.tx,
-                &mut self.trigger_checks,
-                &table,
-                &self.transitions,
-            )?;
-        }
-        Ok(())
+    pub(crate) fn queue_references(&mut self) {
+        self.after_rows.extend(self.references.take_actions().map(|a| RowEvent::Reference(Box::new(a))));
     }
 }

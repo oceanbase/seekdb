@@ -13,21 +13,24 @@
 // limitations under the License.
 
 //! The base statement and referential actions share one rollback boundary.
-//! Collect changes by key, then process one set of child rows per constraint.
+//! A cascading DML command is a row event. Set-based probes that cannot
+//! invoke user triggers can still validate multiple keys in one scan.
 use super::{DeferredChecks, Writer};
 use catalog::{DatabaseCatalog, ForeignKey, ReferenceAction, Relation};
 use engine::ObjectLockMode;
 use executor::StatementWriter;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use values::ScalarValue;
 
 #[derive(Default)]
 pub(crate) struct References {
     deferred: DeferredChecks,
     checks: Vec<Check>,
-    actions: VecDeque<Action>,
+    actions: Vec<ActionPlan>,
+    queued: Vec<Action>,
     // Physical leaf slots must never be applied to subsequent root rows.
-    departures: BTreeMap<catalog::Oid, Action>,
+    departures: BTreeMap<catalog::Oid, ActionPlan>,
 }
 
 struct Check {
@@ -38,11 +41,17 @@ struct Check {
     values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
 }
 
-pub(crate) struct Action {
+struct ActionPlan {
     deferred: bool,
     events: catalog::ReferenceEvents,
-    key: ForeignKey,
+    key: Arc<ForeignKey>,
     slots: Vec<usize>,
+    validation: Option<Action>,
+}
+
+pub(crate) struct Action {
+    pub(crate) name: Arc<str>,
+    key: Arc<ForeignKey>,
     changes: BTreeMap<Vec<u8>, (catalog::Oid, Option<Vec<ScalarValue>>)>,
 }
 
@@ -108,7 +117,28 @@ pub(super) fn still_referenced(
     Ok(report.into())
 }
 
+impl ActionPlan {
+    fn schedule(
+        &mut self, name: Arc<str>, encoded: Vec<u8>, parent: catalog::Oid,
+        next: Option<Vec<ScalarValue>>, ordered: bool, queue: &mut Vec<Action>,
+    ) {
+        let rule = if next.is_some() { self.key.update } else { self.key.delete };
+        let action = || Action { key: self.key.clone(), name, changes: BTreeMap::new() };
+        if !ordered && matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
+            self.validation.get_or_insert_with(action).changes.insert(encoded, (parent, next));
+        } else {
+            let mut command = action();
+            command.changes.insert(encoded, (parent, next));
+            queue.push(command);
+        }
+    }
+}
+
 impl References {
+    pub(crate) fn take_actions(&mut self) -> impl Iterator<Item = Action> + '_ {
+        self.queued.drain(..)
+    }
+
     pub(super) fn record(
         &mut self,
         resolver: catalog::Resolver<'_, '_>,
@@ -144,10 +174,8 @@ impl References {
         }
         if let Some(old) = old {
             for action in &mut self.actions {
-                let enabled = if new.is_some() { action.events.on_update } else { action.events.on_delete };
-                if !enabled {
-                    continue;
-                }
+                let name = if new.is_some() { &action.events.on_update } else { &action.events.on_delete };
+                let Some(name) = name.clone() else { continue };
                 let previous = project(old, &action.slots);
                 let Some(key) = row_store::equality_key(&previous)? else {
                     continue;
@@ -172,7 +200,7 @@ impl References {
                     self.deferred.record(&action.key, if moved { action.key.parent } else { leaf.oid() }, &previous, true)?;
                 } else {
                     let parent = if moved { action.key.parent } else { leaf.oid() };
-                    action.changes.insert(key, (parent, next));
+                    action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
                 }
             }
         }
@@ -190,7 +218,8 @@ impl Writer<'_> {
         let snapshot = self.engine.catalog_snapshot(self.tx)?;
         for id in self.resolver.ancestors(source.oid())?.into_iter().take_while(|&id| id != root.oid()) {
             for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())?
-                .into_iter().filter(|(k, e)| k.parent == id && e.on_delete) {
+                .into_iter().filter(|(k, _)| k.parent == id) {
+                let Some(name) = events.on_delete.clone() else { continue };
                 if id != source.oid() {
                     let ancestor = catalog.key_relation(&snapshot, id)?;
                     let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
@@ -207,10 +236,10 @@ impl Writer<'_> {
                 if key.delete == ReferenceAction::NoAction && deferred {
                     self.references.deferred.record(&key, id, &values, true)?;
                 } else {
-                    let action = self.references.departures.entry(key.oid).or_insert_with(|| Action {
-                        deferred, events, key, slots, changes: BTreeMap::new(),
+                    let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
+                        deferred, events, key: Arc::new(key), slots, validation: None,
                     });
-                    action.changes.insert(encoded, (id, None));
+                    action.schedule(name, encoded, id, None, source.has_triggers(), &mut self.references.queued);
                 }
             }
         }
@@ -249,20 +278,20 @@ impl Writer<'_> {
                     }
                     refs.checks.push(Check {
                         deferred,
-                        events,
+                        events: events.clone(),
                         slots: slots(&key, false)?,
                         key: key.clone(),
                         values: Vec::new(),
                     });
                 }
-                if key.parent == id && (events.on_update || events.on_delete) {
+                if key.parent == id && (events.on_update.is_some() || events.on_delete.is_some()) {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
-                    refs.actions.push_back(Action {
+                    refs.actions.push(ActionPlan {
                         deferred,
                         events,
                         slots: slots(&key, true)?,
-                        key,
-                        changes: Default::default(),
+                        key: Arc::new(key),
+                        validation: None,
                     });
                 }
             }
@@ -288,15 +317,6 @@ impl References {
         self.actions.extend(other.actions);
     }
 
-    pub(crate) fn next_action(&mut self) -> Option<Action> {
-        while let Some(action) = self.actions.pop_front() {
-            if !action.changes.is_empty() {
-                return Some(action);
-            }
-        }
-        None
-    }
-
     pub(crate) fn validate(
         self,
         catalog: DatabaseCatalog<'_>,
@@ -304,6 +324,12 @@ impl References {
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         pending.append(self.deferred);
+        debug_assert!(self.queued.is_empty());
+        for action in self.actions.into_iter().filter_map(|plan| plan.validation) {
+            let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+            let child = catalog.key_relation(&snapshot, action.child())?;
+            action.apply(&mut writer.nested(), catalog, &snapshot, &child)?;
+        }
         for check in self.checks {
             if check.values.is_empty() {
                 continue;

@@ -31,7 +31,7 @@ pub(crate) use tuple::{bitmap_probe, path_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
 pub(crate) use views::bind_view_action;
-mod references;
+pub(crate) mod references;
 mod deferred;
 pub(crate) use deferred::DeferredChecks;
 pub(crate) use write::{Writer, RowAction, RowInput, KeyUpdate};

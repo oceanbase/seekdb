@@ -1,0 +1,22 @@
+current_user	pg_trigger_depth
+fkcaller	0
+kind	actor	depth	total
+bs	fkchild	2	NULL
+br	fkchild	2	11
+br	fkchild	2	12
+ar	fkchild	1	11
+ar	fkchild	1	12
+final	fkchild	1	23
+i	fk
+10	1
+20	2
+kind	actor	depth	total
+bs	fkchild	2	NULL
+br	fkchild	2	NULL
+br	fkchild	2	NULL
+ar	fkchild	1	NULL
+ar	fkchild	1	NULL
+final	fkchild	1	NULL
+i	fk
+10	NULL
+20	NULL

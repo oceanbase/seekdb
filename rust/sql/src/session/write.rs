@@ -25,7 +25,7 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
-use super::trigger::{StatementEvents, Target};
+use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod view;
@@ -342,7 +342,7 @@ impl ModifyTarget<crate::rows::BindingId> {
 impl WritePlan {
     fn events(&self, target: Target<'_>) -> StatementEvents {
         let mut events = StatementEvents::default();
-        if target.triggers().iter().any(|t| !t.row_level()) {
+        if !target.triggers().is_empty() {
             for plan in std::iter::once(self).chain(&self.actions) {
                 events.include(target, &plan.target.operation);
                 if let Some(conflict) = &plan.conflict {
@@ -665,9 +665,14 @@ impl WritePlan {
                 let result = self.target.execute(writer, table, parameters, eval, control)?;
                 for (target, operation) in &self.target.also {
                     let mut nested = writer.nested();
+                    let _active = writer.session.use_relation(target.oid());
                     nested.prepare_references(access.instance.catalog()?, target)?;
+                    let mut events = StatementEvents::default();
+                    events.include(Target::Table(target), operation);
+                    events.bind(&mut nested, target)?;
+                    events.fire(&nested, Target::Table(target), true, &mut writer.trigger_checks)?;
                     executor::execute_write(operation, parameters, &mut nested.direct(), target, eval, control)?;
-                    writer.session.finish_writes(access, &mut nested, &mut writer.trigger_checks)?;
+                    AfterQueue::default().finish(access, &mut nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
                 }
                 return Ok(result);
             }
@@ -939,7 +944,8 @@ impl Session {
         let actions = std::mem::take(&mut plan.actions);
         let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
         writer.merge = merge.is_some();
-        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, plan, relation.as_ref(), &parameters, merge.as_mut());
+        let mut after = AfterQueue::default();
+        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, &mut after, plan, relation.as_ref(), &parameters, merge.as_mut());
         let mut result = run(&mut plan)?;
         let mut changed = 0;
         for mut action in actions {
@@ -951,9 +957,7 @@ impl Session {
             }
             result.settings = extra.settings.or(result.settings);
         }
-        writer.fire_after_rows()?;
-        pending.append(std::mem::take(&mut writer.trigger_checks));
-        events.fire(writer, plan.target.table.destination(relation.as_ref())?, false, pending)?;
+        after.finish(access, writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
         if let Some(merge) = merge {
             let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
             result.reply = Reply::Command("MERGE", Some(count + changed));
@@ -964,7 +968,7 @@ impl Session {
 
     fn execute_action(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
-        pending: &mut crate::rows::DeferredChecks, plan: &mut WritePlan, relation: Option<&catalog::Relation>, parameters: &[ScalarValue],
+        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan, relation: Option<&catalog::Relation>, parameters: &[ScalarValue],
         mut merge: Option<&mut MergeRows>,
     ) -> error::Result<WriteResult> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
@@ -1024,7 +1028,7 @@ impl Session {
                 if index != 0 {
                     writer.project_inherited_images(table, relation, first)?;
                 }
-                self.finish_writes(access, writer, pending)?;
+                after.collect(writer, pending);
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
         } else {
@@ -1121,45 +1125,6 @@ impl Session {
         let settings = functions.changes();
         pending.append(checks.into_inner());
         Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
-    }
-
-    /// Drain referential actions breadth first. All effects belong to the
-    /// caller's statement, but each target binds its own trigger programs.
-    pub(super) fn finish_writes(
-        &self,
-        access: &Access<'_>,
-        writer: &mut Writer<'_>,
-        pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let catalog = self.instance.catalog()?;
-        pending.append(std::mem::take(&mut writer.trigger_checks));
-        let mut work = writer.take_references();
-        while let Some(action) = work.next_action() {
-            let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
-            let event = action.event();
-            let assigned = action.assigned_columns();
-            let mut nested = writer.nested();
-            let child = if let Some(event) = event {
-                let child = catalog.resolver(&snapshot).with_search_path(access.path)
-                    .cascade_target(action.child())?;
-                nested.prepare_references(catalog, &child)?;
-                nested.transitions.bind(&child, &child, event)?;
-                self.prepare_row_actions(access, &mut nested, &child, event, None)?;
-                self.fire_statement(&nested, Target::Table(&child), event, true, &assigned, pending)?;
-                child
-            } else {
-                catalog.key_relation(&snapshot, action.child())?
-            };
-            action.apply(&mut nested, catalog, &snapshot, &child)?;
-            nested.fire_after_rows()?;
-            pending.append(std::mem::take(&mut nested.trigger_checks));
-            work.append(nested.take_references());
-            if let Some(event) = event {
-                self.fire_statement(&nested, Target::Table(&child), event, false, &assigned, pending)?;
-            }
-        }
-        work.validate(catalog, writer, pending)?;
-        pending.finish_indexes(self, &self.instance, writer.tx)
     }
 
     pub(super) fn with_statement<T>(
