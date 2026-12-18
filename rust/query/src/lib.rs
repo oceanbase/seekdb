@@ -152,6 +152,8 @@ pub enum Source<Predicate> {
         right: SourceId,
         conditions: Vec<Predicate>,
         keys: Vec<JoinKey>,
+        #[serde(default)]
+        using_alias: Option<Vec<u8>>,
     },
 }
 

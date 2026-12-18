@@ -575,7 +575,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                         inputs.push((id, JoinKind::Inner, Vec::new()));
                         break;
                     }
-                    Source::Join { left, right, kind, conditions, keys } => {
+                    Source::Join { left, right, kind, conditions, keys, .. } => {
                         if start != 0 && matches!(kind, JoinKind::Full | JoinKind::Right) {
                             return Err(Unsupported);
                         }

@@ -413,7 +413,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             if !q.sources.roots.is_empty() {
                 sql.push_str(if self.pretty { "\n   FROM " } else { " FROM " });
                 let sources = q.sources.roots.iter().map(|id| self.source(*id)).collect::<Result<Vec<_>>>()?;
-                sql.push_str(&sources.join(", "));
+                sql.push_str(&sources.join(if self.pretty { ",\n    " } else { ", " }));
             }
             if !q.filter.is_empty() {
                 sql.push_str(if self.pretty { "\n  WHERE " } else { " WHERE " });
@@ -502,6 +502,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
+                    RangeTableEntry::Derived { query, joined: true, .. } if self.pretty => {
+                        self.scopes.push(query);
+                        let body = self.source(query.sources.root_id().ok_or(Error::InvalidCatalog)?)?;
+                        self.scopes.pop();
+                        format!("({body})")
+                    }
                     RangeTableEntry::Derived { query, .. } if self.pretty => {
                         let body = self.select(query, None)?.replace('\n', "\n        ");
                         format!("( {body})")
@@ -530,7 +536,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Ok(sql)
             }
-            Source::Join { kind, left, right, conditions, keys } => {
+            Source::Join { kind, left, right, conditions, keys, using_alias } => {
                 let left = self.source(*left)?;
                 let right_sql = self.source(*right)?;
                 let right = if matches!(q.sources.get(*right), Some(Source::Join { .. })) {
@@ -546,7 +552,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     _ if conditions.is_empty() && keys.is_empty() => "CROSS JOIN",
                     _ => "JOIN",
                 };
-                let mut sql = format!("{left} {op} {right}");
+                let separator = if self.pretty { "\n     " } else { " " };
+                let mut sql = format!("{left}{separator}{op} {right}");
+                if self.pretty && !keys.is_empty() {
+                    let names = keys.iter().map(|key| display_name(&key.name, true)).collect::<Result<Vec<_>>>()?;
+                    sql.push_str(&format!(" USING ({})", names.join(", ")));
+                    if let Some(alias) = using_alias {
+                        sql.push_str(&format!(" AS {}", display_name(alias, true)?));
+                    }
+                    return Ok(sql);
+                }
                 // Bound predicates survive a rename of only one side of USING.
                 if !conditions.is_empty() {
                     sql.push_str(&format!(" ON {}", self.conditions(conditions)?));
@@ -586,7 +601,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             return qualified.then(|| display_name(q.relations[index].visible_name(), true)).transpose();
         }
         if self.pretty {
-            return (q.relations.len() > 1 || self.scopes.len() > 1)
+            return (q.relations.len() > 1 || self.scopes.len() > 1
+                || matches!(q.relations[index], RangeTableEntry::Derived { joined: true, .. }))
                 .then(|| self.visible_alias(levels, index)).transpose();
         }
         if self.show_operators && self.scopes.len() - levels == 1 && q.relations.len() == 1 {
@@ -624,6 +640,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         if let Some(key) =
                             keys.iter().find(|k| k.coalesced.as_ref().is_some_and(|c| c.index == *index))
                         {
+                            if self.pretty {
+                                return display_name(&key.name, true);
+                            }
                             let column = key.coalesced.as_ref().ok_or(Error::InvalidCatalog)?;
                             return Ok(format!("COALESCE({}, {})", self.column(&column.left, levels)?, self.column(&column.right, levels)?));
                         }

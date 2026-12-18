@@ -150,6 +150,7 @@ impl ParentScope<'_, '_> {
 
 #[derive(Clone)]
 pub(crate) struct RowColumn {
+    pub(crate) using_aliases: Vec<Vec<u8>>,
     pub(crate) name: Vec<u8>,
     pub(crate) value: ColumnRef,
     pub(crate) star_value: ColumnRef,
@@ -469,6 +470,15 @@ fn bind_column_matching(
                 location,
                 Some(path[0].span().start),
             );
+        }
+    }
+    if let ([alias], Some(rows)) = (qualifier, scope.rows) {
+        let matches = |column: &&RowColumn| column.using_aliases.iter()
+            .any(|a| crate::table_name_matches(a, alias.as_text(), context));
+        let mut columns = rows.into_iter().flatten().filter(matches).peekable();
+        if columns.peek().is_some() {
+            return unique(columns.filter(|c| names_equal(&c.name, name)).map(|c| c.value.clone()),
+                diagnostic, location, Some(path[0].span().start));
         }
     }
     if context.catalog_types && !qualifier.is_empty() {

@@ -653,6 +653,17 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         continue;
                     }
                 }
+                if let ([alias], Some(row)) = (qualifiers, &from.row) {
+                    let start = projection.len();
+                    for column in &row.columns {
+                        if column.using_aliases.iter().any(|a| table_name_matches(a, alias.as_text(), context)) {
+                            projection.push(star_column(&column.name, column.value.clone()));
+                        }
+                    }
+                    if projection.len() > start {
+                        continue;
+                    }
+                }
                 let mut matched = false;
                 for table in namespace.tables {
                     if (table.qualified_only && qualifiers.is_empty())

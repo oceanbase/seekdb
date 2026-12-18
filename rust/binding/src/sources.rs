@@ -209,7 +209,7 @@ struct JoinInput<'sql> {
 
 enum ConstraintInput<'sql> {
     On(Conditions<'sql>),
-    Using(&'sql [Node]),
+    Using(&'sql [Node], Option<&'sql [u8]>),
     Natural,
 }
 
@@ -255,6 +255,7 @@ impl JoinRow {
                 .columns
                 .iter()
                 .map(|column| RowColumn {
+                    using_aliases: Vec::new(),
                     name: column.name.clone(),
                     value: ColumnRef::Column(table.column_ref(column)),
                     star_value: ColumnRef::Column(table.column_ref(column)),
@@ -426,7 +427,7 @@ impl<'sql> SourceInput<'sql> {
                                         return None;
                                     }
                                     input.needs_rows = true;
-                                    ConstraintInput::Using(names)
+                                    ConstraintInput::Using(names, join.using_alias.map(Node::as_text))
                                 }
                                 JoinConstraint::Natural => {
                                     input.needs_rows = true;
@@ -770,7 +771,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         None
     };
     let aliases = table.columns.iter().map(Node::as_text).collect();
-    append_derived_table(query, alias, aliases, snapshot, false, table.lateral, scope, context)
+    append_derived_table(query, alias, aliases, snapshot, false, table.lateral, table.joined, scope, context)
 }
 
 fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -798,7 +799,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         syntax, sql, generated, catalog, frame.depth + 1,
         frame.deferred_child_checks, None, frame.ctes, frame.view, QueryUse::Select,
     )? else { return Ok(None) };
-    append_derived_table(query, alias, Vec::new(), None, true, false, scope, context)
+    append_derived_table(query, alias, Vec::new(), None, true, false, false, scope, context)
 }
 
 fn append_derived_table<'sql>(
@@ -808,6 +809,7 @@ fn append_derived_table<'sql>(
     snapshot: Option<Box<Expr>>,
     hybrid_search: bool,
     lateral: bool,
+    joined: bool,
     scope: &mut crate::RangeTable<'sql>,
     context: BindingContext<'_>,
 ) -> error::Result<Option<RelationIndex>> {
@@ -846,6 +848,7 @@ fn append_derived_table<'sql>(
         (Cow::Borrowed(&[][..]), None)
     };
     let id = scope.register(RangeTableEntry::Derived {
+            joined,
             query: Box::new(query),
             alias,
             anonymous_id,
@@ -1075,6 +1078,10 @@ impl<'sql> JoinInput<'sql> {
         context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog,
     ) -> error::Result<Option<Source>> {
+        let using_alias = match &self.constraint {
+            ConstraintInput::Using(_, alias) => *alias,
+            _ => None,
+        };
         let kind = self.kind;
         let left = self.left;
         let right = self.right;
@@ -1132,12 +1139,17 @@ impl<'sql> JoinInput<'sql> {
                     });
                 }
             }
-            let columns = if kind == JoinKind::Anti {
+            let mut columns = if kind == JoinKind::Anti {
                 left_row.columns
             } else {
                 merge_columns(left_row.columns, right_row.columns, kind, &keys,
                     |left, right| parameters.identifier_names_equal(left, right))
             };
+            if let Some(alias) = using_alias {
+                for column in columns.iter_mut().take(keys.len()) {
+                    column.using_aliases.push(alias.to_vec());
+                }
+            }
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1178,6 +1190,7 @@ impl<'sql> JoinInput<'sql> {
             JoinKind::Anti => query::JoinKind::Anti,
         };
         Ok(Some(Source::Join {
+            using_alias: using_alias.map(Vec::from),
             kind,
             left,
             right,
@@ -1218,7 +1231,7 @@ impl<'sql> JoinInput<'sql> {
                     .bind(&namespace, context, ColumnScope::On, parameters)
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
-            ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Using(names, _) => names.iter().map(Node::as_text).collect(),
             ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };

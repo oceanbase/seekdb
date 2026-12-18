@@ -69,6 +69,8 @@ pub enum RangeTableEntry<'sql> {
         query: Box<Query<'sql>>,
     },
     Derived {
+        #[serde(default)]
+        joined: bool,
         query: Box<Query<'sql>>,
         alias: Cow<'sql, [u8]>,
         anonymous_id: Option<i64>,

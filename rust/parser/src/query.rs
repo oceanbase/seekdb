@@ -116,6 +116,7 @@ pub struct SamplingClause<'a> {
 }
 
 pub struct DerivedTable<'a> {
+    pub joined: bool,
     pub query: &'a Node,
     pub alias: Option<&'a Node>,
     pub columns: &'a [Node],
@@ -192,6 +193,7 @@ impl<'a> RelationName<'a> {
 }
 
 pub struct JoinedTable<'a> {
+    pub using_alias: Option<&'a Node>,
     pub kind: JoinKind,
     pub left: &'a Node,
     pub right: &'a Node,
@@ -589,6 +591,7 @@ impl Node {
             return None;
         }
         Some(DerivedTable {
+            joined: self.value != 0,
             query,
             alias: table_has_alias(self).then(|| table_alias(self)),
             columns: table_columns(self),
@@ -602,6 +605,7 @@ impl Node {
             return None;
         }
         Some(JoinedTable {
+            using_alias: table_has_alias(self).then(|| table_alias(self)),
             kind: join_kind(self),
             left: join_left(self),
             right: join_right(self),
@@ -1363,8 +1367,11 @@ pub fn index_hint_kind(hint: &Node) -> IndexHintKind {
 pub fn index_hint_names(hint: &Node) -> &[Node] {
     list(hint, Kind::Names)
 }
-pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, condition: Node) -> Result<Node, &'static str> {
+pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, mut condition: Node) -> Result<Node, &'static str> {
     let mut children = vec![Node::new(kind, vec![]), left, right];
+    if condition.kind == Kind::ColumnList && condition.children.last().is_some_and(|n| n.kind == Kind::TableAlias) {
+        children.extend(condition.children.pop());
+    }
     if condition.kind != Kind::Missing {
         children.push(condition);
     }

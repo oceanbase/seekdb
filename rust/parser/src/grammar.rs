@@ -1178,11 +1178,24 @@ peg::parser! {
                 if lateral.is_some() { table.children.push(Node::new(Kind::Lateral,vec![])); }
                 Ok(table)
             }
-            / depth(level) "(" _ first:table(level+1) rest:("," _ value:table(level+1) { value })* ")" _ {?
+            / depth(level) "(" _ first:table(level+1) rest:("," _ value:table(level+1) { value })* ")" _
+                alias:(enabled(mode.postgres) name:table_alias() { name })?
+                columns:(enabled(alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {?
                 let mut value=rest.into_iter().try_fold(first, |left,right| {
                     crate::query::joined_table(Kind::InnerJoin,left,right,Node::missing())
                 })?;
                 value.children.push(Node::new(Kind::ParenthesizedTable,vec![]));
+                if let Some(alias) = alias {
+                    // Bind the joined row in its own scope. A join alias
+                    // hides both inputs but introduces no new SELECT in SQL.
+                    let mut query = Box::<Select>::default();
+                    query.projection.push(Node::projection(Node::new(Kind::Star, vec![]), None));
+                    query.from.push(value);
+                    value = Node::table(Node::select(query)?, Some(alias))?.value(1);
+                    if let Some(columns) = columns {
+                        value.children.push(Node::new(Kind::DerivedColumns, columns.into_iter().map(Node::name).collect()));
+                    }
+                }
                 Ok(value)
             }
         rule snapshot(level: usize) -> Node = kw("as") kw("of") kw("snapshot") value:expr(level) {
@@ -1227,7 +1240,14 @@ peg::parser! {
                     kw("join") { kind.unwrap_or(Kind::InnerJoin) })
             relation:table(level+1)
             condition:(kw("on") value:expr(level) { Node::new(Kind::JoinOn,vec![value]) }
-                / kw("using") "(" _ names:(ident() ++ ("," _)) ")" _ { Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect()) })? {?
+                / kw("using") "(" _ names:(ident() ++ ("," _)) ")" _
+                    alias:(enabled(mode.postgres) kw("as") name:ident() { name })? {
+                        let mut list = Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect());
+                        if let Some(alias) = alias {
+                            list.children.push(Node::new(Kind::TableAlias, vec![Node::name(alias)]));
+                        }
+                        list
+                    })? {?
                 if matches!(kind, Kind::LeftJoin | Kind::RightJoin | Kind::FullJoin) && condition.is_none() { Err("join condition") }
                 else { Ok((kind, relation, condition.unwrap_or_else(Node::missing))) }
             }
