@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Select access paths and construct executable SQL plans.
+//! Translate optimized statements into executable SQL plans.
 
-mod access;
 mod lower;
 mod query;
 
-pub use access::key_comparison;
+pub use optimizer::access::key_comparison;
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
-pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+pub use query::generate;
 
 pub use lower::generate_write;
 

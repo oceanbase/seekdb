@@ -26,10 +26,8 @@ use executor::plan::{
 };
 use sql_types::postgres::routines::AggregateDefinition;
 use sql_types::{ColumnDesc, Oid, RowLayout};
-use query::{
-    Expr, SortKey, Predicate, TargetEntry,
-};
-use super::access::AccessStrategy;
+use query::{Expr, TargetEntry};
+use optimizer::{path::AccessStrategy, plan::ProjectionSpec};
 mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
@@ -40,16 +38,6 @@ pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub output_columns: Vec<query::TargetEntry<'sql>>,
-}
-
-#[derive(Default)]
-pub(super) struct ProjectionSpec<'sql> {
-    pub projection: Vec<TargetEntry<'sql>>,
-    pub filter: Vec<Predicate>,
-    pub final_outputs: Vec<usize>,
-    pub group_keys: Vec<SortKey>,
-    pub order: Vec<SortKey>,
-    pub distinct: bool,
 }
 
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
@@ -346,6 +334,9 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     } else {
         None
     };
+    if query.skip_sort {
+        ordering = None;
+    }
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };

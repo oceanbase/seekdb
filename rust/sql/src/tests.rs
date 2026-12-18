@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use optimizer::catalog::IndexMeta;
 use std::{
     num::NonZeroUsize,
     ops::RangeInclusive,
@@ -153,9 +154,9 @@ impl ReadCatalog for LocalCatalog {
         panic!("point read must not open a fulltext index")
     }
 
-    fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
-    ) -> error::Result<Option<((), V)>> {
+    fn visit_indexes(
+        &mut self, _: &(), _: impl FnMut((), IndexMeta<'_>),
+    ) -> error::Result<()> {
         panic!("primary key lookup must not open a secondary index")
     }
 }
@@ -377,6 +378,10 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     );
     assert!(run(&ordered, [ScalarValue::integer(3), ScalarValue::integer(1)]).is_empty());
     assert!(run(&ordered, [ScalarValue::NULL, ScalarValue::integer(1)]).is_empty());
+
+    let mixed = compile(b"SELECT id FROM sample WHERE id BETWEEN $1 AND $2 AND id > 1 ORDER BY id".to_vec());
+    assert_eq!(run(&mixed, [ScalarValue::bigint(3), ScalarValue::bigint(3)]), [vec![ScalarValue::integer(3)]]);
+    assert!(run(&mixed, [ScalarValue::NULL, ScalarValue::bigint(3)]).is_empty());
 
     let hidden_key = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN $1 AND $2 ORDER BY id DESC LIMIT 2".to_vec());
     assert_eq!(
@@ -928,7 +933,20 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
 #[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| postgres_select(sql, 0);
-    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
+    // Tightening the scan starts at 4 and needs only two cursor advances.
+    let bounded = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
+    let reader = PointReader::default();
+    bounded.execute_test(&[], &reader, ExecContext::default(), None, |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
+            vec![ScalarValue::integer(4)], vec![ScalarValue::integer(5)],
+        ]));
+        Ok(())
+    }).unwrap();
+    assert_eq!(reader.advances.load(Ordering::Relaxed), 2);
+    assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+
+    // Keep exercising cancellation after rejecting rows in the residual filter.
+    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id + 0 > 3 LIMIT 2");
     let reader = PointReader::default();
     limited.execute_test(&[], &reader, ExecContext::default(), None, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
