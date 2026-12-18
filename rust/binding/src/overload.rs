@@ -53,7 +53,7 @@ impl<'a> InputType<'a> {
             Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Self::Parameter(*index),
             Expr::Row(_) => Self::Row,
             Expr::Call { function: Function::Record, return_type, .. }
-                if return_type.builtin() == Some(Oid::TEXT) => Self::Row,
+                if return_type.record_fields().is_some() => Self::Row,
             Expr::Quantified { query, .. } => Self::of(query),
             _ => expr.try_return_type().map_or(Self::Unresolved, Self::Known),
         }

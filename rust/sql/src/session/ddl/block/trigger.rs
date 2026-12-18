@@ -186,10 +186,10 @@ impl Session {
             Datum::Null
         } else {
             Datum::Text(
-                sql_types::postgres::Array {
-                    lower: 0,
-                    elements: trigger.arguments.iter().cloned().map(Some).collect(),
-                }
+                sql_types::postgres::Array::vector(
+                    0,
+                    trigger.arguments.iter().cloned().map(Some).collect(),
+                )
                 .to_string(),
             )
         };
