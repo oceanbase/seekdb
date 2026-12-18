@@ -120,31 +120,7 @@ impl ScalarValue {
 
     /// Validate already converted bytes. Padding and truncation belong to assignment.
     pub(crate) fn validate_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<(), Error> {
-        // Catalog "char" shares byte storage and C ordering with text,
-        // but its payload can be any single byte, including 0 and 0xff.
-        if declaration.oid() == Oid::CHAR {
-            return (bytes.len() == 1).then_some(()).ok_or(Error::TypeMismatch);
-        }
-        if declaration
-            .max_bytes()
-            .is_some_and(|limit| bytes.len() > limit as usize)
-        {
-            return Err(Error::TypeMismatch);
-        }
-        if let Some(collation) = declaration.text_collation() {
-            let charset = collation.charset();
-            if let Some(limit) = declaration.max_chars() {
-                let count = charset.char_count(bytes).map_err(|_| Error::TypeMismatch)?;
-                return (count <= limit as usize)
-                    .then_some(())
-                    .ok_or(Error::TypeMismatch);
-            }
-            return charset.validate(bytes).map_err(|_| Error::TypeMismatch);
-        }
-        declaration
-            .is_binary_string()
-            .then_some(())
-            .ok_or(Error::TypeMismatch)
+        declaration.accepts_bytes(bytes).then_some(()).ok_or(Error::TypeMismatch)
     }
 
     pub fn from_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<Self, Error> {
