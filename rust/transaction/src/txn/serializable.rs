@@ -27,6 +27,9 @@ use std::sync::{Arc, Mutex};
 // conservative serialization failure, but cannot miss a conflicting write.
 const MAX_KEYS: usize = 512;
 const MAX_BYTES: usize = 64 * 1024;
+// Include a charge per item in addition to key payload. A long snapshot
+// can then retain only a bounded amount of detailed committed history.
+const HISTORY_BUDGET: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct Reads {
@@ -152,9 +155,39 @@ impl Footprint {
 }
 
 struct Accepted {
+    first: u64,
     order: u64,
     first_out: Option<u64>,
     access: Footprint,
+    charge: usize,
+}
+
+impl Accepted {
+    fn charge(access: &Footprint) -> usize {
+        let mut total = size_of::<Self>();
+        for reads in access.reads.values() {
+            total +=
+                size_of::<Reads>() + reads.bytes + (reads.points.len() + reads.ranges.len()) * 64;
+        }
+        for writes in access.writes.values() {
+            total += size_of::<Writes>() + writes.bytes + writes.keys.len() * 64;
+        }
+        total
+    }
+
+    /// The first and last orders bound the possible endpoints after
+    /// promotion. Combining records may conservatively force a retry.
+    fn absorb(&mut self, other: Self) {
+        self.first = self.first.min(other.first);
+        self.order = self.order.max(other.order);
+        self.first_out = self.first_out.into_iter().chain(other.first_out).min();
+        for tablet in other.access.reads.into_keys() {
+            self.access.reads.entry(tablet).or_default().escalate();
+        }
+        for tablet in other.access.writes.into_keys() {
+            self.access.writes.entry(tablet).or_default().all_since = Some(0);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +196,8 @@ pub(super) struct History {
     published: u64,
     snapshots: BTreeMap<TxId, u64>,
     accepted: BTreeMap<TxId, Accepted>,
+    summary: Option<Accepted>,
+    retained: usize,
 }
 
 impl History {
@@ -180,13 +215,19 @@ impl History {
         let reader = access.writes.is_empty();
         let mut first_out = None;
         let mut last_in = None;
-        for prior in self.accepted.values().filter(|v| v.order > start) {
+        for prior in self
+            .accepted
+            .values()
+            .chain(&self.summary)
+            .filter(|v| v.order > start)
+        {
             if access.read_before(&prior.access) {
                 // We are A. B already observed a concurrent write by C.
                 if prior.first_out.is_some_and(|c| !reader || c <= start) {
                     return Err(TxFailure::Serialization.into());
                 }
-                first_out = Some(first_out.map_or(prior.order, |n: u64| n.min(prior.order)));
+                let earliest = prior.first.max(start + 1);
+                first_out = Some(first_out.map_or(earliest, |n: u64| n.min(earliest)));
             }
             if prior.access.read_before(access) {
                 last_in = Some(last_in.map_or(prior.order, |n: u64| n.max(prior.order)));
@@ -206,12 +247,16 @@ impl History {
                 .ok_or(super::Error::Exhausted)?;
             self.admitted
         };
+        let charge = Accepted::charge(access);
+        self.retained += charge;
         self.accepted.insert(
             id,
             Accepted {
+                first: order,
                 order,
                 first_out,
                 access: std::mem::take(access),
+                charge,
             },
         );
         Ok(())
@@ -223,13 +268,46 @@ impl History {
             if let Some(record) = self.accepted.get(&id) {
                 self.published = self.published.max(record.order);
             }
-        } else {
-            self.accepted.remove(&id);
+        } else if let Some(record) = self.accepted.remove(&id) {
+            self.retained -= record.charge;
         }
-        if let Some(&oldest) = self.snapshots.values().min() {
-            self.accepted.retain(|_, record| record.order > oldest);
-        } else {
-            self.accepted.clear();
+        let oldest = self
+            .snapshots
+            .values()
+            .copied()
+            .min()
+            .unwrap_or(self.published);
+        if self
+            .summary
+            .as_ref()
+            .is_some_and(|record| record.order <= oldest)
+        {
+            self.summary = None;
+        }
+        for (_, old) in self
+            .accepted
+            .extract_if(.., |_, record| record.order <= oldest)
+        {
+            self.retained -= old.charge;
+        }
+        if self.retained > HISTORY_BUDGET {
+            // A pending writer can still abort. Its footprint cannot be
+            // summarized until publication removes it from snapshots.
+            let committed = self
+                .accepted
+                .extract_if(.., |id, _| !self.snapshots.contains_key(id));
+            for (_, old) in committed {
+                self.retained -= old.charge;
+                self.summary
+                    .get_or_insert_with(|| Accepted {
+                        first: old.first,
+                        order: old.order,
+                        first_out: None,
+                        access: Footprint::default(),
+                        charge: 0,
+                    })
+                    .absorb(old);
+            }
         }
     }
 }
