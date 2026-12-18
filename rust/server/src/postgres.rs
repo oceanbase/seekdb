@@ -16,6 +16,7 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
+mod native_trigger;
 mod output;
 mod parameters;
 mod types;
@@ -163,7 +164,7 @@ pub(crate) fn serve(
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        ))),
+        ).with_trigger_host(native_trigger::configured()))),
         output: Arc::new(stream.try_clone()?),
 
     });

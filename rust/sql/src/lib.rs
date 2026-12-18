@@ -106,6 +106,7 @@ pub mod interval {
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
 pub use session::{CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+pub use session::trigger::native::INativeTriggerHost;
 
 
 use ddl::{ColumnChange, DdlStatement};

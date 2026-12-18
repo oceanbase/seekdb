@@ -55,11 +55,21 @@ impl CatalogEdit<'_> {
     pub fn stage_trigger_function(
         &self,
         name: TableName<'_>,
-        source: String,
+        program: crate::TriggerProgram,
         replace: bool,
         definer: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
+        let (prolang, prosrc, probin) = match program {
+            crate::TriggerProgram::Block(source) => (Proc::PLPGSQL, source, None),
+            crate::TriggerProgram::Native { library, symbol } => {
+                if !self.superuser()? {
+                    return Err(Error::PermissionDenied("language c"));
+                }
+                (Proc::C, symbol, Some(library))
+            }
+            crate::TriggerProgram::SuppressRedundantUpdates => return Err(Error::WrongObjectType),
+        };
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         let key = procedure_key(name.table, "", ns.oid);
@@ -81,7 +91,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, proparallel: "u".into(), prosecdef: definer.into(), proleakproof: 0, proacl: None,
-            prolang: Proc::PLPGSQL,
+            prolang, prosrc, probin,
             prorettype: Oid::TRIGGER,
             pronargs: 0,
             provariadic: Oid::INVALID,
@@ -91,9 +101,9 @@ impl CatalogEdit<'_> {
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
-            prosrc: source,
             _body: Vec::new(),
         };
+        row.trigger_program()?;
         if let Some(old) = previous {
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
                 return Err(Error::NotOwner("function", old.proname));
@@ -164,6 +174,9 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let program = proc.trigger_program()?;
+        if matches!(program, crate::TriggerProgram::Native { .. }) && (old_table.is_some() || new_table.is_some()) {
+            return Err(Error::UnsupportedConstraint);
+        }
         if matches!(program, crate::TriggerProgram::SuppressRedundantUpdates) && event != (16 | 2 | 1) {
             return Err(Error::UnsupportedConstraint);
         }

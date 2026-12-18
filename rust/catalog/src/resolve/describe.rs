@@ -211,6 +211,7 @@ impl Resolver<'_, '_> {
             Volatility::Volatile => "",
         };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
+        let security = if p.prosecdef != 0 { "\n SECURITY DEFINER" } else { "" };
         let body = if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
             let query::FunctionBody::Expression(expr) = &function.body else {
@@ -222,13 +223,20 @@ impl Resolver<'_, '_> {
             } else {
                 format!("RETURN {value}")
             }
+        } else if let Some(library) = p.probin {
+            let mut delimiter = String::from("$function");
+            while p.prosrc.contains(&delimiter) {
+                delimiter.push('x');
+            }
+            delimiter.push('$');
+            format!("AS '{}', {delimiter}{}{delimiter}", library.replace('\'', "''"), p.prosrc)
         } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
             format!("AS '{}'", p.prosrc.replace('\'', "''"))
         } else {
             format!("AS $${0}$$", p.prosrc)
         };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}\n{body}\n",
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}{security}\n{body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
             identifier::quote(lang.lanname),
         )))

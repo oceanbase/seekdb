@@ -30,25 +30,33 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
+    pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = Oid(14534);
     pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (self.prolang == Oid(12) && self.oid >= Oid(crate::FIRST))
+            || (matches!(self.prolang, Oid(12) | Self::C) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
         if self.oid == Oid(1291) {
             return Ok(crate::TriggerProgram::SuppressRedundantUpdates);
         }
-        if self.prolang != Self::PLPGSQL || self.prorettype != Oid::TRIGGER
+        if self.prorettype != Oid::TRIGGER || self.prokind != ProcedureKind::Function
             || self.pronargdefaults != 0 || self.proargdefaults.is_some() || self.prosqlbody.is_some()
             || self.pronargs != 0 || !self.proargtypes.is_empty() || self.proretset != 0 {
             return Err(Error::WrongObjectType);
         }
-        Ok(crate::TriggerProgram::Block(self.prosrc.clone()))
+        match (self.prolang, &self.probin) {
+            (Self::PLPGSQL, None) => Ok(crate::TriggerProgram::Block(self.prosrc.clone())),
+            (Self::C, Some(library)) if !library.is_empty() && !self.prosrc.is_empty()
+                && !library.contains('\0') && !self.prosrc.contains('\0') => {
+                Ok(crate::TriggerProgram::Native { library: library.clone(), symbol: self.prosrc.clone() })
+            }
+            _ => Err(Error::InvalidCatalog),
+        }
     }
 
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {

@@ -2901,9 +2901,14 @@ pub struct ConstraintTrigger<'a> {
     pub unsupported: Option<(usize, &'static str)>,
 }
 
+pub enum TriggerBody<'a> {
+    Block(&'a [u8]),
+    Native { library: &'a [u8], symbol: Option<&'a [u8]> },
+}
+
 pub enum StatementTrigger<'a> {
     Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
-    Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool, definer: bool },
+    Function { name: TableNameSyntax<'a>, body: TriggerBody<'a>, replace: bool, definer: bool },
     Create { constraint: Option<ConstraintTrigger<'a>>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
@@ -2922,7 +2927,12 @@ impl Node {
         let relation = |i: usize| TableNameSyntax::from_relation(&self.children[i]);
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
-                name: relation(0), source: self.children[1].as_text(), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
+                name: relation(0), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
+                body: if self.value & 4 == 0 {
+                    TriggerBody::Block(self.children[1].as_text())
+                } else {
+                    TriggerBody::Native { library: self.children[1].as_text(), symbol: self.children.get(2).map(Node::as_text) }
+                },
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2),

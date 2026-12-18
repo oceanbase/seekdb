@@ -125,6 +125,7 @@ impl CatalogEdit<'_> {
             provolatile: Volatility::Immutable,
             prokind: ProcedureKind::Function,
             prosrc: symbol.into(),
+            probin: None,
             _body: Vec::new(),
         };
         let (ty, _, _) = row.base_io().ok_or(Error::UnsupportedConstraint)?;

@@ -402,7 +402,7 @@ trait Seed: Copy {
         }
         for (oid, name, trusted, handler) in [
             (Oid(12), "internal", false, 0),
-            (Oid(13), "c", false, 0),
+            (Proc::C, "c", false, 0),
             (Proc::SQL, "sql", true, 0),
             (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
@@ -623,6 +623,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         prosecdef: 0, proleakproof: 0, proacl: None,
         prolang: Oid(12),
         prosrc: p.name.into(),
+        probin: None,
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
         _body: Vec::new(),
         pronamespace: PG_CATALOG,
@@ -659,6 +660,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         proowner: Oid(10), proparallel: if Oid(id) == Trigger::UNIQUE_RECHECK { "s" } else { "u" }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
+        probin: None,
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,

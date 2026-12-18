@@ -3452,23 +3452,28 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
                 options:(
-                    kw("language") kw("plpgsql") { (true, None, None) }
-                    / kw("as") source:sql_body() { (false, Some(source), None) }
-                    / value:trigger_security() { (false, None, Some(value)) }
+                    kw("language") native:(kw("plpgsql") { false } / kw("c") { true }) { (Some(native), None, None) }
+                    / kw("as") source:sql_body() symbol:("," _ s:sql_body() { s })? { (None, Some((source, symbol)), None) }
+                    / value:trigger_security() { (None, None, Some(value)) }
                 )+ {?
-                let (mut language, mut body, mut security) = (false, None, None);
-                for (plpgsql, source, rights) in options {
-                    if (plpgsql && language) || (source.is_some() && body.is_some())
+                let (mut language, mut body, mut security) = (None, None, None);
+                for (native, source, rights) in options {
+                    if (native.is_some() && language.is_some()) || (source.is_some() && body.is_some())
                         || (rights.is_some() && security.is_some()) {
                         return Err("conflicting or redundant options");
                     }
-                    language |= plpgsql;
+                    language = language.or(native);
                     body = body.or(source);
                     security = security.or(rights);
                 }
-                if !language { return Err("LANGUAGE plpgsql"); }
-                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1);
-                Ok(Node::new(Kind::CreateTriggerFunction, vec![Node::relation(name)?, body.ok_or("function body")?]).value(flags))
+                let native = language.ok_or("trigger language")?;
+                let (source, symbol) = body.ok_or("function body")?;
+                if !native && symbol.is_some() { return Err("one PL/pgSQL function body"); }
+                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1)
+                    | (u64::from(native) << 2);
+                let mut fields = vec![Node::relation(name)?, source];
+                fields.extend(symbol);
+                Ok(Node::new(Kind::CreateTriggerFunction, fields).value(flags))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0} / kw("instead") kw("of") {64})

@@ -135,7 +135,7 @@ impl CatalogEdit<'_> {
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
             prokind: def.kind,
-            prosrc, prosqlbody, pronargdefaults, proargdefaults,
+            prosrc, probin: None, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
         let mut indexes = RecordIndexes::default();

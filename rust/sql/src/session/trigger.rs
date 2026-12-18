@@ -16,6 +16,7 @@
 //! The PL adapter owns its variables and never sees an event queue.
 mod after;
 mod condition;
+pub(crate) mod native;
 mod transition;
 use super::Session;
 use crate::rows::{DeferredChecks, Writer};
@@ -140,6 +141,7 @@ pub(super) struct Call<'a> {
     pub relations: Vec<crate::rows::CommonRows>,
     pub trigger: &'a TriggerDescriptor,
     pub event: TriggerEvent,
+    pub assigned: &'a [u64],
     pub old: Option<&'a [ScalarValue]>,
     pub new: Option<&'a [ScalarValue]>,
 }
@@ -171,7 +173,10 @@ impl Session {
             .definer
             .unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
         self.with_execution_role(tx, actor, || {
-            self.in_trigger(|| self.execute_trigger_function(tx, call, pending))
+            self.in_trigger(|| match &call.trigger.program {
+                TriggerProgram::Native { library, symbol } => self.native_trigger(tx, library, symbol, &call),
+                _ => self.execute_trigger_function(tx, call, pending),
+            })
         })
     }
 
@@ -248,6 +253,7 @@ impl Session {
                 relations: Vec::new(),
                 trigger,
                 event,
+                assigned,
                 old,
                 new: current,
             };
@@ -320,6 +326,7 @@ impl Session {
                     relations: writer.transitions.bindings(event, trigger)?,
                     trigger,
                     event,
+                    assigned,
                     old: None,
                     new: None,
                 },
@@ -360,6 +367,7 @@ impl Session {
                     relations: Vec::new(),
                     trigger,
                     event,
+                    assigned: &[],
                     old: None,
                     new: None,
                 },
@@ -377,6 +385,7 @@ pub(crate) struct AfterRow {
     timing: catalog::ConstraintTiming,
     actor: catalog::Oid,
     event: TriggerEvent,
+    assigned: Option<Arc<[u64]>>,
     old: Option<Arc<[ScalarValue]>>,
     new: Option<Arc<[ScalarValue]>>,
     trigger: catalog::Oid,
@@ -400,6 +409,7 @@ impl AfterRow {
             relations: tables.bindings(self.event, trigger)?,
             trigger,
             event: self.event,
+            assigned: self.assigned.as_deref().unwrap_or_default(),
             old: self.old.as_deref(),
             new: self.new.as_deref(),
         };
@@ -486,12 +496,14 @@ impl Writer<'_> {
                     continue;
                 }
             }
-            // Freeze once, only after a trigger qualifies. Each PL call
-            // gets its own mutable records built from these same images.
-            let (old, new) = images.get_or_insert_with(|| {
+            // The trigger's function can be replaced before deferred execution.
+            // Freeze images and updated columns once for all qualifying triggers.
+            let (old, new, updated) = images.get_or_insert_with(|| {
                 (
                     old.map(Arc::<[ScalarValue]>::from),
                     new.map(Arc::<[ScalarValue]>::from),
+                    (event == TriggerEvent::Update && !assigned.is_empty())
+                        .then(|| Arc::<[u64]>::from(assigned.as_ref())),
                 )
             });
             let row = AfterRow {
@@ -499,6 +511,7 @@ impl Writer<'_> {
                 timing: trigger.constraint_timing,
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
                 event,
+                assigned: updated.clone(),
                 old: old.clone(),
                 new: new.clone(),
                 trigger: trigger.oid,

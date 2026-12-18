@@ -117,18 +117,35 @@ pub(super) fn execute(
     match syntax {
         StatementTrigger::Function {
             name,
-            source,
+            body,
             replace,
             definer,
         } => {
             let target = resolver.creation_target(object(name)?)?;
-            let source = text(source)?;
-            parser::anonymous_block(source.as_bytes(), parser::StackBounds {
-                low: 0, high: usize::MAX,
-            }).ok_or_else(|| Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
-            ))?;
-            ddl.create_trigger_function(target, source.into(), replace, definer)?;
+            let program = match body {
+                parser::TriggerBody::Block(source) => {
+                    parser::anonymous_block(source, parser::StackBounds {
+                        low: 0, high: usize::MAX,
+                    }).ok_or_else(|| Diagnostic::error(
+                        SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
+                    ))?;
+                    catalog::TriggerProgram::Block(text(source)?.into())
+                }
+                parser::TriggerBody::Native { library, symbol } => {
+                    if !session.execution_settings().superuser() {
+                        return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                            "permission denied for language c").into());
+                    }
+                    let library = text(library)?;
+                    let symbol = match symbol {
+                        None | Some(b"-") => target.table,
+                        Some(value) => text(value)?,
+                    };
+                    session.validate_native_trigger(ddl.storage().transaction(), library, symbol)?;
+                    catalog::TriggerProgram::Native { library: library.into(), symbol: symbol.into() }
+                }
+            };
+            ddl.create_trigger_function(target, program, replace, definer)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {

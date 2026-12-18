@@ -341,6 +341,7 @@ pub struct TriggerDefinition<'a> {
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
     Block(String),
+    Native { library: String, symbol: String },
 }
 
 #[derive(Clone, Copy)]
@@ -378,6 +379,9 @@ pub enum TriggerTiming {
 }
 
 impl TriggerDescriptor {
+    /// PostgreSQL's pg_trigger.tgtype combines timing, level and all events.
+    pub fn event_mask(&self) -> u8 { self.kind as u8 }
+
     pub fn timing(&self) -> TriggerTiming {
         if self.kind & 64 != 0 {
             TriggerTiming::InsteadOf
