@@ -59,6 +59,7 @@ pub(crate) struct CompiledWrite<T> {
     pub(crate) operation: WriteOperation,
     pub(crate) delete_key: Option<DeleteKey>,
     pub(crate) checks: Vec<ViewCheck>,
+    pub(crate) visibility: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
@@ -95,6 +96,15 @@ pub fn prepare_write<T>(
     statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
 ) -> error::Result<CompiledWrite<T>> {
+    prepare_action(resolver, statement, parameters, resolve, false)
+}
+
+pub(crate) fn prepare_action<T>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
+    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
+    conflict: bool,
+) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
@@ -110,10 +120,11 @@ pub fn prepare_write<T>(
         check_write_columns(access, &bound)?;
     }
     let mut checks = view::ViewChecks::default();
+    let mut visibility = conflict.then(view::ViewChecks::default);
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
         let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
-        view.project(resolver, destination, &mut bound, &mut checks)?;
+        view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
     }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| {
@@ -154,6 +165,7 @@ pub fn prepare_write<T>(
     }
     Ok(CompiledWrite {
         delete_key,
+        visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
         details,
         table: table.handle,

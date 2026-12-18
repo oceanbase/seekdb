@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{compile_write, Access, ExecContext};
+use super::{Access, ExecContext};
 use crate::rows::BindingId;
 use catalog::Relation;
 use sql_error::{Diagnostic, SqlState};
@@ -260,20 +260,20 @@ impl Conflict {
                     }
                     params.extend(external);
                 }
-                let update = compile_write(
-                    access,
+                let compile = |source| crate::write::prepare_action(
+                    access.resolver()?, source, binding::state::Parameters::Prepared(&params),
+                    |name, kind| access.write_target(name, kind, None), true);
+                let update = compile(
                     crate::WriteSource {
                         node: &node,
                         ..write
                     },
-                    binding::state::Parameters::Prepared(&params),
                 )?;
                 if count > 0 {
                     parameters = update.parameter_types(params.len()).split_off(internal);
                 }
                 if let Some(condition) = condition {
-                    let plan = compile_write(access, crate::WriteSource { node: &condition, ..write },
-                        binding::state::Parameters::Prepared(&params))?;
+                    let plan = compile(crate::WriteSource { node: &condition, ..write })?;
                     if count > 0 {
                         for (slot, inferred) in parameters.iter_mut().zip(
                             plan.parameter_types(params.len()).into_iter().skip(internal)) {
@@ -369,6 +369,12 @@ impl Conflict {
                     if !table.policy_allows(before.values(), false)? {
                         return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                             format!(r#"target row violates row-level security policy (USING expression) for table "{}""#, table.name)).into());
+                    }
+                    for view in &update.visibility {
+                        if !view.accepts(before.values(), eval)? {
+                            return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                                format!(r#"conflicting row is not visible through view "{}""#, view.name)).into());
+                        }
                     }
                     found = true;
                     if self.guard.is_empty() { return Ok(true); }

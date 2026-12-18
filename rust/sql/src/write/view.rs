@@ -150,6 +150,7 @@ impl WriteView {
         destination: &Table,
         write: &mut BoundWrite,
         checks: &mut ViewChecks,
+        mut visibility: Option<&mut ViewChecks>,
     ) -> error::Result<()> {
         let mut calls = BTreeSet::new();
         let mut invalid = false;
@@ -168,7 +169,8 @@ impl WriteView {
         };
         // An outer check is still expressed in this view's column space.
         // Its replacement must precede adding this layer's own predicate.
-        for (_, conditions) in &mut checks.pending {
+        for (_, conditions) in checks.pending.iter_mut()
+            .chain(visibility.iter_mut().flat_map(|checks| &mut checks.pending)) {
             for expr in conditions {
                 expr.substitute_columns(&mut replace);
             }
@@ -221,7 +223,15 @@ impl WriteView {
                         calls.extend(expr.called_functions());
                     });
                 }
-                filter.splice(..0, self.mapping.filter.iter().cloned());
+                if let Some(visibility) = visibility {
+                    // An arbiter probe must find the conflict even if a view hides it.
+                    // Check each layer before running the conflict action's WHERE.
+                    let conditions = self.mapping.filter.iter().cloned()
+                        .map(|p| Expr::Predicate(Box::new(p))).collect();
+                    visibility.pending.push((self.name.clone(), conditions));
+                } else {
+                    filter.splice(..0, self.mapping.filter.iter().cloned());
+                }
                 if let BoundWrite::Update { assignments, .. } = write {
                     self.assignments(destination, assignments, false, &mut calls)?;
                 }

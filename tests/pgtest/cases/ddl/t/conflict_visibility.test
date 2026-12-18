@@ -1,0 +1,13 @@
+--disable_query_log
+create table conflict_base(id int primary key,v text,vis boolean);
+insert into conflict_base values (1,'hidden',false),(2,'visible',true);
+create view inner_v with (security_barrier) as select * from conflict_base where vis;
+create view outer_v as select * from inner_v where id>0;
+--error 55000
+insert into outer_v values (1,'new',true) on conflict(id) do update set v=excluded.v returning *;
+--error 55000
+insert into outer_v values (1,'new',true) on conflict(id) do update set v=excluded.v where false returning *;
+insert into outer_v values (2,'new',true) on conflict(id) do update set v=excluded.v returning old,new;
+select * from conflict_base order by id;
+drop view outer_v,inner_v;
+drop table conflict_base;
