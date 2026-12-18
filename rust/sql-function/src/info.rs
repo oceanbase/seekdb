@@ -85,6 +85,9 @@ impl FunctionInfo {
             return None;
         }
         Some(match function {
+            SessionFunction::GenerateSubscripts(_) => {
+                SessionFunction::GenerateSubscripts(self.description.argument_types.first()?.base_type().oid())
+            }
             SessionFunction::Unnest(_) => {
                 SessionFunction::Unnest(self.description.argument_types.first()?.base_type().oid())
             }

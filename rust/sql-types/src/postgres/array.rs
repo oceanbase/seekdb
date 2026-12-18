@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One-dimensional PostgreSQL arrays. Rows store canonical text. Element
+//! PostgreSQL arrays in row-major order. Rows store canonical text. Element
 //! nullability and the lower bound survive SQL evaluation and wire encoding.
 use super::Oid;
 use std::fmt::{self, Write};
@@ -42,19 +42,39 @@ impl Oid {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArrayDimension {
+    pub lower: i32,
+    pub len: i32,
+}
+
 #[derive(Debug)]
 pub struct Array {
-    pub lower: i32,
+    pub dimensions: Vec<ArrayDimension>,
     pub elements: Vec<Option<String>>,
 }
 
 impl Array {
+    pub const MAX_DIMENSIONS: usize = 6;
+
+    pub fn vector(lower: i32, elements: Vec<Option<String>>) -> Self {
+        let mut dimensions = Vec::new();
+        if !elements.is_empty() {
+            dimensions.push(ArrayDimension { lower, len: elements.len() as i32 });
+        }
+        Self { dimensions, elements }
+    }
+
+    pub fn lower(&self) -> i32 {
+        self.dimensions.first().map_or(1, |d| d.lower)
+    }
+
     pub fn supports_order(ty: Oid) -> bool {
         matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
             | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY)
     }
 
-    /// Compare one-dimensional arrays element by element. A NULL element
+    /// Compare arrays element by element. A NULL element
     /// sorts last. Dimensions and lower bounds break ties between equal prefixes.
     pub fn compare(&self, other: &Self, ty: Oid) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;
@@ -80,20 +100,23 @@ impl Array {
                 return Some(order);
             }
         }
-        Some(self.elements.len().cmp(&other.elements.len()).then(self.lower.cmp(&other.lower)))
+        Some(self.elements.len().cmp(&other.elements.len())
+            .then(self.dimensions.len().cmp(&other.dimensions.len()))
+            .then_with(|| self.dimensions.iter().map(|d| d.len).cmp(other.dimensions.iter().map(|d| d.len)))
+            .then_with(|| self.dimensions.iter().map(|d| d.lower).cmp(other.dimensions.iter().map(|d| d.lower))))
     }
 
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
         let element = ty.array_element()?;
         let mut elements = Vec::new();
-        let lower = Self::visit(input, ty, |item| {
+        let dimensions = Self::visit(input, ty, |item| {
             elements.push(match item {
                 Some(value) => Some(normalize(value, element)?),
                 None => None,
             });
             Some(())
         })?;
-        Some(Self { lower, elements })
+        Some(Self { dimensions, elements })
     }
 
     /// Visit unescaped elements with a single scratch buffer. The caller
@@ -103,83 +126,121 @@ impl Array {
         input: &str,
         ty: Oid,
         mut accept: impl FnMut(Option<&str>) -> Option<()>,
-    ) -> Option<i32> {
+    ) -> Option<Vec<ArrayDimension>> {
         ty.array_element()?;
         let mut input = input.trim();
         if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+            let mut len = 0;
             for item in input.split_ascii_whitespace() {
                 accept(Some(item))?;
+                len += 1;
             }
-            return Some(0);
+            return Some(if len == 0 { Vec::new() } else { vec![ArrayDimension { lower: 0, len }] });
         }
-        let bounds = if let Some(rest) = input.strip_prefix('[') {
-            let (bounds, body) = rest.split_once("]=")?;
-            let (lo, hi) = bounds.split_once(':')?;
+        let mut bounds = Vec::new();
+        while let Some(rest) = input.strip_prefix('[') {
+            if bounds.len() == Self::MAX_DIMENSIONS { return None; }
+            let (range, body) = rest.split_once(']')?;
+            let (lo, hi) = range.split_once(':')?;
+            let lower = lo.parse::<i32>().ok()?;
+            let len = hi.parse::<i32>().ok()?.checked_add(1)?.checked_sub(lower)?;
+            if len <= 0 { return None; }
+            bounds.push(ArrayDimension { lower, len });
             input = body;
-            Some((lo.parse::<i32>().ok()?, hi.parse::<i32>().ok()?))
-        } else {
-            None
-        };
-        let mut chars = input
-            .strip_prefix('{')?
-            .strip_suffix('}')?
-            .trim()
-            .chars()
-            .peekable();
-        let mut count = 0i64;
-        let mut value = String::new();
-        while chars.peek().is_some() {
+        }
+        if !bounds.is_empty() {
+            input = input.strip_prefix('=')?;
+        }
+        let mut chars = input.chars().peekable();
+        let mut dimensions = Vec::new();
+        Self::read_level(&mut chars, 0, &mut dimensions, &mut String::new(), &mut accept)?;
+        if chars.next().is_some() { return None; }
+        if bounds.is_empty() { return Some(dimensions); }
+        bounds.iter().map(|d| d.len).eq(dimensions.iter().map(|d| d.len)).then_some(bounds)
+    }
+
+    fn read_level(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        depth: usize,
+        dimensions: &mut Vec<ArrayDimension>,
+        value: &mut String,
+        accept: &mut impl FnMut(Option<&str>) -> Option<()>,
+    ) -> Option<()> {
+        if depth >= Self::MAX_DIMENSIONS { return None; }
+        chars.next_if_eq(&'{')?;
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if depth == 0 && chars.next_if_eq(&'}').is_some() { return Some(()); }
+        let nested = chars.peek() == Some(&'{');
+        if depth == dimensions.len() {
+            dimensions.push(ArrayDimension { lower: 1, len: 0 });
+        } else if nested != (depth + 1 < dimensions.len()) {
+            return None;
+        }
+        let mut count: i32 = 0;
+        loop {
             while chars.next_if(|c| c.is_whitespace()).is_some() {}
-            let quoted = chars.next_if_eq(&'"').is_some();
-            let mut escaped = false;
-            value.clear();
-            let mut end = 0;
-            while let Some(&c) = chars.peek() {
-                if quoted && c == '"' || !quoted && c == ',' {
-                    break;
-                }
-                chars.next();
-                if c == '\\' {
-                    escaped = true;
-                    value.push(chars.next()?);
-                } else {
-                    if !quoted && matches!(c, '"' | '{' | '}') {
-                        return None;
-                    }
-                    value.push(c);
-                    if !quoted && c.is_whitespace() {
-                        continue;
-                    }
-                }
-                end = value.len();
-            }
-            if quoted {
-                chars.next_if_eq(&'"')?;
-                while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            if nested {
+                Self::read_level(chars, depth + 1, dimensions, value, accept)?;
             } else {
-                value.truncate(end);
-                if value.is_empty() {
-                    return None;
-                }
+                Self::read_element(chars, value, accept)?;
             }
-            if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
-                accept(None)?;
-            } else {
-                accept(Some(&value))?;
-            }
-            count += 1;
-            if let Some(next) = chars.next() {
-                if next != ',' || chars.peek().is_none() {
-                    return None;
-                }
+            count = count.checked_add(1)?;
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            match chars.next()? {
+                '}' => break,
+                ',' => (),
+                _ => return None,
             }
         }
-        if let Some((lo, hi)) = bounds {
-            if hi < lo || i64::from(hi) - i64::from(lo) + 1 != count {
+        let len = &mut dimensions[depth].len;
+        if *len != 0 && *len != count { return None; }
+        *len = count;
+        Some(())
+    }
+
+    fn read_element(
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        value: &mut String,
+        accept: &mut impl FnMut(Option<&str>) -> Option<()>,
+    ) -> Option<()> {
+        let quoted = chars.next_if_eq(&'"').is_some();
+        let mut escaped = false;
+        value.clear();
+        let mut end = 0;
+        while let Some(&c) = chars.peek() {
+            if quoted && c == '"' || !quoted && matches!(c, ',' | '}') {
+                break;
+            }
+            chars.next();
+            if c == '\\' {
+                escaped = true;
+                value.push(chars.next()?);
+            } else {
+                if !quoted && matches!(c, '"' | '{' | '}') {
+                    return None;
+                }
+                value.push(c);
+                if !quoted && c.is_whitespace() {
+                    continue;
+                }
+            }
+            end = value.len();
+        }
+        if quoted {
+            chars.next_if_eq(&'"')?;
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        } else {
+            value.truncate(end);
+            if value.is_empty() {
                 return None;
             }
         }
-        Some(bounds.map_or(1, |b| b.0))
+        if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
+            accept(None)?;
+        } else {
+            accept(Some(value))?;
+        }
+        Some(())
     }
 
     /// Write one element using the same quoting rules as the stored array.
@@ -226,31 +287,32 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
 
 impl fmt::Display for Array {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.lower != 1 && !self.elements.is_empty() {
-            write!(
-                f,
-                "[{}:{}]=",
-                self.lower,
-                i64::from(self.lower) + self.elements.len() as i64 - 1
-            )?;
-        }
-        f.write_char('{')?;
-        for (index, element) in self.elements.iter().enumerate() {
-            if index != 0 {
-                f.write_char(',')?;
+        if self.dimensions.iter().any(|dim| dim.lower != 1) {
+            for dim in &self.dimensions {
+                write!(f, "[{}:{}]", dim.lower, i64::from(dim.lower) + i64::from(dim.len) - 1)?;
             }
-            Self::write_element(f, element.as_deref())?;
+            f.write_char('=')?;
         }
-        f.write_char('}')
+        fn level(f: &mut fmt::Formatter<'_>, dims: &[ArrayDimension], items: &mut std::slice::Iter<'_, Option<String>>) -> fmt::Result {
+            f.write_char('{')?;
+            if let Some((dim, rest)) = dims.split_first() {
+                for i in 0..dim.len {
+                    if i != 0 { f.write_char(',')?; }
+                    if rest.is_empty() {
+                        Array::write_element(f, items.next().ok_or(fmt::Error)?.as_deref())?;
+                    } else {
+                        level(f, rest, items)?;
+                    }
+                }
+            }
+            f.write_char('}')
+        }
+        level(f, &self.dimensions, &mut self.elements.iter())
     }
 }
 
 pub fn encode_text_array(values: impl IntoIterator<Item = String>) -> String {
-    Array {
-        lower: 1,
-        elements: values.into_iter().map(Some).collect(),
-    }
-    .to_string()
+    Array::vector(1, values.into_iter().map(Some).collect()).to_string()
 }
 
 pub fn decode_text_array(text: &str) -> Option<Vec<String>> {

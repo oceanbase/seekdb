@@ -285,6 +285,8 @@ macro_rules! builtin_procedures {
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_GET_KEYWORDS = 1686: pg_get_keywords() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Keywords);
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
+            GENERATE_SUBSCRIPTS = 1192: generate_subscripts(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
+            GENERATE_SUBSCRIPTS_REVERSE = 1191: generate_subscripts(ANYARRAY, INT4, BOOL) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
             TO_JSON = 3176: to_json(ANYELEMENT) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));

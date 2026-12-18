@@ -1374,11 +1374,36 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
             PhysicalExprKind::Array { inputs, element } => {
+                if element.array_element().is_some() {
+                    use sql_types::postgres::{Array, ArrayDimension};
+                    let mut elements = Vec::new();
+                    let mut dimensions = Vec::new();
+                    for (i, expr) in inputs.iter().enumerate() {
+                        let value = child(expr)?;
+                        let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
+                        let part = Array::parse(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?, *element)
+                            .ok_or(Error::InvalidText)?;
+                        if i == 0 {
+                            dimensions = part.dimensions;
+                        } else if dimensions != part.dimensions {
+                            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                                sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR,
+                                "multidimensional arrays must have array expressions with matching dimensions",
+                            ))));
+                        }
+                        elements.extend(part.elements);
+                    }
+                    if dimensions.len() >= Array::MAX_DIMENSIONS { return Err(Error::ProgramLimit); }
+                    if !elements.is_empty() {
+                        dimensions.insert(0, ArrayDimension { lower: 1, len: inputs.len() as i32 });
+                    }
+                    return Ok(postgres::text(Array { dimensions, elements }.to_string()));
+                }
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr)?;
                     (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
                 }).collect::<Result<_, _>>()?;
-                Ok(postgres::text(sql_types::postgres::Array { lower: 1, elements }.to_string()))
+                Ok(postgres::text(sql_types::postgres::Array::vector(1, elements).to_string()))
             }
             PhysicalExprKind::Range { inputs } => {
                 let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;

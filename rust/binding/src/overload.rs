@@ -847,7 +847,11 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -
         SqlType::record_array(array, element).ok_or_else(sql_error::unsupported)?
     } else {
         let ty = common(catalog, &mut values, "ARRAY")?;
-        ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?.sql_type()
+        if ty.sql_type.oid().array_element().is_some() {
+            ty.sql_type.oid().sql_type()
+        } else {
+            ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?.sql_type()
+        }
     };
     Ok(Expr::Call {
         function: Function::ArrayConstructor,

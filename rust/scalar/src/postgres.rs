@@ -95,7 +95,7 @@ pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Resul
 }
 
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
-    text(Array { lower: 1, elements }.to_string())
+    text(Array::vector(1, elements).to_string())
 }
 
 /// Apply ordered writes to a one-dimensional array. Find the entire range
@@ -114,12 +114,10 @@ pub fn assign_array(
             ty,
         )
         .ok_or(Error::InvalidText)?,
-        None => Array {
-            lower: 1,
-            elements: Vec::new(),
-        },
+        None => Array::vector(1, Vec::new()),
     };
-    let mut lower = i64::from(array.lower);
+    if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
+    let mut lower = i64::from(array.lower());
     let mut upper = lower + array.elements.len() as i64 - 1;
     let mut edits = Vec::new();
     for change in changes {
@@ -164,11 +162,11 @@ pub fn assign_array(
     let prefix = if array.elements.is_empty() {
         0
     } else {
-        (i64::from(array.lower) - lower) as usize
+        (i64::from(array.lower()) - lower) as usize
     };
     array.elements.resize_with(count, || None);
     array.elements.rotate_right(prefix);
-    array.lower = lower.try_into().map_err(|_| Error::ProgramLimit)?;
+    array = Array::vector(lower.try_into().map_err(|_| Error::ProgramLimit)?, array.elements);
     for (index, value) in edits {
         array.elements[(index - lower) as usize] = value;
     }
@@ -283,6 +281,8 @@ pub(super) fn array_access(
     };
     let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
+    if !membership && array.dimensions.len() > 1 { return Ok(ScalarValue::NULL); }
+    let lower = array.lower();
     let values = array.elements;
     if membership {
         membership_result(
@@ -297,7 +297,7 @@ pub(super) fn array_access(
             return Ok(ScalarValue::NULL);
         };
         let Some(offset) = index
-            .checked_sub(i64::from(array.lower))
+            .checked_sub(i64::from(lower))
             .and_then(|n| usize::try_from(n).ok())
         else {
             return Ok(ScalarValue::NULL);

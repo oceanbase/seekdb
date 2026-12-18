@@ -464,7 +464,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 }
                 let array = sql_types::postgres::Array::parse(text_arg(array)?, ty)
                     .ok_or_else(sql_error::invalid_row)?;
-                let lower = i64::from(array.lower);
+                let lower = i64::from(array.lower());
                 let start = match rest.first() {
                     None => lower,
                     Some(arg) => arg.as_i64().map_err(scalar::Error::from)?.ok_or_else(|| {
@@ -864,10 +864,8 @@ Ok(self.access.resolver()?.constraint_definition(
             (BlockingPids, [pid]) => {
                 let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let clients = self.access.instance.engine().blocking_clients(pid as u32);
-                let array = sql_types::postgres::Array {
-                    lower: 1,
-                    elements: clients.into_iter().map(|id| Some((id as i32).to_string())).collect(),
-                };
+                let array = sql_types::postgres::Array::vector(1,
+                    clients.into_iter().map(|id| Some((id as i32).to_string())).collect());
                 Ok(text(array.to_string()))
             }
             (IsBlocked, [pid, ids]) => {
@@ -1057,6 +1055,30 @@ impl Calls<'_> {
                     ))))?;
                 let rows = values.into_iter().map(|item| vec![system_view::text(item.get())]).collect::<Vec<_>>();
                 Ok(Box::new(rows.into_iter()))
+            }
+            (SessionFunction::GenerateSubscripts(ty), [raw, dim, rest @ ..]) => {
+                let empty = || Box::new(std::iter::empty()) as Box<dyn Iterator<Item = Vec<ScalarValue>>>;
+                if arguments.iter().any(ScalarValue::is_null) {
+                    return Ok(empty());
+                }
+                let dim = dim.as_i64()?.ok_or(scalar::Error::TypeMismatch)?;
+                let input = std::str::from_utf8(raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?)
+                    .map_err(|_| scalar::Error::InvalidText)?;
+                let dims = sql_types::postgres::Array::visit(input, ty, |_| Some(()))
+                    .ok_or(scalar::Error::InvalidText)?;
+                let Some(d) = dim.checked_sub(1).and_then(|i| dims.get(i as usize)) else {
+                    return Ok(empty());
+                };
+                let reverse = match rest {
+                    [] => false,
+                    [flag] => flag.as_i64()? == Some(1),
+                    _ => return Err(scalar::Error::InvalidProgram),
+                };
+                let (first, len) = (d.lower, d.len);
+                Ok(Box::new((0..len).map(move |i| {
+                    let index = first + if reverse { len - 1 - i } else { i };
+                    vec![ScalarValue::integer(index)]
+                })))
             }
             (SessionFunction::Unnest(ty), [raw]) => {
                 use sql_types::postgres::{Array, Oid};

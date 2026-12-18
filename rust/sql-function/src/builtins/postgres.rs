@@ -167,7 +167,16 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let ty = call.argument_type(0)?.base_type().oid();
     let literal = call.text(0)?;
     let mut array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
+    if matches!(op, ArrayLength | ArrayUpper) {
+        let dim = right.as_i64()?.and_then(|n| n.checked_sub(1))
+            .and_then(|n| array.dimensions.get(n as usize));
+        return Ok(dim.map_or(ScalarValue::NULL, |d| {
+            let n = i64::from(d.len);
+            ScalarValue::bigint(if matches!(op, ArrayUpper) { i64::from(d.lower) + n - 1 } else { n })
+        }));
+    }
     if matches!(op, ArrayRemove) {
+        if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
         let element = ty.array_element().ok_or(Error::InvalidProgram)?;
         let needle = (!right.is_null())
             .then(|| render(right, element))
@@ -180,7 +189,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             }
             _ => *value != needle,
         });
-        return Ok(text(array.to_string()));
+        return Ok(text(Array::vector(array.lower(), array.elements).to_string()));
     }
     let values = array.elements;
     match (
@@ -209,19 +218,16 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         (ArrayConcat, _, Some(_)) => {
             let rhs = call.text(1)?;
             let mut result = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?;
+            if result.elements.is_empty() { return Ok(left.clone()); }
             if !values.is_empty() {
-                result.lower = array.lower;
+                if array.dimensions[1..] != result.dimensions[1..] { return Err(Error::InvalidText); }
+                result.dimensions[0].lower = array.dimensions[0].lower;
+                result.dimensions[0].len = result.dimensions[0].len.checked_add(array.dimensions[0].len)
+                    .ok_or(Error::InvalidText)?;
                 result.elements.splice(0..0, values);
             }
             Ok(text(result.to_string()))
         }
-        (ArrayUpper, Some(1), _) if !values.is_empty() => Ok(ScalarValue::bigint(
-            i64::from(array.lower) + values.len() as i64 - 1,
-        )),
-        (ArrayLength, Some(1), _) if !values.is_empty() => {
-            Ok(ScalarValue::bigint(values.len() as i64))
-        }
-        (ArrayLength | ArrayUpper, _, _) => Ok(ScalarValue::NULL),
         (ArrayToString, _, Some(_)) => {
             let separator = call.text(1)?;
             Ok(text(

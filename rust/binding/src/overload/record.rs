@@ -116,7 +116,7 @@ pub(super) fn array(
     let input = std::str::from_utf8(&literal.bytes)?;
     let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
-    if array.lower != 1 { return Err(sql_error::unsupported()); }
+    if array.lower() != 1 || array.dimensions.len() > 1 { return Err(sql_error::unsupported()); }
     let mut fields = Vec::with_capacity(array.elements.len());
     for text in array.elements {
         let expr = match text {

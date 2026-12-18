@@ -471,7 +471,9 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     // A constructed record already carries its PostgreSQL text.
-                    element: if return_type.record_element().is_some() {
+                    element: if operands.first().and_then(Expr::try_return_type).is_some_and(|ty| ty.oid() == return_type.oid()) {
+                        return_type.oid()
+                    } else if return_type.record_element().is_some() {
                         Oid::TEXT
                     } else {
                         return_type.oid().array_element().ok_or(LoweringError::Unsupported)?

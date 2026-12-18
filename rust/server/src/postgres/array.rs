@@ -21,7 +21,7 @@ use pgwire::error::PgWireResult;
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
 use sql_error::SqlState;
-use sql_types::postgres::{Array, FloatText, Oid, TupleId, Uuid};
+use sql_types::postgres::{Array, ArrayDimension, FloatText, Oid, TupleId, Uuid};
 use values::ScalarValue;
 
 use super::catalog_value::SystemId;
@@ -39,39 +39,30 @@ pub(super) fn binary_parameter(ty: Oid, bytes: &[u8]) -> PgWireResult<ScalarValu
     if element.0 != input.element_type() {
         return Err(invalid());
     }
-    let mut dimensions = input.dimensions();
-    let dim = dimensions.next().map_err(|_| invalid())?;
-    if dimensions.next().map_err(|_| invalid())?.is_some() {
-        return Err(error(
-            SqlState::FEATURE_NOT_SUPPORTED,
-            "multidimensional arrays are not supported",
-        ));
+    let mut dimensions = Vec::new();
+    let mut dims = input.dimensions();
+    let mut count = 1usize;
+    while let Some(d) = dims.next().map_err(|_| invalid())? {
+        if dimensions.len() >= Array::MAX_DIMENSIONS || d.len < 0 { return Err(invalid()); }
+        d.lower_bound.checked_add(d.len).ok_or_else(invalid)?;
+        count = count.checked_mul(d.len as usize).ok_or_else(invalid)?;
+        dimensions.push(ArrayDimension { lower: d.lower_bound, len: d.len });
     }
 
-    // Size from bytes actually received, never from a declared element count.
-    let mut text = String::with_capacity(bytes.len().min(4096));
-    if let Some(dim) = dim {
-        let end = dim.lower_bound.checked_add(dim.len).ok_or_else(invalid)?;
-        if dim.lower_bound != 1 && dim.len > 0 {
-            write!(text, "[{}:{}]=", dim.lower_bound, end - 1).unwrap();
-        }
-    }
-    text.push('{');
+    // Never reserve memory based on an untrusted dimension length.
+    let mut elements = Vec::new();
     let mut values = input.values();
     let mut scratch = String::new();
-    let mut first = true;
     while let Some(item) = values.next().map_err(|_| invalid())? {
-        if !first {
-            text.push(',');
-        }
-        first = false;
-        let value = match item {
-            Some(raw) => Some(decode_element(element, raw, &mut scratch).ok_or_else(invalid)?),
+        elements.push(match item {
+            Some(raw) => Some(decode_element(element, raw, &mut scratch).ok_or_else(invalid)?.to_owned()),
             None => None,
-        };
-        Array::write_element(&mut text, value).unwrap();
+        });
     }
-    text.push('}');
+    if dimensions.is_empty() { count = 0; }
+    if count != elements.len() { return Err(invalid()); }
+    if count == 0 { dimensions.clear(); }
+    let text = Array { dimensions, elements }.to_string();
     Ok(ScalarValue::binary(text.into_bytes().into()))
 }
 
@@ -125,7 +116,7 @@ impl ToSql for ArrayField<'_> {
         out.put_u32(element.0);
         let mut count = 0i32;
         let mut has_nulls = false;
-        let lower = Array::visit(self.text, self.ty, |item| {
+        let dimensions = Array::visit(self.text, self.ty, |item| {
             if count == 0 {
                 out.put_bytes(0, 8);
             }
@@ -141,12 +132,21 @@ impl ToSql for ArrayField<'_> {
         })
         .ok_or("invalid array value")?;
         if count != 0 {
-            let mut header = &mut out[start..start + 20];
-            header.put_i32(1);
+            // The common one-dimensional case already reserved its header.
+            let extra = (dimensions.len() - 1) * 8;
+            if extra > 0 {
+                let end = out.len();
+                out.put_bytes(0, extra);
+                out.copy_within(start + 20..end, start + 20 + extra);
+            }
+            let mut header = &mut out[start..start + 20 + extra];
+            header.put_i32(dimensions.len() as i32);
             header.put_i32(i32::from(has_nulls));
             header.put_u32(element.0);
-            header.put_i32(count);
-            header.put_i32(lower);
+            for dim in dimensions {
+                header.put_i32(dim.len);
+                header.put_i32(dim.lower);
+            }
         }
         Ok(IsNull::No)
     }

@@ -626,8 +626,8 @@ peg::parser! {
                     None => Node::new(Kind::GetUserVariable,vec![value]),
                 }.expression(start,end)
             }
-            / enabled(mode.postgres) depth(level) start:position!() kw("array") "[" _ args:expr_list(level+1)? "]" end:position!() _
-                {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
+            / enabled(mode.postgres) depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
+                {? value.expression(start, end) }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::callable(Kind::ArrayLiteral,vec![query]).expression(start,end) }
             / depth(level) start:position!() "(" _ query:select(level+1) ")" end:position!() _
@@ -1125,6 +1125,10 @@ peg::parser! {
         rule and_expr(level: usize) -> Node = left:not_expr(level) rest:((kw("and") / enabled(!mode.postgres) "&&" _) right:not_expr(level) { right })* {? boolean_chain("and", left, rest) }
         rule xor_expr(level: usize) -> Node = left:and_expr(level) rest:(enabled(!mode.postgres) kw("xor") right:and_expr(level) { ("xor".into(), right) })* {? chain(left, rest) }
         rule expr(level: usize) -> Node = left:xor_expr(level) rest:((kw("or") / enabled(!mode.pipes_as_concat) "||" _) right:xor_expr(level) { right })* {? boolean_chain("or", left, rest) }
+        rule array_brackets(level: usize) -> Node
+            = depth(level) start:position!() "[" _ args:((array_brackets(level+1) ++ ("," _)) / expr_list(level))? "]" end:position!() _
+                {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
+
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
         rule projection_label() -> Node
             = start:position!() text:$("`" ("``" / !"`" [_])* "`") end:position!() _ {

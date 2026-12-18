@@ -503,12 +503,13 @@ fn array_push(
     } else {
         Some(render(item, element)?)
     };
+    if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
     if prepend {
         array.elements.insert(0, value);
     } else {
         array.elements.push(value);
     }
-    Ok(text(array.to_string()))
+    Ok(text(Array::vector(array.lower(), array.elements).to_string()))
 }
 
 pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

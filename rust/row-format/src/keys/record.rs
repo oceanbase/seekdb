@@ -83,7 +83,13 @@ impl RecordKey {
             }
         }
         key.push(0);
-        key.extend_from_slice(&crate::key(i64::from(array.lower)));
+        key.extend_from_slice(&crate::key(array.dimensions.len() as i64));
+        for d in &array.dimensions {
+            key.extend_from_slice(&crate::key(i64::from(d.len)));
+        }
+        for d in &array.dimensions {
+            key.extend_from_slice(&crate::key(i64::from(d.lower)));
+        }
         Ok(())
     }
 

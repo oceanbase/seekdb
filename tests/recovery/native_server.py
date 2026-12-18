@@ -887,6 +887,12 @@ def check_mixed_formats(sock, reader):
 
 def check_extended_protocol(client):
     check_named_time_zones(client)
+    matrix = [[1, None, 3], [4, 5, 6]]
+    for binary in (False, True):
+        row = client.execute("SELECT %s::int2[]", (matrix,), binary=binary).fetchone()
+        assert row == (matrix,)
+        rows = client.execute("SELECT generate_subscripts(%s::int2[], 2, true)", (matrix,), binary=binary)
+        assert rows.fetchall() == [(3,), (2,), (1,)]
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
