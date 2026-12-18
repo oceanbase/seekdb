@@ -24,11 +24,18 @@ use crate::rows::{
     Access,
 };
 use crate::write::ModifyTarget;
-use std::{collections::VecDeque, mem};
+use std::{collections::VecDeque, mem, sync::Arc};
 
 pub(crate) enum RowEvent {
     Trigger(Relation, AfterRow),
     Reference(Box<Action>),
+    DeferredReference {
+        name: Arc<str>,
+        constraint: catalog::Oid,
+        relation: catalog::Oid,
+        values: Vec<values::ScalarValue>,
+        parent_change: bool,
+    },
     Check(Box<RowCheck>),
     Recheck(Box<crate::rows::IndexRecheck>),
 }
@@ -44,6 +51,7 @@ impl RowEvent {
                 .name
                 .as_str(),
             Self::Reference(action) => &action.name,
+            Self::DeferredReference { name, .. } => name,
             Self::Check(check) => &check.name,
             Self::Recheck(check) => check.name(),
         }
@@ -72,7 +80,10 @@ pub(in crate::session) struct AfterQueue {
 }
 
 enum Event {
-    Row(Option<usize>, RowEvent),
+    Trigger(Option<usize>, Relation, AfterRow),
+    Reference(Box<Action>),
+    Check(Box<RowCheck>),
+    Recheck(Box<crate::rows::IndexRecheck>),
     Statement { index: usize, generation: usize },
 }
 
@@ -208,7 +219,13 @@ impl AfterQueue {
         for row in writer.after_rows.drain(..) {
             // Choose the queue only after all row events, including
             // internal checks, have been ordered by trigger name.
-            let group = match row {
+            let immediate = match row {
+                RowEvent::DeferredReference {
+                    relation, constraint, values, parent_change, ..
+                } => {
+                    pending.record_reference(constraint, relation, &values, parent_change)?;
+                    continue;
+                }
                 RowEvent::Trigger(ref table, r) if let Some(constraint) = r.deferred => {
                     pending.record_trigger(table.oid(), constraint, r);
                     continue;
@@ -222,10 +239,14 @@ impl AfterQueue {
                     pending.record_index(check, conflict);
                     continue;
                 }
-                RowEvent::Trigger(_, ref r) => self.batch(target, r.event),
-                RowEvent::Reference(_) | RowEvent::Check(_) | RowEvent::Recheck(_) => None,
+                RowEvent::Trigger(table, row) => {
+                    Event::Trigger(self.batch(target, row.event), table, row)
+                }
+                RowEvent::Reference(action) => Event::Reference(action),
+                RowEvent::Check(check) => Event::Check(check),
+                RowEvent::Recheck(check) => Event::Recheck(check),
             };
-            self.events.push_back(Event::Row(group, row));
+            self.events.push_back(immediate);
         }
         Ok(())
     }
@@ -263,22 +284,22 @@ impl AfterQueue {
         if !self
             .events
             .iter()
-            .any(|entry| matches!(entry, Event::Row(_, RowEvent::Reference(_))))
+            .any(|entry| matches!(entry, Event::Reference(_)))
         {
             mem::take(&mut self.probes).validate(catalog, writer, pending)?;
         }
         while let Some(event) = self.events.pop_front() {
             match event {
-                Event::Row(_, RowEvent::Recheck(check)) => {
+                Event::Recheck(check) => {
                     session.in_trigger(|| check.validate(&session.instance, writer.tx))?;
                 }
-                Event::Row(_, RowEvent::Check(check)) => {
+                Event::Check(check) => {
                     session.in_trigger(|| check.validate(catalog, writer, pending))?;
                 }
-                Event::Row(_, RowEvent::Reference(action)) => {
+                Event::Reference(action) => {
                     session.in_trigger(|| self.apply(access, writer, *action, pending))?;
                 }
-                Event::Row(index, RowEvent::Trigger(table, row)) => {
+                Event::Trigger(index, table, row) => {
                     let tables = if let Some(index) = index {
                         let batch = &mut self.batches[index];
                         if table.triggers().iter().any(|t| {

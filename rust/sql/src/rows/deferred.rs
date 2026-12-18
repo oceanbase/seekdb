@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! User and index recheck triggers run in event order at the requested boundary.
-//! Deferred foreign keys are checked against the final state of the affected
-//! keys. A full validation here would also reject pre-existing NOT VALID rows.
+//! Deferred constraints fire in event order at the requested boundary.
+//! Only affected foreign keys are probed. A full validation would also
+//! reject pre-existing NOT VALID rows.
 use catalog::{ForeignKey, Oid};
 use std::collections::{BTreeMap, BTreeSet};
 use values::ScalarValue;
+
+type ReferenceKeys<'a> = BTreeMap<Oid, BTreeMap<&'a [u8], bool>>;
 
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
@@ -80,9 +82,9 @@ impl DeferredChecks {
             && !matches!(event.check, Check::Index { conflict: false, .. }))
     }
 
-    pub(super) fn record(
+    pub(crate) fn record_reference(
         &mut self,
-        fk: &ForeignKey,
+        constraint: Oid,
         relation: Oid,
         values: &[ScalarValue],
         parent_change: bool,
@@ -90,7 +92,7 @@ impl DeferredChecks {
         self.events.push(Event {
             pending: true,
             relation,
-            constraint: fk.oid,
+            constraint,
             check: Check::Reference { key: identity(values)?, parent_change },
         });
         Ok(())
@@ -184,16 +186,10 @@ impl DeferredChecks {
     ) -> error::Result<Vec<Oid>> {
         let mut extra = self.validate_selected(session, store, tx, path, None)?;
         let mut drops = self.drop_on_commit.clone();
-        let mut catalog_changed = self.catalog_changed;
-        loop {
-            drops.append(&mut extra.drop_on_commit);
-            catalog_changed |= extra.catalog_changed;
-            if extra.events.is_empty() { break; }
-            extra = extra.validate_selected(session, store, tx, path, None)?;
-        }
+        drops.append(&mut extra.drop_on_commit);
         // Permit temporary catalog repairs, but never commit a dependency
         // graph that would fail validation at the next server start.
-        if catalog_changed {
+        if self.catalog_changed || extra.catalog_changed {
             let snapshot = store.engine().catalog_snapshot(tx)?;
             if let Err(error) = store.catalog()?.resolver(&snapshot).check_dependencies() {
                 if !matches!(error, catalog::Error::InvalidCatalog) { return Err(error.into()); }
@@ -204,27 +200,55 @@ impl DeferredChecks {
         Ok(drops)
     }
 
-    /// Use one current relation descriptor per target for each round. The
-    /// next round may see DDL performed by an earlier trigger function.
-    fn fire_triggers(
-        events: &[Event], session: &crate::Session, store: &crate::RowStore,
-        tx: &engine::Transaction, path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
+    /// Named SET CONSTRAINTS changed the selected modes before firing.
+    /// New, still-deferred events then belong to the transaction owner.
+    /// At commit, process each generation before running the next one.
+    pub(crate) fn validate_selected(
+        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
+    ) -> error::Result<Self> {
+        if self.events.is_empty() { return Ok(Self::default()); }
+        let control = session.nested_control(tx, std::time::Instant::now())?;
+        let mut generated = self.fire_round(session, store, tx, path, selected, &control)?;
+        if selected.is_none() {
+            while !generated.events.is_empty() {
+                let mut next = generated.fire_round(session, store, tx, path, None, &control)?;
+                generated.events = std::mem::take(&mut next.events);
+                generated.append(next);
+            }
+        }
+        Ok(generated)
+    }
+
+    fn fire_round(
+        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction,
+        path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
+        control: &executor::ExecContext<'_>,
     ) -> error::Result<Self> {
         use std::collections::btree_map::Entry;
         let mut generated = Self::default();
         let mut targets = BTreeMap::new();
         let transitions = crate::session::trigger::TransitionTables::default();
-        for event in events {
+        let mut references = ReferenceKeys::new();
+        for event in &self.events {
             if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
                 continue;
             }
-            let row = match &event.check {
-                Check::Trigger(row) => row,
-                Check::Index { row, .. } => {
+            control.check()?;
+            // Adjacent FK events can share a scan. Flush before any other
+            // trigger can change the referenced keys or raise an error.
+            if let Check::Reference { key, parent_change } = &event.check {
+                references.entry(event.constraint).or_default().entry(key).or_insert(*parent_change);
+                continue;
+            }
+            if !references.is_empty() {
+                generated.validate_references(session, store, tx, path, std::mem::take(&mut references))?;
+            }
+            let Check::Trigger(row) = &event.check else {
+                if let Check::Index { row, .. } = &event.check {
                     row.validate(store, tx)?;
-                    continue;
                 }
-                Check::Reference { .. } => continue,
+                continue;
             };
             let table = match targets.entry(event.relation) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -236,55 +260,20 @@ impl DeferredChecks {
             };
             row.fire(session, tx, &mut generated, table, &transitions)?;
         }
+        if !references.is_empty() {
+            generated.validate_references(session, store, tx, path, references)?;
+        }
         Ok(generated)
     }
 
-    /// A named SET CONSTRAINTS switches only the selected constraints.
-    /// Return the effects of this round to the transaction owner so it can
-    /// append still-deferred events after marking the original set drained.
-    pub(crate) fn validate_selected(
-        &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction,
-        path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
-    ) -> error::Result<Self> {
-        let mut generated = Self::default();
-        if self.events.is_empty() {
-            return Ok(generated);
-        }
-        let control = session.nested_control(tx, std::time::Instant::now())?;
-        // A deferred trigger can itself enqueue constraints. Process each
-        // generation before opening the final-state index and FK snapshots.
-        let mut nested = Self::fire_triggers(&self.events, session, store, tx, path, selected)?;
-        if selected.is_some() {
-            // The selected modes were already changed before firing. New
-            // writes have checked immediate constraints in their own layer.
-            generated.append(std::mem::take(&mut nested));
-        }
-        let current = &mut nested;
-        let mut offset = 0;
-        while offset < current.events.len() {
-            control.check()?;
-            let end = current.events.len();
-            let extra = Self::fire_triggers(&current.events[offset..end], session, store, tx, path, None)?;
-            current.append(extra);
-            offset = end;
-        }
-        generated.catalog_changed |= nested.catalog_changed;
-        generated.drop_on_commit.append(&mut nested.drop_on_commit);
+    fn validate_references(
+        &mut self, session: &crate::Session, store: &crate::RowStore,
+        tx: &engine::Transaction, path: catalog::SearchPath<'_>, affected: ReferenceKeys<'_>,
+    ) -> error::Result<()> {
         let engine = store.engine();
         let catalog = store.catalog()?;
         let snapshot = engine.catalog_snapshot(tx)?;
         let resolver = catalog.resolver(&snapshot).with_search_path(path);
-        let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
-        for event in self.events.iter().filter(|event| selected.is_none_or(|ids| ids.contains(&event.constraint)))
-            .chain(&nested.events) {
-            if !event.pending { continue; }
-            let Check::Reference { key, parent_change } = &event.check else { continue };
-            affected
-                .entry(event.constraint)
-                .or_default()
-                .entry(key)
-                .or_insert(*parent_change);
-        }
         for (oid, keys) in affected {
             let Some(fk) = catalog.foreign_key_by_oid(&snapshot, oid)? else {
                 continue;
@@ -312,7 +301,7 @@ impl DeferredChecks {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
                             "cannot execute SELECT FOR KEY SHARE in a read-only transaction").into());
                     }
-                    let compared = super::references::probe_values(session, tx, &fk, &values, &mut generated)?;
+                    let compared = super::references::probe_values(session, tx, &fk, &values, self)?;
                     if compared.iter().any(ScalarValue::is_null) || !lookup.contains(&compared)? {
                         if parent_change {
                             return Err(super::references::still_referenced(
@@ -324,6 +313,6 @@ impl DeferredChecks {
                 }
             }
         }
-        Ok(generated)
+        Ok(())
     }
 }

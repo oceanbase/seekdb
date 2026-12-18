@@ -26,7 +26,6 @@ use values::ScalarValue;
 
 #[derive(Default)]
 pub(crate) struct References {
-    deferred: DeferredChecks,
     plans: BTreeMap<catalog::Oid, Plans>,
     queued: Vec<RowEvent>,
     // Physical leaf slots must never be applied to subsequent root rows.
@@ -212,7 +211,10 @@ impl References {
                 if check.deferred {
                     let nulls = values.iter().filter(|v| v.is_null()).count();
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
-                        self.deferred.record(&check.key, leaf.oid(), &values, false)?;
+                        self.queued.push(RowEvent::DeferredReference {
+                            name: name.clone(), constraint: check.key.oid, relation: leaf.oid(),
+                            values, parent_change: false,
+                        });
                     }
                 } else if leaf.has_triggers() {
                     let locator = row_store::LocatorBitmap::locator(&physical_key)?;
@@ -252,10 +254,13 @@ impl References {
                 // The event belongs to the parent even when no child currently
                 // references this key. Its final-state probe runs at commit.
                 let rule = if next.is_some() { action.key.update } else { action.key.delete };
+                let parent = if moved_root.is_some() { action.key.parent } else { leaf.oid() };
                 if rule == ReferenceAction::NoAction && action.deferred {
-                    self.deferred.record(&action.key, if moved_root.is_some() { action.key.parent } else { leaf.oid() }, &previous, true)?;
+                    self.queued.push(RowEvent::DeferredReference {
+                        name, constraint: action.key.oid, relation: parent,
+                        values: previous, parent_change: true,
+                    });
                 } else {
-                    let parent = if moved_root.is_some() { action.key.parent } else { leaf.oid() };
                     action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
                 }
             }
@@ -290,7 +295,9 @@ impl Writer<'_> {
                 catalog.lock_relation(&self.engine.catalog_transaction(self.tx), key.child, ObjectLockMode::RowExclusive, false)?;
                 let deferred = self.session.defers(&key);
                 if key.delete == ReferenceAction::NoAction && deferred {
-                    self.references.deferred.record(&key, id, &values, true)?;
+                    self.references.queued.push(RowEvent::DeferredReference {
+                        name, constraint: key.oid, relation: id, values, parent_change: true,
+                    });
                 } else {
                     let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
                         deferred, events, key: Arc::new(key), slots, validation: None,
@@ -374,7 +381,6 @@ impl Writer<'_> {
 
 impl References {
     pub(crate) fn append(&mut self, other: Self) {
-        self.deferred.append(other.deferred);
         for (id, other) in other.plans {
             let plans = self.plans.entry(id).or_default();
             plans.checks.extend(other.checks);
@@ -388,7 +394,6 @@ impl References {
         writer: &Writer<'_>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        pending.append(self.deferred);
         debug_assert!(self.queued.is_empty());
         for action in self.plans.values_mut().flat_map(|p| &mut p.actions).filter_map(|plan| plan.validation.take()) {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
