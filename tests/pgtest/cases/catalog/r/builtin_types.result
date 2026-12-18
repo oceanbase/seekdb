@@ -62,6 +62,8 @@ oid	typname	typlen
 2950	uuid	16
 2951	_uuid	-1
 3220	pg_lsn	8
+3361	pg_ndistinct	-1
+3402	pg_dependencies	-1
 3802	jsonb	-1
 3905	_int4range	-1
 4089	regnamespace	4

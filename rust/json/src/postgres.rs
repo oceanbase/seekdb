@@ -114,6 +114,13 @@ fn extract_value(child: Option<&RawValue>, text: bool) -> Result<Option<String>,
     }
 }
 
+/// Borrow the original JSON tokens, including the spelling of numbers
+/// and any duplicate keys in nested objects.
+pub fn array_elements(input: &str) -> Result<Vec<&str>, Error> {
+    let items: Vec<&RawValue> = serde_json::from_str(input)?;
+    Ok(items.into_iter().map(RawValue::get).collect())
+}
+
 /// Count only top-level elements without allocating an array or parsing
 /// individual numbers into a machine numeric type.
 pub fn array_length(input: &str) -> Result<usize, Error> {

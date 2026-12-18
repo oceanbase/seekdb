@@ -165,7 +165,7 @@ enum TextOutput {
     Interval,
     Snapshot,
     Point,
-    Record,
+    TextOnly,
     Array,
 }
 
@@ -179,8 +179,9 @@ impl ColumnEncoding {
             Oid::TIME | Oid::TIME_WITH_TIME_ZONE => TextOutput::Clock,
             Oid::INTERVAL => TextOutput::Interval,
             Oid::PG_SNAPSHOT => TextOutput::Snapshot,
+            Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES => TextOutput::TextOnly,
             Oid::POINT => TextOutput::Point,
-            _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::Record,
+            _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::TextOnly,
             oid if oid.array_element().is_some() => TextOutput::Array,
             _ => TextOutput::Plain,
         };
@@ -307,9 +308,9 @@ fn encode_value(
                     let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
                     encoder.encode_field(&super::catalog_value::PointField(point))
                 }
-                // Records and record arrays carry formatted text. Preserve the
-                // declared OID, but never label those bytes as a binary record.
-                TextOutput::Record => {
+                // Keep the declared OID without presenting formatted text
+                // as a binary representation of the declared type.
+                TextOutput::TextOnly => {
                     if format != FieldFormat::Text {
                         return Err(sql_error::unsupported());
                     }

@@ -21,6 +21,7 @@ mod geometry;
 pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;
+mod statistics;
 mod string;
 mod system;
 pub(crate) use postgres::*;

@@ -667,6 +667,11 @@ fn convert_representation(
             let interval = parse_interval(input)?;
             Ok(text(super::extended::interval::render(interval)))
         }
+        Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES if source == target => Ok(value),
+        Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES => {
+            let raw = render(context, view, source)?;
+            super::statistics::input(&raw, target).map(text)
+        }
         Oid::PG_SNAPSHOT => {
             let snapshot = sql_types::postgres::PgSnapshot::parse(&render(context, view, source)?)
                 .ok_or(FunctionError::InvalidText)?;

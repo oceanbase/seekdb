@@ -549,7 +549,7 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 /// Keep the original expression for deparsing and dependency tracking.
 pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>) -> error::Result<()> {
     if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
-        | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR)
+        | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES)
     {
         return Ok(());
     }
