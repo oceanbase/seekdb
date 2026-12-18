@@ -743,6 +743,10 @@ impl<'a> Query<'a> {
             .then(|| list(target, Kind::IntoVariableList))
     }
 
+    pub fn values_list(self) -> bool {
+        self.0.value & 2 != 0
+    }
+
     pub fn options(self) -> &'a [Node] {
         query_options(self.0)
     }

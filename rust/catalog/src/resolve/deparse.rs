@@ -350,7 +350,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let mut parts = Vec::new();
                     for (i, branch) in branches.iter().enumerate() {
                         let child = &branch.query;
-                        let first = (i == 0).then_some(labels.unwrap_or(&q.projection));
+                        let first = (self.pretty || i == 0).then_some(labels.unwrap_or(&q.projection));
                         let part = self.select(child, first)?;
                         parts.push(if child.set.is_some() || child.limit.is_some() || !child.order.is_empty() {
                             format!("({part})")
@@ -358,9 +358,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             part
                         });
                     }
-                    sql.push_str(&parts.join(op));
+                    if self.pretty {
+                        sql.push_str(&parts.join(&format!("\n{}\n ", op.trim())));
+                    } else {
+                        sql.push_str(&parts.join(op));
+                    }
                 }
-                SetInput::Values { rows, .. } if self.pretty && self.scopes.len() > 1 => {
+                SetInput::Values { rows, .. } if self.pretty && q.options.values_list => {
                     sql.push_str(&self.values(rows, q.projection.len())?);
                 }
                 SetInput::Values { rows, .. } => {
@@ -380,6 +384,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 _ => return Err(Error::UnsupportedView),
             }
+        } else if self.pretty && q.options.values_list {
+            let cells = q.projection.iter().map(|t| self.values_field(&t.expression)).collect::<Result<Vec<_>>>()?;
+            sql.push_str(&format!("VALUES ({})", cells.join(",")));
         } else {
             sql.push_str(if q.options.distinct { "SELECT DISTINCT " } else { "SELECT " });
             if q.options.distinct_on > 0 {
@@ -388,7 +395,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
-                let mut text = self.expr(&target.expression)?;
+                let mut text = if self.pretty && labels.is_some() {
+                    self.values_field(&target.expression)?
+                } else {
+                    self.expr(&target.expression)?
+                };
                 if self.pretty && target.expression.argument_type().oid() == sql_types::Oid::UNKNOWN {
                     if let Some(ty) = &target.sql_type {
                         text.push_str(&format!("::{}", self.resolver.format_type(ty.oid(), Some(ty.typmod()))?));
@@ -475,7 +486,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let [arg] = operands.as_ref() else { break };
             if return_type.typmod() < 0 && arg.sql_type().is_some_and(|ty| ty.oid() == return_type.oid()) {
                 cell = arg;
-            } else if return_type.oid() == sql_types::Oid::NUMERIC && matches!(arg, Expr::SignedInteger { .. }) {
+            } else if matches!(return_type.oid(), sql_types::Oid::NUMERIC | sql_types::Oid::INT8)
+                && matches!(arg, Expr::SignedInteger { .. }) {
                 cell = arg;
             } else {
                 break;

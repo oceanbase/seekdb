@@ -561,6 +561,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let mut options = bind_select_options(query.options(), allow_found_rows)
         .map_err(|_| sql_error::syntax())?;
+    options.values_list = query.values_list();
     let local_ctes = CteScope::definitions(&common_tables, ctes);
     if !common_tables.is_empty() {
         query_scope.ctes = Some(&local_ctes);

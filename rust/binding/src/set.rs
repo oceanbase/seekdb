@@ -66,7 +66,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     let mut branches = Vec::with_capacity(set.operands.len());
     let mut value_rows = Vec::new();
     let mut projection = Vec::new();
-    let mut value_options = SelectOptions::default();
+    let mut value_options = SelectOptions { values_list: query.values_list(), ..Default::default() };
     for (row, operand) in set.operands.iter().enumerate() {
         let allow_found_rows = outer.allow_found_rows
             && (row == 0 || (values && !value_options.calc_found_rows));

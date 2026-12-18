@@ -1808,7 +1808,9 @@ peg::parser! {
                     query
                 });
                 let first = queries.next().ok_or("VALUES row")?;
-                queries.try_fold(first, |left, right| left.combine(Kind::UnionAll, right))
+                let mut result = queries.try_fold(first, |left, right| left.combine(Kind::UnionAll, right))?;
+                result.values_list = true;
+                Ok(result)
             }
             / depth(level) kw("values") rows:((kw("row") value:row() { value }) ++ ("," _)) {
                 let values=Node::new(Kind::Values,vec![Node::new(Kind::ValuesRows,rows)]);

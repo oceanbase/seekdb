@@ -89,6 +89,7 @@ pub(crate) struct Name {
 pub(crate) struct Select {
     pub with: Option<Node>,
     pub parenthesized: bool,
+    pub values_list: bool,
     pub set: Option<Node>,
     pub options: Vec<Node>,
     pub projection: Vec<Node>,
@@ -1423,6 +1424,6 @@ impl Node {
         children.extend(query.approximate);
         children.extend(query.vector_parameters);
         children.extend(query.with);
-        Self::new(Kind::Select, children).value(u64::from(query.parenthesized)).expression(0, 0)
+        Self::new(Kind::Select, children).value(u64::from(query.parenthesized) | (u64::from(query.values_list) << 1)).expression(0, 0)
     }
 }
