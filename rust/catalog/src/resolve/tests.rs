@@ -382,3 +382,54 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     );
     Ok(())
 }
+
+#[test]
+fn unique_probes_require_every_key_but_no_included_columns() -> error::Result<()> {
+    use catalog_types::column_history::{ColumnDefinition, ColumnKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = races::store(dir.path());
+    let snapshot = engine.snapshot(None)?;
+    let db = ClusterCatalog.database(&snapshot, DEFAULT_DATABASE)?;
+    let cache = Cache::default();
+    for (table, oid, unique_column) in [("pg_proc", Oid(2691), false), ("pg_namespace", Oid(2684), true)] {
+        let relation = cache.open(db, &snapshot, TableName { schema: "pg_catalog", table })?.unwrap();
+        assert!(relation.index_target(oid)?.unique);
+        assert_eq!(relation.indexes().iter().find(|i| i.oid == oid).unwrap().unique_column, unique_column);
+    }
+
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
+    let edit = db.edit(&changes, &snapshot);
+    let roots = edit.new_relations(3)?;
+    engine.stage_roots(&tx, &roots.iter().map(|root| root.tablet()).collect::<Vec<_>>())?;
+    let int = ColumnKind::Signed(sql_types::IntegerWidth::I32);
+    let schema = VersionedColumns::initial(vec![
+        ColumnDefinition::for_create(16, b"id".to_vec(), int, 4, 1, false),
+        ColumnDefinition::for_create(17, b"code".to_vec(), int, 4, 0, false),
+        ColumnDefinition::for_create(18, b"extra".to_vec(), int, 4, 0, false),
+    ]);
+    let layout = row_store::RowCodec::physical_layout(&schema)?;
+    engine.stage_layout(&tx, roots[0].tablet(), Some(&layout))?;
+    let covering = InlineIndex {
+        columns: vec![b"code".to_vec()], include: vec![b"extra".to_vec()],
+        name: b"covering".to_vec(), unique: true, primary: false,
+        only: false, generated: false, nulls_not_distinct: false,
+    };
+    let composite = InlineIndex {
+        columns: vec![b"code".to_vec(), b"extra".to_vec()], include: vec![],
+        name: b"composite".to_vec(), ..covering.clone()
+    };
+    let name = TableName { schema: "public", table: "items" };
+    edit.stage_create_table(name, TableDefinition {
+        indexes: &[covering, composite], ..(&schema).into()
+    }, &roots)?;
+    engine.commit(&tx)?;
+    let relation = cache.open(db, &engine.snapshot(None)?, name)?.unwrap();
+    assert_eq!(relation.indexes().len(), 2);
+    for index in relation.indexes() {
+        assert!(relation.index_target(index.oid)?.unique);
+        assert_eq!(index.unique_column, index.name == b"covering");
+    }
+    Ok(())
+}

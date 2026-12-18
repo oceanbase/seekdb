@@ -36,6 +36,11 @@ pub struct IndexExpression {
 }
 
 impl IndexPart {
+    /// INCLUDE payload follows all searchable keys in pg_index.indkey.
+    pub(crate) fn key_count(parts: &[Self]) -> usize {
+        parts.iter().take_while(|p| !matches!(p, Self::Included(_))).count()
+    }
+
     pub(crate) fn expression(reader: Reader<'_>, value: Expr) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
         let key = if let Some(element) = ty.record_element() {
@@ -460,7 +465,7 @@ impl Writer<'_> {
         let TupleIndex { id, name, tablet, parent, .. } = index;
         let rel = base.oid;
         let columns = self.read.attributes(rel)?;
-        let key_count = index.parts.iter().take_while(|p| !matches!(p, IndexPart::Included(_))).count();
+        let key_count = IndexPart::key_count(index.parts);
         let mut exprs = Vec::new();
         let mut keys = Vec::new();
         for part in index.parts {
