@@ -1181,7 +1181,10 @@ impl Session {
 
     fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
         let text = match value {
-            VariableValue::Reference(name, scope) => self.variable(name, scope, global)?.to_string(),
+            VariableValue::Reference(name, scope) => match self.variable(name, scope, global)? {
+                Setting::Charset(None) => return Ok(Some(Input::Null)),
+                value => value.to_string(),
+            },
             VariableValue::Default => return Ok(None),
             VariableValue::Null => return Ok(Some(Input::Null)),
             VariableValue::Integer(value) => value.to_string(),
@@ -1592,6 +1595,7 @@ fn sql_value(value: &Setting) -> error::Result<(Oid, ScalarValue)> {
                     .map_err(|_| sql_error::invalid_row())?,
             ),
         },
+        Setting::Charset(None) => (Oid::TEXT, ScalarValue::NULL),
         Setting::Text(value) => (Oid::TEXT, system_view::text(value.as_bytes())),
         other => (Oid::TEXT, system_view::text(other.to_string())),
     })

@@ -166,6 +166,15 @@ impl Session {
         if nodes.is_empty() {
             return Ok(None);
         }
+        // SET parses bare values as identifiers. Only an unquoted NULL
+        // denotes a missing charset, and other settings keep their text.
+        if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection)
+            && nodes[0].kind() == parser::NodeKind::Ident
+            && !parser::query::identifier_is_quoted(&nodes[0])
+            && nodes[0].as_text().eq_ignore_ascii_case(b"null")
+        {
+            return super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration);
+        }
         let mut parts = Vec::new();
         for node in nodes {
             let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;

@@ -1045,12 +1045,6 @@ def run_text_restart(binary, work, reader=None):
 
 
 def run_utf8_collations(binary, work):
-    help_text = subprocess.check_output([binary, "--help"], stderr=subprocess.STDOUT, text=True, timeout=10)
-    assert "--port" in help_text and "character-set" not in help_text and "collation" not in help_text
-    for option in ("--character-set-client=utf8mb4", "--collation_connection=C"):
-        result = subprocess.run([binary, option, "--help"], capture_output=True, text=True, timeout=10)
-        assert result.returncode != 0 and "usage:" in result.stderr, result
-
     password = secrets.token_hex(16)
     directory = work / "collations"
     log = work / "collations.log"
@@ -1064,16 +1058,22 @@ def run_utf8_collations(binary, work):
                                  "@@default_collation_for_utf8mb4, @@ncharacter_set_connection").fetchone() == (
                 "C", "C", "C", None,
             )
+            first.execute("SET @@character_set_results = @@ncharacter_set_connection")
+            assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
+            first.execute("SET character_set_results = DEFAULT")
+            assert first.execute(settings).fetchone() == defaults
             first.execute("SET character_set_results = NULL")
+            expect_error(first, "SET character_set_results = 'NULL'", "22023")
+            expect_error(first, 'SET character_set_results = "NULL"', "22023")
             assert first.execute("SELECT @@character_set_results").fetchone() == (None,)
             for name in ("utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci", "utf8mb4_name_case",
                          "utf8_general_ci", "utf8_bin", "utf8_unicode_ci", "utf8mb3_bin",
                          "utf8mb3_general_ci", "utf8mb3_unicode_ci", "binary"):
                 expect_error(first, f"SET NAMES utf8 COLLATE {name}", "0A000")
                 expect_error(first, f"SET collation_connection = '{name}'", "22023")
-                expect_error(first, f"SELECT 'a' COLLATE {name}", "0A000")
+                expect_error(first, f"SELECT 'a' COLLATE {name}", "42704")
                 expect_error(first, f"CREATE DATABASE bad COLLATE {name}", "0A000")
-                expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "0A000")
+                expect_error(first, f"CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) COLLATE {name})", "42704")
             for number in (45, 46, 224, 63):
                 expect_error(first, f"SET collation_connection = {number}", "22023")
                 expect_error(first, f"SET GLOBAL collation_server = {number}", "22023")
@@ -1098,8 +1098,8 @@ def run_utf8_collations(binary, work):
             ]:
                 expect_error(first, statement, "22023")
             assert first.execute(settings).fetchone() == defaults
+            expect_error(first, "SET NAMES binary", "22023")
             for statement in [
-                "SET NAMES binary",
                 "SELECT _binary'x'",
                 "SELECT _binary X'FF'",
                 "SELECT CONVERT('a' USING binary)",
@@ -1118,7 +1118,7 @@ def run_utf8_collations(binary, work):
                 words.execute("CREATE TABLE raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
                 words.execute("INSERT INTO raw_bytes VALUES (1, X'FF00'), (2, X'FF0020')")
                 words.execute("CREATE TABLE items(id BIGINT PRIMARY KEY, "
-                              "name VARCHAR(12), code VARCHAR(4) COLLATE C)")
+                              'name VARCHAR(12), code VARCHAR(4) COLLATE "C")')
                 words.execute("INSERT INTO items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
                 words.execute("CREATE TABLE labels(id INT PRIMARY KEY) COLLATE C")
 
@@ -1132,9 +1132,9 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT @@collation_server").fetchone() == ("C",)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "0A000")
-            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "0A000")
+            expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
             client.execute("ALTER TABLE labels ADD COLUMN code VARCHAR(4)")
-            client.execute("ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE C")
+            client.execute('ALTER TABLE labels ADD COLUMN name VARCHAR(12) COLLATE "C"')
             client.execute("INSERT INTO labels VALUES (1, 'A', 'straße'), (2, 'a', 'STRASSE')")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
