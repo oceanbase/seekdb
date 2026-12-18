@@ -550,6 +550,11 @@ pub(crate) fn explicit(
     if modifiers.is_empty() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         return Ok(value);
     }
+    // An explicit unknown literal is still awaiting its surrounding
+    // type context, including the final text coercion of view outputs.
+    if builtin == Oid::UNKNOWN && modifiers.is_empty() && value.argument_type().oid() == Oid::UNKNOWN {
+        return Ok(value);
+    }
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
     }

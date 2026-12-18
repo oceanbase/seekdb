@@ -360,6 +360,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     sql.push_str(&parts.join(op));
                 }
+                SetInput::Values { rows, .. } if self.pretty && self.scopes.len() > 1 => {
+                    sql.push_str(&self.values(rows, q.projection.len())?);
+                }
                 SetInput::Values { rows, .. } => {
                     let targets = labels.unwrap_or(&q.projection);
                     if targets.is_empty() {
@@ -386,6 +389,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
                 let mut text = self.expr(&target.expression)?;
+                if self.pretty && target.expression.argument_type().oid() == sql_types::Oid::UNKNOWN {
+                    if let Some(ty) = &target.sql_type {
+                        text.push_str(&format!("::{}", self.resolver.format_type(ty.oid(), Some(ty.typmod()))?));
+                    }
+                }
                 if self.pretty && (matches!(&target.expression, Expr::Collate { .. })
                     || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
                 {
@@ -395,7 +403,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 let label = labels.and_then(|list| list.get(i)).unwrap_or(target);
                 let alias = display_name(&label.display_name, self.pretty)?;
-                if label.explicit_alias || text.rsplit('.').next() != Some(alias.as_str()) {
+                if label.explicit_alias || (text.rsplit('.').next() != Some(alias.as_str())
+                    && !(self.pretty && label.display_name.as_ref() == b"?column?")) {
                     text.push_str(&format!(" AS {alias}"));
                 }
                 columns.push(text);
@@ -447,9 +456,32 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         }
         let mut tuples = Vec::new();
         for cells in rows.chunks(width) {
-            tuples.push(format!("({})", self.args(cells)?));
+            let tuple = if self.pretty {
+                cells.iter().map(|cell| self.values_field(cell)).collect::<Result<Vec<_>>>()?.join(",")
+            } else {
+                self.args(cells)?
+            };
+            tuples.push(format!("({tuple})"));
         }
         Ok(format!("VALUES {}", tuples.join(", ")))
+    }
+
+    fn values_field(&mut self, mut cell: &'a Expr) -> Result<String> {
+        // VALUES resolves a common result type. Retain typmods on the
+        // original inputs even when the common type has no modifier.
+        while let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
+            operands, return_type, .. } = cell
+        {
+            let [arg] = operands.as_ref() else { break };
+            if return_type.typmod() < 0 && arg.sql_type().is_some_and(|ty| ty.oid() == return_type.oid()) {
+                cell = arg;
+            } else if return_type.oid() == sql_types::Oid::NUMERIC && matches!(arg, Expr::SignedInteger { .. }) {
+                cell = arg;
+            } else {
+                break;
+            }
+        }
+        self.expr(cell)
     }
 
     fn source(&mut self, id: SourceId) -> Result<String> {
@@ -458,28 +490,43 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Source::Table(index) => {
                 let entry = q.relations.get(index.0).ok_or(Error::InvalidCatalog)?;
                 let mut sql = match entry {
-                    RangeTableEntry::Table(t) if self.pretty && self.alias(0, index.0)?.is_none() => {
+                    RangeTableEntry::Table(t) if self.pretty => {
                         let mut sql = self.resolver.relation_label(t.id)?.ok_or(Error::InvalidCatalog)?;
                         if t.only { sql.insert_str(0, "ONLY "); }
-                        if let Some(alias) = &t.alias {
+                        let alias = self.visible_alias(0, index.0)?;
+                        if t.alias.is_some() || alias != display_name(&t.name, true)? {
                             sql.push(' ');
-                            sql.push_str(&display_name(alias, true)?);
+                            sql.push_str(&alias);
                         }
                         sql
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
+                    RangeTableEntry::Derived { query, .. } if self.pretty => {
+                        let body = self.select(query, None)?.replace('\n', "\n        ");
+                        format!("( {body})")
+                    }
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
                     RangeTableEntry::Values { column_types, cells, .. } => {
                         format!("({})", self.values(cells, column_types.len())?)
                     }
                     _ => return Err(Error::UnsupportedView),
                 };
-                if let Some(alias) = self.alias(0, index.0)? {
+                if self.pretty {
+                    if !matches!(entry, RangeTableEntry::Table(_)) && !entry.visible_name().is_empty() {
+                        sql.push(' ');
+                        sql.push_str(&self.visible_alias(0, index.0)?);
+                    }
+                } else if let Some(alias) = self.alias(0, index.0)? {
                     sql.push_str(&format!(" AS {alias}"));
                 }
                 if let RangeTableEntry::Derived { column_aliases, .. } = entry {
-                    sql.push_str(&names(column_aliases)?);
+                    if self.pretty && !column_aliases.is_empty() {
+                        let labels = column_aliases.iter().map(|n| display_name(n, true)).collect::<Result<Vec<_>>>()?;
+                        sql.push_str(&format!("({})", labels.join(", ")));
+                    } else {
+                        sql.push_str(&names(column_aliases)?);
+                    }
                 }
                 Ok(sql)
             }
@@ -509,12 +556,38 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         }
     }
 
+    // Reserve outer names first. A renamed inner table may now shadow a
+    // correlated reference even if its original alias was unambiguous.
+    fn visible_alias(&self, levels: usize, index: usize) -> Result<String> {
+        let depth = self.scopes.len().checked_sub(levels).ok_or(Error::InvalidCatalog)?;
+        let mut used = std::collections::BTreeSet::new();
+        for (level, query) in self.scopes.iter().take(depth).enumerate() {
+            for (i, entry) in query.relations.iter().enumerate() {
+                let base = utf8(entry.visible_name())?;
+                let mut candidate = base.to_owned();
+                let mut suffix = 0;
+                while !used.insert(candidate.clone()) {
+                    suffix += 1;
+                    candidate = format!("{base}_{suffix}");
+                }
+                if level + 1 == depth && i == index {
+                    return display_name(candidate.as_bytes(), true);
+                }
+            }
+        }
+        Err(Error::InvalidCatalog)
+    }
+
     // Give multi-relation and correlated scopes stable, unambiguous aliases
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
         if let Some(qualified) = self.plan_aliases {
             return qualified.then(|| display_name(q.relations[index].visible_name(), true)).transpose();
+        }
+        if self.pretty {
+            return (q.relations.len() > 1 || self.scopes.len() > 1)
+                .then(|| self.visible_alias(levels, index)).transpose();
         }
         if self.show_operators && self.scopes.len() - levels == 1 && q.relations.len() == 1 {
             return Ok(None);
@@ -740,6 +813,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("({lhs} {} {rhs})", self.comparison_symbol(*operator)?)
             }
             NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
+            Exists { query, negated } if self.pretty => format!("{}(EXISTS {})", not(*negated), self.expr(query)?),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
             Logical { operator, operands } => {
                 let separator = match operator {
@@ -829,11 +903,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::Row(values) => format!("({})", self.args(values)?),
             Expr::Subquery { index, kind, .. } => {
                 let q = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidCatalog)?;
-                format!(
-                    "{}({})",
-                    if *kind == query::SubqueryKind::Array { "ARRAY" } else { "" },
-                    self.select(q, None)?
-                )
+                let mut body = self.select(q, None)?;
+                if self.pretty {
+                    body = format!(" {}", body.replace('\n', "\n        "));
+                }
+                let prefix = if *kind == query::SubqueryKind::Array { "ARRAY" } else { "" };
+                format!("{prefix}({body})")
             }
             Expr::Quantified { query, any } => {
                 format!("{} {}", if *any { "ANY" } else { "ALL" }, self.expr(query)?)
@@ -930,6 +1005,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
                     let input = operands.first().ok_or(Error::InvalidCatalog)?;
+                    if self.pretty && result.typmod() >= 0 {
+                        if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
+                            operands, return_type, .. } = input {
+                            if return_type.oid() == result.oid() && return_type.typmod() < 0 {
+                                if let [literal @ Expr::Literal(_)] = operands.as_ref() {
+                                    return Ok(format!("{}::{ty}", self.expr(literal)?));
+                                }
+                            }
+                        }
+                    }
                     let text = self.expr(input)?;
                     match input {
                         Expr::Null => format!("NULL::{ty}"),
