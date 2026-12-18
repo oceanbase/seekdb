@@ -354,6 +354,56 @@ fn altering_one_role_does_not_block_another_role() {
 }
 
 #[test]
+fn reassign_waits_for_the_table_without_blocking_unrelated_ddl() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE donor", "CREATE ROLE dest", "CREATE TABLE moving(i int)",
+        "ALTER TABLE moving OWNER TO donor", "BEGIN", "LOCK TABLE moving IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "REASSIGN OWNED BY donor TO dest")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "SET LOCAL lock_timeout='2s'").unwrap();
+    query(&mut holder, "CREATE ROLE separate_role").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moving'").unwrap(),
+        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='dest'").unwrap());
+}
+
+#[test]
+fn reassign_rolls_back_database_transfer_when_a_local_lock_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE donor", "CREATE ROLE dest", "CREATE DATABASE moving_db OWNER donor",
+        "CREATE TABLE moving(i int)", "ALTER TABLE moving OWNER TO donor", "BEGIN",
+        "LOCK TABLE moving IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "BEGIN").unwrap();
+    query(&mut waiter, "SAVEPOINT pre").unwrap();
+    query(&mut waiter, "SET LOCAL lock_timeout='100ms'").unwrap();
+    let err = query(&mut waiter, "REASSIGN OWNED BY donor TO dest").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+    query(&mut waiter, "ROLLBACK TO pre").unwrap();
+    query(&mut waiter, "COMMIT").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let donor = query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap();
+    assert_eq!(query(&mut holder, "SELECT datdba FROM pg_database WHERE datname='moving_db'").unwrap(), donor);
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moving'").unwrap(), donor);
+    query(&mut holder, "DROP ROLE dest").unwrap();
+}
+
+#[test]
 fn reassign_owned_checks_all_sources_before_the_destination() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

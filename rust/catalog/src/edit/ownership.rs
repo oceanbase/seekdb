@@ -111,17 +111,17 @@ impl Reader<'_> {
 
 impl CatalogEdit<'_> {
     pub fn prepare_drop_owned(&self, names: &[&str]) -> Result<Vec<ObjectAddress>, Error> {
-        self.edit_owned(names, None)
+        self.edit_owned(names, None, self.snapshot)
     }
 
-    pub fn reassign_owned(&self, names: &[&str], to: &str) -> Result<(), Error> {
-        self.edit_owned(names, Some(to))?;
+    pub fn reassign_owned(&self, names: &[&str], to: &str, selected: &dyn View) -> Result<(), Error> {
+        self.edit_owned(names, Some(to), selected)?;
         Ok(())
     }
 
     // Validate every source before changing any object. A source requires
     // inherited privileges, whereas the destination requires SET ROLE.
-    fn edit_owned(&self, names: &[&str], to: Option<&str>) -> Result<Vec<ObjectAddress>, Error> {
+    fn edit_owned(&self, names: &[&str], to: Option<&str>, selected: &dyn View) -> Result<Vec<ObjectAddress>, Error> {
         let writer = self.writer();
         let read = writer.read;
         let mut sources = BTreeSet::new();
@@ -153,12 +153,19 @@ impl CatalogEdit<'_> {
 
         let mut roots = BTreeSet::new();
         let mut grants = BTreeSet::new();
-        for edge in read.all::<SharedDependency>()? {
+        // Keep the dependency scan fixed across object-lock waits and retries.
+        // Objects acquired by a source after this scan belong to a later command.
+        for edge in self.catalog.local(selected).all::<SharedDependency>()? {
             let database = edge.dbid == Oid::INVALID && edge.classid == Database::DEF.oid;
             if (edge.dbid != Oid(read.db.0) && !database)
                 || edge.refclassid != Role::DEF.oid
                 || !sources.contains(&edge.refobjid)
                 || target == Some(edge.refobjid)
+            {
+                continue;
+            }
+            if target.is_some() && edge.deptype == "o" && selected.version() != read.snapshot.version()
+                && read.get::<SharedDependency>(edge._key)?.as_ref() != Some(&edge)
             {
                 continue;
             }
@@ -202,7 +209,7 @@ impl CatalogEdit<'_> {
             kind if kind == Class::DEF.oid => {
                 let row = self.lock_relation_path(read.require::<Class>(id)?, AccessExclusive)?;
                 if let Some(owner) = target {
-                    writer.transfer_relation(row, owner)?;
+                    self.reassign_relation(&row, owner)?;
                 }
             }
             kind if kind == TypeDefinition::DEF.oid => {
@@ -214,7 +221,7 @@ impl CatalogEdit<'_> {
                     }
                     let class = self.lock_relation_path(class, AccessExclusive)?;
                     if let Some(owner) = target {
-                        writer.transfer_relation(class, owner)?;
+                        self.reassign_relation(&class, owner)?;
                     }
                     return Ok(());
                 }
@@ -224,6 +231,7 @@ impl CatalogEdit<'_> {
                     self.lock_scalar_type(&self.bound_type(multi)?, AccessExclusive)?;
                 }
                 if let Some(owner) = target {
+                    writer.pin_owner(owner)?;
                     writer.transfer_type(id, owner)?;
                 }
             }
@@ -250,6 +258,7 @@ impl CatalogEdit<'_> {
                 let row = self.lock_statistics(id)?;
                 if let Some(owner) = target {
                     let mut next = row.clone();
+                    writer.pin_owner(owner)?;
                     next.stxowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
@@ -259,6 +268,7 @@ impl CatalogEdit<'_> {
                 self.lock_record(&row, ObjectLockKind::Publication, AccessExclusive)?;
                 if let Some(owner) = target {
                     let mut next = row.clone();
+                    writer.pin_owner(owner)?;
                     next.pubowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
@@ -266,6 +276,18 @@ impl CatalogEdit<'_> {
             _ => return Err(Error::InvalidCatalog),
         }
         Ok(())
+    }
+
+    fn reassign_relation(&self, class: &Class, owner: Oid) -> Result<(), Error> {
+        // Column ACLs can change without updating pg_class, and a row type
+        // has its own ACL lock. Read the dependent rows after both locks.
+        if class.reltype != Oid::INVALID {
+            self.lock_scalar_type(&self.bound_type(class.reltype)?, AccessExclusive)?;
+        }
+        self.writer().pin_owner(owner)?;
+        let snapshot = self.tx.view()?;
+        let writer = Writer { read: self.catalog.local(snapshot.as_ref()), tx: self.tx };
+        writer.transfer_relation(writer.read.require::<Class>(class.oid)?, owner)
     }
 
     fn edit_record_owner<T: OwnedRecord + AclRecord>(
@@ -280,6 +302,7 @@ impl CatalogEdit<'_> {
         self.lock_record(&old, kind, AccessExclusive)?;
         if let Some(owner) = target {
             let mut next = old.clone();
+            writer.pin_owner(owner)?;
             assign(&mut next, owner);
             writer.transfer_acl(&old, &mut next)?;
             writer.change_owned(Some(&old), Some(&next))?;

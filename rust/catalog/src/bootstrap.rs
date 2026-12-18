@@ -291,7 +291,7 @@ impl Writer<'_> {
         // as createdb() does before recordDependencyOnOwner(). Failure rolls
         // back the unique index entry with the rest of the statement.
         self.insert(&Database::new(Oid(id.0), name.into(), owner))?;
-        self.pin_database_owner(owner)?;
+        self.pin_owner(owner)?;
         self.insert(&SharedDependency {
             _key: id.0.into(),
             dbid: Oid::INVALID,

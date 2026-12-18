@@ -379,6 +379,18 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
+    // As in shdepLockAndCheckObject, recheck the original OID after waiting,
+    // never a replacement with the same name. The bootstrap owner is pinned.
+    pub(crate) fn pin_owner(self, owner: Oid) -> Result<(), Error> {
+        if owner != role::SUPERUSER {
+            ClusterCatalog.edit(self.tx, self.read.snapshot)
+                .lock_role(owner, catalog_storage::ObjectLockMode::AccessShare)?;
+            let snapshot = self.tx.view()?;
+            ClusterCatalog.shared(snapshot.as_ref()).get::<Role>(owner)?.ok_or(Error::RoleNotFound)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn transfer_type(self, id: Oid, owner: Oid) -> Result<(), Error> {
         let row = self.read.require::<TypeDefinition>(id)?;
         if row.typtype == "r" {

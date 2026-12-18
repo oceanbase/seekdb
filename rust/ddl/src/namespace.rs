@@ -129,21 +129,40 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
-        // Resolve before waiting for other catalog writers. A drop/recreate
-        // under the same name must never substitute a different role.
-        let snapshot = self.storage.view()?;
-        let before = self.catalog.resolver(snapshot.as_ref());
-        let ids = before.reassign_role_ids(self.actor, roles, to)?;
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| {
-            let current = catalog.resolver();
-for (name, id) in roles.iter().copied().chain([to]).zip(ids) {
-                if current.role_id(name)? != id {
-                    return Err(catalog::Error::MissingMember("role", name.into()).into());
+        // A dependency scan does not serialize unrelated catalog editors.
+        // Keep role identities across retries if a local object's definition changes.
+        let selected = self.storage.view()?;
+        let ids = self.catalog.resolver(selected.as_ref()).reassign_role_ids(self.actor, roles, to)?;
+        let mut retries = 0;
+        loop {
+            let result = self.storage.with_savepoint(|| {
+                let snapshot = self.storage.view()?;
+                let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                    .with_search_path(self.path).as_role(self.actor)?;
+                let check_roles = |read: catalog::Resolver<'_, '_>| -> error::Result<()> {
+                    for (name, &id) in roles.iter().copied().chain([to]).zip(&ids) {
+                        if read.role_id(name)? != id {
+                            return Err(catalog::Error::MissingMember("role", name.into()).into());
+                        }
+                    }
+                    Ok(())
+                };
+                check_roles(edit.resolver())?;
+                edit.reassign_owned(roles, to, selected.as_ref())?;
+                let current = self.storage.view()?;
+                check_roles(self.catalog.resolver(current.as_ref()))
+            });
+            match result {
+                Err(err) if matches!(err.downcast_ref::<catalog::Error>(),
+                    Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) => {
+                    if retries == 8 {
+                        return Err(catalog::Error::TupleUpdated.into());
+                    }
+                    retries += 1;
                 }
+                other => return other,
             }
-            Ok(catalog.reassign_owned(roles, to)?)
-        })
+        }
     }
 
     pub fn drop_owned(

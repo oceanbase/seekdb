@@ -58,18 +58,6 @@ impl Reader<'_> {
 }
 
 impl Writer<'_> {
-    // As in shdepLockAndCheckObject, recheck the original OID after waiting,
-    // never a replacement with the same name. The bootstrap owner is pinned.
-    pub(crate) fn pin_database_owner(self, owner: Oid) -> Result<(), Error> {
-        if owner != role::SUPERUSER {
-            ClusterCatalog.edit(self.tx, self.read.snapshot)
-                .lock_role(owner, catalog_storage::ObjectLockMode::AccessShare)?;
-            let snapshot = self.tx.view()?;
-            ClusterCatalog.shared(snapshot.as_ref()).get::<Role>(owner)?.ok_or(Error::RoleNotFound)?;
-        }
-        Ok(())
-    }
-
     // A concurrent owner or ACL update must not be overwritten with a stale
     // copy of pg_database. Check the selected tuple's version after waiting,
     // even if a second update restored its original values.
@@ -86,7 +74,7 @@ impl Writer<'_> {
         after.datdba = owner;
         self.transfer_acl(&db, &mut after)?;
         self.change(Some(&db), Some(&after))?;
-        self.pin_database_owner(owner)?;
+        self.pin_owner(owner)?;
         let edge = self.read.require::<SharedDependency>(i64::from(db.oid))?;
         let next = SharedDependency { refobjid: owner, ..edge.clone() };
         self.change(Some(&edge), Some(&next))
