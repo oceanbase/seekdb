@@ -296,6 +296,21 @@ impl<'s, 'p> Resolver<'s, 'p> {
                 .map_err(|_| Error::InvalidCatalog)?;
             let [mut expr] = exprs.try_into().map_err(|_| Error::InvalidCatalog)?;
             for id in expr.called_functions() { self.require_execute(id)?; }
+            // Row policies are compiled per statement and evaluated by the
+            // storage expression evaluator, which has no session identity.
+            fn bind_identity(expr: &mut query::Expr, user: &str) {
+                use sql_types::postgres::routines::{Implementation,SessionFunction};
+                if let query::Expr::Call { function, return_type, .. } = expr {
+                    if matches!(function.implementation(), Some(Implementation::Session(SessionFunction::User))) {
+                        *expr = query::Expr::Literal(Box::new(query::Literal {
+                            bytes: user.as_bytes().into(), return_type: return_type.clone(), form: query::LiteralForm::Text,
+                        }));
+                        return;
+                    }
+                }
+                expr.for_each_child_mut(|child| bind_identity(child,user));
+            }
+            bind_identity(&mut expr,self.path.user);
             table.virtual_columns().expand_row(&mut expr);
             Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
         };

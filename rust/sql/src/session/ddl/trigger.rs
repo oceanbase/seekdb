@@ -144,6 +144,17 @@ pub(super) fn execute(
 }
 
 impl Session {
+    pub(crate) fn evaluate_rule(
+        &self, tx: &engine::Transaction, expression: &scalar::PhysicalExpr, row: &[values::ScalarValue],
+    ) -> error::Result<values::ScalarValue> {
+        let mut access = self.read_access()?;
+        access.owner = Some(tx);
+        access.snapshot = self.instance.engine().snapshot(Some(tx))?;
+        super::super::functions::Calls::new(self, &access).evaluate(|context| {
+            Ok(expression.evaluate_with_context(row,context)?)
+        })
+    }
+
     pub(in crate::session) fn prepare_row_actions(
         &self,
         access: &crate::rows::Access<'_>,
@@ -162,7 +173,7 @@ impl Session {
                 let mut fields = Vec::new();
                 for (old, mut expr) in rule.fields {
                     source.virtual_columns().expand_row(&mut expr);
-                    let program = crate::compile_row_expression(&expr, &ids)?;
+                    let program = codegen::row_expression(&expr, &ids).map_err(|_| sql_error::unsupported())?;
                     fields.push((old, program));
                 }
                 if let Some(dest) = rule.target {

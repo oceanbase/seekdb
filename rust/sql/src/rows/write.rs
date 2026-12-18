@@ -50,7 +50,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<AfterRow>,
-    pub(crate) suppress: Vec<(bool, row_store::RowExpression)>,
+    pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) return_images: bool,
@@ -76,10 +76,10 @@ pub(crate) struct RowAction<'a> {
 }
 
 pub(crate) enum RowInput {
-    Delete { slot: usize, key: row_store::RowExpression, seen: std::collections::HashSet<i64> },
+    Delete { slot: usize, key: std::sync::Arc<scalar::PhysicalExpr>, seen: std::collections::HashSet<i64> },
     Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
     Projection(Vec<(usize, usize)>),
-    Rule(Vec<(usize, bool, row_store::RowExpression)>),
+    Rule(Vec<(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)>),
 }
 
 /// Project a transition row as soon as it is available. For a loop whose
@@ -220,7 +220,7 @@ impl Writer<'_> {
             }
             let (row, plan) = match &mut action.input {
                 RowInput::Delete { slot, key, seen } => {
-                    let Some(value) = key.evaluate(old)?.as_i64().map_err(scalar::Error::from)? else { continue };
+                    let Some(value) = self.session.evaluate_rule(self.tx, key, old)?.as_i64().map_err(scalar::Error::from)? else { continue };
                     // A join can match the same target row through several
                     // source rows. Each matching key drives one inner scan.
                     if !seen.insert(value) { continue; }
@@ -238,7 +238,7 @@ impl Writer<'_> {
                 RowInput::Rule(fields) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
                     for (dest, prior, program) in fields.iter() {
-                        row[*dest] = program.evaluate(if *prior { old } else { new })?;
+                        row[*dest] = self.session.evaluate_rule(self.tx, program, if *prior { old } else { new })?;
                     }
                     action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
@@ -559,7 +559,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = normalized.as_ref();
         for (prior, condition) in &self.writer.suppress {
             let new = dest.parent_values(after)?;
-            if condition.evaluate(if *prior { old } else { &new })? == ScalarValue::boolean(true) {
+            if self.writer.session.evaluate_rule(self.writer.tx, condition, if *prior { old } else { &new })? == ScalarValue::boolean(true) {
                 return Ok(false);
             }
         }
