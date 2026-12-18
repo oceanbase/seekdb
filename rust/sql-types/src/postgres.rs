@@ -221,11 +221,11 @@ types! {
     BPCHAR = 1042, "bpchar", -1;
     VARCHAR = 1043, "varchar", -1;
     DATE = 1082, "date", 4;
-    TIME = 1083, "time", 8, catalog_only;
+    TIME = 1083, "time", 8;
     TIMESTAMP = 1114, "timestamp", 8;
     TIMESTAMPTZ = 1184, "timestamptz", 8;
     INTERVAL = 1186, "interval", 16;
-    TIME_WITH_TIME_ZONE = 1266, "timetz", 12, catalog_only;
+    TIME_WITH_TIME_ZONE = 1266, "timetz", 12;
     NUMERIC = 1700, "numeric", -1;
     REGPROCEDURE = 2202, "regprocedure", 4;
     REGOPERATOR = 2204, "regoperator", 4;

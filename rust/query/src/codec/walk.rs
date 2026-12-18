@@ -60,6 +60,7 @@ impl<C: Catalog> Context<'_, C> {
                 }
                 RangeTableEntry::Derived { query, .. } => Slot::Output(query.projection.len()),
                 RangeTableEntry::Values { column_types, .. } => Slot::Output(column_types.len()),
+                RangeTableEntry::Generator { columns, function_source: true, .. } => Slot::Output(columns.len()),
                 RangeTableEntry::CommonTable { reference, .. } => {
                     let width = self
                         .levels
@@ -131,6 +132,14 @@ impl<C: Catalog> Context<'_, C> {
                     ..
                 } => self.query(query)?,
                 RangeTableEntry::Values { cells, .. } => self.expressions(cells)?,
+                RangeTableEntry::Generator { argument, columns, ordinality, function_source: true, .. } => {
+                    self.expr(argument)?;
+                    if columns.len() != argument.output_fields().len().max(1) + usize::from(*ordinality)
+                        || columns.iter().any(Vec::is_empty)
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                }
                 _ => return Err(Error::Unsupported),
             }
         }

@@ -576,6 +576,23 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         format!("{prefix}( {body})")
                     }
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
+                    RangeTableEntry::Generator { argument, cast, ordinality, columns, .. } => {
+                        let mut text = self.expr(argument)?;
+                        if *cast {
+                            let ty = argument.sql_type().ok_or(Error::InvalidCatalog)?;
+                            let target = self.resolver.format_type(ty.oid(), Some(ty.typmod()))?;
+                            if let Expr::Call { function: Function::Procedure(p), .. } = argument {
+                                if p.operator.is_some() {
+                                    text = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(&text).to_owned();
+                                }
+                            }
+                            text = format!("CAST({text} AS {target})");
+                        }
+                        if *ordinality { text.push_str(" WITH ORDINALITY"); }
+                        let names = columns.iter().map(|n| display_name(n, self.pretty)).collect::<Result<Vec<_>>>()?;
+                        joined_columns = Some(format!("({})", names.join(", ")));
+                        text
+                    }
                     RangeTableEntry::Values { column_types, cells, .. } => {
                         format!("({})", self.values(cells, column_types.len())?)
                     }
@@ -763,7 +780,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 display_name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name, quote_minimally)?
             }
             (RangeTableEntry::Values { .. }, ColumnIdentity::Output(i)) => format!("column{}", i.0 + 1),
-            (RangeTableEntry::Generator { .. } | RangeTableEntry::JsonTable(_), _) =>
+            (RangeTableEntry::Generator { columns, .. }, ColumnIdentity::Output(i)) =>
+                display_name(columns.get(i.0).ok_or(Error::InvalidCatalog)?, quote_minimally)?,
+            (RangeTableEntry::JsonTable(_), _) =>
                 return Err(Error::UnsupportedView),
             _ => return Err(Error::InvalidCatalog),
         };
@@ -1021,11 +1040,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
 
-            Expr::StatementTimestamp { with_zone: true, precision, .. }
-                if self.pretty && precision.digits() == 6 => "now()".into(),
-            Expr::StatementTimestamp { with_zone, precision, .. } => {
+            Expr::StatementTimestamp { with_zone: true, keyword: false, .. } if self.pretty => "now()".into(),
+            Expr::StatementTimestamp { with_zone, precision, explicit_precision, .. } => {
                 let keyword = if *with_zone { "CURRENT_TIMESTAMP" } else { "LOCALTIMESTAMP" };
-                format!("{keyword}({})", precision.digits())
+                if self.pretty && !explicit_precision { keyword.into() } else { format!("{keyword}({})", precision.digits()) }
             }
             Expr::Column(c) => self.column(c, 0)?,
             Expr::OuterColumn { value, levels } => self.column(value, *levels)?,
@@ -1172,6 +1190,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() && (self.pretty || !self.show_operators) => format!("{text}::{ty}"),
+                        Expr::Call { function: Function::Procedure(p), .. } if self.pretty && p.operator.is_some() => format!("{text}::{ty}"),
                         _ => format!("({text})::{ty}"),
                     }
                 }
@@ -1191,6 +1210,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     } else {
                         let proc = self.resolver.reader.require::<Proc>(p.oid)?;
                         match proc.proname.as_str() {
+                            "current_user" | "session_user" | "user" | "system_user" | "current_role"
+                            | "current_catalog" | "current_schema" | "current_date" | "current_time" | "localtime"
+                                if self.pretty && operands.is_empty() => proc.proname.to_ascii_uppercase(),
+                            "current_time" | "localtime" => format!("{}({})", proc.proname.to_ascii_uppercase(), self.args(operands)?),
+                            "pg_collation_for" => format!("COLLATION FOR ({})", self.args(operands)?),
                             "current_user" | "session_user" => proc.proname,
                             "substring" => match operands.as_ref() {
                                 [s, start] => format!("SUBSTRING({} FROM {})", self.expr(s)?, self.expr(start)?),

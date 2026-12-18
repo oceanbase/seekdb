@@ -428,7 +428,7 @@ peg::parser! {
             / enabled(mode.postgres) name:name_keyword() &"("
                 enabled(sql_types::postgres::identifier::type_function_keyword(&name.text)) { vec![name] }
             / quiet!{ name:name_keyword() enabled(keyword_function(&name.text)) { vec![name] } }
-            / enabled(mode.postgres) &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog"))
+            / enabled(mode.postgres) &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog") / kw("user") / kw("system_user"))
                 name:name_keyword() { vec![name] }
             / start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
                 enabled(["int2","int4","int8","float4","float8","numeric","varchar"].iter().any(|s|name.eq_ignore_ascii_case(s)))
@@ -570,6 +570,16 @@ peg::parser! {
                 !(temporal_kind() (space()+ / "--" [b'\n'|b'\r'])? [b'\''|b'"'])
                 action:ident() operand:expr(level+1) "}" end:position!() _ {?
                 Node::odbc_escape(&action.text,operand,start,end)
+            }
+            / enabled(mode.postgres) depth(level) start:position!() kw("collation") kw("for")
+              "(" _ value:expr(level+1) ")" end:position!() _ {?
+                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("pg_collation_for".into()),vec![value]).expression(start,end)
+            }
+            / enabled(mode.postgres) start:position!() name:(kw("current_date") { "current_date" }
+                / kw("localtime") { "localtime" } / kw("current_time") { "current_time" })
+                arg:(enabled(name != "current_date") "(" _ value:number() ")" _ { value })? end:position!() {?
+                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(name.into()).at(start,start+name.len()),
+                    arg.into_iter().collect()).expression(start,end)
             }
             / depth(level) value:collection_expression(level+1) { value }
             / depth(level) value:date_function(level+1) { value }
@@ -1121,7 +1131,12 @@ peg::parser! {
         }
         rule table_collection(level: usize) -> Node = source:(
             kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
-            / enabled(mode.postgres) kw("lateral")? &(qualified_ident() ("." _ qualified_ident())? "(") value:atom(level) { (value,true) }
+            / enabled(mode.postgres) kw("lateral")? &(
+                qualified_ident() ("." _ qualified_ident())? "(" / kw("collation") kw("for")
+                / kw("current_date") / kw("current_timestamp") / kw("localtimestamp")
+                / kw("current_time") / kw("localtime") / kw("current_catalog") / kw("current_role")
+                / kw("current_schema") / kw("current_user") / kw("user") / kw("session_user") / kw("system_user")
+            ) value:atom(level) { (value,true) }
         ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
             columns:(enabled(source.1 && alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {
             let mut children=vec![source.0];

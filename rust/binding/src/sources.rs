@@ -649,6 +649,8 @@ impl<'sql> SourceInput<'sql> {
                         });
                     }
                     let relation = scope.register(RangeTableEntry::Generator {
+                            columns: columns.iter().map(|c| c.name.clone()).collect(),
+                            cast: table.argument.kind() == parser::NodeKind::Cast,
                             argument,
                             alias,
                             name: table.name,

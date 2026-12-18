@@ -53,7 +53,7 @@ pub(crate) enum OperandInput<'sql> {
     Field(Box<Self>, &'sql str),
     Record(Box<[Self]>),
     Temporal(crate::TemporalKind, &'sql [u8]),
-    StatementTimestamp { utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
+    StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
     Array(query::Function, Box<[Self]>),
     ArrayComparison(&'sql str, bool, Box<[Self]>),
     ArraySubquery(Box<Self>),
@@ -170,6 +170,8 @@ impl<'sql> OperandInput<'sql> {
             context.temporal_converter?;
             let with_zone = context.catalog_types && !utc && !node.is_local_timestamp();
             return Some(Self::StatementTimestamp {
+                keyword: !node.is_now_call(),
+                explicit_precision: node.timestamp_with_default_precision(7).is_some_and(|(_, p)| p != 7),
                 utc,
                 with_zone,
                 precision: sql_types::FractionalSecondsPrecision::new(precision)?,
@@ -257,9 +259,12 @@ impl<'sql> OperandInput<'sql> {
             if let [name] = path {
                 if context.catalog_types && !parser::query::identifier_is_quoted(name) {
                     let function = match name.as_text() {
-                        b"current_catalog" => Some("current_database"),
+                        b"current_catalog" => Some("current_catalog"),
                         b"current_schema" => Some("current_schema"),
-                        b"current_user" | b"user" | b"current_role" => Some("current_user"),
+                        b"current_user" => Some("current_user"),
+                        b"user" => Some("user"),
+                        b"current_role" => Some("current_role"),
+                        b"system_user" => Some("system_user"),
                         b"session_user" => Some("session_user"),
                         _ => None,
                     };
@@ -513,7 +518,9 @@ impl<'sql> OperandInput<'sql> {
                 let ty=if *kind==crate::TemporalKind::Date{sql_types::Oid::DATE.sql_type()}else{sql_types::SqlType::from_catalog(sql_types::Oid::TIMESTAMP,i32::from(scale),sql_types::Oid::INVALID).ok_or_else(sql_error::unsupported)?};
                 Expr::Literal(Box::new(query::Literal{bytes:value.to_le_bytes().into(),return_type:ty,form:query::LiteralForm::Temporal}))
             }
-            Self::StatementTimestamp{utc,with_zone,precision}=>Expr::StatementTimestamp{utc:*utc,with_zone:*with_zone,precision:*precision},
+            Self::StatementTimestamp { utc, with_zone, precision, keyword, explicit_precision } =>
+                Expr::StatementTimestamp { utc:*utc, with_zone:*with_zone, precision:*precision,
+                    keyword:*keyword, explicit_precision:*explicit_precision },
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {

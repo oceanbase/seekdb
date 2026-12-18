@@ -407,6 +407,10 @@ impl Node {
         self.timestamp_with_default_precision(0)
     }
 
+    pub fn is_now_call(&self) -> bool {
+        call_name(self.unparenthesized()).eq_ignore_ascii_case("now")
+    }
+
     pub fn is_local_timestamp(&self) -> bool {
         call_name(self.unparenthesized()) == "localtimestamp"
     }

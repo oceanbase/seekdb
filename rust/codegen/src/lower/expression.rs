@@ -325,7 +325,7 @@ impl<'a> Lowering<'a> {
             }
         }
         let node = match expression {
-            Expr::StatementTimestamp { utc, with_zone, precision } => {
+            Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
                 PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
             }

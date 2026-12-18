@@ -49,6 +49,16 @@ pub(crate) fn collation(call: &FunctionCall<'_>) -> Result<ScalarValue, Function
     call.text_result(rule.map_or("binary", |rule| rule.sql_name()))
 }
 
+pub(crate) fn pg_collation_for(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::Oid;
+    match call.argument_type(0)?.collation_oid() {
+        Oid::DEFAULT_COLLATION => call.text_result(r#""default""#),
+        Oid::C_COLLATION => call.text_result(r#""C""#),
+        Oid::POSIX_COLLATION => call.text_result(r#""POSIX""#),
+        _ => Ok(ScalarValue::NULL),
+    }
+}
+
 pub(crate) fn current_schema(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     if let Some(result) = call
         .context()

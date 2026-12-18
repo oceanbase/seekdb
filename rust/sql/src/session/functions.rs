@@ -379,6 +379,34 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
             (Version, []) => Ok(text("PostgreSQL 19.0 (seekdb)")),
             (Database, []) => Ok(text(self.session.instance.connection.as_ref()
                 .ok_or_else(sql_error::invalid_row)?.name())),
+            (SystemUser, []) => Ok(ScalarValue::NULL),
+            (CurrentDate, []) | (CurrentTime(_), [] | [_]) => {
+                let offset = self.clock.0.local_minus_utc();
+                let local = self.session.transaction_timestamp + i64::from(offset) * 1_000_000;
+                const DAY: i64 = 86_400_000_000;
+                let CurrentTime(with_zone) = function else {
+                    return Ok(ScalarValue::bigint(local.div_euclid(DAY)));
+                };
+                let precision = match arguments {
+                    [value] => value.as_i64().ok().flatten().filter(|p| (0..=6).contains(p))
+                        .ok_or_else(sql_error::unsupported)? as u32,
+                    _ => 6,
+                };
+                let step = 10_i64.pow(6 - precision);
+                let micros = (local.rem_euclid(DAY) + step / 2) / step * step;
+                let secs = micros / 1_000_000;
+                let mut result = format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+                if micros % 1_000_000 != 0 {
+                    result.push_str(format!(".{:06}", micros % 1_000_000).trim_end_matches('0'));
+                }
+                if with_zone {
+                    let abs = offset.unsigned_abs();
+                    result.push_str(&format!("{}{:02}", if offset < 0 { '-' } else { '+' }, abs / 3600));
+                    if abs % 3600 != 0 { result.push_str(&format!(":{:02}", abs / 60 % 60)); }
+                    if abs % 60 != 0 { result.push_str(&format!(":{:02}", abs % 60)); }
+                }
+                Ok(text(result))
+            }
             (User, []) => Ok(text(self.session.settings.current_user())),
             (SessionUser, []) => Ok(text(self.session.settings.session_user())),
             (UserById, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;

@@ -32,6 +32,8 @@ pub enum Expr {
     Null,
     Literal(Box<Literal>),
     StatementTimestamp {
+        keyword: bool,
+        explicit_precision: bool,
         utc: bool,
         with_zone: bool,
         precision: sql_types::FractionalSecondsPrecision,

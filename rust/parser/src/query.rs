@@ -524,7 +524,13 @@ impl Node {
         }
         let call = collection_table_expression(self).unparenthesized();
         if self.value != 0 {
-            let (_, name, _) = call.function_call()?;
+            let name = if is_call_expression(call) {
+                call_name(call)
+            } else if let Some([name]) = call.column_path() {
+                std::str::from_utf8(name.as_text()).ok()?
+            } else {
+                return None;
+            };
             return Some(GeneratorTable {
                 function_source: true,
                 ordinality: self.value == 2,

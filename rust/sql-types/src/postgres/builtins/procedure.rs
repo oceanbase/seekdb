@@ -414,6 +414,16 @@ macro_rules! builtin_procedures {
             PG_GET_STATISTICSOBJDEF_EXPRESSIONS = 6173: pg_get_statisticsobjdef_expressions(OID) -> TEXT_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsExpressions);
             PG_GET_STATISTICSOBJDEF_COLUMNS = 6174: pg_get_statisticsobjdef_columns(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StatisticsColumns);
             VERSION = 89: version() -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Version);
+            CURRENT_CATALOG = 16380: current_catalog() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Database);
+            CURRENT_ROLE = 16379: current_role() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
+            USER = 16378: user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
+            CURRENT_DATE = 16377: current_date() -> DATE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentDate);
+            CURRENT_TIME = 16376: current_time() -> TIME_WITH_TIME_ZONE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(true));
+            LOCAL_TIME = 16375: localtime() -> TIME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(false));
+            CURRENT_TIME_PRECISION = 16374: current_time(INT4) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(true));
+            LOCAL_TIME_PRECISION = 16373: localtime(INT4) -> TIME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(false));
+            SYSTEM_USER = 6311: system_user() -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SystemUser);
+            PG_COLLATION_FOR = 3162: pg_collation_for(ANY) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(pg_collation_for);
             CURRENT_USER = 745: current_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
             SESSION_USER = 746: session_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SessionUser);
             CURRENT_DATABASE = 861: current_database() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Database);

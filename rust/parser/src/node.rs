@@ -1287,7 +1287,7 @@ impl Node {
         );
         if timestamp {
             name.text = match kind {
-                Kind::CurrentTimestamp if function == "localtimestamp" => "localtimestamp",
+                Kind::CurrentTimestamp if matches!(function.as_str(), "localtimestamp" | "current_timestamp") => function.as_str(),
                 Kind::CurrentTimestamp => "now",
                 Kind::CurrentTime => "current_time",
                 _ => function.as_str(),
