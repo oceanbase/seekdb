@@ -807,7 +807,10 @@ impl Session {
             for (slot, column) in table.columns().iter().enumerate() {
                 if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
                 let ty = column.column_type.sql_type.clone();
-                let raw = values.map_or(ScalarValue::NULL, |values| values[slot].clone());
+                let raw = match values {
+                    Some(values) => values.get(slot).ok_or_else(sql_error::invalid_row)?.clone(),
+                    None => ScalarValue::NULL,
+                };
                 let value = Datum::read(resolver, ty.clone(), raw)?;
                 fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
             }
@@ -1040,20 +1043,23 @@ impl Session {
                     let expected = condition.as_deref().map(exception_state).transpose()?;
                     // Local variables survive a failed subtransaction. Writes,
                     // deferred checks and transactional settings do not.
-                    let mut outer = frame.checks.as_mut().map(std::mem::take);
+                    let outer = frame.checks.as_mut().map(std::mem::take);
                     let previous = settings.clone();
                     let result = self.instance.engine().with_savepoint(tx, || {
                         self.run_program(ddl, body, notices, settings, frame, depth + 1, caught)
                     });
-                    std::mem::swap(&mut outer, &mut frame.checks);
+                    let nested = std::mem::replace(&mut frame.checks, outer);
                     match result {
                         Ok(value) => {
-                            if let (Some(checks), Some(nested)) = (&mut frame.checks, outer) {
+                            if let (Some(checks), Some(nested)) = (&mut frame.checks, nested) {
                                 checks.get_mut().append(nested.into_inner());
                             }
                             if value.is_some() { return Ok(value); }
                         }
                         Err(error) => {
+                            // The handler can run DDL on a relation whose
+                            // last event was just rolled back.
+                            drop(nested);
                             *settings = previous;
                             // A failed transaction cannot run an exception handler.
                             // Retain the typed cause for the outer statement cleanup.

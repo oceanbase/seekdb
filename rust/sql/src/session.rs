@@ -227,6 +227,7 @@ pub struct Session {
     trigger_conditions: trigger::Conditions,
     execution_roles: authorization::ExecutionRoles,
     active_relations: std::cell::RefCell<Vec<catalog::Oid>>,
+    pending_relations: crate::rows::PendingRelations,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -287,6 +288,7 @@ impl Session {
             trigger_conditions: Default::default(),
             execution_roles: Default::default(),
             active_relations: Default::default(),
+            pending_relations: Default::default(),
             nested_command: Default::default(),
         }
     }
@@ -394,7 +396,7 @@ impl Session {
         if let Some(tx) = self.active.as_ref() {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
-                    self.deferred.rollback_to(name);
+                    self.deferred.rollback_to(name, &self.pending_relations);
                     self.settings.restore_savepoint();
                     return Ok(());
                 }
@@ -1417,6 +1419,7 @@ impl Session {
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
         self.next = TransactionOverrides::default();
         self.deferred = Default::default();
+        self.pending_relations = Default::default();
         Ok(tx)
     }
 
@@ -1455,7 +1458,7 @@ impl Session {
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
-                    self.deferred.rollback_to(name);
+                    self.deferred.rollback_to(name, &self.pending_relations);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
@@ -1496,6 +1499,7 @@ impl Session {
                     .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };
             self.deferred = Default::default();
+            self.pending_relations = Default::default();
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
                 let _ = engine.abort(&tx);

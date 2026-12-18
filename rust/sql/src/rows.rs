@@ -35,7 +35,7 @@ pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
 mod deferred;
-pub(crate) use deferred::DeferredChecks;
+pub(crate) use deferred::{DeferredChecks, PendingRelations};
 mod rule;
 pub(crate) use rule::{RuleRows, RowAction, RowInput};
 pub(crate) use write::{Writer, KeyUpdate};

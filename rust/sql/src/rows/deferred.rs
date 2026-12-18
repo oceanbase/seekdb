@@ -16,7 +16,9 @@
 //! Only affected foreign keys are probed. A full validation would also
 //! reject pre-existing NOT VALID rows.
 use catalog::{ForeignKey, Oid};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Weak};
 use super::references::DeferredReference;
 mod foreign;
 use foreign::ReferenceBatch;
@@ -47,9 +49,52 @@ struct Savepoint {
     modes: Modes,
 }
 
+/// The transaction, a nested statement and an exception block can each
+/// own pending events. A weak entry lets reentrant DDL consult all of them
+/// without borrowing the queues across SQL calls. Dropping an aborted
+/// frame releases its references even before it reaches the caller.
+#[derive(Default)]
+pub(crate) struct PendingRelations(RefCell<BTreeMap<Oid, Weak<Oid>>>);
+
+impl PendingRelations {
+    pub(crate) fn contains(&self, oid: Oid) -> bool {
+        self.0.borrow().get(&oid).is_some_and(|token| token.strong_count() > 0)
+    }
+
+    fn register(&self, oid: Oid, check: &Check) -> Target {
+        if matches!(check, Check::Index { conflict: false, .. }) {
+            // We recheck at commit to serialize concurrent inserts, but
+            // PostgreSQL queues a DDL-blocking event only on a conflict.
+            return Target::Recheck(oid);
+        }
+        let mut targets = self.0.borrow_mut();
+        let token = targets.entry(oid).or_default();
+        Target::Pending(token.upgrade().unwrap_or_else(|| {
+            let active = Arc::new(oid);
+            *token = Arc::downgrade(&active);
+            active
+        }))
+    }
+}
+
+enum Target {
+    Pending(Arc<Oid>),
+    Recheck(Oid),
+    Drained(Oid),
+}
+
+impl Target {
+    fn queued(&self) -> Option<Oid> {
+        match self {
+            Self::Pending(oid) => Some(**oid),
+            Self::Recheck(oid) => Some(*oid),
+            Self::Drained(_) => None,
+        }
+    }
+}
+
 struct Event {
-    pending: bool,
-    relation: Oid,
+    target: Target,
     constraint: Oid,
     check: Check,
 }
@@ -61,26 +106,27 @@ enum Check {
 }
 
 impl DeferredChecks {
-    pub(crate) fn has_pending(&self, relation: Oid) -> bool {
-        self.events.iter().any(|event| event.pending && event.relation == relation
-            && !matches!(event.check, Check::Index { conflict: false, .. }))
+    fn record(&mut self, usage: &PendingRelations, relation: Oid, constraint: Oid, check: Check) {
+        let target = usage.register(relation, &check);
+        self.events.push(Event { target, constraint, check });
     }
 
-    pub(crate) fn record_reference(&mut self, constraint: Oid, relation: Oid, check: DeferredReference) {
-        self.events.push(Event {
-            pending: true, relation, constraint, check: Check::Reference(check),
-        });
+    pub(crate) fn record_reference(
+        &mut self, usage: &PendingRelations, constraint: Oid, relation: Oid, check: DeferredReference,
+    ) {
+        self.record(usage, relation, constraint, Check::Reference(check));
     }
 
-    pub(crate) fn record_trigger(&mut self, relation: Oid, constraint: Oid, row: crate::session::trigger::AfterRow) {
-        self.events.push(Event { pending: true, relation, constraint, check: Check::Trigger(Box::new(row)) });
+    pub(crate) fn record_trigger(
+        &mut self, usage: &PendingRelations, relation: Oid, constraint: Oid, row: crate::session::trigger::AfterRow,
+    ) {
+        self.record(usage, relation, constraint, Check::Trigger(Box::new(row)));
     }
 
-    pub(crate) fn record_index(&mut self, recheck: Box<super::IndexRecheck>, conflict: bool) {
-        self.events.push(Event {
-            pending: true, relation: recheck.relation(), constraint: recheck.constraint(),
-            check: Check::Index { row: recheck, conflict },
-        });
+    pub(crate) fn record_index(
+        &mut self, usage: &PendingRelations, row: Box<super::IndexRecheck>, conflict: bool,
+    ) {
+        self.record(usage, row.relation(), row.constraint(), Check::Index { row, conflict });
     }
 
     pub(crate) fn append(&mut self, mut statement: Self) {
@@ -109,8 +155,9 @@ impl DeferredChecks {
 
     pub(crate) fn mark_drained(&mut self, selected: Option<&BTreeSet<Oid>>) {
         for (i, event) in self.events.iter_mut().enumerate() {
-            if event.pending && selected.is_none_or(|ids| ids.contains(&event.constraint)) {
-                event.pending = false;
+            let Some(oid) = event.target.queued() else { continue };
+            if selected.is_none_or(|ids| ids.contains(&event.constraint)) {
+                event.target = Target::Drained(oid);
                 self.drained.push(i);
             }
         }
@@ -119,7 +166,7 @@ impl DeferredChecks {
 
     fn discard_drained(&mut self) {
         if self.savepoints.is_empty() && !self.drained.is_empty() {
-            self.events.retain(|event| event.pending);
+            self.events.retain(|event| event.target.queued().is_some());
             self.drained.clear();
         }
     }
@@ -132,11 +179,14 @@ impl DeferredChecks {
         });
     }
 
-    pub(crate) fn rollback_to(&mut self, name: &[u8]) {
+    pub(crate) fn rollback_to(&mut self, name: &[u8], usage: &PendingRelations) {
         if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
             let point = &self.savepoints[i];
             for slot in self.drained.drain(point.drained..) {
-                self.events[slot].pending = true;
+                let event = &mut self.events[slot];
+                if let Target::Drained(oid) = event.target {
+                    event.target = usage.register(oid, &event.check);
+                }
             }
             self.catalog_changed = point.catalog_changed;
             self.events.truncate(point.events);
@@ -206,7 +256,8 @@ impl DeferredChecks {
         let transitions = crate::session::trigger::TransitionTables::default();
         let mut references = ReferenceBatch::default();
         for event in &self.events {
-            if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
+            let Some(relation) = event.target.queued() else { continue };
+            if selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
                 continue;
             }
             control.check()?;
@@ -223,12 +274,14 @@ impl DeferredChecks {
                 }
                 continue;
             };
-            let table = match targets.entry(event.relation) {
+            // Keep the relation active as long as this round retains its
+            // descriptor, including calls to triggers on another table.
+            let (table, _) = match targets.entry(relation) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let snapshot = store.engine().catalog_snapshot(tx)?;
                     let resolver = store.catalog()?.resolver(&snapshot).with_search_path(path);
-                    entry.insert(resolver.cascade_target(event.relation)?)
+                    entry.insert((resolver.cascade_target(relation)?, session.use_relation(relation)))
                 }
             };
             row.fire(session, tx, &mut generated, table, &transitions)?;
