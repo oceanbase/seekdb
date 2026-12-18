@@ -1258,7 +1258,8 @@ impl Session {
                             || implicit && txn.isolation() == Isolation::RepeatableRead)
                         && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
-                    if implicit && transaction_failure(error) == Some(StaleSchema)
+                    if implicit && txn.isolation() != Isolation::Serializable
+                        && transaction_failure(error) == Some(StaleSchema)
                         && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
                     if matches!(

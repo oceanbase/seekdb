@@ -653,7 +653,7 @@ impl Session {
         let _activity = self.backend_activity.as_ref().map(|activity| activity.start(query));
         self.notices.get_mut().clear();
         // NOW and LOCALTIMESTAMP see the first command's time, including
-        // across savepoints and retries. An implicit read has no tx owner.
+        // across savepoints and retries.
         if self.active.is_none() {
             self.set_transaction_timestamp()?;
         }
@@ -1055,7 +1055,9 @@ impl Session {
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
-        if implicit {
+        // Even a single read can observe one side of a serialization
+        // cycle. Its predicates must survive until overlapping writers end.
+        if implicit && self.next_isolation() != Isolation::Serializable {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
                 statement: None,
@@ -1116,7 +1118,11 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
             };
-            let refresh = temporary || access.owner.is_some_and(|tx| tx.isolation() == Isolation::ReadCommitted);
+            let refresh = access.owner.is_some_and(|tx| match tx.isolation() {
+                Isolation::ReadCommitted => true,
+                Isolation::RepeatableRead => temporary,
+                Isolation::Serializable => false,
+            });
             let owner = if temporary { None } else { access.owner };
             let mut execution = compile(&access, &mut self.point_reads);
             if refresh {
@@ -1247,6 +1253,10 @@ impl Session {
 
     fn isolation(&self) -> Isolation {
         transaction_isolation(self.settings.isolation())
+    }
+
+    fn next_isolation(&self) -> Isolation {
+        self.next.isolation.unwrap_or_else(|| self.isolation())
     }
 
     fn read_only(&self) -> bool {
@@ -1430,7 +1440,7 @@ impl Session {
     }
 
     fn begin_transaction(&mut self, explicit: bool) -> error::Result<Transaction> {
-        let isolation = self.next.isolation.unwrap_or(self.isolation());
+        let isolation = self.next_isolation();
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(Key::TransactionTimeout).and_then(|timeout| Instant::now().checked_add(timeout));
         let mut tx = self.instance.engine().begin_client_transaction(
