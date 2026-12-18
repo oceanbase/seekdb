@@ -409,7 +409,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         text.push_str(&format!("::{}", self.resolver.format_type(ty.oid(), Some(ty.typmod()))?));
                     }
                 }
-                if self.pretty && (matches!(&target.expression, Expr::Collate { .. })
+                if self.pretty && (matches!(&target.expression, Expr::Collate { .. }
+                    | Expr::Call { function: Function::ArrayMember | Function::ArrayComparison { .. }, .. })
                     || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()))
                 {
                     if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
@@ -417,9 +418,15 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                 }
                 let label = labels.and_then(|list| list.get(i)).unwrap_or(target);
-                let alias = display_name(&label.display_name, self.pretty)?;
+                let alias = if self.pretty && label.display_name.as_ref() == b"?column?"
+                    && matches!(target.expression, Expr::Call { function: Function::ArrayConstructor, .. })
+                {
+                    display_name(b"array", true)?
+                } else {
+                    display_name(&label.display_name, self.pretty)?
+                };
                 if label.explicit_alias || (text.rsplit('.').next() != Some(alias.as_str())
-                    && !(self.pretty && label.display_name.as_ref() == b"?column?")) {
+                    && !(self.pretty && alias == "\"?column?\"")) {
                     text.push_str(&format!(" AS {alias}"));
                 }
                 columns.push(text);
@@ -606,6 +613,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 // Bound predicates survive a rename of only one side of USING.
                 if !conditions.is_empty() {
                     sql.push_str(&format!(" ON {}", self.conditions(conditions)?));
+                } else if matches!(kind, JoinKind::Left | JoinKind::Right | JoinKind::Full) {
+                    sql.push_str(" ON TRUE");
                 }
                 Ok(sql)
             }
@@ -1003,7 +1012,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::ArrayElement | Function::ArrayMember => {
                     let [array, key] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let array = self.expr(array)?;
+                    // Without the explicit array cast, ANY (SELECT ...)
+                    // compares the scalar with each row of the subquery.
+                    let array = if self.pretty && matches!(function, Function::ArrayMember)
+                        && matches!(array, Expr::Subquery { .. })
+                    {
+                        let ty = array.sql_type().ok_or(Error::InvalidCatalog)?;
+                        format!("({})::{}", self.expr(array)?, self.resolver.format_type(ty.oid(), None)?)
+                    } else {
+                        self.expr(array)?
+                    };
                     let key = self.expr(key)?;
                     if matches!(function, Function::ArrayMember) {
                         format!("({key} = ANY ({array}))")

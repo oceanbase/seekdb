@@ -399,10 +399,10 @@ impl Node {
                 crate::expression::predicate_negated(node)))
     }
 
-    pub fn quantified_subquery(&self) -> Option<(&Self, bool)> {
+    pub fn quantified_subquery(&self) -> Option<(&Self, bool, usize)> {
         let node = self.unparenthesized();
         matches!(node.kind, Kind::Any | Kind::All)
-            .then(|| (crate::expression::quantified_query(node), node.kind == Kind::Any))
+            .then(|| (crate::expression::quantified_query(node), node.kind == Kind::Any, node.value as usize))
     }
 
     pub fn row_expression(&self) -> Option<&[Self]> {

@@ -193,7 +193,7 @@ pub(crate) enum PredicateInput<'sql> {
     Between([OperandInput<'sql>; 3], bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
     Exists(&'sql Node),
-    QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool),
+    QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool, Option<usize>),
     Truth(OperandInput<'sql>),
 }
 
@@ -222,7 +222,7 @@ impl<'sql> PredicateInput<'sql> {
             return Some(Self::QueryComparison(
                 if negated { Comparison::Ne } else { Comparison::Eq },
                 OperandInput::read_membership_operand(subject, context, depth + 1)?,
-                query, !negated,
+                query, !negated, None,
             ));
         }
         if let Some((subject, negated)) = node.null_test() {
@@ -257,10 +257,10 @@ impl<'sql> PredicateInput<'sql> {
             return Some(Self::Logical(logical, operands));
         }
         let comparison = comparison(operator)?;
-        if let Some((query, any)) = right.quantified_subquery() {
+        if let Some((query, any, offset)) = right.quantified_subquery() {
             Some(Self::QueryComparison(
                 comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
-                query, any,
+                query, any, Some(offset),
             ))
         } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
             let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
@@ -279,7 +279,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Between(operands, _) => operands.iter().any(test),
             Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
-            Self::QueryComparison(_, subject, _, _) => test(subject),
+            Self::QueryComparison(_, subject, _, _, _) => test(subject),
         }
     }
 
@@ -356,7 +356,7 @@ impl<'sql> PredicateInput<'sql> {
                 )? else { return Ok(None); };
                 Predicate::Exists { query, negated: false }
             }
-            Self::QueryComparison(operator, subject, syntax, any) => {
+            Self::QueryComparison(operator, subject, syntax, any, offset) => {
                 let Some(mut left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
@@ -365,7 +365,14 @@ impl<'sql> PredicateInput<'sql> {
                 )? else { return Ok(None); };
                 let operator = match parameters.builtins() {
                     Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
-                        crate::overload::comparison(catalog, *operator, &mut left, &mut query)?
+                        crate::overload::comparison(catalog, *operator, &mut left, &mut query)
+                            .map_err(|err| match offset {
+                                Some(pos) => match err.downcast::<sql_error::Diagnostic>() {
+                                    Ok(report) => report.at_offset(*pos).into(),
+                                    Err(err) => err,
+                                },
+                                None => err,
+                            })?
                     }
                     _ => crate::comparison::resolve(parameters, *operator, &left, &query)?,
                 };

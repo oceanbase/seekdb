@@ -1021,10 +1021,10 @@ peg::parser! {
         rule simple_expr(level: usize) -> Node = left:unary(level)
             rest:(enabled(mode.pipes_as_concat) "||" _ right:unary(level) { ("concat".into(),right) })* {? chain(left,rest) }
         rule comparison_tail(level: usize) -> Tail
-            = op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
+            = operator_start:position!() op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
                 tail:(enabled(op!="<=>") start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                     "(" _ query:select(level+1) ")" end:position!() _ {?
-                        Node::new(kind,vec![query]).expression(start,end).map(|right| Tail::Compare(op.into(),right))
+                        Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right))
                     }
                     / enabled(mode.postgres && matches!(op, "<>" | "!=")) kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
                         Tail::ArrayComparison("<>".into(), true, value, end)
