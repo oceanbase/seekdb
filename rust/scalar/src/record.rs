@@ -21,6 +21,13 @@ fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
 }
 
+/// SQL row null tests look only at the immediate fields. A mixture
+/// of null and nonnull fields satisfies neither predicate.
+pub(super) fn null_test(bytes: Option<&[u8]>, negated: bool) -> Result<bool, Error> {
+    let Some(bytes) = bytes else { return Ok(!negated) };
+    Ok(parse(bytes)?.iter().all(|field| field.is_some() == negated))
+}
+
 fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     let Some(bytes) = bytes else {
         return Ok(ScalarValue::NULL);

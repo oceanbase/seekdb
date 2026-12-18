@@ -686,7 +686,9 @@ impl<'a> Lowering<'a> {
             }
             Predicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
-                if *negated {
+                if input.result_type().is_composite() || input.result_type().record_fields().is_some() {
+                    PhysicalExprKind::RecordNull { input, negated: *negated }
+                } else if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
                     PhysicalExprKind::IsNull(input)

@@ -616,6 +616,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Truth(T),
     IsNull(T),
     IsNotNull(T),
+    RecordNull { input: T, negated: bool },
     IsTruth {
         input: T,
         expected: Truth,
@@ -751,6 +752,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
             Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
             Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
+            Self::RecordNull { input, negated } => PhysicalExprKind::RecordNull { input: map(input)?, negated },
             Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
                 input: map(input)?,
                 expected,
@@ -865,6 +867,7 @@ impl<T> PhysicalExprKind<T> {
                 visit(value);
             }
             Self::IsTruth { input, .. }
+            | Self::RecordNull { input, .. }
             | Self::Field { input, .. }
             | Self::Convert { input }
             | Self::Collate { input, .. }
@@ -1468,6 +1471,10 @@ impl PhysicalExpr {
             PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
             PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
+            PhysicalExprKind::RecordNull { input, negated } => {
+                let value = operand(input)?;
+                Ok(Truth::from(record::null_test(value.view()?.as_bytes()?, *negated)?).into())
+            }
             PhysicalExprKind::IsTruth { input, expected, negated } => {
                 let matches = operand(input)?.view()?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())

@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TYPE pair AS (x int,y text);
+CREATE TABLE pairs(k int, p pair);
+INSERT INTO pairs VALUES(1,NULL),(2,ROW(NULL,NULL)::pair),(3,ROW(5,NULL)::pair),(4,ROW(8,'')::pair);
+SELECT k,p IS NULL AS empty,p IS NOT NULL AS fullrow,NOT(p IS NULL) AS present FROM pairs ORDER BY k;
+SELECT k FROM pairs WHERE p IS NOT NULL ORDER BY k;
+SELECT k FROM pairs WHERE p IS NULL ORDER BY k;
+DROP TABLE pairs;
+DROP TYPE pair;
