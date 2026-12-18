@@ -197,6 +197,21 @@ impl<'sql> Query<'sql> {
         })
     }
 
+    /// Check the semantic contract across all scopes, including stored
+    /// views, before and after a rewrite. The codec checks nodes in place.
+    pub fn has_valid_conditions(&self) -> bool {
+        fn invalid(expr: &Expr) -> bool {
+            !expr.valid_condition_inputs() || expr.any_child(invalid)
+        }
+        self.filter.iter().chain(&self.having).all(crate::Predicate::valid_condition_inputs)
+            && self.sources.nodes.iter().all(|(_, source)| match source {
+                Source::Join { conditions, .. } => conditions.iter().all(crate::Predicate::valid_condition_inputs),
+                _ => true,
+            })
+            && !self.any_local(&mut invalid)
+            && !self.any_child(&mut |query, _| !query.has_valid_conditions())
+    }
+
     fn any_root(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
         self.any_local(test) || self.any_child(&mut |q, _| q.any_root(test))
     }

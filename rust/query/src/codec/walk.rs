@@ -324,6 +324,9 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn predicate(&mut self, p: &mut Predicate) -> Result<(), Error<C::Error>> {
+        if !p.valid_condition_inputs() {
+            return Err(Error::InvalidDefinition);
+        }
         match p {
             Predicate::Compare { operator, left, right, .. } => {
                 match operator {
@@ -732,6 +735,9 @@ impl<C: Catalog> Context<'_, C> {
     pub(super) fn visit_expr(
         &mut self, expr: &mut Expr, preserve_result: bool,
     ) -> Result<(), Error<C::Error>> {
+        if !expr.valid_condition_inputs() {
+            return Err(Error::InvalidDefinition);
+        }
         if self.row_expression
             && matches!(
                 expr,

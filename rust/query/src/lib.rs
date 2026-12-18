@@ -202,6 +202,7 @@ pub use generated::{VirtualColumns, VirtualDependency};
 
 mod expression;
 mod traversal;
+mod validate;
 pub use expression::*;
 
 pub use ::sql_types::query::FulltextMode;

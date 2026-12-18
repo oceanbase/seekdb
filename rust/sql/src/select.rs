@@ -778,7 +778,9 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             });
         (table.columns.id, (&table.virtuals, presence))
     }));
+    debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
     rewrite::query(&mut bound);
+    debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;

@@ -114,7 +114,7 @@ impl StoredType<EnumMembers> {
             domain_base,
         } = self;
         if let Some(fields) = fields {
-            if oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
+            if fields.is_empty() || oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
                 || width.is_some() || lob_size.is_some() || members.is_some()
                 || opaque.is_some() || composite.is_some() || domain_base.is_some()
                 || range_subtype.is_some() || record_element.is_some()

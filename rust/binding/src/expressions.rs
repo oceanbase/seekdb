@@ -51,11 +51,8 @@ pub fn bind_trigger_condition(
         }
     }
     let expr = bind_schema_expression(node, &tables, context, catalog, true)?;
-    if expr.sql_type().and_then(|ty| ty.builtin()) != Some(sql_types::Oid::BOOL) {
-        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-            "argument of WHEN must be type boolean").at_offset(node.span().start).into());
-    }
-    Ok(expr)
+    let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+    crate::boolean::coerce(builtins, expr, "WHEN", crate::boolean::offset(node))
 }
 
 /// Resolve one target row without imposing rules for stored expressions.
