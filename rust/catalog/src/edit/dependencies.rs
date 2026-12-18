@@ -672,6 +672,59 @@ fn deletion_order(
 }
 
 impl DependencyClosure<'_> {
+    // Views outside the dropped schema are discovered through their
+    // sources. Visit newer objects first and reverse the postorder, so a
+    // view shared by two sources is reported once, after the later one.
+    fn order_external_views<'b>(
+        &self, order: &mut Vec<&'b ObjectAddress>, roots: &[ObjectAddress],
+    ) -> Result<(), Error> {
+        let read = self.writer.read;
+        let mut external = BTreeSet::new();
+        let mut users = BTreeMap::<ObjectAddress, BTreeSet<&ObjectAddress>>::new();
+        for &object in order.iter() {
+            if object.class_id != Class::DEF.oid || object.sub_id != 0 {
+                continue;
+            }
+            let class = read.require::<Class>(object.object_id)?;
+            if !matches!(class.relkind.as_str(), "v" | "m")
+                || roots.iter().any(|r| r.class_id == Namespace::DEF.oid && r.object_id == class.relnamespace)
+            {
+                continue;
+            }
+            let rule = read.select_rule(&class)?;
+            for dep in read.outgoing(ObjectAddress::rule(rule.oid))? {
+                let edge = dep.edge()?;
+                let source = edge.referenced.parent();
+                if edge.kind == DependencyKind::Normal && self.selected.contains(&source) {
+                    external.insert(*object);
+                    users.entry(source).or_default().insert(object);
+                }
+            }
+        }
+        if external.is_empty() {
+            return Ok(());
+        }
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<_> = order.iter().copied().filter(|o| !external.contains(o))
+            .map(|o| (o, false)).collect();
+        let mut result = Vec::with_capacity(order.len());
+        while let Some((object, done)) = stack.pop() {
+            if done {
+                result.push(object);
+            } else if visited.insert(*object) {
+                stack.push((object, true));
+                if let Some(views) = users.get(object) {
+                    stack.extend(views.iter().map(|&view| (view, false)));
+                }
+            }
+        }
+        if result.len() == order.len() {
+            result.reverse();
+            *order = result;
+        }
+        Ok(())
+    }
+
     /// Ordinary children are normal dependencies. Partition members are
     /// automatic dependencies and do not generate a DROP CASCADE notice.
     pub fn cascade_notices(
@@ -718,6 +771,9 @@ impl DependencyClosure<'_> {
             order.sort_by_key(|o| (groups.get(o).copied().unwrap_or(roots.len()), o.object_id));
         } else if dropping_schema || dropping_extension {
             order.sort_by_key(|o| o.object_id);
+        }
+        if dropping_schema {
+            self.order_external_views(&mut order, roots)?;
         }
         for object in order {
             if roots.contains(object) { continue; }
