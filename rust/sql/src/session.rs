@@ -538,6 +538,11 @@ impl Session {
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
+            Statement::Write(write) if let Some(node) = write.node.merge_read() => {
+                let query = crate::QuerySource { node, source: write.source, settings: write.settings };
+                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)?;
+                (plan.parameter_types(count), Vec::new())
+            }
             Statement::Write(write) if write.node.requires_cte_materialization() => {
                 self.describe_writable_query(write.into(), hints, count).map_err(|err| parsed.locate(err))?
             }

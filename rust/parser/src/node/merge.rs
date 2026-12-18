@@ -1,0 +1,263 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{Kind, Node, Select};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum MergeMatch {
+    Matched,
+    BySource,
+    ByTarget,
+}
+
+pub(crate) enum MergeAction {
+    Nothing,
+    Update(Vec<Node>),
+    Delete,
+    Insert(Vec<Node>, Vec<Node>, u64),
+}
+
+pub(crate) struct MergeBranch {
+    pub category: MergeMatch,
+    pub guard: Option<Node>,
+    pub action: MergeAction,
+}
+
+impl Node {
+    pub fn merge_actions(&self) -> Option<(&Self, &[Self])> {
+        let (first, rest) = self.children.split_first()?;
+        (self.kind == Kind::Merge
+            && matches!(first.kind, Kind::Update | Kind::Delete | Kind::Merge))
+        .then_some((first, rest))
+    }
+
+    pub fn merge_read(&self) -> Option<&Self> {
+        self.children
+            .first()
+            .filter(|node| self.kind == Kind::Merge && node.kind == Kind::Select)
+    }
+
+    pub fn missing_merge_source(&self) -> bool {
+        self.children.iter().any(|n| n.kind == Kind::JoinOn) && self.is_merge_action()
+    }
+
+    pub(crate) fn merge(
+        target: Self,
+        table: Self,
+        source: Self,
+        predicate: Self,
+        branches: Vec<MergeBranch>,
+        output: Option<Vec<Self>>,
+    ) -> Result<Self, &'static str> {
+        let mut prior: [Option<Node>; 3] = [None, None, None];
+        let mut unconditional = [false; 3];
+        let mut actions = Vec::new();
+        let mut inserts = Vec::new();
+        for MergeBranch {
+            category,
+            guard,
+            action,
+        } in branches
+        {
+            let index = category as usize;
+            if unconditional[index] {
+                return Err("unreachable WHEN clause");
+            }
+            unconditional[index] = guard.is_none();
+            let previous = prior[index].take();
+            // A NULL condition, like FALSE, leaves the candidate available
+            // for the next WHEN of the same match category.
+            let condition = match (previous.as_ref(), guard.as_ref()) {
+                (Some(left), Some(right)) => Some(Self::binary(
+                    "and".into(),
+                    left.copy_subtree(),
+                    right.copy_subtree(),
+                )?),
+                (None, Some(right)) => Some(right.copy_subtree()),
+                (left, None) => left.map(Self::copy_subtree),
+            };
+            if let Some(guard) = guard {
+                let skip = Self::new(
+                    Kind::Is,
+                    vec![guard, Self::new(Kind::Bool, vec![]).value(1)],
+                )
+                .value(1);
+                prior[index] = Some(if let Some(left) = previous {
+                    Self::binary("and".into(), left, skip)?
+                } else {
+                    skip
+                });
+            }
+            let on = || Self::new(Kind::JoinOn, vec![predicate.copy_subtree()]);
+            let mut parts = vec![Self::new(Kind::FromList, vec![table.copy_subtree()])];
+            let kind = match action {
+                MergeAction::Nothing => continue,
+                MergeAction::Insert(columns, values, overriding) => {
+                    if category != MergeMatch::ByTarget {
+                        return Err("unexpected INSERT action");
+                    }
+                    let join = crate::query::joined_table(
+                        Kind::AntiJoin,
+                        source.copy_subtree(),
+                        table.copy_subtree(),
+                        on(),
+                    )?;
+                    let mut insert = Self::merge_insert(
+                        target.copy_subtree(),
+                        join,
+                        condition,
+                        columns,
+                        values,
+                        overriding,
+                    )?;
+                    if let Some(items) = &output {
+                        insert
+                            .children
+                            .push(Self::new(Kind::InsertTarget, vec![table.copy_subtree()]));
+                        insert
+                            .children
+                            .push(Self::new(Kind::WriteSources, vec![source.copy_subtree()]));
+                        insert.children.push(Self::merge_returning(items, "INSERT"));
+                    }
+                    inserts.push(insert);
+                    continue;
+                }
+                MergeAction::Update(values) => {
+                    parts.push(Self::new(Kind::AssignList, values));
+                    Kind::Update
+                }
+                MergeAction::Delete => Kind::Delete,
+            };
+            parts.push(Self::new(Kind::WriteSources, vec![source.copy_subtree()]).value(1));
+            let filter = match category {
+                MergeMatch::Matched => Some(if let Some(condition) = condition {
+                    Self::binary("and".into(), predicate.copy_subtree(), condition)?
+                } else {
+                    predicate.copy_subtree()
+                }),
+                MergeMatch::BySource => {
+                    parts.push(on());
+                    condition
+                }
+                MergeMatch::ByTarget => return Err("unexpected matched action"),
+            };
+            if let Some(filter) = filter {
+                parts.push(Self::new(Kind::Where, vec![filter]));
+            }
+            if let Some(items) = &output {
+                parts.push(Self::merge_returning(
+                    items,
+                    if kind == Kind::Update {
+                        "UPDATE"
+                    } else {
+                        "DELETE"
+                    },
+                ));
+            }
+            actions.push(Self::new(kind, parts));
+        }
+        actions.extend(inserts);
+        if actions.is_empty() {
+            if output.is_some() {
+                return Err("RETURNING without a merge action");
+            }
+            let mut read = Box::<Select>::default();
+            read.from = vec![table, source];
+            read.filter = Some(predicate);
+            read.projection
+                .push(Self::projection(Self::number("1", 0, 0)?, None));
+            actions.push(Self::select(read)?);
+        }
+        Ok(Self::new(Kind::Merge, actions))
+    }
+
+    // Each action has a fixed result for merge_action(). Bind it as text in
+    // that action's projection, including when nested in a larger expression.
+    fn merge_returning(items: &[Self], action: &str) -> Self {
+        let call = |n: &Self| matches!(n.function_call(), Some(([], "merge_action", [])));
+        let mut output = Vec::new();
+        for item in items {
+            let mut projected = item.copy_subtree();
+            let label = call(&projected.children[0]);
+            let mut pending = vec![&mut projected];
+            while let Some(node) = pending.pop() {
+                if call(node) {
+                    *node = Self::new(Kind::String, vec![])
+                        .bytes(action.as_bytes().to_vec())
+                        .at(node.start, node.end);
+                } else {
+                    pending.extend(&mut node.children);
+                }
+            }
+            if label {
+                let name = Self::new(Kind::Ident, vec![]).text("merge_action".into());
+                projected = Self::projection(projected.children.remove(0), Some(name));
+            }
+            output.push(projected);
+        }
+        Self::new(Kind::Returning, output)
+    }
+
+    fn merge_insert(
+        target: Self,
+        join: Self,
+        filter: Option<Self>,
+        columns: Vec<Self>,
+        values: Vec<Self>,
+        overriding: u64,
+    ) -> Result<Self, &'static str> {
+        let mut candidates = Box::<Select>::default();
+        candidates.from.push(join);
+        candidates.filter = filter;
+        let mut assignments = Vec::with_capacity(values.len());
+        for value in values {
+            if value.kind == Kind::Default {
+                assignments.push(value);
+            } else {
+                assignments.push(Self::new(Kind::MergeInput, vec![]));
+                candidates.projection.push(Self::projection(value, None));
+            }
+        }
+        // An all-default action still needs one invocation per candidate.
+        if candidates.projection.is_empty() {
+            // This column has no assignment target to infer an unknown type from.
+            candidates
+                .projection
+                .push(Self::projection(Self::number("1", 0, 0)?, None));
+        }
+        let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
+        let row = Self::new(Kind::ValueVector, assignments);
+        let insert = Self::insert(
+            false,
+            false,
+            Self::table(target, None)?,
+            None,
+            columns,
+            Self::new(Kind::ValueList, vec![row]),
+            None,
+            Vec::new(),
+            Vec::new(),
+        )?
+        .value(overriding);
+        Ok(Self::new(Kind::Merge, vec![query, insert]))
+    }
+
+    pub fn is_merge_action(&self) -> bool {
+        self.kind == Kind::Merge
+            || self
+                .children
+                .iter()
+                .any(|n| n.kind == Kind::WriteSources && n.value != 0)
+    }
+}

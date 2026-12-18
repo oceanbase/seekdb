@@ -1919,61 +1919,30 @@ peg::parser! {
         }
         rule identity_override() -> u64 = kw("overriding")
             kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
-        rule merge_matched() -> Node = enabled(mode.postgres) kw("merge") kw("into") name:relation_name()
-            alias:(!kw("using") value:table_alias() { value })? kw("using") source:table(0)
-            kw("on") predicate:expr(0)
-            kw("when") kw("matched") filter:(kw("and") value:expr(0) { value })? kw("then")
-            matched:(kw("update") kw("set") values:assignments() { Some(values) } / kw("delete") { None })
-            unmatched:(kw("when") kw("not") kw("matched") (kw("by") kw("target"))?
-                guard:(kw("and") condition:expr(0) { condition })? kw("then") kw("insert")
-                columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
-                overriding:identity_override()?
-                kw("values") "(" _ values:(expr_or_default() ++ ("," _)) ")" _ {
-                    (guard, columns.unwrap_or_default(), values, overriding.unwrap_or_default())
-                })?
+        rule merge_statement() -> Node = enabled(mode.postgres) kw("merge") kw("into")
+            only:kw("only")? name:relation_name() alias:(!kw("using") value:table_alias() { value })?
+            kw("using") source:table(0) kw("on") predicate:expr(0)
+            branches:merge_branch()+
             output:(kw("returning") items:(item(0) ++ ("," _)) { items })? {?
                 let target = Node::relation(name)?;
-                let table = Node::table(target.copy_subtree(), alias)?;
-                let mut parts = vec![Node::new(Kind::FromList, vec![table.copy_subtree()])];
-                let kind = if let Some(assignments) = matched {
-                    parts.push(Node::new(Kind::AssignList, assignments));
-                    Kind::Update
-                } else { Kind::Delete };
-                parts.push(Node::new(Kind::WriteSources, vec![source.copy_subtree()]).value(1));
-                let condition = if let Some(filter) = filter {
-                    Node::binary("and".into(), predicate.copy_subtree(), filter)?
-                } else { predicate.copy_subtree() };
-                parts.push(Node::new(Kind::Where, vec![condition]));
-                if let Some(items) = &output {
-                    parts.push(Node::merge_returning(items, if kind == Kind::Update { "UPDATE" } else { "DELETE" }));
-                }
-                let mut actions = vec![Node::new(kind, parts)];
-                if let Some((guard, columns, values, overriding)) = unmatched {
-                    let join = crate::query::joined_table(Kind::AntiJoin, source, table.copy_subtree(),
-                        Node::new(Kind::JoinOn, vec![predicate]))?;
-                    let mut insert = Node::merge_insert(target, join, guard, columns, values, overriding)?;
-                    if let Some(items) = &output {
-                        insert.children.push(Node::new(Kind::InsertTarget, vec![table]));
-                        insert.children.push(Node::merge_returning(items, "INSERT"));
-                    }
-                    actions.push(insert);
-                }
-                Ok(Node::new(Kind::Merge, actions))
+                let table = Node::table(target.copy_subtree(), alias)?.value(only.is_some().into());
+                Node::merge(target, table, source, predicate, branches, output)
             }
-        rule merge_insert() -> Node = enabled(mode.postgres) kw("merge") kw("into") name:relation_name()
-            alias:(!kw("using") value:table_alias() { value })? kw("using") source:table(0)
-            kw("on") predicate:expr(0)
-            (kw("when") kw("matched") kw("then") kw("do") kw("nothing"))?
-            kw("when") kw("not") kw("matched") (kw("by") kw("target"))?
-            filter:(kw("and") condition:expr(0) { condition })? kw("then") kw("insert")
-            columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
-            overriding:identity_override()?
-            values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
-                / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {?
-                let target = Node::relation(name)?;
-                let join = crate::query::joined_table(Kind::AntiJoin, source, Node::table(target.copy_subtree(), alias)?,
-                    Node::new(Kind::JoinOn, vec![predicate]))?;
-                Node::merge_insert(target, join, filter, columns.unwrap_or_default(), values, overriding.unwrap_or_default())
+        rule merge_branch() -> MergeBranch = kw("when")
+            category:(kw("matched") { MergeMatch::Matched }
+                / kw("not") kw("matched") kw("by") kw("source") { MergeMatch::BySource }
+                / kw("not") kw("matched") (kw("by") kw("target"))? { MergeMatch::ByTarget })
+            guard:(kw("and") condition:expr(0) { condition })? kw("then")
+            action:(kw("do") kw("nothing") { MergeAction::Nothing }
+                / kw("update") kw("set") values:assignments() { MergeAction::Update(values) }
+                / kw("delete") { MergeAction::Delete }
+                / kw("insert") columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
+                    overriding:identity_override()?
+                    values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
+                        / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {
+                        MergeAction::Insert(columns.unwrap_or_default(), values, overriding.unwrap_or_default())
+                    }) {
+                MergeBranch { category, guard, action }
             }
         rule write_statement() -> Node
             = write:(insert() / update() / delete())
@@ -4989,7 +4958,7 @@ peg::parser! {
             / enabled(mode.postgres) kw("close") name:ident() {
                 Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
             }
-        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_matched() / merge_insert() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_statement() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

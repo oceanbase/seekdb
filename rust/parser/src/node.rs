@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod merge;
+pub(crate) use merge::{MergeAction, MergeBranch, MergeMatch};
+
 use crate::ast;
 pub(crate) use ast::NodeKind as Kind;
 
@@ -510,82 +513,11 @@ impl Node {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
-    /// A NOT MATCHED INSERT consumes one row from the source anti join.
-    /// DEFAULT belongs to the action and must never become a projected NULL.
-    pub fn merge_actions(&self) -> Option<(&Self, Option<&Self>)> {
-        let first = self.children.first()?;
-        (self.kind == Kind::Merge && matches!(first.kind, Kind::Update | Kind::Delete))
-            .then(|| (first, self.children.get(1)))
-    }
-
-    // Each action has a fixed result for merge_action(). Bind it as text in
-    // that action's projection, including when nested in a larger expression.
-    pub(crate) fn merge_returning(items: &[Self], action: &str) -> Self {
-        let call = |n: &Self| matches!(n.function_call(), Some(([], "merge_action", [])));
-        let mut output = Vec::new();
-        for item in items {
-            let mut projected = item.copy_subtree();
-            let label = call(&projected.children[0]);
-            let mut pending = vec![&mut projected];
-            while let Some(node) = pending.pop() {
-                if call(node) {
-                    *node = Self::new(Kind::String, vec![]).bytes(action.as_bytes().to_vec()).at(node.start, node.end);
-                } else {
-                    pending.extend(&mut node.children);
-                }
-            }
-            if label {
-                let name = Self::new(Kind::Ident, vec![]).text("merge_action".into());
-                projected = Self::projection(projected.children.remove(0), Some(name));
-            }
-            output.push(projected);
-        }
-        Self::new(Kind::Returning, output)
-    }
-
-    pub(crate) fn merge_insert(
-        target: Self,
-        join: Self,
-        filter: Option<Self>,
-        columns: Vec<Self>,
-        values: Vec<Self>,
-        overriding: u64,
-    ) -> Result<Self, &'static str> {
-        let mut candidates = Box::<Select>::default();
-        candidates.from.push(join);
-        candidates.filter = filter;
-        let mut assignments = Vec::with_capacity(values.len());
-        for value in values {
-            if value.kind == Kind::Default {
-                assignments.push(value);
-            } else {
-                assignments.push(Self::new(Kind::MergeInput, vec![]));
-                candidates.projection.push(Self::projection(value, None));
-            }
-        }
-        // An all-default action still needs one invocation per candidate.
-        if candidates.projection.is_empty() {
-            // This column has no assignment target to infer an unknown type from.
-            candidates.projection.push(Self::projection(Self::number("1", 0, 0)?, None));
-        }
-        let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
-        let row = Self::new(Kind::ValueVector, assignments);
-        let insert = Self::insert(
-            false, false, Self::table(target, None)?, None, columns,
-            Self::new(Kind::ValueList, vec![row]), None, Vec::new(), Vec::new(),
-        )?.value(overriding);
-        Ok(Self::new(Kind::Merge, vec![query, insert]))
-}
-
-    pub fn is_merge_action(&self) -> bool {
-        self.kind == Kind::Merge || self.children.iter().any(|n| n.kind == Kind::WriteSources && n.value == 1)
-    }
-
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
         if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
             n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())
             || !self.children.iter().all(|n| matches!(n.kind,
-                Kind::FromList | Kind::AssignList | Kind::WriteSources | Kind::Where | Kind::WithClause)) {
+                Kind::FromList | Kind::AssignList | Kind::WriteSources | Kind::JoinOn | Kind::Where | Kind::WithClause)) {
             return None;
         }
         let [target] = crate::query::query_sources(self) else { return None };
@@ -625,9 +557,16 @@ impl Node {
             assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + keys.len())]));
         }
         let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
-        read.from.extend(target.children.iter().map(Self::copy_subtree));
-        if let Some(sources) = self.children.iter().find(|n| n.kind == Kind::WriteSources) {
-            read.from.extend(sources.children.iter().map(Self::copy_subtree));
+        let sources = self.children.iter().find(|n| n.kind == Kind::WriteSources);
+        if let Some(on) = self.children.iter().find(|n| n.kind == Kind::JoinOn) {
+            let join = crate::query::joined_table(Kind::AntiJoin, target.children.first()?.copy_subtree(),
+                sources?.children.first()?.copy_subtree(), on.copy_subtree()).ok()?;
+            read.from.push(join);
+        } else {
+            read.from.extend(target.children.iter().map(Self::copy_subtree));
+            if let Some(sources) = sources {
+                read.from.extend(sources.children.iter().map(Self::copy_subtree));
+            }
         }
         if crate::query::query_has_filter(self) {
             read.filter = Some(crate::query::query_filter(self).copy_subtree());

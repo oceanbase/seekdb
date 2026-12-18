@@ -34,11 +34,36 @@ use conflict::Conflict;
 pub(super) struct WritePlan {
     target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
-    merge_matched: bool,
+    actions: Vec<WritePlan>,
     key_width: usize,
     conflict: Option<Conflict>,
     returning: Option<Returning>,
     children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
+}
+
+/// All branches share a statement snapshot and a single set of target
+/// identities. A second match is an error even if it took a different arm.
+#[derive(Default)]
+struct MergeRows {
+    seen: std::collections::HashSet<Vec<u8>>,
+    locators: Vec<i64>,
+}
+
+impl MergeRows {
+    fn restore_scan_order(self, output: &mut Option<super::QueryRows>) -> error::Result<()> {
+        let Some((_, rows)) = output else { return Ok(()) };
+        // An anti join and an inner join consume disjoint subsets of the
+        // target heap. Interleave those images by their original position
+        // and leave the subsequent source-only inserts in their own order.
+        let count = self.locators.len();
+        if count > rows.len() { return Err(sql_error::invalid_row()); }
+        if !self.locators.is_sorted() {
+            let mut target = self.locators.into_iter().zip(rows.drain(..count)).collect::<Vec<_>>();
+            target.sort_unstable_by_key(|(key, _)| *key);
+            rows.splice(..0, target.into_iter().map(|(_, row)| row));
+        }
+        Ok(())
+    }
 }
 
 struct Returning {
@@ -143,6 +168,7 @@ impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
         table: &catalog::Relation, kind: &crate::WriteKind, inputs: &mut Vec<query::TargetEntry<'_>>,
+        missing_source: bool,
     ) -> error::Result<Self> {
         let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
         let purpose = if matches!(kind, crate::WriteKind::Insert) {
@@ -220,6 +246,10 @@ impl Returning {
                             return Some(query::Expr::Column(query::ColumnRef::Column(var)));
                         }
                     }
+                    if missing_source { return Some(query::Expr::Null); }
+                    // NOT MATCHED INSERT reads the source as the left
+                    // side of its anti join, while RETURNING names it second.
+                    if matches!(kind, crate::WriteKind::Insert) { var.relation.0 -= 1; }
                     // Keep just the referenced source values from the exact
                     // join row chosen for this mutation. Target variables
                     // still read the final image after BEFORE triggers.
@@ -268,9 +298,11 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
-        if let Some((matched, _)) = write.node.merge_actions() {
-            let mut plan = Self::compile(access, crate::WriteSource { node: matched, ..write }, types)?;
-            plan.merge_matched = true;
+        if let Some((first, rest)) = write.node.merge_actions() {
+            // Bind and authorize every branch before any branch runs.
+            let compile = |node| Self::compile(access, crate::WriteSource { node, ..write }, types);
+            let mut plan = compile(first)?;
+            plan.actions = rest.iter().map(compile).collect::<error::Result<_>>()?;
             return Ok(plan);
         }
         if let Some((mutation, projection)) = write.node.returning_projection() {
@@ -279,10 +311,13 @@ impl WritePlan {
             if let Some(target) = mutation.node.joined_write_target() {
                 return Self::joined(access, mutation, types, target, Some(query));
             }
+            if mutation.node.insert_select().is_some() && mutation.node.is_merge_action() {
+                return Self::insert_query(access, mutation, types, Some(query));
+            }
             let mut plan = Self::compile(access, mutation, types)?;
             if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
             let table = access.resolve(&plan.target.table)?;
-            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new())?);
+            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new(), false)?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
@@ -294,7 +329,7 @@ impl WritePlan {
         if let Some(target) = write.node.joined_write_target() {
             return Self::joined(access, write, types, target, None);
         }
-        let Some(query) = write.node.insert_select() else {
+        if write.node.insert_select().is_none() {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
             let recurse = !target.source.only && !matches!(target.kind, crate::WriteKind::Insert);
@@ -320,10 +355,18 @@ impl WritePlan {
                     children.push(plan);
                 }
             }
-            return Ok(Self { target: root, conflict: None, returning: None, merge_matched: false, key_width: 0, source: None, children });
-        };
+            return Ok(Self { target: root, conflict: None, returning: None, actions: Vec::new(), key_width: 0, source: None, children });
+        }
+        Self::insert_query(access, write, types, None)
+    }
+
+    fn insert_query(
+        access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
+        returning: Option<crate::QuerySource<'_>>,
+    ) -> error::Result<Self> {
+        let query = write.node.insert_select().ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, 0, None, None, |inputs| {
+        Self::projected(access, input, types, 0, None, returning, false, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             let row = crate::WriteSource { node: &node, ..write };
             let params = binding::state::Parameters::Prepared(inputs);
@@ -364,7 +407,7 @@ impl WritePlan {
         };
         let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct, locator.is_some()).ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, key.len(), locator, returning, |inputs| {
+        Self::projected(access, input, types, key.len(), locator, returning, write.node.missing_merge_source(), |inputs| {
             crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
                 binding::state::Parameters::Prepared(inputs), |_, _| Ok(table))
         })
@@ -379,6 +422,7 @@ impl WritePlan {
         key_width: usize,
         locator: Option<catalog_types::Column>,
         returning: Option<crate::QuerySource<'_>>,
+        missing_source: bool,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
@@ -406,12 +450,12 @@ impl WritePlan {
         }
         let returning = if let Some(query) = returning {
             let table = access.resolve(&target.table)?;
-            Some(Returning::bind(access, query, types, &table, &target.kind, output)?)
+            Some(Returning::bind(access, query, types, &table, &target.kind, output, missing_source)?)
         } else {
             None
         };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {target, conflict: None, returning, merge_matched: false, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {target, conflict: None, returning, actions: Vec::new(), key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -429,6 +473,11 @@ impl WritePlan {
                 if slot.is_none() { slot.clone_from(inferred); }
             }
         }
+        for action in &self.actions {
+            for (slot, inferred) in types.iter_mut().zip(action.parameter_types(count)) {
+                if slot.is_none() { *slot = inferred; }
+            }
+        }
         types
     }
 
@@ -440,6 +489,7 @@ impl WritePlan {
         parameters: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
+        mut merge: Option<&mut MergeRows>,
     ) -> error::Result<u64> {
         let mut affected = std::collections::HashSet::new();
         let external = parameters;
@@ -473,7 +523,9 @@ impl WritePlan {
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let mut seen = std::collections::HashSet::new();
+        let mut local = std::collections::HashSet::new();
+        let merging = merge.is_some();
+        let seen = merge.as_mut().map_or(&mut local, |state| &mut state.seen);
         let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
@@ -483,7 +535,7 @@ impl WritePlan {
                         let key = row_store::not_distinct_key(&row[..self.key_width])?;
                         if seen.insert(key) {
                             pending.push(row);
-                        } else if self.merge_matched {
+                        } else if merging {
                             return Err(sql_error::Diagnostic::error(
                                 sql_error::SqlState::CARDINALITY_VIOLATION,
                                 "MERGE command cannot affect row a second time",
@@ -499,6 +551,12 @@ impl WritePlan {
         })?;
         for row in pending {
             let (matched, written) = apply(&row)?;
+            if written != 0 && self.returning.is_some() && crate::rows::heap_locator(table).is_some() {
+                if let Some(state) = &mut merge {
+                    let locator = row[0].as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    state.locators.push(locator);
+                }
+            }
             changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
         }
         Ok(changed)
@@ -668,6 +726,18 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<WriteResult> {
+        if let Some(node) = write.node.merge_read() {
+            let query = crate::QuerySource { node, source: write.source, settings: write.settings };
+            let plan = super::compile_read(access, query, types)?;
+            let functions = super::functions::Calls::new(self, access);
+            functions.evaluate(|eval| {
+                plan.execute(parameters, access, control, eval, |mut batches| {
+                    while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
+                    Ok(())
+                })
+            })?;
+            return Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned: None, settings: functions.changes() });
+        }
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
             let common = self.execute_definitions(access, writer, control, pending, write.into(), params)?;
@@ -675,8 +745,6 @@ impl Session {
             return self.execute_write(&access.with_common(&common), writer, control, pending,
                 crate::WriteSource { node: &body, ..write }, params);
         }
-        let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
-        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
@@ -684,20 +752,46 @@ impl Session {
         {
             return Err(TxFailure::StaleWrite.into());
         }
-        let plan = plan?;
+        let mut plan = plan?;
+        let parameters = crate::relation_names::bind(access, types, parameters)?;
+        let actions = std::mem::take(&mut plan.actions);
+        let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
+        let mut run = |plan| self.execute_action(access, writer, control, pending, plan, &parameters, merge.as_mut());
+        let mut result = run(plan)?;
+        let mut changed = 0;
+        for action in actions {
+            let extra = run(action)?;
+            let Reply::Command(_, Some(count)) = extra.reply else { return Err(sql_error::unsupported()) };
+            changed += count;
+            if let Some((_, rows)) = extra.returned {
+                result.returned.as_mut().ok_or_else(sql_error::invalid_row)?.1.extend(rows);
+            }
+            result.settings = extra.settings.or(result.settings);
+        }
+        if let Some(merge) = merge {
+            let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
+            result.reply = Reply::Command("MERGE", Some(count + changed));
+            merge.restore_scan_order(&mut result.returned)?;
+        }
+        Ok(result)
+    }
+
+    fn execute_action(
+        &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks, plan: WritePlan, parameters: &[ScalarValue],
+        mut merge: Option<&mut MergeRows>,
+    ) -> error::Result<WriteResult> {
+        let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
+        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
-        let parameters = crate::relation_names::bind(access, types, parameters)?;
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let table = access.resolve(&plan.target.table)?;
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
-            crate::WriteKind::Insert if write.node.kind() == parser::NodeKind::Merge => {
-                (catalog::TriggerEvent::Insert, "MERGE")
-            }
             crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
             crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
             crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
@@ -721,9 +815,9 @@ impl Session {
             }
             changed += functions.evaluate(|eval| {
                 let result = if index == 0 {
-                    plan.execute(access, writer, relation, &parameters, eval, control)
+                    plan.execute(access, writer, relation, parameters, eval, control, merge.as_deref_mut())
                 } else {
-                    target.execute(writer, relation, &parameters, eval, control)
+                    target.execute(writer, relation, parameters, eval, control)
                         .map(|counts| target.affected(counts))
                 };
                 result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
@@ -781,7 +875,7 @@ impl Session {
                     images.into_iter().map(|image| {
                         let image = project(image.row, image.event, image.old_xmin, image.table, false)?;
                         expressions.iter().map(|expr| {
-                            Ok(expr.evaluate_row_with_parameters(&image, &parameters, eval)?)
+                            Ok(expr.evaluate_row_with_parameters(&image, parameters, eval)?)
                         }).collect::<error::Result<Vec<_>>>()
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
@@ -793,7 +887,7 @@ impl Session {
                     let mut rows = Vec::new();
                     let mut retained = 0;
                     functions.evaluate(|eval| {
-                        read.execute(&parameters, access, control, eval, |mut batches| {
+                        read.execute(parameters, access, control, eval, |mut batches| {
                             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                                 control.account_rows(&mut retained, &batch)?;
                                 rows.extend(batch);
@@ -807,24 +901,8 @@ impl Session {
             changed = rows.len() as u64;
             Some((output.columns, rows))
         } else { None };
-        let mut settings = functions.changes();
+        let settings = functions.changes();
         pending.append(checks.into_inner());
-        let mut returned = returned;
-        let mut tag = tag;
-        if let Some((_, unmatched)) = write.node.merge_actions() {
-            tag = "MERGE";
-            if let Some(insert) = unmatched {
-                // Both actions read the statement snapshot and share rollback.
-                let extra = self.execute_write(access, writer, control, pending,
-                    crate::WriteSource { node: insert, ..write }, (types, &parameters))?;
-                let Reply::Command(_, Some(count)) = extra.reply else { return Err(sql_error::unsupported()) };
-                changed += count;
-                if let Some((_, rows)) = extra.returned {
-                    returned.as_mut().ok_or_else(sql_error::invalid_row)?.1.extend(rows);
-                }
-                settings = extra.settings.or(settings);
-            }
-        }
         Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
     }
 
