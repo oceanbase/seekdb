@@ -427,11 +427,11 @@ fn comparisons_keep_integer_precision_bytes_and_fixed_character_padding() {
             compare.invoke(&arguments, &context),
             Ok(ScalarValue::boolean(true))
         );
+        // The binder must coerce varchar before calling bpchareq.
         description.argument_types[1] = Oid::VARCHAR.sql_type();
-        let compare = FunctionManager::prepare(description).unwrap();
         assert_eq!(
-            compare.invoke(&arguments, &context),
-            Ok(ScalarValue::boolean(false))
+            FunctionManager::prepare(description),
+            Err(PrepareError::ArgumentType(1))
         );
     });
 }
