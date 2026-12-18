@@ -118,6 +118,8 @@ pub enum Error {
     MissingTrigger(String, String),
     #[error(r#"trigger "{0}" for relation "{1}" is an internal or a child trigger"#)]
     InheritedTrigger(String, String),
+    #[error(r#"trigger "{0}" for relation "{1}" is a constraint trigger"#)]
+    ReplaceConstraintTrigger(String, String),
     #[error(r#"cannot rename trigger "{0}" on table "{1}""#)]
     RenameChildTrigger(String, String, String),
     #[error("cannot drop trigger {0} on table {1} because trigger {0} on table {2} requires it")]

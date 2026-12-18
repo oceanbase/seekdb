@@ -698,8 +698,9 @@ impl Reader<'_> {
                 let parent = self.require::<Trigger>(t.tgparentid)?;
                 ensure(table.relispartition != 0 && t.tgtype & 1 != 0
                     && self.partition_link(t.tgrelid)?.inhparent == parent.tgrelid
-                    && parent.tgname == t.tgname && parent.tgfoid == t.tgfoid && parent.tgtype == t.tgtype
-                    && parent.tgconstrrelid == t.tgconstrrelid
+                    && parent.tgname == t.tgname
+                    && (parent.tgtype & 1 == 0 || (parent.tgfoid == t.tgfoid && parent.tgtype == t.tgtype
+                        && parent.tgconstrrelid == t.tgconstrrelid))
                     && edges.remove(&edge(address, Address::whole(Trigger::DEF.oid, t.tgparentid), DependencyKind::PartitionPrimary))
                     && edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::PartitionSecondary)))?;
             }

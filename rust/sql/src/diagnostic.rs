@@ -340,7 +340,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some(format!(r#"Rename the trigger on the partitioned table "{parent}" instead."#));
                 return Ok(report);
             }
-            Catalog::TriggerExists(..) | Catalog::InheritedTrigger(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::TriggerExists(..) | Catalog::InheritedTrigger(..) | Catalog::ReplaceConstraintTrigger(..)
+            | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),

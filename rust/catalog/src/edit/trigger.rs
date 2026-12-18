@@ -21,6 +21,25 @@ use sql_types::postgres::acl::Privileges;
 use catalog_storage::ObjectLockMode;
 
 impl Trigger {
+    /// A recursive replacement can take over a local trigger while
+    /// preserving its OID. An inherited one belongs to its parent only.
+    fn check_replacement(&self, class: &Class, replace: bool, parent: Oid) -> Result<(), Error> {
+        let names = || (self.tgname.clone(), class.relname.clone());
+        if !replace {
+            let (name, table) = names();
+            return Err(Error::TriggerExists(name, table));
+        }
+        if self.tgisinternal != 0 || (self.tgparentid != Oid::INVALID && self.tgparentid != parent) {
+            let (name, table) = names();
+            return Err(Error::InheritedTrigger(name, table));
+        }
+        if self.tgconstraint != Oid::INVALID {
+            let (name, table) = names();
+            return Err(Error::ReplaceConstraintTrigger(name, table));
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_attributes(&self, read: Reader<'_>) -> Result<Vec<Attribute>, Error> {
         self.tgattr.split_ascii_whitespace().map(|field| {
             let number: i16 = field.parse().map_err(|_| Error::InvalidCatalog)?;
@@ -125,15 +144,7 @@ impl CatalogEdit<'_> {
         } else { Oid::INVALID };
         let existing = self.find_trigger(&class, name)?;
         if let Some(old) = &existing {
-            if !replace {
-                return Err(Error::TriggerExists(name.into(), class.relname));
-            }
-            if old.tgisinternal != 0 || old.tgparentid != Oid::INVALID {
-                return Err(Error::InheritedTrigger(name.into(), class.relname));
-            }
-            if old.tgconstraint != Oid::INVALID {
-                return Err(Error::UnsupportedConstraint);
-            }
+            old.check_replacement(&class, replace, Oid::INVALID)?;
         }
         let w = self.writer();
         if function >= Oid(crate::FIRST) {
@@ -215,8 +226,9 @@ impl CatalogEdit<'_> {
             tgnewtable: new_table.map(str::to_owned),
         };
         self.store_trigger(&class, &trigger, existing.as_ref())?;
-        Ok((class.relkind == "p" && (event & 1 != 0 || existing.is_some_and(|t| t.tgtype & 1 != 0)))
-            .then_some(oid))
+        // Only a new row definition propagates. Replacing the parent
+        // with a statement trigger leaves prior row clones attached.
+        Ok((class.relkind == "p" && event & 1 != 0).then_some(oid))
     }
 
     fn store_trigger(
@@ -306,7 +318,7 @@ impl CatalogEdit<'_> {
                 }
                 Ok(())
             };
-            if change.only || current.tgisinternal != 0 {
+            if change.only || current.tgisinternal != 0 || current.tgtype & 1 == 0 {
                 apply(&class, &current)?;
             } else {
                 self.visit_trigger_tree(&class, &current, ObjectLockMode::ShareRowExclusive, apply)?;

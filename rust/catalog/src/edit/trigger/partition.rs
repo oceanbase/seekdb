@@ -82,20 +82,7 @@ impl CatalogEdit<'_> {
             let owner = *owners.get(&parent).ok_or(Error::InvalidCatalog)?;
             let existing = self.find_trigger(child, &source.tgname)?;
             if let Some(old) = &existing {
-                if !replace || old.tgparentid != owner {
-                    return Err(Error::TriggerExists(
-                        source.tgname.clone(),
-                        child.relname.clone(),
-                    ));
-                }
-            }
-            if source.tgtype & 1 == 0 {
-                // Replacing a row trigger with a statement trigger.
-                if let Some(old) = existing {
-                    owners.insert(child.oid, old.oid);
-                    self.remove_clone(&old)?;
-                }
-                continue;
+                old.check_replacement(child, replace, owner)?;
             }
             let mut trigger = source.clone();
             trigger.oid = match &existing {
@@ -147,7 +134,7 @@ impl CatalogEdit<'_> {
         mut visit: impl FnMut(&Class, &Trigger) -> Result<(), Error>,
     ) -> Result<(), Error> {
         visit(class, root)?;
-        if class.relkind != "p" || root.tgtype & 1 == 0 {
+        if class.relkind != "p" {
             return Ok(());
         }
         let read = self.writer().read;
@@ -158,11 +145,14 @@ impl CatalogEdit<'_> {
             .skip(1)
         {
             let parent = read.partition_link(child.oid)?.inhparent;
-            let owner = *owners.get(&parent).ok_or(Error::InvalidCatalog)?;
-            let inherited = self
-                .find_trigger(&child, &root.tgname)?
-                .filter(|t| t.tgparentid == owner)
-                .ok_or(Error::InvalidCatalog)?;
+            let Some(&owner) = owners.get(&parent) else { continue };
+            let Some(inherited) = self.find_trigger(&child, &root.tgname)?
+                .filter(|t| t.tgparentid == owner) else {
+                // A partition added after a row-to-statement replacement
+                // has no clone. Older partitions still follow the parent.
+                if root.tgtype & 1 != 0 { return Err(Error::InvalidCatalog); }
+                continue;
+            };
             visit(&child, &inherited)?;
             owners.insert(child.oid, inherited.oid);
         }
