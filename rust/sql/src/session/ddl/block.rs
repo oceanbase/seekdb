@@ -662,9 +662,6 @@ impl Session {
             self.block_depth.set(depth);
             return result?.ok_or_else(sql_error::invalid_row);
         }
-        if owner.is_read_only() {
-            return Err(super::TxFailure::ReadOnly.into());
-        }
         let variables = block_parameters(resolver, &names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);

@@ -381,10 +381,12 @@ impl Session {
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
-        if tx.is_read_only() {
+        use DdlStatement::*;
+        // DO, like a function call, can contain only reads. Its nested
+        // commands pass through the regular DDL and DML write checks.
+        if tx.is_read_only() && !matches!(command, Block(_)) {
             return Err(TxFailure::ReadOnly.into());
         }
-        use DdlStatement::*;
         let target = match &command {
             CreateTable(table) => Some(table.target),
             CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
