@@ -3168,6 +3168,8 @@ peg::parser! {
             / kw("language") kw("c") { (10,None) }
             / kw("as") body:sql_body() { (1,Some(body)) }
             / kw("immutable") { (2,None) }
+            / kw("cost") cost:number() { (11, Some(cost)) }
+            / kw("leakproof") { (12, None) }
             / kw("parallel") (kw("safe") / kw("restricted") / kw("unsafe")) { (8,None) }
             / kw("stable") { (3,None) }
             / kw("volatile") { (4,None) }
@@ -3657,6 +3659,8 @@ peg::parser! {
                 } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
                 options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut parallel = false;
+                let mut cost = None;
+                let mut leakproof = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
@@ -3665,6 +3669,8 @@ peg::parser! {
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
                         8 if !parallel => parallel = true,
+                        11 if cost.is_none() => cost = value,
+                        12 if !leakproof => leakproof = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -3675,7 +3681,9 @@ peg::parser! {
                     _ => return Err("function body"),
                 };
                 let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
-                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
+                let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
+                children.extend(cost);
+                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _

@@ -642,6 +642,44 @@ fn authorize_row_locks(
     Ok(())
 }
 
+/// A direct call on simple attributes can be cheaper than one operator.
+/// Never move an untrusted expression ahead of a security barrier.
+pub(crate) fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
+    let (query::Predicate::Truth(expr) | query::Predicate::Not(expr)) = predicate else { return false };
+    let Expr::Call { sql: Some(def), operands, .. } = expr else { return false };
+    def.cost < 1.0 && (!barrier || def.leakproof)
+        && operands.iter().all(|arg| matches!(arg, Expr::Column(ColumnRef::Column(_))))
+}
+
+fn order_view_filters(
+    resolver: ::catalog::Resolver<'_, '_>, query: &mut query::Query<'_>,
+) -> error::Result<()> {
+    let [query::RangeTableEntry::View { table, query: child }] = &mut query.relations[..] else { return Ok(()) };
+    if query.filter.is_empty() || query.lock.is_some() || child.filter.is_empty()
+        || child.limit.is_some() || child.grouping.is_some() || child.set.is_some() || child.options.distinct
+        || child.relations.len() != 1 || !child.projection.iter().all(|e| matches!(e.expression, Expr::Column(_))) {
+        return Ok(());
+    }
+    let barrier = resolver.security_barrier(table.id)?;
+    let mut early = Vec::new();
+    query.filter.retain(|predicate| {
+        if !inexpensive_filter(predicate, barrier) { return true; }
+        let mut pushed = predicate.clone();
+        let mut invalid = false;
+        pushed.substitute_columns(&mut |var, level| {
+            let field = var.catalog_id().and_then(|id| id.0.checked_sub(1))
+                .and_then(|slot| child.projection.get(slot as usize));
+            invalid |= level != 0 || var.relation.0 != 0 || field.is_none();
+            Some(field?.expression.clone())
+        });
+        if invalid { return true; }
+        early.push(pushed);
+        false
+    });
+    child.filter.splice(..0, early);
+    Ok(())
+}
+
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -693,6 +731,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             }
         })?;
         checks.enforce(&bound)?;
+        order_view_filters(resolver, &mut bound)?;
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
     if let Some(locator) = write_locator {

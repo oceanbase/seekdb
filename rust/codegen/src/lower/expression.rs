@@ -413,7 +413,9 @@ impl<'a> Lowering<'a> {
                                         use sql_types::postgres::NoticeArgument;
                                         Ok(match arg {
                                             NoticeArgument::Input(i) => NoticeArgument::Input((
-                                                *i, def.args[*i].builtin().ok_or(LoweringError::Unsupported)?,
+                                                *i, if def.args[*i].oid() == sql_types::Oid::ANYELEMENT {
+                                                    operands[*i].sql_type().and_then(|ty| ty.builtin())
+                                                } else { def.args[*i].builtin() }.ok_or(LoweringError::Unsupported)?,
                                             )),
                                             NoticeArgument::Setting(key) => NoticeArgument::Setting(key.clone()),
                                         })

@@ -168,6 +168,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
         crate::IndexPart::expression(self.reader, relation, value, order)
     }
 
+    pub fn security_barrier(self, view: Oid) -> Result<bool> {
+        let class = self.reader.require::<Class>(view)?;
+        Ok(class.reloptions.as_deref().is_some_and(|options|
+            options.trim_matches(['{', '}']).split(',').any(|item|
+                item.strip_prefix("security_barrier=").is_some_and(|value|
+                    matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")))))
+    }
+
     pub fn relation_type_oid(self, relation: Oid) -> Result<Oid> {
         Ok(self.reader.require::<Class>(relation)?.reltype)
     }

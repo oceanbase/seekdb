@@ -134,7 +134,7 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: mut body, notices, atomic }, refs) =
+        let (query::codec::RoutineBody { result: mut body, notices, atomic, cost }, refs) =
             query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
@@ -158,7 +158,7 @@ impl Resolver<'_, '_> {
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
         Ok((Arc::new(SqlFunction {
-            notices, defaults, atomic,
+            notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,

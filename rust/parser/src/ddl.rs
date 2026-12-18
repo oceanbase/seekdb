@@ -2934,6 +2934,8 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub cost: Option<&'a [u8]>,
+    pub leakproof: bool,
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
@@ -2996,6 +2998,8 @@ impl Node {
                 plpgsql: self.value & 16 != 0,
                 internal: self.value & 128 != 0,
                 language_c: self.value & 256 != 0,
+                leakproof: self.value & 512 != 0,
+                cost: self.children.get(4).map(Node::as_text),
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,

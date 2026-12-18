@@ -18,6 +18,8 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub struct FunctionDefinition {
+    pub cost: f32,
+    pub leakproof: bool,
     pub kind: sql_types::postgres::routines::ProcedureKind,
     pub defaults: Vec<query::Expr>,
     pub replace: bool,
@@ -79,7 +81,7 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
+            query::codec::RoutineBody { cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()
@@ -112,7 +114,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
             prolang: if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,

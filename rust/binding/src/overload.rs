@@ -316,7 +316,10 @@ fn sql_call(
     let mut operands = values
         .into_iter()
         .zip(&def.args)
-        .map(|(v, ty)| coerce(catalog, v, ty.clone(), Coercion::Implicit))
+        .map(|(v, ty)| {
+            if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
+            else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
+        })
         .collect::<error::Result<Vec<_>>>()?;
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {

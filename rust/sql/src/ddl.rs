@@ -975,6 +975,9 @@ pub(crate) fn sequence_width(
 }
 
 pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
+    if declared_type_oid(resolver, node)? == Some(catalog::Oid::ANYELEMENT) {
+        return Ok(catalog::Oid::ANYELEMENT.sql_type());
+    }
     let mut column = binding::ddl::bind_column_type(1, b"arg", node, true, true)
         .map_err(crate::ddl::column_error)?;
     crate::ddl::resolve_column_type(resolver, node, &mut column)?;

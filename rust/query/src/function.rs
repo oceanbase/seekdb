@@ -63,6 +63,8 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub cost: f32,
+    pub leakproof: bool,
     pub atomic: bool,
     pub strict: bool,
     pub notices: Vec<FunctionNotice>,

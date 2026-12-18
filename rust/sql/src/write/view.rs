@@ -30,6 +30,7 @@ pub(crate) struct WriteView {
     pub rule: Option<catalog::ViewRule>,
     pub trigger_return: Option<Vec<(usize, Expr)>>,
     pub(crate) also: Option<catalog::Relation>,
+    oid: catalog::Oid,
     name: String,
     check: Option<catalog::ViewCheckOption>,
     pub metadata: Table,
@@ -122,6 +123,7 @@ impl WriteView {
             rule,
             also: None,
             trigger_return: None,
+            oid: view.oid(),
             name: view.name().table.into(),
             check: view.view_check_option(),
             metadata,
@@ -400,8 +402,18 @@ impl WriteView {
                     let conditions = self.mapping.filter.iter().cloned()
                         .map(|p| Expr::Predicate(Box::new(p))).collect();
                     visibility.pending.push((self.name.clone(), conditions));
-                } else {
-                    filter.splice(..0, self.mapping.filter.iter().cloned());
+                } else if self.command != ViewCommand::Merge {
+                    // MERGE already selected these rows through the target
+                    // view. Rechecking would execute volatile predicates twice.
+                    let barrier = resolver.security_barrier(self.oid)?;
+                    let mut later = Vec::new();
+                    filter.retain(|p| {
+                        if crate::select::inexpensive_filter(p, barrier) { return true; }
+                        later.push(p.clone());
+                        false
+                    });
+                    filter.extend(self.mapping.filter.iter().cloned());
+                    filter.extend(later);
                 }
                 if let Some((_, old)) = self.rule.as_ref().and_then(|a| a.key) {
                     let operand = self.mapping.columns.get(old as usize - 1)

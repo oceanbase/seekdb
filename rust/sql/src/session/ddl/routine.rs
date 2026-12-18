@@ -253,6 +253,17 @@ impl Session {
         };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
+        if body.leakproof && !self.settings.superuser() {
+            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                "only superuser can define a leakproof function").into());
+        }
+        let cost = match body.cost {
+            Some(text) => std::str::from_utf8(text)?.parse::<f32>().ok()
+                .filter(|cost| cost.is_finite() && *cost > 0.0)
+                .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "COST must be positive"))?,
+            None if body.internal || body.language_c => 1.0,
+            None => 100.0,
+        };
         let procedure = syntax.target == RoutineTarget::Procedure;
         let declared = if procedure { Some(Oid::VOID) } else { crate::ddl::declared_type_oid(resolver, body.result)? };
         let mut outputs = Vec::new();
@@ -570,6 +581,8 @@ impl Session {
                 plpgsql: body.plpgsql,
                 internal: body.internal,
                 strict: body.strict,
+                leakproof: body.leakproof,
+                cost,
                 notices,
                 args,
                 names,

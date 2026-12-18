@@ -434,6 +434,8 @@ const BODY: &[u8] = b"F2\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {
+    #[serde(default)]
+    pub cost: Option<f32>,
     pub atomic: bool,
     pub result: FunctionBody,
     pub notices: Vec<FunctionNotice>,
