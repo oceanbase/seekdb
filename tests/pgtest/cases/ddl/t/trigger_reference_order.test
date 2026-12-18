@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE parent(i int PRIMARY KEY);
+CREATE TABLE child(k int PRIMARY KEY, i int REFERENCES parent(i));
+--delimiter //
+CREATE FUNCTION repair() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.i<0 THEN
+    DELETE FROM child WHERE k=NEW.k;
+  ELSE
+    INSERT INTO parent VALUES(NEW.i);
+  END IF;
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM child WHERE i=OLD.i;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER "A" AFTER INSERT OR UPDATE ON child FOR EACH ROW EXECUTE FUNCTION repair();
+CREATE TRIGGER "A" AFTER DELETE ON parent FOR EACH ROW EXECUTE FUNCTION cleanup();
+INSERT INTO child VALUES(1,10),(2,-9);
+UPDATE child SET i=20 WHERE k=1;
+SELECT * FROM parent ORDER BY i;
+SELECT * FROM child ORDER BY k;
+DELETE FROM parent;
+SELECT count(*) FROM child;
+ALTER TRIGGER "A" ON child RENAME TO z;
+--error 23503
+INSERT INTO child VALUES(3,30);
+INSERT INTO parent VALUES(1);
+ALTER TABLE child DISABLE TRIGGER z;
+INSERT INTO child VALUES(4,1);
+ALTER TRIGGER "A" ON parent RENAME TO z;
+--error 23503
+DELETE FROM parent;
+SELECT * FROM child ORDER BY k;
+DROP TABLE child,parent;
+DROP FUNCTION cleanup(),repair();

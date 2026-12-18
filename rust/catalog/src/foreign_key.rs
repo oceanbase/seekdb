@@ -127,8 +127,8 @@ const CHECK_UPDATE: Oid = Oid(1645);
 /// check and action independently selectable through pg_trigger.
 #[derive(Default, Clone)]
 pub struct ReferenceEvents {
-    pub check_insert: bool,
-    pub check_update: bool,
+    pub check_insert: Option<std::sync::Arc<str>>,
+    pub check_update: Option<std::sync::Arc<str>>,
     pub on_delete: Option<std::sync::Arc<str>>,
     pub on_update: Option<std::sync::Arc<str>>,
 }
@@ -330,8 +330,8 @@ impl DatabaseCatalog<'_> {
             if !mode.enabled(replica) { continue; }
             let enabled = events.entry(trigger.tgconstraint).or_default();
             match trigger.tgfoid {
-                CHECK_INSERT => enabled.check_insert = true,
-                CHECK_UPDATE => enabled.check_update = true,
+                CHECK_INSERT => enabled.check_insert = Some(trigger.tgname.into()),
+                CHECK_UPDATE => enabled.check_update = Some(trigger.tgname.into()),
                 _ if trigger.tgtype & crate::TriggerEvent::Delete as i64 != 0 => enabled.on_delete = Some(trigger.tgname.into()),
                 _ if trigger.tgtype & crate::TriggerEvent::Update as i64 != 0 => enabled.on_update = Some(trigger.tgname.into()),
                 _ => {}

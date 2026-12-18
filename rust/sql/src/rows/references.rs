@@ -16,6 +16,7 @@
 //! A cascading DML command is a row event. Set-based probes that cannot
 //! invoke user triggers can still validate multiple keys in one scan.
 use super::{DeferredChecks, Writer};
+use crate::session::trigger::RowEvent;
 use catalog::{DatabaseCatalog, ForeignKey, ReferenceAction, Relation};
 use engine::ObjectLockMode;
 use executor::StatementWriter;
@@ -28,7 +29,7 @@ pub(crate) struct References {
     deferred: DeferredChecks,
     checks: Vec<Check>,
     actions: Vec<ActionPlan>,
-    queued: Vec<Action>,
+    queued: Vec<RowEvent>,
     // Physical leaf slots must never be applied to subsequent root rows.
     departures: BTreeMap<catalog::Oid, ActionPlan>,
 }
@@ -36,9 +37,39 @@ pub(crate) struct References {
 struct Check {
     deferred: bool,
     events: catalog::ReferenceEvents,
-    key: ForeignKey,
-    slots: Vec<usize>,
+    key: Arc<ForeignKey>,
+    slots: Arc<[usize]>,
     values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
+}
+
+/// A preceding user event can delete the referencing tuple or replace
+/// its key. Recheck that specific row before probing the parent.
+pub(crate) struct RowCheck {
+    pub(crate) name: Arc<str>,
+    key: Arc<ForeignKey>,
+    slots: Arc<[usize]>,
+    leaf: Relation,
+    locator: i64,
+    values: Vec<ScalarValue>,
+}
+
+impl RowCheck {
+    pub(crate) fn validate(
+        self, catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+        let read = writer.engine.read(self.leaf.leaf()?.base.tablet, &snapshot, None)?;
+        let mut rows = row_store::scan(self.leaf.codec(), &read, Some(self.locator), Some(self.locator))?;
+        let Some(row) = rows.advance()? else { return Ok(()) };
+        let current = self.leaf.parent_values(row.values())?;
+        if self.slots.iter().zip(&self.values).any(|(&slot, expected)| current[slot] != *expected) {
+            return Ok(());
+        }
+        if self.key.needs_probe(&self.values, &self.leaf.schema_name, &self.leaf.name)? {
+            validate_keys(catalog, writer, pending, &self.key, [(self.leaf.oid(), self.values)])?;
+        }
+        Ok(())
+    }
 }
 
 struct ActionPlan {
@@ -120,7 +151,7 @@ pub(super) fn still_referenced(
 impl ActionPlan {
     fn schedule(
         &mut self, name: Arc<str>, encoded: Vec<u8>, parent: catalog::Oid,
-        next: Option<Vec<ScalarValue>>, ordered: bool, queue: &mut Vec<Action>,
+        next: Option<Vec<ScalarValue>>, ordered: bool, queue: &mut Vec<RowEvent>,
     ) {
         let rule = if next.is_some() { self.key.update } else { self.key.delete };
         let action = || Action { key: self.key.clone(), name, changes: BTreeMap::new() };
@@ -129,13 +160,13 @@ impl ActionPlan {
         } else {
             let mut command = action();
             command.changes.insert(encoded, (parent, next));
-            queue.push(command);
+            queue.push(RowEvent::Reference(Box::new(command)));
         }
     }
 }
 
 impl References {
-    pub(crate) fn take_actions(&mut self) -> impl Iterator<Item = Action> + '_ {
+    pub(crate) fn take_events(&mut self) -> impl Iterator<Item = RowEvent> + '_ {
         self.queued.drain(..)
     }
 
@@ -145,14 +176,12 @@ impl References {
         leaf: &Relation,
         moved: bool,
         old: Option<&[ScalarValue]>,
-        new: Option<&[ScalarValue]>,
+        new: Option<(&[ScalarValue], [u8; 8])>,
     ) -> error::Result<()> {
-        if let Some(row) = new {
+        if let Some((row, physical_key)) = new {
             for check in &mut self.checks {
-                let enabled = if old.is_some() { check.events.check_update } else { check.events.check_insert };
-                if !enabled {
-                    continue;
-                }
+                let name = if old.is_some() { &check.events.check_update } else { &check.events.check_insert };
+                let Some(name) = name else { continue };
                 if old.is_some() {
                     for &(_, function) in &check.key.casts {
                         resolver.require_execute(function)?;
@@ -167,6 +196,12 @@ impl References {
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
                         self.deferred.record(&check.key, leaf.oid(), &values, false)?;
                     }
+                } else if leaf.has_triggers() {
+                    let locator = row_store::LocatorBitmap::locator(&physical_key)?;
+                    self.queued.push(RowEvent::Check(Box::new(RowCheck {
+                        name: name.clone(), key: check.key.clone(), slots: check.slots.clone(),
+                        leaf: leaf.clone(), locator, values,
+                    })));
                 } else if check.key.needs_probe(&values, &leaf.schema_name, &leaf.name)? {
                     check.values.push((leaf.oid(), values));
                 }
@@ -180,7 +215,7 @@ impl References {
                 let Some(key) = row_store::equality_key(&previous)? else {
                     continue;
                 };
-                let next = new.map(|row| project(row, &action.slots));
+                let next = new.map(|(row, _)| project(row, &action.slots));
                 if let Some(values) = &next {
                     // Cascades propagate the stored representation, including
                     // transitions between IEEE negative and positive zero.
@@ -270,7 +305,7 @@ impl Writer<'_> {
             };
             for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())? {
                 let deferred = self.session.defers(&key);
-                if key.child == id && (events.check_insert || events.check_update) {
+                if key.child == id && (events.check_insert.is_some() || events.check_update.is_some()) {
                     // Immediate checks take the parent lock only for keys that
                     // need a lookup. Deferred checks bypass validate's probe loop.
                     if deferred {
@@ -279,8 +314,8 @@ impl Writer<'_> {
                     refs.checks.push(Check {
                         deferred,
                         events: events.clone(),
-                        slots: slots(&key, false)?,
-                        key: key.clone(),
+                        slots: slots(&key, false)?.into(),
+                        key: Arc::new(key.clone()),
                         values: Vec::new(),
                     });
                 }
@@ -334,51 +369,58 @@ impl References {
             if check.values.is_empty() {
                 continue;
             }
-            // RowShare protects the parent definition. KeyShare protects only
-            // the referenced tuple against deletion or a key change. A blocker
-            // or intervening commit uses the statement's normal retry path.
-            catalog.lock_relation(&writer.engine.catalog_transaction(writer.tx),
-                check.key.parent, ObjectLockMode::RowShare, false)?;
-            let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
-            catalog.authorize_reference(&snapshot, &check.key, None)?;
-            let parent = catalog.key_relation(&snapshot, check.key.parent)?;
-            let operators = catalog.reference_equalities(&snapshot, &check.key)?;
-            let probes = catalog.reference_probes(&snapshot, &check.key, &parent)?.into_iter()
-                .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
-                .collect::<error::Result<Vec<_>>>()?;
-            'reference: for (leaf, values) in check.values {
-                let compared = probe_values(writer.session, writer.tx, &check.key, &values, pending)?;
-                'candidate: for (base, read, probe) in &probes {
-                    if compared.iter().any(ScalarValue::is_null) { break; }
-                    let key = probe.key(&compared)?;
-                    let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
-                    let locator = probe.locator(base.tablet, &key, &row.value)?;
-                    for &(slot, function) in &operators {
-                        let v = compared[slot].clone();
-                        let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
-                        if equal.as_i64().map_err(scalar::Error::from)? != Some(1) { continue 'candidate; }
-                    }
-                    if !operators.is_empty() {
-                        // A volatile equality function may update the row.
-                        // Do not lock a replacement version as the original.
-                        let latest = writer.engine.catalog_snapshot(writer.tx)?;
-                        if writer.engine.read(base.tablet, &latest, None)?.get_many(&[locator])?.pop().flatten().is_none() {
-                            continue;
-                        }
-                    }
-                    writer.engine.lock_row(writer.tx, writer.statement, *base, locator,
-                        engine::RowLockMode::KeyShare, true)?;
-                    continue 'reference;
-                }
-                let key = catalog.leaf_check(&snapshot, &check.key, leaf)?;
-                let child = catalog.key_relation(&snapshot, leaf)?;
-                let slots = key.slots(&child, false)?;
-                return Err(missing_reference(writer.resolver, &key, &child, &parent, &slots, values)?);
-            }
+            validate_keys(catalog, writer, pending, &check.key, check.values)?;
         }
         Ok(())
     }
+}
 
+fn validate_keys(
+    catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
+    fk: &ForeignKey, values: impl IntoIterator<Item = (catalog::Oid, Vec<ScalarValue>)>,
+) -> error::Result<()> {
+    // RowShare protects the parent definition. KeyShare protects only
+    // the referenced tuple against deletion or a key change. A blocker
+    // or intervening commit uses the statement's normal retry path.
+    catalog.lock_relation(&writer.engine.catalog_transaction(writer.tx),
+        fk.parent, ObjectLockMode::RowShare, false)?;
+    let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
+    catalog.authorize_reference(&snapshot, fk, None)?;
+    let parent = catalog.key_relation(&snapshot, fk.parent)?;
+    let operators = catalog.reference_equalities(&snapshot, fk)?;
+    let probes = catalog.reference_probes(&snapshot, fk, &parent)?.into_iter()
+        .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
+        .collect::<error::Result<Vec<_>>>()?;
+    'reference: for (leaf, values) in values {
+        let compared = probe_values(writer.session, writer.tx, fk, &values, pending)?;
+        'candidate: for (base, read, probe) in &probes {
+            if compared.iter().any(ScalarValue::is_null) { break; }
+            let key = probe.key(&compared)?;
+            let Some(row) = read.get_many(&[&key])?.pop().flatten() else { continue };
+            let locator = probe.locator(base.tablet, &key, &row.value)?;
+            for &(slot, function) in &operators {
+                let v = compared[slot].clone();
+                let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
+                if equal.as_i64().map_err(scalar::Error::from)? != Some(1) { continue 'candidate; }
+            }
+            if !operators.is_empty() {
+                // A volatile equality function may update the row.
+                // Do not lock a replacement version as the original.
+                let latest = writer.engine.catalog_snapshot(writer.tx)?;
+                if writer.engine.read(base.tablet, &latest, None)?.get_many(&[locator])?.pop().flatten().is_none() {
+                    continue;
+                }
+            }
+            writer.engine.lock_row(writer.tx, writer.statement, *base, locator,
+                engine::RowLockMode::KeyShare, true)?;
+            continue 'reference;
+        }
+        let key = catalog.leaf_check(&snapshot, fk, leaf)?;
+        let child = catalog.key_relation(&snapshot, leaf)?;
+        let slots = key.slots(&child, false)?;
+        return Err(missing_reference(writer.resolver, &key, &child, &parent, &slots, values)?);
+    }
+    Ok(())
 }
 
 impl Action {

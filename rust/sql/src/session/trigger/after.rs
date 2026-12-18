@@ -21,13 +21,14 @@ use super::{
 };
 use crate::rows::{
     Access,
-    references::{Action, References},
+    references::{Action, References, RowCheck},
 };
 use std::{collections::VecDeque, mem};
 
 pub(crate) enum RowEvent {
     Trigger(Relation, AfterRow),
     Reference(Box<Action>),
+    Check(Box<RowCheck>),
 }
 
 impl RowEvent {
@@ -41,6 +42,7 @@ impl RowEvent {
                 .name
                 .as_str(),
             Self::Reference(action) => &action.name,
+            Self::Check(check) => &check.name,
         }
     }
 }
@@ -141,10 +143,10 @@ impl AfterQueue {
         self.collect(writer, pending);
         let session = writer.session;
         let catalog = access.instance.catalog()?;
-        if !writer
+        if writer
             .after_rows
             .iter()
-            .any(|r| matches!(r, RowEvent::Reference(_)))
+            .all(|r| matches!(r, RowEvent::Trigger(..)))
         {
             self.probes.validate(catalog, writer, pending)?;
             pending.finish_indexes(session, &session.instance, writer.tx)?;
@@ -172,7 +174,7 @@ impl AfterQueue {
         for row in writer.after_rows.drain(..) {
             let group = match &row {
                 RowEvent::Trigger(_, r) => self.batches.iter().position(|b| b.event == r.event),
-                RowEvent::Reference(_) => None,
+                RowEvent::Reference(_) | RowEvent::Check(_) => None,
             };
             self.events.push_back(Event::Row(group, row));
         }
@@ -181,6 +183,9 @@ impl AfterQueue {
         }
         while let Some(event) = self.events.pop_front() {
             match event {
+                Event::Row(_, RowEvent::Check(check)) => {
+                    session.in_trigger(|| check.validate(catalog, writer, pending))?;
+                }
                 Event::Row(_, RowEvent::Reference(action)) => {
                     session.in_trigger(|| self.apply(access, writer, *action, pending))?;
                 }

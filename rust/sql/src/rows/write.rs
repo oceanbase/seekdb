@@ -374,7 +374,7 @@ impl StatementRows<'_, '_> {
         self.writer.trigger_checks.record_indexes(self.writer.resolver, storage, &self.writer.details, self.writer.date_style)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
-        self.writer.references.record(self.writer.resolver, storage, false, None, Some(&image))?;
+        self.writer.references.record(self.writer.resolver, storage, false, None, Some((&image, physical_key)))?;
         if !self.writer.row_actions.is_empty() {
             self.writer.apply_rules(&[], &image)?;
         }
@@ -622,17 +622,17 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.check_reentry(source, before, Modification::Update)?;
         }
         let image = dest.parent_values(after)?;
-        self.writer.references.record(self.writer.resolver, dest, moved, Some(old), Some(&image))?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
-        if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
+        let physical_key = if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
-            self.writer.rows.insert(dest.leaf()?, after)
-                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
+            self.writer.rows.insert_returning_key(dest.leaf()?, after)
+                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
         } else {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
-                .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?;
-        }
+                .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
+        };
+        self.writer.references.record(self.writer.resolver, dest, moved, Some(old), Some((&image, physical_key)))?;
         self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
         self.check_view(dest, after)?;
         self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
@@ -643,6 +643,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.to_vec();
+            if super::has_heap_locator(storage) {
+                values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
+            }
             if self.writer.return_images {
                 let width = values.len();
                 values.extend_from_slice(old);

@@ -245,13 +245,15 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         )
     }
 
+    /// Return the physical key of the new version. In a heap even an
+    /// in-place logical UPDATE retires the previous tuple's locator.
     pub fn update(
         &self,
         table: &LeafStorage,
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-    ) -> Result<(), Error> {
+    ) -> Result<[u8; 8], Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
             || before.get(table.codec.primary_slot()) != after.get(table.codec.primary_slot())
@@ -284,7 +286,8 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                     })
                 }
             });
-            return self.writes.record_heap_update(table.base.tablet, key, next, same_index_keys).map_err(Error::Engine);
+            self.writes.record_heap_update(table.base.tablet, key, next, same_index_keys).map_err(Error::Engine)?;
+            return Ok(next);
         }
         let old = table.codec.encode_before(before)?;
         let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;
@@ -296,6 +299,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 after: &new,
             },
             index_keys(table, &key, Some(before), Some(after), None),
-        )
+        )?;
+        Ok(key)
     }
 }

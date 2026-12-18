@@ -499,6 +499,6 @@ impl Writer<'_> {
     }
 
     pub(crate) fn queue_references(&mut self) {
-        self.after_rows.extend(self.references.take_actions().map(|a| RowEvent::Reference(Box::new(a))));
+        self.after_rows.extend(self.references.take_events());
     }
 }
