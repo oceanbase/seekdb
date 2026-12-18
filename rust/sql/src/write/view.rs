@@ -25,6 +25,7 @@ pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
 /// One layer of an automatic view write. The caller's permissions refer to
 /// this view's attribute numbers. Only after binding and checking those
 /// numbers can we replace them with columns of the immediate source.
+#[derive(Clone)]
 pub(crate) struct WriteView {
     command: ViewCommand,
     pub rule: Option<catalog::ViewRule>,
@@ -34,7 +35,8 @@ pub(crate) struct WriteView {
     name: String,
     check: Option<catalog::ViewCheckOption>,
     pub metadata: Table,
-    mapping: catalog::ViewMapping,
+    columns: Vec<catalog::ViewColumn>,
+    filter: Vec<query::Predicate>,
     defaults: Vec<(usize, Expr)>,
     access: Option<catalog::ColumnAccess>,
 }
@@ -50,7 +52,7 @@ fn locator_field(column: &catalog_types::Column) -> Expr {
 
 /// The first projection of a joined mutation is reserved for row identity.
 /// Extend only its target branch, never other references in a self join.
-pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_types::Column) -> error::Result<()> {
+pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_types::Column, inherited: bool) -> error::Result<()> {
     fn field(source: &mut query::RangeTableEntry<'_>, column: &catalog_types::Column) -> error::Result<Expr> {
         match source {
             query::RangeTableEntry::Table(_) => Ok(locator_field(column)),
@@ -74,6 +76,19 @@ pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_typ
     let key = query.projection.first_mut().ok_or_else(sql_error::invalid_row)?;
     key.expression = field(target, column)?;
     key.sql_type = Some(column.column_type.sql_type.clone());
+    if inherited {
+        // Heap keys are only unique within a table. Carry the source
+        // table OID through the same hidden path as the physical key.
+        let mut oid = column.clone();
+        oid.id = catalog::TABLE_OID_COLUMN;
+        oid.column_type = binding::column_type(sql_types::Oid::OID.sql_type(), false)?;
+        query.projection.push(query::TargetEntry {
+            expression: field(target, &oid)?, sql_type: Some(oid.column_type.sql_type),
+            source_name: Default::default(), original_name: None,
+            display_name: Default::default(), from_star: false,
+            explicit_alias: false, parameter_template: None,
+        });
+    }
     Ok(())
 }
 
@@ -127,20 +142,44 @@ impl WriteView {
             name: view.name().table.into(),
             check: view.view_check_option(),
             metadata,
-            mapping,
+            columns: mapping.columns,
+            filter: mapping.filter,
             defaults,
             access,
         })
+    }
+
+    /// Column IDs are local to a physical table. Rebind the bottom
+    /// projection by inherited attribute identity, including its predicates.
+    pub fn retarget(&mut self, leaf: &catalog::Relation) -> error::Result<()> {
+        if self.rule.is_some() || self.also.is_some() { return Err(sql_error::unsupported()); }
+        let map = |id| -> error::Result<u64> { Ok(leaf.leaf_ids(&[id])?[0]) };
+        let mut invalid = false;
+        let mut replace = |mut var: query::Var, level| {
+            let id = var.catalog_id().and_then(|id| map(id.0).ok());
+            invalid |= level != 0 || var.relation.0 != 0 || id.is_none();
+            var.identity = query::ColumnIdentity::Catalog(CatalogColumnId(id?));
+            Some(Expr::Column(query::ColumnRef::Column(var)))
+        };
+        for column in &mut self.columns {
+            if let Ok(id) = column.target { column.target = Ok(map(id)?); }
+            column.expression.substitute_columns(&mut replace);
+        }
+        for predicate in &mut self.filter { predicate.substitute_columns(&mut replace); }
+        if invalid { return Err(sql_error::unsupported()); }
+        // The parent plan already checked the original permission numbers.
+        self.access = None;
+        Ok(())
     }
 
     /// Extend the private mutation schema only. Propagate the source
     /// locator through each layer without adding it to the stored view.
     pub fn add_locator(&mut self, mut column: catalog_types::Column) -> catalog_types::Column {
         let expression = locator_field(&column);
-        self.mapping.columns.push(catalog::ViewColumn {
+        self.columns.push(catalog::ViewColumn {
             expression, target: Ok(column.id),
         });
-        column.id = self.mapping.columns.len() as u64;
+        column.id = self.columns.len() as u64;
         self.metadata.columns.push(column.clone());
         column
     }
@@ -148,7 +187,7 @@ impl WriteView {
     /// Map one named output back through the underlying view chain.
     pub fn base_field(layers: &[Self], id: u64) -> Option<Expr> {
         let (outer, rest) = layers.split_last()?;
-        let mut expr = outer.mapping.columns.get(id.checked_sub(1)? as usize)?.expression.clone();
+        let mut expr = outer.columns.get(id.checked_sub(1)? as usize)?.expression.clone();
         if !rest.is_empty() {
             let mut invalid = false;
             expr.substitute_columns(&mut |var, level| {
@@ -164,7 +203,7 @@ impl WriteView {
 
     pub fn base_id(layers: &[Self], mut id: u64) -> Option<u64> {
         for layer in layers.iter().rev() {
-            id = layer.mapping.columns.get(id.checked_sub(1)? as usize)?.target.ok()?;
+            id = layer.columns.get(id.checked_sub(1)? as usize)?.target.ok()?;
         }
         Some(id)
     }
@@ -172,7 +211,6 @@ impl WriteView {
     pub fn target(&self, id: u64, insert: bool) -> error::Result<u64> {
         let slot = id.checked_sub(1).ok_or(catalog::Error::InvalidCatalog)? as usize;
         let field = self
-            .mapping
             .columns
             .get(slot)
             .ok_or(catalog::Error::InvalidCatalog)?;
@@ -217,7 +255,7 @@ impl WriteView {
                         .find(|(slot, _)| self.metadata.columns[*slot].id == id)
                         .map_or(Expr::Null, |(_, default)| default.clone())),
                     Some(AssignmentValue::Default) => Some(Expr::Null),
-                    None => Some(self.mapping.columns.get(id as usize - 1)?.expression.clone()),
+                    None => Some(self.columns.get(id as usize - 1)?.expression.clone()),
                     _ => { invalid = true; None }
                 }
             });
@@ -312,7 +350,7 @@ impl WriteView {
             let field = var
                 .catalog_id()
                 .and_then(|id| id.0.checked_sub(1))
-                .and_then(|slot| self.mapping.columns.get(slot as usize))
+                .and_then(|slot| self.columns.get(slot as usize))
                 .filter(|_| levels == 0 && var.relation.0 == 0);
             let Some(field) = field else {
                 invalid = true;
@@ -335,7 +373,7 @@ impl WriteView {
             }
             // The failing tuple belongs to the trigger's view. Never expose
             // extra attributes of the table written by its function.
-            checks.trigger_columns = Some(self.mapping.columns.iter().filter_map(|c| c.target.ok()).collect());
+            checks.trigger_columns = Some(self.columns.iter().filter_map(|c| c.target.ok()).collect());
         }
         for (_, conditions) in checks.pending.iter_mut()
             .chain(visibility.iter_mut().flat_map(|checks| &mut checks.pending)) {
@@ -373,9 +411,8 @@ impl WriteView {
             checks.cascade = false;
         } else if !matches!(write, BoundWrite::Delete { .. }) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
-            if (checks.cascade || self.check.is_some()) && !self.mapping.filter.is_empty() {
+            if (checks.cascade || self.check.is_some()) && !self.filter.is_empty() {
                 let conditions = self
-                    .mapping
                     .filter
                     .iter()
                     .cloned()
@@ -391,7 +428,7 @@ impl WriteView {
                 }
             }
             BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-                for predicate in &self.mapping.filter {
+                for predicate in &self.filter {
                     predicate.for_each_child(|expr| {
                         calls.extend(expr.called_functions());
                     });
@@ -399,7 +436,7 @@ impl WriteView {
                 if let Some(visibility) = visibility {
                     // An arbiter probe must find the conflict even if a view hides it.
                     // Check each layer before running the conflict action's WHERE.
-                    let conditions = self.mapping.filter.iter().cloned()
+                    let conditions = self.filter.iter().cloned()
                         .map(|p| Expr::Predicate(Box::new(p))).collect();
                     visibility.pending.push((self.name.clone(), conditions));
                 } else if self.command != ViewCommand::Merge {
@@ -412,11 +449,11 @@ impl WriteView {
                         later.push(p.clone());
                         false
                     });
-                    filter.extend(self.mapping.filter.iter().cloned());
+                    filter.extend(self.filter.iter().cloned());
                     filter.extend(later);
                 }
                 if let Some((_, old)) = self.rule.as_ref().and_then(|a| a.key) {
-                    let operand = self.mapping.columns.get(old as usize - 1)
+                    let operand = self.columns.get(old as usize - 1)
                         .ok_or(catalog::Error::InvalidCatalog)?.expression.clone();
                     filter.push(query::Predicate::NullTest { operand, negated: true });
                 }

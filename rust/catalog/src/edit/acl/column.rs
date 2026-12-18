@@ -45,6 +45,7 @@ impl Acl {
 
 /// Effective permissions for a single statement and role. Full table
 /// privileges do not require scanning or materializing column grants.
+#[derive(Clone)]
 pub struct ColumnAccess {
     table: Privileges,
     any_user_column: Privileges,

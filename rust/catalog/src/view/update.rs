@@ -51,6 +51,7 @@ pub struct ViewMapping {
     pub filter: Vec<query::Predicate>,
 }
 
+#[derive(Clone)]
 pub struct ViewColumn {
     pub expression: Expr,
     /// Catalog ID in the immediate source, or the reason this slot is read-only.

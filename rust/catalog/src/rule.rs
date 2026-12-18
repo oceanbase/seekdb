@@ -65,6 +65,7 @@ pub enum RuleOutput { None, Row, Old, New }
 
 /// A row-preserving view action. The key equates a destination attribute
 /// to an OLD attribute. Assignments are expressed over NEW.
+#[derive(Clone)]
 pub struct ViewRule {
     pub event: TriggerEvent,
     pub instead: bool,

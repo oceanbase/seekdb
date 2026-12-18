@@ -433,7 +433,7 @@ pub(crate) enum SelectPurpose<'a> {
 
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
-    pub(crate) write_locator: Option<catalog_types::Column>,
+    pub(crate) write_locator: Option<(catalog_types::Column, bool)>,
     stored_owner: Option<catalog_types::Oid>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
@@ -734,8 +734,8 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         order_view_filters(resolver, &mut bound)?;
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
-    if let Some(locator) = write_locator {
-        crate::write::project_locator(&mut bound, &locator)?;
+    if let Some((locator, inherited)) = write_locator {
+        crate::write::project_locator(&mut bound, &locator, inherited)?;
     }
     rewrite::expand_virtuals(&mut bound, tables.iter().filter(|table| !table.virtuals.is_empty()).map(|table| {
         // A physical key (or tableoid on a keyless source) is never NULL

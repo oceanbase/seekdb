@@ -353,32 +353,43 @@ impl WritePlan {
         if write.node.insert_select().is_none() {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
-            let recurse = !target.source.only && !matches!(target.kind, crate::WriteKind::Insert);
-            let root = crate::prepare_write(access.resolver()?, write, types, |name, kind| {
-                access.write_target(name, kind, recurse.then_some(&mut family))
-            })?;
+            let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))?;
+            if target.source.only && table.views.is_empty() { family.clear(); }
+            let root = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
-            let mut children = Vec::with_capacity(family.len());
-            if !family.is_empty() {
-                let parent = access.resolve(&root.table)?;
-                for member in family {
-                    let name = crate::TableReference {
-                        schema: Some(member.schema_name.as_bytes()),
-                        name: member.name.as_bytes(),
-                    };
-                    let mut table = access.inherited_write(name)?;
-                    if table.handle.version != member.version() {
-                        return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
-                    }
-                    table.catalog.schema = parent.schema_name.as_bytes().to_vec();
-                    let plan = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
-                    children.push(plan);
-                }
-            }
+            let children = Self::compile_children(access, &root, family, write, types, false)?;
             return Ok(Self { target: root, conflict: None, returning: None, actions: Vec::new(), key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None)
+    }
+
+    fn compile_children(
+        access: &Access<'_>, root: &crate::CompiledWrite<crate::rows::BindingId>,
+        family: Vec<catalog::Relation>, write: crate::WriteSource<'_>,
+        types: binding::state::Parameters<'_>, locator: bool,
+    ) -> error::Result<Vec<crate::CompiledWrite<crate::rows::BindingId>>> {
+        if family.is_empty() { return Ok(Vec::new()); }
+        let parent = access.resolve(&root.table)?;
+        family.into_iter().map(|member| {
+            let name = crate::TableReference {
+                schema: Some(member.schema_name.as_bytes()), name: member.name.as_bytes(),
+            };
+            let mut table = access.inherited_write(name)?;
+            if table.handle.version != member.version() {
+                return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
+            }
+            table.catalog.schema = parent.schema_name.as_bytes().to_vec();
+            if locator {
+                table.catalog.columns.push(crate::rows::heap_locator(&member).ok_or_else(sql_error::unsupported)?);
+            }
+            table.views = root.views.clone();
+            if let Some(first) = table.views.first_mut() {
+                first.retarget(&member)?;
+                table.via_view = true;
+            }
+            crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))
+        }).collect()
     }
 
     fn insert_query(
@@ -412,11 +423,11 @@ impl WritePlan {
             parser::NodeKind::Update => crate::WriteKind::Update,
             _ => return Err(sql_error::unsupported()),
         };
-        let mut table = if write.node.is_merge_action() {
-            access.action_target((&target).into(), &kind, crate::write::ViewCommand::Merge)?
-        } else {
-            access.write_target((&target).into(), &kind, None)?
-        };
+        let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
+            else { crate::write::ViewCommand::Ordinary };
+        let mut family = Vec::new();
+        let mut table = access.joined_target((&target).into(), &kind, command, &mut family)?;
+        if target.only && table.views.is_empty() { family.clear(); }
         let relation = access.resolve(&table.handle)?;
         let locator = crate::rows::heap_locator(&relation);
         let (key, nulls_not_distinct) = if let Some(mut field) = locator.clone() {
@@ -428,10 +439,18 @@ impl WritePlan {
         };
         let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct, locator.is_some()).ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, key.len(), locator, returning, write.node.missing_merge_source(), |inputs| {
-            crate::prepare_write(access.resolver()?, crate::WriteSource { node: &mutation, ..write },
-                binding::state::Parameters::Prepared(inputs), |_, _| Ok(table))
-        })
+        let inherited = !family.is_empty();
+        if inherited && (locator.is_none() || returning.is_some()) { return Err(sql_error::unsupported()); }
+        let mut children = Vec::new();
+        let mut plan = Self::projected(access, input, types, key.len(), locator.map(|c| (c, inherited)), returning, write.node.missing_merge_source(), |inputs| {
+            let source = crate::WriteSource { node: &mutation, ..write };
+            let types = binding::state::Parameters::Prepared(inputs);
+            let root = crate::prepare_write(access.resolver()?, source, types, |_, _| Ok(table))?;
+            children = Self::compile_children(access, &root, family, source, types, true)?;
+            Ok(root)
+        })?;
+        plan.children = children;
+        Ok(plan)
     }
 
     // Assignment columns determine the types of unknown parameters, strings
@@ -441,7 +460,7 @@ impl WritePlan {
         input: crate::QuerySource<'_>,
         types: binding::state::Parameters<'_>,
         key_width: usize,
-        locator: Option<catalog_types::Column>,
+        locator: Option<(catalog_types::Column, bool)>,
         returning: Option<crate::QuerySource<'_>>,
         missing_source: bool,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
@@ -449,7 +468,7 @@ impl WritePlan {
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(resolver, b"", input,
             crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
-        if let Some(column) = &locator {
+        if let Some((column, _)) = &locator {
             analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
         }
         analyzed.write_locator = locator;
@@ -500,6 +519,35 @@ impl WritePlan {
             }
         }
         types
+    }
+
+    fn route_inherited_rows(
+        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: scalar::EvalContext<'_>,
+        control: ExecContext<'_>, mut merge: Option<&mut MergeRows>,
+    ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
+        let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+        let merging = merge.is_some();
+        let mut local = std::collections::HashSet::new();
+        let seen = merge.as_mut().map_or(&mut local, |state| &mut state.seen);
+        // Drain the join against its statement snapshot before
+        // modifying any family member, including self joins.
+        source.execute(parameters, access, control, eval, |mut batches| {
+            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                for row in batch {
+                    let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
+                    let oid = catalog::Oid(oid.as_i64().map_err(scalar::Error::from)?
+                        .ok_or_else(sql_error::invalid_row)? as u32);
+                    let mut key = row_store::not_distinct_key(&fields[..self.key_width])?;
+                    key.extend_from_slice(&oid.0.to_be_bytes());
+                    if seen.insert(key) {
+                        routed.entry(oid).or_default().push(fields.to_vec());
+                    } else if merging { return Err(duplicate_merge_target()); }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(routed)
     }
 
     fn execute(
@@ -564,12 +612,7 @@ impl WritePlan {
                         if seen.insert(key) {
                             pending.push(row);
                         } else if merging {
-                            let mut report = sql_error::Diagnostic::error(
-                                sql_error::SqlState::CARDINALITY_VIOLATION,
-                                "MERGE command cannot affect row a second time",
-                            );
-                            report.hint = Some("Ensure that not more than one source row matches any one target row.".into());
-                            return Err(report.into());
+                            return Err(duplicate_merge_target());
                         }
                         continue;
                     }
@@ -597,6 +640,13 @@ impl WritePlan {
         }
         Ok(changed)
     }
+}
+
+fn duplicate_merge_target() -> error::Error {
+    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::CARDINALITY_VIOLATION,
+        "MERGE command cannot affect row a second time");
+    report.hint = Some("Ensure that not more than one source row matches any one target row.".into());
+    report.into()
 }
 
 fn write_key(table: &catalog::Relation) -> error::Result<(Vec<&str>, bool)> {
@@ -834,6 +884,8 @@ impl Session {
         };
         let catalog = self.instance.catalog()?;
         let mut changed = 0;
+        let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+        let inherited_join = !plan.children.is_empty() && plan.source.is_some();
         for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
             let child;
             let relation = if index == 0 {
@@ -850,7 +902,16 @@ impl Session {
                 self.fire_triggers(writer, &table, event, true, pending)?;
             }
             changed += functions.evaluate(|eval| {
-                let result = if index == 0 {
+                let result = if inherited_join {
+                    if index == 0 {
+                        routed = plan.route_inherited_rows(access, parameters, eval, control, merge.as_deref_mut())?;
+                    }
+                    let mut count = 0;
+                    for row in routed.remove(&relation.oid()).unwrap_or_default() {
+                        count += target.affected(target.execute(writer, relation, &row, eval, control)?);
+                    }
+                    Ok(count)
+                } else if index == 0 {
                     plan.execute(access, writer, relation, parameters, eval, control, merge.as_deref_mut())
                 } else {
                     target.execute(writer, relation, parameters, eval, control)
@@ -861,6 +922,7 @@ impl Session {
             writer.fire_after_rows()?;
             self.finish_writes(access, writer, pending)?;
         }
+        if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
         self.fire_triggers(writer, &table, event, false, pending)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;

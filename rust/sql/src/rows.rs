@@ -413,6 +413,13 @@ impl Access<'_> {
         self.open_write(source, Some(kind), descendants, None, crate::write::ViewCommand::Ordinary)
     }
 
+    pub(crate) fn joined_target(
+        &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
+        family: &mut Vec<Relation>,
+    ) -> error::Result<WriteTable<BindingId>> {
+        self.open_write(source, Some(kind), Some(family), None, command)
+    }
+
     pub(crate) fn action_target(
         &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
     ) -> error::Result<WriteTable<BindingId>> {
@@ -478,6 +485,11 @@ impl Access<'_> {
                     }
                 }
                 let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0)?;
+                if let Some(children) = descendants {
+                    children.extend(route.children);
+                } else if !route.children.is_empty() {
+                    return Err(sql_error::unsupported());
+                }
                 base_reads = route.base_reads;
                 views = route.views;
                 actions = route.actions;

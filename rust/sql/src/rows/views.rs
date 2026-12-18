@@ -21,6 +21,7 @@ use engine::ObjectLockMode::RowExclusive;
 
 pub(super) struct ViewWrite {
     pub base: Relation,
+    pub children: Vec<Relation>,
     pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
     pub actions: Vec<UpdateAction>,
@@ -163,10 +164,16 @@ impl Access<'_> {
                     }
                     self.writable_view(relation, kind, rights, command, depth + 1)?
                 } else {
-                    if relation.has_ordinary_children()? {
-                        return Err(sql_error::unsupported());
+                    // ONLY on the named view does not alter its stored FROM.
+                    // INSERT and conflict checks always target the parent.
+                    let mut children = Vec::new();
+                    if !matches!(kind, WriteKind::Insert) && command != ViewCommand::Conflict
+                        && !source.only && relation.has_ordinary_children()?
+                    {
+                        children.extend(relation.open_for_scan()?.leaves().iter().skip(1).cloned());
                     }
                     ViewWrite {
+                        children,
                         // The caller's own SELECT grants govern error details,
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
