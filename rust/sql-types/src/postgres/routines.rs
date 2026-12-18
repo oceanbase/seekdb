@@ -147,6 +147,7 @@ pub enum SessionFunction {
     PartitionKey,
     PartitionConstraint,
     GenerateSeries,
+    Keywords,
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
@@ -263,6 +264,8 @@ impl SessionFunction {
                 ("isleaf", Oid::BOOL), ("level", Oid::INT4),
             ],
             Self::PartitionAncestors => &[("relid", Oid::REGCLASS)],
+            Self::Keywords => &[("word", Oid::TEXT), ("catcode", Oid::CHAR), ("barelabel", Oid::BOOL),
+                ("catdesc", Oid::TEXT), ("baredesc", Oid::TEXT)],
             Self::AvailableExtensions => &[("name", Oid::NAME), ("default_version", Oid::TEXT),
                 ("comment", Oid::TEXT)],
             _ => &[],
@@ -270,7 +273,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {

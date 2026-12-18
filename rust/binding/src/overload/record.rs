@@ -70,7 +70,16 @@ pub(crate) fn whole_row(
             .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
             .map(|column| Expr::Column(query::ColumnRef::Column(table.column_ref(column))))
             .collect();
-        return construct(Function::WholeRow(table.id, 0), fields, oid).map(Some);
+        let mut row = construct(Function::WholeRow(table.id, 0), fields, oid)?;
+        if oid == Oid::RECORD {
+            let fields = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                .map(|c| Ok((String::from_utf8(c.name.clone())?, c.column_type.sql_type.clone())))
+                .collect::<error::Result<_>>()?;
+            if let Expr::Call { return_type, .. } = &mut row {
+                *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+            }
+        }
+        return Ok(Some(row));
     }
     Ok(None)
 }

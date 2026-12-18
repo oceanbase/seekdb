@@ -1133,7 +1133,11 @@ fn apply_signature(
         Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,
     };
-    let result_type = if result == Oid::ANYENUM {
+    let result_type = if result == Oid::RECORD && proc.returns_set() {
+        let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
+        let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();
+        SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?
+    } else if result == Oid::ANYENUM {
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?
     } else {

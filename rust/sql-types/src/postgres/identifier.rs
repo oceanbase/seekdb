@@ -106,3 +106,13 @@ pub fn quote(name: String) -> String {
         format!("\"{}\"", name.replace('"', "\"\""))
     }
 }
+
+/// PostgreSQL 19 keyword metadata, ordered by the C collation. The three
+/// columns are the spelling, parser category and bare-label permission.
+pub fn keywords() -> impl Iterator<Item = (&'static str, &'static str, bool)> {
+    include_str!("keywords.txt").lines().map(|line| {
+        let (word, flags) = line.split_once('|').expect("keyword spelling");
+        let (category, bare) = flags.split_once('|').expect("keyword flags");
+        (word, category, bare == "t")
+    })
+}

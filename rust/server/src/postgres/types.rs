@@ -107,7 +107,7 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
         let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
         return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));
     }
-    if ty.is_composite() {
+    if ty.is_composite() || ty.record_fields().is_some() {
         return Ok((Type::new("record".into(), ty.oid().0, Kind::Simple, String::new()), -1));
     }
     Err(sql_error::unsupported())

@@ -59,6 +59,11 @@ impl CatalogEdit<'_> {
         options: &[crate::RelationOption<'_>],
     ) -> Result<Option<RecordChange>, Error> {
         let w = self.writer();
+        if query.projection.iter().any(|t| t.sql_type.as_ref().is_some_and(|ty| ty.record_fields().is_some())) {
+            // Anonymous descriptors can live inside the definition, but
+            // pg_attribute requires a named type for each exported field.
+            return Err(Error::UnsupportedView);
+        }
         let previous = match self.require_vacant_table(name) {
             Ok(()) => None,
             Err(Error::TableExists) if replace => {

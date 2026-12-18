@@ -150,6 +150,7 @@ pub struct WithClause<'a>(Option<&'a Node>);
 impl<'a> WithClause<'a> {
     pub fn definitions(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
         self.0.map_or(&[][..], |with| with.children.as_slice()).iter().map(|cte| CommonTable {
+            materialized: cte.value != 0,
             name: cte_name(cte),
             columns: cte_columns(cte),
             query: cte_query(cte),
@@ -167,6 +168,7 @@ pub enum ConflictTarget<'a> {
 }
 
 pub struct CommonTable<'a> {
+    pub materialized: bool,
     pub name: &'a Node,
     pub columns: &'a [Node],
     pub query: &'a Node,

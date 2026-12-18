@@ -107,6 +107,7 @@ impl EnumMembers {
 
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
+    AnonymousRecord(Vec<(String, SqlType)>),
     Range { oid: Oid, subtype: Oid },
     Composite {
         oid: Oid,
@@ -152,6 +153,20 @@ impl SqlType {
     pub fn range_subtype(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
+            _ => None,
+        }
+    }
+
+    /// A row produced by a subquery has no pg_class identity. Keep its
+    /// ordered names with the types so consumers can resolve (row).field.
+    pub fn anonymous_record(fields: Vec<(String, SqlType)>) -> Option<Self> {
+        fields.iter().all(|(name, ty)| !name.as_bytes().contains(&0) && ty.supports_value())
+            .then(|| Self::shared(TypeInfo::AnonymousRecord(fields)))
+    }
+
+    pub fn record_fields(&self) -> Option<&[(String, SqlType)]> {
+        match self.type_info() {
+            Some(TypeInfo::AnonymousRecord(fields)) => Some(fields),
             _ => None,
         }
     }

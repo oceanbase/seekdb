@@ -281,6 +281,7 @@ macro_rules! builtin_procedures {
             AVG_INTERVAL = 2106: avg(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PG_GET_KEYWORDS = 1686: pg_get_keywords() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Keywords);
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);

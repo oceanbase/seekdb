@@ -603,6 +603,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let name = match (&input, &value) {
+                    (OperandInput::Field(_, name), Expr::Call { function: query::Function::Field(_), .. }) =>
+                        Some(name.as_bytes()),
                     (OperandInput::Column(path), Expr::Column(ColumnRef::Column(_))) => {
                         path.last().map(Node::as_text)
                     }
@@ -620,7 +622,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
-                let fields = catalog.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?;
+                let fields = if let Some(fields) = ty.record_fields() {
+                    fields.to_vec()
+                } else {
+                    catalog.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?
+                };
                 for (slot, (name, ty)) in fields.into_iter().enumerate() {
                     let name: Cow<[u8]> = Cow::Owned(name.into_bytes());
                     projection.push(TargetEntry {

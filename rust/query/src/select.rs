@@ -116,6 +116,7 @@ pub struct RelationRef<'sql> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CommonTableExpr<'sql> {
+    pub materialized: bool,
     pub name: Cow<'sql, [u8]>,
     pub query: Query<'sql>,
     pub column_aliases: Vec<Cow<'sql, [u8]>>,

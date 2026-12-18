@@ -105,6 +105,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     let tables = clause.definitions();
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
+        let materialized = table.materialized;
         let name = table.name.as_text();
         if !crate::supported_identifier(name) {
             return Ok(None);
@@ -178,6 +179,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         definitions.push(CommonTableExpr {
+            materialized,
             name: name.into(),
             query,
             column_aliases: column_aliases.into_iter().map(Into::into).collect(),

@@ -52,10 +52,14 @@ impl Expansion {
         let mut produced = false;
         for (slot, rows) in &mut self.sets {
             if let Some(mut item) = rows.next() {
-                if item.len() != 1 {
-                    return Err(Error::InvalidRow);
-                }
-                row[*slot] = item.pop().unwrap();
+                row[*slot] = if let Some(fields) = targets[*slot].result_type().record_fields() {
+                    if fields.len() != item.len() { return Err(Error::InvalidRow); }
+                    let types = fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
+                    scalar::record::construct(item, &types)?
+                } else {
+                    if item.len() != 1 { return Err(Error::InvalidRow); }
+                    item.pop().unwrap()
+                };
                 produced = true;
             }
         }

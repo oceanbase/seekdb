@@ -745,7 +745,8 @@ fn generate_block<'sql, C: PlanCatalog>(
             ))
         }
         LogicalPlan::OneRow
-            if spec.projection.len() == 1 && spec.filter.is_empty() && spec.projection[0].expression.returns_set() =>
+            if spec.projection.len() == 1 && spec.filter.is_empty() && spec.projection[0].expression.returns_set()
+                && spec.projection[0].expression.output_fields().is_empty() =>
         {
             let mut lowering = Lowering::new(&[]);
             let expr = &spec.projection[0].expression;

@@ -474,6 +474,15 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
+            Function::WholeRow(relation, levels) if !self.row_expression && result.record_fields().is_some() => {
+                let fields = result.record_fields().ok_or(Error::InvalidDefinition)?;
+                if !matches!(self.scope(levels)?.slots.get(relation.0), Some(Slot::Output(n)) if *n == fields.len())
+                    || operands.len() != fields.len()
+                    || operands.iter().zip(fields).any(|(v, (_, ty))| v.try_return_type() != Some(ty))
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::WholeRow(relation, levels) if !self.row_expression => {
                 // Persist the range-table identity, not a snapshot of the
                 // attributes. The row type is the stable dependency even
@@ -694,6 +703,12 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
                 let [value] = operands.as_mut() else { return Err(Error::InvalidDefinition) };
                 let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
+                if let Some(fields) = ty.record_fields() {
+                    if fields.get(*slot).map(|(_, ty)| ty) != Some(return_type) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    return self.expr(value);
+                }
                 let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
                 // A runtime record is dense. Persist the original attribute
                 // number so dropping an earlier field cannot change the target.

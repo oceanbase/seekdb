@@ -546,10 +546,11 @@ impl<'sql> OperandInput<'sql> {
                 if ty.builtin().is_some() {
                     return Err(sql_error::unsupported());
                 }
-                let fields = parameters
-                    .builtins()
-                    .ok_or_else(sql_error::unsupported)?
-                    .composite_fields(ty.oid())?;
+                let fields = if let Some(fields) = ty.record_fields() {
+                    fields.to_vec()
+                } else {
+                    parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?
+                };
                 let (slot, (_, result)) = fields
                     .into_iter()
                     .enumerate()

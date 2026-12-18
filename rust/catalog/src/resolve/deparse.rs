@@ -340,6 +340,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         if !q.common_tables.is_empty() {
             let mut definitions = Vec::new();
             for cte in &q.common_tables {
+                if self.pretty && cte.materialized {
+                    let sql = self.select(&cte.query, None)?.replace('\n', "\n        ");
+                    definitions.push(format!("{}{} AS MATERIALIZED (\n         {sql}\n        )",
+                        display_name(&cte.name, true)?, names(&cte.column_aliases)?));
+                    continue;
+                }
                 definitions.push(format!(
                     "{}{} AS ({})",
                     name(&cte.name)?,
@@ -347,7 +353,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.select(&cte.query, None)?
                 ));
             }
-            sql.push_str(&format!("WITH {} ", definitions.join(", ")));
+            let sep = if self.pretty && q.common_tables.iter().any(|c| c.materialized) { "\n " } else { " " };
+            sql.push_str(&format!("WITH {}{sep}", definitions.join(", ")));
         }
         if let Some(set) = &q.set {
             let op = match set.operator {
@@ -436,7 +443,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 } else {
                     display_name(&label.display_name, self.pretty)?
                 };
-                if label.explicit_alias || (text.rsplit('.').next() != Some(alias.as_str())
+                if label.explicit_alias || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
+                    || (text.rsplit('.').next() != Some(alias.as_str())
                     && !(self.pretty && alias == "\"?column?\"")) {
                     text.push_str(&format!(" AS {alias}"));
                 }
@@ -566,6 +574,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         sql
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
+                    RangeTableEntry::CommonTable { name: n, .. } if self.pretty => display_name(n, true)?,
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
                     RangeTableEntry::Derived { query, joined: true, column_aliases, .. } if self.pretty => {
                         self.push_query(query)?;
@@ -604,7 +613,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     _ => return Err(Error::UnsupportedView),
                 };
                 if self.pretty {
-                    if !matches!(entry, RangeTableEntry::Table(_)) && !entry.visible_name().is_empty() {
+                    if !matches!(entry, RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { alias: None, .. })
+                        && !entry.visible_name().is_empty() {
                         sql.push(' ');
                         sql.push_str(&self.visible_alias(0, index.0)?);
                     }
@@ -1182,8 +1192,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::Field(slot) => {
                     let [value] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let oid = value.sql_type().ok_or(Error::InvalidCatalog)?.oid();
-                    let (field, _) = self.resolver.composite_fields(oid)?.into_iter()
+                    let ty = value.sql_type().ok_or(Error::InvalidCatalog)?;
+                    if let Some(fields) = ty.record_fields() {
+                        let (name, _) = fields.get(*slot).ok_or(Error::InvalidCatalog)?;
+                        return Ok(format!("({}).{}", self.expr(value)?, super::identifier::quote(name.clone())));
+                    }
+                    let (field, _) = self.resolver.composite_fields(ty.oid())?.into_iter()
                         .nth(*slot).ok_or(Error::InvalidCatalog)?;
                     format!("({}).{}", self.expr(value)?, super::identifier::quote(field))
                 }
@@ -1195,6 +1209,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("ROW({})::{}", fields.join(", "), self.resolver.format_type(result.oid(), None)?)
                 }
                 Function::WholeRow(..) if self.expand_rows => format!("ROW({})", self.args(operands)?),
+                Function::WholeRow(relation, levels) if result.record_fields().is_some() => {
+                    format!("{}.*::record", self.visible_alias(*levels, relation.0)?)
+                }
                 Function::WholeRow(relation, levels) => {
                     // Partition and index expressions have a row descriptor,
                     // but no query scope or range-table aliases.

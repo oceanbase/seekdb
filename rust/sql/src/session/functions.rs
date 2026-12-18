@@ -956,6 +956,20 @@ impl Calls<'_> {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
+            (SessionFunction::Keywords, []) => {
+                use system_view::text;
+                let rows = sql_types::postgres::identifier::keywords().map(|(word, category, bare)| {
+                    let desc = match category {
+                        "C" => "unreserved (cannot be function or type name)",
+                        "R" => "reserved",
+                        "T" => "reserved (can be function or type name)",
+                        _ => "unreserved",
+                    };
+                    vec![text(word), text(category), ScalarValue::boolean(bare), text(desc),
+                        text(if bare { "can be bare label" } else { "requires AS" })]
+                });
+                Ok(Box::new(rows))
+            }
             (SessionFunction::AvailableExtensions, []) => {
                 let rows = catalog::NATIVE_EXTENSIONS.iter().map(|ext| vec![
                     system_view::text(ext.name), system_view::text(ext.version),

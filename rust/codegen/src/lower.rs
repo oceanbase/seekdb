@@ -707,7 +707,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
         if !aggregates.is_empty() || !window_plans.is_empty() || lock.is_some()
             || slots.iter().any(|expr| matches!(expr.kind(),
                 scalar::PhysicalExprKind::SessionCall { function, .. }
-                    if function.returns_set() && !function.output_fields().is_empty()))
+                    if function.returns_set() && !function.output_fields().is_empty()
+                        && expr.result_type().record_fields().is_none()))
         {
             return Err(LoweringError::Unsupported);
         }
