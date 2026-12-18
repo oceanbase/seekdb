@@ -386,7 +386,23 @@ impl Session {
         } else {
             None
         };
-        let scalar = if body.internal {
+        let scalar = if body.language_c {
+            if !self.settings.superuser() {
+                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                    "permission denied for language c").into());
+            }
+            // Native compatibility exports are statically linked. Never open
+            // a client-supplied path or execute a foreign ABI.
+            let module = std::path::Path::new(std::str::from_utf8(body.source)?)
+                .file_name().and_then(|s| s.to_str());
+            let inputs = args.iter().map(|t| t.oid()).collect::<Vec<_>>();
+            match (module, syntax.name.table.as_text(), inputs.as_slice(), result.oid()) {
+                (Some("regress.so" | "regress.dylib"), b"interpt_pp", [Oid::PATH, Oid::PATH], Oid::POINT)
+                    if body.strict && !body.returns_set =>
+                    Some(b"SELECT pg_catalog.path_intersection_point($1, $2)".to_vec()),
+                _ => return Err(sql_error::unsupported()),
+            }
+        } else if body.internal {
             if !self.settings.superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());

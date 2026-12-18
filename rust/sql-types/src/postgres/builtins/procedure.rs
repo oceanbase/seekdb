@@ -980,6 +980,8 @@ macro_rules! builtin_procedures {
             POINT_MUL = 1443: point_mul(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 733 "*";
             POINT_DIV = 1444: point_div(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 734 "/";
             PATH_ADD = 1435: path_add(PATH, PATH) -> PATH, null Strict, Immutable, Always, declaration_only, operator 735 "+";
+            PATH_INTER = 973: path_inter(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_inter), operator 798 "?#";
+            PATH_INTERSECTION_POINT = 16381: path_intersection_point(PATH, PATH) -> POINT, null Strict, Immutable, Always, scalar(path_intersection_point);
             PATH_ADD_PT = 1436: path_add_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 736 "+";
             PATH_SUB_PT = 1437: path_sub_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 737 "-";
             PATH_MUL_PT = 1438: path_mul_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 738 "*";
