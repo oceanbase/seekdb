@@ -182,6 +182,16 @@ impl Snapshot {
         self.view.changed_by_owner(tablet, key).map_err(TransactionError::classify)
     }
 
+    pub fn current_write_position(&self) -> Result<crate::WritePosition, TransactionError> {
+        self.view.current_write_position().map_err(TransactionError::classify)
+    }
+
+    pub fn changed_since(
+        &self, tablet: TabletId, key: &[u8], position: crate::WritePosition,
+    ) -> Result<bool, TransactionError> {
+        self.view.changed_since(tablet, key, position).map_err(TransactionError::classify)
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.view.has_transaction_writes()
     }

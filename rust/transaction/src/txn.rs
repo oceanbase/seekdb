@@ -533,6 +533,14 @@ pub struct Snapshot {
     _reservation: Arc<SnapshotReservation>,
 }
 
+/// Point in an active transaction's own changes. Unlike a snapshot it
+/// does not pin committed history or change a subsequent read view.
+#[derive(Clone, Copy)]
+pub struct WritePosition {
+    owner: TxId,
+    sequence: u64,
+}
+
 /// Stable owner of a durable committed read, such as a catalog task ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotId(pub NonZeroU64);
@@ -647,13 +655,31 @@ impl Snapshot {
     /// read? Other transactions are handled by the normal conflict path.
     pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
         let Some(own) = self.view_for(tablet).transaction else { return Ok(false) };
+        self.changed_since(tablet, key, WritePosition { owner: own.tx, sequence: own.sequence })
+    }
+
+    /// Capture the current write boundary even when the statement is
+    /// reading from an earlier snapshot of the same transaction.
+    pub fn current_write_position(&self) -> Result<WritePosition> {
+        let owner = self.view.transaction.ok_or(Error::Finished)?.tx;
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let entry = state.transactions.get(&owner).ok_or(Error::Finished)?;
+        Ok(WritePosition { owner, sequence: entry.current_sequence() })
+    }
+
+    pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
+        if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
+            return Err(Error::Finished);
+        }
         let memory = {
             let reader = self.reader();
             let state = reader.state.read().unwrap();
             reader.validate_snapshot(&state, self)?;
             state.rows.tablets.clone()
         };
-        Ok(memory.changed_by_owner(tablet, key, own.tx, own.sequence))
+        Ok(memory.changed_by_owner(tablet, key, position.owner, position.sequence))
     }
 
     pub fn has_transaction_writes(&self) -> bool {
