@@ -205,6 +205,9 @@ impl Session {
         }
         let directory = self.instance.directory.clone();
         let _dropping = if let DdlStatement::DropDatabase { name, .. } = &command {
+            catalog::ClusterCatalog.check_drop_database(
+                &self.instance.engine().snapshot(None)?, catalog::Oid(self.settings.current_role()), name,
+            )?;
             Some(directory.start_drop(name).ok_or_else(|| {
                 error::Error::from(sql_error::Diagnostic::error(
                     sql_error::SqlState::OBJECT_IN_USE,

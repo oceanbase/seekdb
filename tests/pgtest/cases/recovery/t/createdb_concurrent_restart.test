@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE maker CREATEDB;
+--connect builder
+SET ROLE maker;
+SET lock_timeout='1s';
+--switch default
+BEGIN;
+ALTER ROLE maker NOCREATEDB;
+--switch builder
+CREATE DATABASE fresh;
+--switch default
+COMMIT;
+--disconnect builder
+--kill
+--start
+SELECT rolcreatedb FROM pg_roles WHERE rolname='maker';
+SELECT d.datname,d.datdba::regrole AS owner_name,s.refobjid::regrole AS dependency FROM pg_database d JOIN pg_shdepend s ON s.objid=d.oid WHERE s.dbid=0 AND s.classid=1262 AND s.refclassid=1260 AND s.deptype='o' AND d.datname='fresh';
+SET ROLE maker;
+--error 42501
+CREATE DATABASE denied;
+DROP DATABASE fresh;
+RESET ROLE;
+DROP ROLE maker;

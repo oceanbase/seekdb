@@ -34,7 +34,7 @@ pub enum ObjectLockKind {
     OperatorFamily,
     Publication,
     SchemaMember,
-
+    Role,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

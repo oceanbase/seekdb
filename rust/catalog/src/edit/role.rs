@@ -45,6 +45,7 @@ pub struct RoleOptions {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
+    pub createdb: Option<bool>,
 }
 
 pub struct RoleDefinition<'a> {
@@ -56,6 +57,17 @@ pub struct RoleDefinition<'a> {
 }
 
 impl ClusterEdit<'_> {
+    // Database ownership is shared across databases. ALTER ROLE need not
+    // exclude a creator, but DROP ROLE must serialize with owner publication.
+    pub(super) fn lock_role(&self, id: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+        let object = catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Role,
+            id: GLOBAL.lock_key(id)?,
+        };
+        self.tx.lock(object, mode, false)?;
+        Ok(())
+    }
+
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
             name,
@@ -77,6 +89,7 @@ impl ClusterEdit<'_> {
             rolname: name.into(),
             rolsuper: options.superuser.unwrap_or(false).into(),
             rolinherit: options.inherit.unwrap_or(true).into(),
+            rolcreatedb: options.createdb.unwrap_or(false).into(),
             rolcanlogin: options.login.unwrap_or(false).into(),
         };
         w.insert(&role)?;
@@ -98,6 +111,9 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.superuser {
             after.rolsuper = value.into();
+        }
+        if let Some(value) = options.createdb {
+            after.rolcreatedb = value.into();
         }
         if before != after {
             w.change(Some(&before), Some(&after))?;
@@ -140,6 +156,17 @@ impl ClusterEdit<'_> {
                 roles.push(role);
             }
         }
+        if dropping.is_empty() {
+            return Ok(missing);
+        }
+        for &id in &dropping {
+            self.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
+        }
+        // A database may have committed while we waited on its owner.
+        let snapshot = self.tx.view()?;
+        let edit = self.catalog.edit(self.tx, snapshot.as_ref());
+        let w = edit.shared();
+        let read = w.read;
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();
@@ -218,10 +245,8 @@ impl Reader<'_> {
             ));
         }
         if edge.classid == Database::DEF.oid {
-            return Ok(format!(
-                "privileges for database {}",
-                self.require::<Database>(edge.objid)?.datname
-            ));
+            let relation = if edge.deptype == "o" { "owner of" } else { "privileges for" };
+            return Ok(format!("{relation} database {}", self.require::<Database>(edge.objid)?.datname));
         }
         let db = self.require::<Database>(edge.dbid)?;
         let local = self.database(&db.datname)?;

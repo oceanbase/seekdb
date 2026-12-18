@@ -33,6 +33,7 @@ pub enum ObjectLockKind {
     OperatorFamily = 12,
     Publication = 13,
     SchemaMember = 14,
+    Role = 15,
 }
 
 impl ObjectLockKind {
@@ -52,6 +53,7 @@ impl ObjectLockKind {
             12 => Some(Self::OperatorFamily),
             13 => Some(Self::Publication),
             14 => Some(Self::SchemaMember),
+            15 => Some(Self::Role),
             _ => None,
         }
     }
@@ -270,6 +272,27 @@ impl<'a> ObjectLockUpdate<'a> {
 }
 
 #[cfg(test)]
+#[test]
+fn role_lock_round_trip_and_conflict_scope() {
+    use ObjectLockMode::{AccessExclusive, AccessShare};
+    let lock = |kind, oid, owner, mode| ObjectLock {
+        object: LockObject { kind, id: NonZeroU64::new(oid).unwrap() },
+        owner: ObjectLockOwner { category: 0, id: owner },
+        mode,
+    };
+    let pin = lock(ObjectLockKind::Role, 16384, 1, AccessShare);
+    let drop_role = lock(ObjectLockKind::Role, 16384, 2, AccessExclusive);
+    for request in [pin, drop_role] {
+        let mut bytes = Vec::new();
+        request.encode(&mut bytes);
+        assert_eq!(ObjectLock::decode(&bytes.try_into().unwrap()), Some(request));
+    }
+    assert!(pin.conflicts(drop_role) && drop_role.conflicts(pin));
+    assert!(!pin.conflicts(lock(ObjectLockKind::Role, 16384, 2, AccessShare)));
+    assert!(!pin.conflicts(lock(ObjectLockKind::Role, 16385, 2, AccessExclusive)));
+    assert!(!pin.conflicts(lock(ObjectLockKind::Table, 16384, 2, AccessExclusive)));
+}
+
 #[test]
 fn relation_conflicts_and_upgrades() {
     use ObjectLockMode::*;

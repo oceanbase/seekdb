@@ -94,6 +94,106 @@ pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarVa
 }
 
 #[test]
+fn createdb_checks_privilege_then_name_before_waiting_for_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut user = Session::new(instance.main, config, || false, 2);
+    query(&mut admin, "CREATE ROLE maker").unwrap();
+    query(&mut user, "SET ROLE maker").unwrap();
+    query(&mut user, "SET lock_timeout='200ms'").unwrap();
+    let err = query(&mut user, "CREATE DATABASE test").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    query(&mut admin, "ALTER ROLE maker CREATEDB").unwrap();
+    query(&mut admin, "BEGIN").unwrap();
+    query(&mut admin, "DROP ROLE maker").unwrap();
+    let err = query(&mut user, "CREATE DATABASE test").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DUPLICATE_DATABASE);
+    query(&mut admin, "ROLLBACK").unwrap();
+}
+
+#[test]
+fn createdb_pins_the_owner_until_the_dependency_commits() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    query(&mut admin, "CREATE ROLE builder CREATEDB").unwrap();
+    query(&mut admin, "CREATE ROLE unrelated").unwrap();
+    query(&mut admin, "SET lock_timeout='100ms'").unwrap();
+    let owner = database(&engine).resolver(&engine.snapshot(None).unwrap()).role_id("builder").unwrap();
+    // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
+    // transaction open here to test the interval before the commit.
+    let waiter = run_ddl(&engine, |ddl| {
+        ddl.as_role(owner).create_database("building")?;
+        query(&mut admin, "DROP ROLE unrelated").unwrap();
+        let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
+
+        // The waiting statement must see the dependency committed after its
+        // initial lookup. The internal run_ddl transaction has client ID 0.
+        let waiter = std::thread::spawn(move || {
+            let mut dropper = Session::new(instance.main, config, || false, 2);
+            query(&mut dropper, "SET lock_timeout='10s'").unwrap();
+            let err = query(&mut dropper, "DROP ROLE builder").unwrap_err();
+            crate::into_diagnostic(err).unwrap().state
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !engine.client_is_blocked_by(2, &[0]) {
+            assert!(Instant::now() < deadline, "DROP ROLE did not wait for CREATE DATABASE");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(waiter)
+    }).unwrap();
+    assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+}
+
+#[test]
+fn createdb_checks_the_effective_role_after_attribute_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut user = Session::new(instance.main, config, || false, 2);
+    query(&mut admin, "CREATE ROLE builder CREATEDB").unwrap();
+    query(&mut user, "SET ROLE builder").unwrap();
+    query(&mut admin, "BEGIN").unwrap();
+    query(&mut admin, "ALTER ROLE builder NOCREATEDB").unwrap();
+    query(&mut admin, "ROLLBACK").unwrap();
+    query(&mut user, "CREATE DATABASE allowed_db").unwrap();
+    query(&mut admin, "ALTER ROLE builder NOCREATEDB").unwrap();
+    let err = query(&mut user, "CREATE DATABASE denied_db").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    assert!(query(&mut user, "SELECT oid FROM pg_database WHERE datname='denied_db'").unwrap().is_empty());
+    query(&mut user, "DROP DATABASE allowed_db").unwrap();
+}
+
+#[test]
+fn drop_database_requires_ownership_even_with_createdb() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE db_owner CREATEDB").unwrap();
+    run("CREATE ROLE builder CREATEDB").unwrap();
+    run("SET ROLE db_owner").unwrap();
+    run("CREATE DATABASE protected_db").unwrap();
+    run("RESET ROLE").unwrap();
+    run("SET ROLE builder").unwrap();
+    let err = run("DROP DATABASE protected_db").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    run("RESET ROLE").unwrap();
+    run("GRANT db_owner TO builder WITH INHERIT TRUE, SET FALSE").unwrap();
+    run("SET ROLE builder").unwrap();
+    run("DROP DATABASE protected_db").unwrap();
+}
+
+#[test]
 fn failed_statement_does_not_publish_partial_writes() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

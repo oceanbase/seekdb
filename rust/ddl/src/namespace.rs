@@ -218,7 +218,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| {
             catalog
-                .stage_create_database(name)
+                .stage_create_database(self.actor, name)
                 .map_err(error::Error::from)
         })
     }
@@ -232,7 +232,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| {
-            let drop = catalog.prepare_drop_database(name)?;
+            let drop = catalog.prepare_drop_database(self.actor, name)?;
             self.retire(drop.tablets())?;
             catalog
                 .stage_drop_database(drop)

@@ -274,7 +274,7 @@ pub(crate) fn prepare_ddl<'a>(
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
             let options = catalog::RoleOptions {
-                login: syntax.login, inherit: syntax.inherit, superuser: syntax.superuser,
+                login: syntax.login, inherit: syntax.inherit, superuser: syntax.superuser, createdb: syntax.createdb,
             };
             if node.kind() == NodeKind::PgAlterRole {
                 DdlStatement::AlterRole { name, options }

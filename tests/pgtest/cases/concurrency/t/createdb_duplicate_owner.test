@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE ROLE maker;
+--connect builder
+SET ROLE maker;
+SET lock_timeout='1s';
+--error 42501
+CREATE DATABASE test;
+--switch default
+ALTER ROLE maker CREATEDB;
+BEGIN;
+DROP ROLE maker;
+--switch builder
+--error 42P04
+CREATE DATABASE test;
+--switch default
+COMMIT;
+SELECT count(*) AS existing_db FROM pg_database WHERE datname='test';

@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE maker CREATEDB;
+--source include/ddl_sessions.inc
+--switch waiter
+SET ROLE maker;
+--switch default
+BEGIN;
+DROP ROLE maker;
+CREATE ROLE maker CREATEDB;
+--switch waiter
+--send
+CREATE DATABASE denied;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+SELECT count(*) AS created FROM pg_database WHERE datname='denied';
+DROP ROLE maker;

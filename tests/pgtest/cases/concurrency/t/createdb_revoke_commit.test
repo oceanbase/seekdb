@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE maker CREATEDB;
+--connect builder
+SET ROLE maker;
+SET lock_timeout='1s';
+--switch default
+BEGIN;
+ALTER ROLE maker NOCREATEDB;
+--switch builder
+CREATE DATABASE fresh;
+--switch default
+COMMIT;
+--switch builder
+--error 42501
+CREATE DATABASE denied;
+--switch default
+SELECT datname,datdba::regrole AS owner_name FROM pg_database WHERE datname IN ('fresh','denied');
+DROP DATABASE fresh;
+DROP ROLE maker;
