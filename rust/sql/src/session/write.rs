@@ -1218,8 +1218,10 @@ impl Session {
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
+            let mut read_version = None;
             let attempt = self.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
+                read_version = Some(access.snapshot.version());
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
                 let mut writer = self.statement_writer(&access, &notice)?;
@@ -1276,8 +1278,11 @@ impl Session {
                 }
                 Err(ref error)
                     if transaction_failure(error) == Some(StaleWrite)
-                        && (implicit || txn.isolation() == Isolation::ReadCommitted) => {}
-                Err(ref error) if implicit && transaction_failure(error) == Some(StaleSchema) => {}
+                        && (implicit || txn.isolation() == Isolation::ReadCommitted)
+                        && self.can_refresh_snapshot(read_version)? => {}
+                Err(ref error)
+                    if implicit && transaction_failure(error) == Some(StaleSchema)
+                        && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
                     if matches!(
                         error.downcast_ref::<executor::ReadInterruption>(),

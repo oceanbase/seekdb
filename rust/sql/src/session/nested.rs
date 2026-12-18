@@ -83,8 +83,10 @@ impl<'a> NestedSql<'a> {
         loop {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
+            let mut read_version = None;
             let attempt: error::Result<_> = self.session.constraints.attempt(|| {
                 let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                read_version = Some(access.snapshot.version());
                 access.transition_tables = self.relations;
                 let mut checks = DeferredChecks::default();
                 let value = execute(&access, &mut checks)?;
@@ -117,7 +119,8 @@ impl<'a> NestedSql<'a> {
                 Err(ref err)
                     if self.tx.isolation() == engine::Isolation::ReadCommitted
                         && engine::transaction_failure(err)
-                            == Some(error::transaction::Failure::StaleWrite) => {}
+                            == Some(error::transaction::Failure::StaleWrite)
+                        && self.session.can_refresh_snapshot(read_version)? => {}
                 other => return other,
             }
         }

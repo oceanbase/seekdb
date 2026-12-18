@@ -580,6 +580,14 @@ impl Session {
         Ok(Some(PreparedMetadata::new(parameters, columns)))
     }
 
+    /// Replaying a statement on the same committed view cannot resolve a
+    /// stale tuple or schema. A retired tablet can otherwise cause an
+    /// unbounded retry, including repeated calls to user functions.
+    fn can_refresh_snapshot(&self, version: Option<u64>) -> error::Result<bool> {
+        let Some(version) = version else { return Ok(false) };
+        Ok(self.instance.engine().snapshot(None)?.version() > version)
+    }
+
     fn read_access(&self) -> error::Result<Access<'_>> {
         self.access_for(self.active.as_ref(), None)
     }
