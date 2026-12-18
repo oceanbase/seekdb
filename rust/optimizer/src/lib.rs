@@ -12,10 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Construct the initial logical operator tree from a rewritten bound query.
+//! Query -> logic -> prep -> path selection -> plan. Only codegen binds execution slots.
 
 pub mod access;
+pub mod catalog;
+mod config;
+pub use config::Optimizer;
+pub mod cost;
+pub mod join;
 mod logic;
+pub mod path;
+pub mod plan;
 pub mod prep;
 
+pub use catalog::{PlanCatalog, ScanTable};
 pub use logic::{key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
