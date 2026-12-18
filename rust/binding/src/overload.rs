@@ -18,7 +18,7 @@ mod identity;
 pub use identity::{procedure_input, type_input};
 
 mod record;
-pub(crate) use record::{bind_json_rows, whole_row};
+pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
@@ -553,6 +553,11 @@ pub(crate) fn explicit(
     if modifiers.is_empty() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         return Ok(value);
     }
+    if builtin == Oid::RECORD && modifiers.is_empty()
+        && value.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.is_composite())
+    {
+        return Ok(value);
+    }
     // An explicit unknown literal is still awaiting its surrounding
     // type context, including the final text coercion of view outputs.
     if builtin == Oid::UNKNOWN && modifiers.is_empty() && value.argument_type().oid() == Oid::UNKNOWN {
@@ -687,7 +692,7 @@ fn bind_comparison(
         Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
         Expr::Call { function: Function::Record, operands: b, return_type: bt, .. },
     ) = (&mut *left, &mut *right) {
-        if at.builtin() == Some(Oid::TEXT) && bt.builtin() == Some(Oid::TEXT) {
+        if at.record_fields().is_some() && bt.record_fields().is_some() {
             if a.len() != b.len() {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                     "unequal number of entries in row expressions").into());

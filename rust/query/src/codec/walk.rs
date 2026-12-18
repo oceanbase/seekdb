@@ -561,7 +561,12 @@ impl<C: Catalog> Context<'_, C> {
             }
             // Anonymous ROW constructors have no persistent attribute numbers.
             // Their operands are still walked and checked below.
-            Function::Record if result.builtin() == Some(Oid::TEXT) => {}
+            Function::Record if result.record_fields().is_some() => {
+                let fields = result.record_fields().ok_or(Error::InvalidDefinition)?;
+                if fields.len() != operands.len() {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::Record | Function::RecordLiteral | Function::WholeRow(..) => {
                 if result.builtin().is_some() {
                     return Err(Error::Unsupported);

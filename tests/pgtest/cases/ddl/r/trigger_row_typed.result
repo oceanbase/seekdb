@@ -1,0 +1,10 @@
+pg_typeof	f1	?column?
+record	1	t
+?column?	?column?
+NULL	f
+s	x	v
+record	5	f
+f1
+4
+row
+(1,2)

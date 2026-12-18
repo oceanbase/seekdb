@@ -17,6 +17,21 @@
 use super::*;
 use sql_types::postgres::Oid;
 
+/// A ROW constructor is a non-null record, even when all fields are
+/// null. Its descriptor is also needed below projections, e.g. (ROW(...)).f1.
+pub(crate) fn anonymous(fields: Vec<Expr>) -> error::Result<Expr> {
+    let layout = fields.iter().enumerate()
+        .map(|(index, field)| (format!("f{}", index + 1), field.sql_type().unwrap_or(SqlType::NULL)))
+        .collect();
+    Ok(Expr::Call {
+        sql: None,
+        function: Function::Record,
+        operands: fields.into(),
+        return_type: SqlType::anonymous_record(layout).ok_or_else(sql_error::unsupported)?,
+        nullable: false,
+    })
+}
+
 fn named(oid: Oid) -> SqlType {
     SqlType::composite(oid).expect("catalog composite type")
 }

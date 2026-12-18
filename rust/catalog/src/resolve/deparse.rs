@@ -1359,7 +1359,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::NullExtend => self.expr(operands.get(1).ok_or(Error::InvalidCatalog)?)?,
                 Function::Range => format!("{}({})", self.resolver.format_type(result.oid(), None)?, self.args(operands)?),
-                Function::Record if result.builtin() == Some(sql_types::Oid::TEXT) => format!("ROW({})", self.args(operands)?),
+                Function::Record if result.record_fields().is_some() => format!("ROW({})", self.args(operands)?),
                 Function::Record | Function::RecordLiteral => {
                     let fields = operands.iter().map(|field| self.row_field(field)).collect::<Result<Vec<_>>>()?;
                     format!("ROW({})::{}", fields.join(", "), self.resolver.format_type(result.oid(), None)?)

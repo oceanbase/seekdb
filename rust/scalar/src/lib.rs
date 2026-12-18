@@ -1412,7 +1412,7 @@ impl PhysicalExpr {
                 if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
                     (left.kind(), right.kind())
                 {
-                    if left.result_type().builtin() == Some(Oid::TEXT) && right.result_type().builtin() == Some(Oid::TEXT) {
+                    if left.result_type().record_fields().is_some() && right.result_type().record_fields().is_some() {
                         return record::compare(*operation, a, b, operand);
                     }
                     // Named composites compare fields by value, with two

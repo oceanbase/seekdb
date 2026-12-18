@@ -753,11 +753,9 @@ impl Node {
     }
 
     pub fn record_field(&self) -> Option<(&Node, &str)> {
-        (self.kind == Kind::FieldSelect && self.children[1].kind != Kind::Star)
-            .then(|| (&self.children[0], self.children[1].text.as_str()))
-    }
-    pub fn record_values(&self) -> Option<&[Node]> {
-        (self.kind == Kind::ExprList).then_some(self.children.as_slice())
+        let node = self.unparenthesized();
+        (node.kind == Kind::FieldSelect && node.children[1].kind != Kind::Star)
+            .then(|| (node.children[0].unparenthesized(), node.children[1].text.as_str()))
     }
 
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {

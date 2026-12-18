@@ -14,8 +14,7 @@ SELECT k AS original, k * 2 AS doubled, k AS repeated, v
 FROM type_probe ORDER BY v COLLATE "C";
 SELECT v AS item, k::numeric(9,2) AS amount
 FROM type_probe ORDER BY v COLLATE "C";
+SELECT ROW(v, ROW(j, k)) AS item FROM type_probe ORDER BY j;
 --disable_metadata
---error 0A000
-SELECT ROW(v, ROW(j, k)) AS item FROM type_probe;
 SELECT a.attname, a.atttypid, a.atttypmod, t.typlen FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid JOIN pg_type t ON a.atttypid=t.oid WHERE r.relname='type_probe' ORDER BY a.attnum;
 DROP TABLE type_probe;

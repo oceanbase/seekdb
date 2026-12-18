@@ -50,7 +50,7 @@ pub(crate) enum OperandInput<'sql> {
         value: Box<Self>,
         charset: &'sql [u8],
     },
-    Field(Box<Self>, &'sql str),
+    Field(Box<Self>, &'sql str, usize),
     Record(Box<[Self]>),
     Temporal(crate::TemporalKind, &'sql [u8]),
     StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
@@ -84,27 +84,8 @@ impl<'sql> OperandInput<'sql> {
         Self::read_operand(node, context, 0)
     }
 
-    /// A PostgreSQL row constructor is one output column. Keep tuple predicate
-    /// parsing separate so row-width checks still apply to comparisons.
-    pub(crate) fn read_projection(
-        node: &'sql Node,
-        context: BindingContext<'_>,
-        depth: usize,
-    ) -> Option<Self> {
-        if context.catalog_types {
-            if let Some(row) = node.row_expression() {
-                if depth >= MAX_EXPRESSION_DEPTH {
-                    return None;
-                }
-                let fields = row.iter()
-                    .map(|field| Self::read_projection(field, context, depth + 1))
-                    .collect::<Option<Vec<_>>>()?;
-                return Some(Self::Row(fields));
-            }
-        }
-        Self::read_operand(node, context, depth)
-    }
-
+    /// Membership checks compare each input field against a subquery column.
+    /// Other contexts treat a ROW constructor as one record value.
     pub(crate) fn read_membership_operand(
         node: &'sql Node,
         context: BindingContext<'_>,
@@ -317,9 +298,10 @@ impl<'sql> OperandInput<'sql> {
                 return Some(Self::Field(
                     Box::new(Self::read_operand(input, context, depth + 1)?),
                     name,
+                    input.span().start,
                 ));
             }
-            if let Some(values) = node.record_values() {
+            if let Some(values) = node.row_expression() {
                 return Some(Self::Record(
                     values
                         .iter()
@@ -380,7 +362,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Coalesce(operands) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
-            Self::ArraySubquery(value) | Self::Field(value, _) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
+            Self::ArraySubquery(value) | Self::Field(value, ..) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
             | Self::Collate { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Call(call) => call.references_column(),
@@ -538,7 +520,7 @@ impl<'sql> OperandInput<'sql> {
                 Expr::Parameter(parameter)
             }
             Self::ViewVariable => return Err(sql_error::unsupported()),
-            Self::Field(value, name) => {
+            Self::Field(value, name, offset) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
@@ -546,7 +528,21 @@ impl<'sql> OperandInput<'sql> {
                 if ty.builtin().is_some() {
                     return Err(sql_error::unsupported());
                 }
+                let missing = || {
+                    let message = if ty.record_fields().is_some() {
+                        format!("could not identify column \"{name}\" in record data type")
+                    } else {
+                        format!("column {name} does not exist")
+                    };
+                    sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_COLUMN, message)
+                        .at_offset(*offset)
+                };
                 let fields = if let Some(fields) = ty.record_fields() {
+                    // A selected record field has no named row type. PostgreSQL
+                    // cannot resolve another field on it during parse analysis.
+                    if matches!(value, Expr::Call { function: query::Function::Field(_), .. }) {
+                        return Err(missing().into());
+                    }
                     fields.to_vec()
                 } else {
                     parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?
@@ -555,12 +551,7 @@ impl<'sql> OperandInput<'sql> {
                     .into_iter()
                     .enumerate()
                     .find(|(_, (n, _))| n == name)
-                    .ok_or_else(|| {
-                        sql_error::Diagnostic::error(
-                            sql_error::SqlState::UNDEFINED_COLUMN,
-                            format!("column {name} does not exist"),
-                        )
-                    })?;
+                    .ok_or_else(missing)?;
                 return crate::overload::call(query::Function::Field(slot), vec![value], result)
                     .map(Some);
             }
@@ -583,12 +574,7 @@ impl<'sql> OperandInput<'sql> {
                     };
                     fields.push(value);
                 }
-                return crate::overload::call(
-                    query::Function::Record,
-                    fields,
-                    sql_types::postgres::Oid::TEXT.sql_type(),
-                )
-                .map(Some);
+                return crate::overload::anonymous_record(fields).map(Some);
             }
             Self::NamedCast(value, schema, name, modifiers) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };

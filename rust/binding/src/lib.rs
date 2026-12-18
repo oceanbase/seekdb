@@ -541,7 +541,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         } else if let Some(base) = node.record_star().filter(|_| context.catalog_types && item.alias().is_none()) {
             let Some(value) = OperandInput::read(base, context) else { return Ok(None) };
             expressions.push(ProjectionInput::RecordStar(value));
-        } else if let Some(operand) = OperandInput::read_projection(node, context, 0) {
+        } else if let Some(operand) = OperandInput::read_operand(node, context, 0) {
             if !context.catalog_types && !has_sources && parent.is_none() && operand.references_column() {
                 return Ok(None);
             }
@@ -603,7 +603,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let name = match (&input, &value) {
-                    (OperandInput::Field(_, name), Expr::Call { function: query::Function::Field(_), .. }) =>
+                    (OperandInput::Field(_, name, _), Expr::Call { function: query::Function::Field(_), .. }) =>
                         Some(name.as_bytes()),
                     (OperandInput::Column(path), Expr::Column(ColumnRef::Column(_))) => {
                         path.last().map(Node::as_text)
@@ -711,20 +711,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 continue;
             }
         };
-        let expression = if let Expr::Row(fields) = expression {
-            if !context.catalog_types { return Err(sql_error::unsupported()); }
-            let layout = fields.iter().enumerate().map(|(i, value)| {
-                let ty = value.sql_type().unwrap_or(::sql_types::SqlType::NULL);
-                (format!("f{}", i + 1), ty)
-            }).collect();
-            Expr::Call {
-                sql: None,
-                function: query::Function::Record,
-                operands: fields.into(),
-                return_type: ::sql_types::SqlType::anonymous_record(layout).ok_or_else(sql_error::unsupported)?,
-                nullable: false,
-            }
-        } else { expression };
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)
