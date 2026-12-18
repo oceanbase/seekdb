@@ -146,12 +146,11 @@ impl Conflict {
                 // inference clause has a predicate. For partial indexes
                 // require the same bound expression, not SQL text equality.
                 let inference = write.node.conflict_predicate().map(|node| {
-                    let predicate = bind(node)?;
-                    if predicate.sql_type() != Some(sql_types::Oid::BOOL.sql_type()) {
-                        return Err(error::Error::from(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                            "argument of WHERE must be type boolean")));
-                    }
-                    Ok(predicate)
+                    binding::bind_row_expression(
+                        node, table.metadata(), table.name.as_bytes(),
+                        write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
+                        query::RowExpressionKind::Filter,
+                    )
                 }).transpose()?;
                 if table.is_partitioned() {
                     if !expressions.is_empty() || inference.is_some() {

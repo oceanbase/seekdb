@@ -19,6 +19,7 @@ pub use overload::{can_assign, column_type, procedure_input, type_input};
 mod case;
 pub mod catalog;
 pub mod state;
+mod boolean;
 mod comparison;
 mod constraint;
 mod cte;
@@ -339,7 +340,21 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
                 // cast to another type must report the conflicting inference.
                 let text = ::sql_types::Oid::TEXT.sql_type();
                 if let Some(builtins) = catalog.builtins() {
-                    builtins.parameter_inference().infer(*index, &text)?;
+                    builtins.parameter_inference().infer(*index, &text).map_err(|error| {
+                        // A later expression may already have assigned this slot a
+                        // different type. Point at the bare output that conflicts.
+                        let source = node.as_query().and_then(|query| {
+                            query.projections().map(|item| item.expression().as_node()).find(|arg| {
+                                arg.literal().is_some_and(|lit| lit.kind == parser::LiteralKind::Placeholder
+                                    && lit.integer as usize == *index)
+                            })
+                        });
+                        match (source, error.downcast::<sql_error::Diagnostic>()) {
+                            (Some(source), Ok(report)) => report.at_offset(boolean::offset(source)).into(),
+                            (None, Ok(report)) => report.into(),
+                            (_, Err(error)) => error,
+                        }
+                    })?;
                 }
                 *sql_type = Some(text);
             }
@@ -570,8 +585,15 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let Some(namespace) = from.select_namespace(query_scope) else { return Ok(None) };
-    let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
-        return Ok(None);
+    // The PostgreSQL target list precedes WHERE. Preserve the original
+    // lookup order for the non-catalog binder.
+    let early_filter = if context.catalog_types {
+        None
+    } else {
+        let Some(bound) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
+            return Ok(None);
+        };
+        Some(bound)
     };
     let Some(windows) = window::bind_named_windows(query.named_windows(), &namespace, context, catalog)?
     else {
@@ -751,6 +773,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             parameter_template,
         });
     }
+    let filter = if let Some(bound) = early_filter {
+        bound
+    } else {
+        let Some(bound) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
+            return Ok(None);
+        };
+        bound
+    };
     let warnings = RefCell::new(Vec::new());
     let output = Namespace {
         output: Some(&projection),

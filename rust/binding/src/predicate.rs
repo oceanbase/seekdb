@@ -15,6 +15,7 @@
 use parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
+use crate::boolean::offset;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
@@ -179,7 +180,7 @@ fn row_membership(
 
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
-    BooleanTest(OperandInput<'sql>, bool, bool),
+    BooleanTest(OperandInput<'sql>, Option<bool>, bool, usize),
     Compare(Comparison, [OperandInput<'sql>; 2]),
     Like {
         operands: [OperandInput<'sql>; 2],
@@ -188,13 +189,13 @@ pub(crate) enum PredicateInput<'sql> {
         binary_pattern: bool,
         insensitive: bool,
     },
-    Logical(LogicalOperator, Vec<OperandInput<'sql>>),
-    Not(OperandInput<'sql>),
+    Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
+    Not(OperandInput<'sql>, usize),
     Between([OperandInput<'sql>; 3], bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
     Exists(&'sql Node),
     QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool, Option<usize>),
-    Truth(OperandInput<'sql>),
+    Truth(OperandInput<'sql>, usize),
 }
 
 impl<'sql> PredicateInput<'sql> {
@@ -230,14 +231,16 @@ impl<'sql> PredicateInput<'sql> {
         }
         if context.catalog_types {
             if let Some((subject, expected, negated)) = node.boolean_test() {
-                return Some(Self::BooleanTest(read(subject)?, expected, negated));
+                return Some(Self::BooleanTest(read(subject)?, Some(expected), negated, offset(subject)));
             }
             if node.kind() == parser::NodeKind::Is && parser::expression::is_test(node).kind() == parser::NodeKind::DefaultNull {
-                return Some(Self::NullTest(read(parser::expression::predicate_subject(node))?, parser::expression::predicate_negated(node)));
+                let subject = parser::expression::predicate_subject(node);
+                return Some(Self::BooleanTest(read(subject)?, None,
+                    parser::expression::predicate_negated(node), offset(subject)));
             }
         }
         if let Some(operand) = node.logical_negation() {
-            return Some(Self::Not(read(operand)?));
+            return Some(Self::Not(read(operand)?, offset(operand)));
         }
         if let Some((subject, lower, upper, negated)) = node.between_expression() {
             return Some(Self::Between(
@@ -253,7 +256,7 @@ impl<'sql> PredicateInput<'sql> {
         }
         let (operator, left, right) = node.binary_expression()?;
         if let Some((logical, inputs)) = logical_operands(operator, left, right) {
-            let operands = inputs.map(read).collect::<Option<Vec<_>>>()?;
+            let operands = inputs.map(|arg| Some((read(arg)?, offset(arg)))).collect::<Option<Vec<_>>>()?;
             return Some(Self::Logical(logical, operands));
         }
         let comparison = comparison(operator)?;
@@ -272,10 +275,10 @@ impl<'sql> PredicateInput<'sql> {
 
     pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
-            Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
+            Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand, _) | Self::Truth(operand, _) => test(operand),
             Self::Compare(_, operands) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
-            Self::Logical(_, operands) => operands.iter().any(test),
+            Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
             Self::Between(operands, _) => operands.iter().any(test),
             Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
@@ -290,7 +293,7 @@ impl<'sql> PredicateInput<'sql> {
     pub(crate) fn membership_size(&self) -> usize {
         match self {
             Self::Membership(_, values, _) => values.len(),
-            Self::Logical(_, operands) => operands.iter().map(OperandInput::membership_size).sum(),
+            Self::Logical(_, operands) => operands.iter().map(|(arg, _)| arg.membership_size()).sum(),
             _ => 0,
         }
     }
@@ -310,28 +313,29 @@ impl<'sql> PredicateInput<'sql> {
                 }
             };
         }
-        let boolean = |expr: Expr| -> error::Result<Expr> {
-            if matches!(expr, Expr::Parameter(query::BoundParameter::Prepare { sql_type: None, .. })) {
-                let Some(catalog) = parameters.builtins() else { return Ok(expr) };
-                return crate::overload::coerce(catalog, expr, sql_types::postgres::Oid::BOOL.sql_type(),
-                    sql_types::postgres::routines::Coercion::Implicit);
+        let boolean = |expr: Expr, label: &str, position: usize| {
+            match parameters.builtins() {
+                Some(catalog) => crate::boolean::coerce(catalog, expr, label, position),
+                None => Ok(expr),
             }
-            Ok(expr)
         };
         let predicate = match self {
             Self::NullTest(value, negated) => {
                 Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
             }
-            Self::BooleanTest(value, expected, negated) => {
-                let left = boolean(bind!(value))?;
-                if let Some(actual) = left.sql_type().and_then(|ty| ty.builtin()) {
-                    if actual != sql_types::postgres::Oid::BOOL {
-                        let test = if *expected { "TRUE" } else { "FALSE" };
-                        let not = if *negated { " NOT" } else { "" };
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
-                            format!("argument of IS{not} {test} must be type boolean, not type {}", actual.display_name())).into());
-                    }
-                }
+            Self::BooleanTest(value, expected, negated, pos) => {
+                let label = match (expected, negated) {
+                    (Some(true), false) => "IS TRUE",
+                    (Some(true), true) => "IS NOT TRUE",
+                    (Some(false), false) => "IS FALSE",
+                    (Some(false), true) => "IS NOT FALSE",
+                    (None, false) => "IS UNKNOWN",
+                    (None, true) => "IS NOT UNKNOWN",
+                };
+                let left = boolean(bind!(value), label, *pos)?;
+                let Some(expected) = expected else {
+                    return Ok(Some(Predicate::NullTest { operand: left, negated: *negated }));
+                };
                 let test = Predicate::Compare {
                     operator: query::ComparisonOperator::Native(Comparison::NullSafeEq),
                     comparison_type: query::ComparisonType::Value,
@@ -340,9 +344,16 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
-            Self::Truth(value) => Predicate::Truth(boolean(bind!(value))?),
-            Self::Not(value) => {
-                let value = boolean(bind!(value))?;
+            Self::Truth(value, pos) => {
+                let label = match location {
+                    ColumnScope::On => "JOIN/ON",
+                    ColumnScope::Having => "HAVING",
+                    _ => "WHERE",
+                };
+                Predicate::Truth(boolean(bind!(value), label, *pos)?)
+            }
+            Self::Not(value, pos) => {
+                let value = boolean(bind!(value), "NOT", *pos)?;
                 if let Expr::Predicate(test) = &value {
                     if let Predicate::Exists { query, negated } = test.as_ref() {
                         return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
@@ -433,8 +444,13 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Logical(operator, values) => {
                 let mut operands = Vec::with_capacity(values.len());
-                for value in values {
-                    operands.push(boolean(bind!(value))?);
+                let label = match operator {
+                    LogicalOperator::And => "AND",
+                    LogicalOperator::Or => "OR",
+                    LogicalOperator::Xor => "XOR",
+                };
+                for (value, pos) in values {
+                    operands.push(boolean(bind!(value), label, *pos)?);
                 }
                 Predicate::Logical {
                     operator: *operator,
@@ -566,14 +582,14 @@ impl<'sql> Conditions<'sql> {
         let mut pending = Vec::new();
         pending.extend(node);
         while let Some(node) = pending.pop() {
-            if let Some((BinaryOperator::LogicalAnd, left, right)) = node.binary_expression() {
+            if let Some((BinaryOperator::LogicalAnd, left, right)) = node.binary_expression().filter(|_| !context.catalog_types) {
                 pending.extend([right, left]);
                 continue;
             }
             let input = if let Some(input) = PredicateInput::read(node, context, 0) {
                 input
             } else {
-                PredicateInput::Truth(OperandInput::read(node, context)?)
+                PredicateInput::Truth(OperandInput::read(node, context)?, offset(node))
             };
             conditions.push(input);
         }
@@ -602,7 +618,7 @@ impl<'sql> Conditions<'sql> {
             let Some(predicate) = input.bind(scope, context, location, parameters)? else {
                 return Ok(None);
             };
-            if context.defer_predicate_rewrite {
+            if context.defer_predicate_rewrite && !context.catalog_types {
                 result.push(predicate);
                 continue;
             }

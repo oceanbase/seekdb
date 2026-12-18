@@ -433,16 +433,9 @@ impl Session {
                 _ => 0,
             };
             let predicate = index.predicate.map(|node| {
-                let expression = self.bind_row_expression(
-                    name, resolver, table.metadata(), node, ddl::ExpressionUse::Index,
-                )?;
-                if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
-                    return Err(error::Error::from(sql_error::Diagnostic::error(
-                        sql_error::SqlState::DATATYPE_MISMATCH,
-                        "argument of WHERE must be type boolean",
-                    )));
-                }
-                Ok(Box::new(expression))
+                self.bind_row_expression(
+                    name, resolver, table.metadata(), node, ddl::ExpressionUse::IndexPredicate,
+                ).map(Box::new)
             }).transpose()?;
             if table.is_partitioned() {
                 ddl.create_index_tree(name, table.version(), index_name, method, index.only, index.unique, index.nulls_not_distinct, parts, predicate).map(|_| None)

@@ -156,11 +156,11 @@ pub fn bind_row_expression(
         return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
             "cannot use subquery in column generation expression").at_offset(node.span().start).into());
     }
-    if (generated || matches!(usage, Check)) && !node.contains_subquery() {
+    if (generated || matches!(usage, Check | Policy | Filter)) && !node.contains_subquery() {
         check_row_references(node, &table, name, generated)?;
     }
     let mut table = table;
-    if generated || matches!(usage, Check) {
+    if generated || matches!(usage, Check | Policy | Filter) {
         table.columns.push(catalog_types::Column {
             id: ::catalog::TABLE_OID_COLUMN,
             name: ::catalog::TABLE_OID_NAME.as_bytes().to_vec(),
@@ -218,6 +218,9 @@ pub fn bind_row_expression(
     if value.contains_set_returning_call() {
         let location = match usage {
             Check => "check constraints",
+            Policy => "policy expressions",
+            Filter => "WHERE",
+            IndexPredicate => "index predicates",
             Index => "index expressions",
             Statistics => "statistics expressions",
             Generated { .. } => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
@@ -232,6 +235,18 @@ pub fn bind_row_expression(
         )
         .into());
     }
+    let boolean = match usage {
+        Check => Some("CHECK"),
+        Policy => Some("POLICY"),
+        Filter | IndexPredicate => Some("WHERE"),
+        _ => None,
+    };
+    let value = if let Some(label) = boolean {
+        crate::boolean::coerce(catalog.builtins().ok_or_else(sql_error::unsupported)?,
+            value, label, crate::boolean::offset(node))?
+    } else {
+        value
+    };
     match usage {
         Generated { ty, virtual_column } => {
             let value = assignment_expression(
@@ -272,10 +287,10 @@ pub fn bind_row_expression(
             value,
             ty,
         ),
-        Index | PartitionKey
+        Index | IndexPredicate | PartitionKey
             if value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
         {
-            let name = if matches!(usage, Index) {
+            let name = if matches!(usage, Index | IndexPredicate) {
                 "index"
             } else {
                 "partition key"
@@ -283,16 +298,6 @@ pub fn bind_row_expression(
             Err(Diagnostic::error(
                 SqlState::INVALID_OBJECT_DEFINITION,
                 format!("functions in {name} expression must be marked IMMUTABLE"),
-            )
-            .into())
-        }
-        Check
-            if !matches!(value, query::Expr::Null)
-                && value.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) =>
-        {
-            Err(Diagnostic::error(
-                SqlState::DATATYPE_MISMATCH,
-                "argument of CHECK must be type boolean",
             )
             .into())
         }

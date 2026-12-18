@@ -222,6 +222,9 @@ pub use write::{Assignment, AssignmentValue, BoundWrite};
 #[derive(Clone)]
 pub enum RowExpressionKind {
     Check,
+    Policy,
+    Filter,
+    IndexPredicate,
     Index,
     Statistics,
     Assignment(sql_types::SqlType),

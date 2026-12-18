@@ -218,7 +218,7 @@ impl Session {
                 Target::View(v) => v.metadata.clone(),
             };
             let bound = self.bind_row_expression(
-                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::Check,
+                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::Filter,
             )?;
             let mut slots = Vec::new();
             for column in target.columns() {

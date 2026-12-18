@@ -461,7 +461,7 @@ impl Session {
                             ids.push(if user == "public" { catalog::Oid::INVALID } else { resolver.role_id(user)? });
                         }
                         if ids.is_empty() { ids.push(catalog::Oid::INVALID); }
-                        let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Check);
+                        let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Policy);
                         ddl.create_policy(name, std::str::from_utf8(policy)?, &ids,
                             using.map(bind).transpose()?, check.map(bind).transpose()?)?;
                         "CREATE POLICY"
@@ -795,7 +795,7 @@ impl Session {
                                 };
                                 ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone())
                             } else {
-                                ::ddl::ExpressionUse::Check
+                                ::ddl::ExpressionUse::Filter
                             };
                             let value = self.bind_row_expression(image, resolver, source.clone(), expr, usage)?;
                             fields.push((old, value));

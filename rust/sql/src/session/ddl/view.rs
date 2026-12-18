@@ -157,7 +157,7 @@ impl Session {
             });
         }
         let condition = rule.condition.map(|expr| bind(!matches!(event, Event::Insert),
-            expr, ::ddl::ExpressionUse::Check)).transpose()?;
+            expr, ::ddl::ExpressionUse::Filter)).transpose()?;
         ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
             event, target: table.oid(), instead: rule.instead, key, assignments, condition, output, exists_alias: None,
         })

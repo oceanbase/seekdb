@@ -31,6 +31,7 @@ pub(crate) struct CallInput<'sql> {
     pub(super) name: &'sql str,
     arguments: Vec<OperandInput<'sql>>,
     filter: Option<Box<OperandInput<'sql>>>,
+    filter_offset: usize,
     grouping: bool,
     order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
@@ -47,6 +48,7 @@ impl<'sql> CallInput<'sql> {
             name,
             arguments: vec![],
             filter: None,
+            filter_offset: 0,
             grouping: false,
             order: vec![],
             star: false,
@@ -110,6 +112,7 @@ impl<'sql> CallInput<'sql> {
             offset: Some(offset),
             source: syntax.arguments,
             grouping: plain && syntax.name == "grouping",
+            filter_offset: syntax.filter.map_or(0, crate::boolean::offset),
             filter: match syntax.filter {
                 Some(test) => Some(Box::new(OperandInput::read_operand(test, context, depth + 1)?)),
                 None => None,
@@ -212,7 +215,7 @@ impl<'sql> CallInput<'sql> {
                         if test.has_aggregate(scope) {
                             return Err(crate::diagnostic::grouping());
                         }
-                        let condition = filter_condition(test, catalog)?;
+                        let condition = crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?;
                         // COUNT and SUM skip NULL inputs. Guard the argument so
                         // excluded rows never evaluate its expression.
                         use sql_types::postgres::builtins::procedure::*;
@@ -276,7 +279,7 @@ impl<'sql> CallInput<'sql> {
                         if test.has_aggregate(scope) {
                         return Err(crate::diagnostic::grouping());
                     }
-                    Some(filter_condition(test, catalog)?)
+                    Some(crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?)
                 } else { None };
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
                     function: Some(function.into()), filter,
@@ -308,25 +311,4 @@ impl<'sql> CallInput<'sql> {
             }
         }
     }
-}
-
-use sql_types::Oid;
-pub(crate) fn filter_condition(
-    condition: Expr,
-    parameters: &impl crate::BindingCatalog,
-) -> error::Result<Expr> {
-    let condition = if matches!(&condition, Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
-        || matches!(condition, Expr::Parameter(_) | Expr::Null)
-    {
-        let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
-        crate::overload::coerce(catalog, condition, Oid::BOOL.sql_type(),
-            sql_types::postgres::routines::Coercion::Implicit)?
-    } else {
-        if condition.try_return_type().is_some_and(|ty| ty.base_type().builtin() != Some(Oid::BOOL)) {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
-                "argument of FILTER must be type boolean").into());
-        }
-        condition
-    };
-    Ok(condition)
 }
