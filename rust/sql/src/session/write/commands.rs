@@ -1,0 +1,504 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Nonrecursive data-modifying WITH. Bind the complete command before
+//! firing any trigger. A consumer starts before pulling its inputs and
+//! unreferenced writes run to completion after the main command.
+use super::{
+    Access, AfterQueue, ExecContext, ModifyTarget, MutationInput, ScalarValue, Session, WritePlan,
+    WriteResult, Writer,
+};
+use crate::rows::{Binding, CommonRows, DeferredChecks};
+use crate::session::{QueryRows, ReadPlan};
+use crate::{QuerySource, WriteSource};
+use binding::state::Parameters;
+use executor::WriteBatch;
+use executor::plan::{PhysicalNode, write::WriteOperation};
+use std::mem;
+
+pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
+    let clause = query.node.materialized_with_clause();
+    !clause.is_recursive() && clause.definitions().any(|d| d.query.as_query().is_none())
+}
+
+enum Operation {
+    Read(Box<ReadPlan>),
+    Write { plan: Box<WritePlan>, merge: bool },
+}
+
+struct Command {
+    inputs: Vec<usize>,
+    operation: Operation,
+    bindings: Vec<Binding>,
+}
+
+pub(super) enum Output {
+    Read(QueryRows),
+    Write(WriteResult),
+}
+
+impl Output {
+    fn rows(self) -> error::Result<Vec<Vec<ScalarValue>>> {
+        match self {
+            Self::Read((_, rows)) => Ok(rows),
+            Self::Write(write) if write.settings.is_none() => {
+                Ok(write.returned.unwrap_or_default().1)
+            }
+            _ => Err(sql_error::unsupported()),
+        }
+    }
+
+    fn append(result: &mut Option<Self>, part: Self) -> error::Result<()> {
+        use crate::session::Reply;
+        let Some(previous) = result else {
+            *result = Some(part);
+            return Ok(());
+        };
+        match (previous, part) {
+            (Self::Read((_, rows)), Self::Read((_, more))) => rows.extend(more),
+            (Self::Write(output), Self::Write(part)) => {
+                let (Reply::Command(_, Some(count)), Reply::Command(_, Some(extra))) =
+                    (&mut output.reply, part.reply)
+                else {
+                    return Err(sql_error::invalid_row());
+                };
+                *count += extra;
+                if let Some((_, more)) = part.returned {
+                    output
+                        .returned
+                        .as_mut()
+                        .ok_or_else(sql_error::invalid_row)?
+                        .1
+                        .extend(more);
+                }
+                if part.settings.is_some() {
+                    output.settings = part.settings;
+                }
+            }
+            _ => return Err(sql_error::invalid_row()),
+        }
+        Ok(())
+    }
+}
+
+impl Command {
+    fn bind(
+        scope: &Access<'_>,
+        writer: &Writer<'_>,
+        part: QuerySource<'_>,
+        types: Parameters<'_>,
+    ) -> error::Result<Self> {
+        let inputs = part
+            .node
+            .cte_inputs()
+            .into_iter()
+            .filter_map(|name| scope.common.iter().position(|c| c.name == name))
+            .collect();
+        let operation = if part.node.as_query().is_some() {
+            Operation::Read(Box::new(crate::session::compile_read(scope, part, types)?))
+        } else {
+            let write = WriteSource {
+                node: part.node,
+                source: part.source,
+                settings: part.settings,
+            };
+            let plan = writer.session.bind_mutation(scope, writer, write, types)?;
+            Operation::Write {
+                plan: Box::new(plan),
+                merge: part.node.merge_actions().is_some(),
+            }
+        };
+        Ok(Self {
+            inputs,
+            operation,
+            bindings: scope.bindings.take(),
+        })
+    }
+
+    /// A filter or projection over one CTE can consume a row as soon as
+    /// it is produced. Joins, sorts, aggregates and repeated references
+    /// must see the complete input. Never split a conflict arbiter.
+    fn consumes_row(&self, producer: usize) -> bool {
+        if self.inputs.as_slice() != [producer] {
+            return false;
+        }
+        let source = match &self.operation {
+            Operation::Read(plan) => plan.as_ref(),
+            Operation::Write { plan, merge: false }
+                if matches!(plan.target.operation, WriteOperation::Insert { .. })
+                    && plan.conflict.is_none()
+                    && plan.target.also.is_empty() =>
+            {
+                let Some(source) = &plan.source else {
+                    return false;
+                };
+                source
+            }
+            _ => return false,
+        };
+        let mut node = source.root();
+        loop {
+            match node {
+                PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } => {
+                    node = input
+                }
+                PhysicalNode::Scan { table, .. } => return table.common_slot() == Some(producer),
+                _ => return false,
+            }
+        }
+    }
+
+    fn columns(&self) -> &[crate::SelectColumn] {
+        match &self.operation {
+            Operation::Read(plan) => plan.columns(),
+            Operation::Write { plan, .. } => plan.columns(),
+        }
+    }
+
+    fn begin(
+        &mut self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        pending: &mut DeferredChecks,
+        after: &mut AfterQueue,
+    ) -> error::Result<()> {
+        let Operation::Write { plan, .. } = &self.operation else {
+            return Ok(());
+        };
+        access.bindings.replace(mem::take(&mut self.bindings));
+        let relation = match &plan.target.table {
+            ModifyTarget::Table(id) => Some(access.resolve(id)?),
+            ModifyTarget::View(_) => None,
+        };
+        let target = plan.target.table.destination(relation.as_ref())?;
+        let _active = writer.session.use_relation(target.oid());
+        after.begin(writer, target, &plan.events(target), pending)?;
+        self.bindings = access.bindings.take();
+        Ok(())
+    }
+
+    fn producer(
+        &mut self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<Producer> {
+        let Operation::Write { plan, merge: false } = &self.operation else {
+            return Ok(Producer::Whole);
+        };
+        if plan.conflict.is_some() || !plan.target.also.is_empty() || !plan.children.is_empty() {
+            return Ok(Producer::Whole);
+        }
+        access.bindings.replace(mem::take(&mut self.bindings));
+        let parameters = crate::relation_names::bind(access, params.0, params.1)?;
+        let session = writer.session;
+        let producer = if let Some(source) = &plan.source {
+            // Joined updates have their own duplicate-target handling.
+            if !matches!(plan.target.operation, WriteOperation::Insert { .. }) {
+                Producer::Whole
+            } else {
+                Producer::Source(
+                    session
+                        .collect_plan(access, control, pending, source, &parameters)?
+                        .1,
+                )
+            }
+        } else {
+            match &plan.target.operation {
+                WriteOperation::Insert { rows, .. } => Producer::Values(rows.len()),
+                WriteOperation::Delete(input) | WriteOperation::Update { rows: input, .. } => {
+                    let checks = Default::default();
+                    let calls =
+                        crate::session::functions::Calls::new(session, access).with_checks(&checks);
+                    let mut nested = writer.nested();
+                    let images = calls.evaluate(|eval| match &plan.target.table {
+                        ModifyTarget::Table(id) => {
+                            let table = access.resolve(id)?;
+                            let mut rows = nested.statement(&plan.target.checks, eval);
+                            rows.delete_key = plan.target.delete_key;
+                            executor::read_images(
+                                input,
+                                &mut rows,
+                                &table,
+                                &parameters,
+                                eval,
+                                control,
+                            )
+                        }
+                        ModifyTarget::View(view) => {
+                            let mut rows = super::ViewRows {
+                                writer: &mut nested,
+                                access,
+                                checks: &plan.target.checks,
+                                eval,
+                                control,
+                                old: None,
+                                captured: &[],
+                            };
+                            executor::read_images(
+                                input,
+                                &mut rows,
+                                view,
+                                &parameters,
+                                eval,
+                                control,
+                            )
+                        }
+                    })?;
+                    pending.append(checks.into_inner());
+                    Producer::Images(images)
+                }
+            }
+        };
+        self.bindings = access.bindings.take();
+        Ok(producer)
+    }
+
+    fn run(
+        &mut self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        after: &mut AfterQueue,
+        params: (Parameters<'_>, &[ScalarValue]),
+        input: MutationInput<'_>,
+    ) -> error::Result<Output> {
+        access.bindings.replace(mem::take(&mut self.bindings));
+        let session = writer.session;
+        let output = match &mut self.operation {
+            Operation::Read(plan) => {
+                Output::Read(session.collect_plan(access, control, pending, plan, params.1)?)
+            }
+            Operation::Write { plan, merge } => {
+                let parameters = crate::relation_names::bind(access, params.0, params.1)?;
+                Output::Write(session.run_mutation(
+                    access,
+                    writer,
+                    control,
+                    pending,
+                    after,
+                    plan,
+                    MutationInput {
+                        parameters: &parameters,
+                        ..input
+                    },
+                    *merge,
+                )?)
+            }
+        };
+        self.bindings = access.bindings.take();
+        Ok(output)
+    }
+}
+
+/// Only split the producer when an input can flow into a consumer
+/// immediately. A zero-row command still fires its statement triggers.
+enum Producer {
+    Whole,
+    Values(usize),
+    Images(Vec<values::Row>),
+    Source(Vec<Vec<ScalarValue>>),
+}
+
+impl Producer {
+    fn len(&self) -> usize {
+        match self {
+            Self::Whole => 1,
+            Self::Values(count) => *count,
+            Self::Images(rows) => rows.len(),
+            Self::Source(rows) => rows.len(),
+        }
+    }
+
+    fn input(&self, index: usize) -> MutationInput<'_> {
+        let mut input = MutationInput::default();
+        if self.len() == 0 {
+            input.batch = WriteBatch::Empty;
+        } else {
+            match self {
+                Self::Whole => {}
+                Self::Values(_) => input.batch = WriteBatch::Values(index),
+                Self::Images(rows) => input.batch = WriteBatch::Image(index, &rows[index]),
+                Self::Source(rows) => input.source = Some(&rows[index]),
+            }
+        }
+        input
+    }
+}
+
+struct Results {
+    common: Vec<CommonRows>,
+    retained: usize,
+    main: Option<Output>,
+}
+
+impl Results {
+    /// For a streaming chain expose just the current tuple to its next
+    /// consumer, then retain all tuples once for any other references.
+    fn execute(
+        &mut self,
+        commands: &mut [Command],
+        chain: &[usize],
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        after: &mut AfterQueue,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<()> {
+        let first = chain[0];
+        let producer = if chain.len() > 1 && after.has_batches() {
+            let scope = access.with_common(&self.common[..first]);
+            commands[first].producer(&scope, writer, control, pending, params)?
+        } else {
+            Producer::Whole
+        };
+        let mut saved = Vec::new();
+        if producer.len() > 1 {
+            saved.resize_with(chain.len(), Vec::new);
+        }
+        for index in 0..producer.len().max(1) {
+            let mut input = producer.input(index);
+            for &slot in chain {
+                let scope = access.with_common(&self.common[..slot]);
+                let output = commands[slot].run(
+                    &scope,
+                    &mut writer.nested(),
+                    control,
+                    pending,
+                    after,
+                    params,
+                    input,
+                )?;
+                input = MutationInput::default();
+                if slot == self.common.len() {
+                    Output::append(&mut self.main, output)?;
+                } else {
+                    let rows = output.rows()?;
+                    control.account_rows(&mut self.retained, &rows)?;
+                    self.common[slot].rows = rows.into();
+                }
+            }
+            for (&slot, buffer) in chain.iter().zip(&mut saved) {
+                if let Some(common) = self.common.get_mut(slot) {
+                    buffer.extend(std::sync::Arc::unwrap_or_clone(mem::take(&mut common.rows)));
+                }
+            }
+        }
+        for (&slot, rows) in chain.iter().zip(saved) {
+            if let Some(common) = self.common.get_mut(slot) {
+                common.rows = rows.into();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    pub(super) fn run_commands(
+        &self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        control: ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        after: &mut AfterQueue,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<Output> {
+        let mut commands = Vec::new();
+        let common =
+            super::cte::walk_definitions(access, query, params.0, control, &[], |scope, part| {
+                let command = Command::bind(scope, writer, part, params.0)?;
+                let columns = command.columns().to_vec();
+                commands.push(command);
+                Ok((columns, Vec::new()))
+            })?;
+        let root = commands.len();
+        let body = query.node.without_with_clause();
+        commands.push(Command::bind(
+            &access.with_common(&common),
+            writer,
+            QuerySource {
+                node: &body,
+                ..query
+            },
+            params.0,
+        )?);
+
+        let mut results = Results {
+            common,
+            retained: 0,
+            main: None,
+        };
+        let mut done = vec![false; commands.len()];
+        // Only earlier definitions are visible, so the dependency walk is
+        // acyclic. Use a worklist to avoid recursion proportional to WITH size.
+        for start in std::iter::once(root).chain(0..root) {
+            if done[start]
+                || (start != root && matches!(commands[start].operation, Operation::Read(_)))
+            {
+                continue;
+            }
+            let mut stack = vec![(start, false)];
+            while let Some((index, ready)) = stack.pop() {
+                if done[index] {
+                    continue;
+                }
+                control.check()?;
+                if !ready {
+                    let command = &mut commands[index];
+                    let scope = access.with_common(&results.common[..index]);
+                    command.begin(&scope, writer, pending, after)?;
+                    stack.push((index, true));
+                    stack.extend(command.inputs.iter().rev().map(|&input| (input, false)));
+                    continue;
+                }
+                let mut chain = vec![index];
+                let mut current = index;
+                while let Some(&(next, true)) = stack.last() {
+                    if done[next] || !commands[next].consumes_row(current) {
+                        break;
+                    }
+                    stack.pop();
+                    chain.push(next);
+                    current = next;
+                }
+                let mut execute = |after: &mut AfterQueue| {
+                    results.execute(
+                        &mut commands,
+                        &chain,
+                        access,
+                        writer,
+                        control,
+                        pending,
+                        after,
+                        params,
+                    )
+                };
+                if chain.len() > 1 {
+                    after.streaming(execute)?;
+                } else {
+                    execute(after)?;
+                }
+                for slot in chain {
+                    done[slot] = true;
+                }
+            }
+        }
+        results.main.ok_or_else(sql_error::invalid_row)
+    }
+}

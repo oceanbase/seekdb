@@ -19,7 +19,7 @@ use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use engine::Isolation;
-use executor::ExecContext;
+use executor::{ExecContext, WriteBatch};
 use variables::{Key, Value as Setting};
 
 use super::{compile_write, Reply, Session};
@@ -32,6 +32,7 @@ mod view;
 pub(super) use view::ViewRows;
 mod conflict;
 pub(super) mod cte;
+mod commands;
 use conflict::Conflict;
 
 /// When a query feeds a write it owns the user parameters. Projected rows
@@ -45,6 +46,15 @@ pub(super) struct WritePlan {
     conflict: Option<Conflict>,
     returning: Option<Returning>,
     pub(super) children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
+}
+
+/// Bound outer parameters are also used by RETURNING. A row from an
+/// INSERT SELECT supplies separate internal assignment parameters.
+#[derive(Clone, Copy, Default)]
+struct MutationInput<'a> {
+    parameters: &'a [ScalarValue],
+    batch: WriteBatch<'a>,
+    source: Option<&'a [ScalarValue]>,
 }
 
 /// All branches share a statement snapshot and a single set of target
@@ -625,16 +635,19 @@ impl WritePlan {
         access: &Access<'_>,
         writer: &mut Writer<'_>,
         target: Target<'_>,
-        parameters: &[ScalarValue],
+        input: MutationInput<'_>,
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
         mut merge: Option<&mut MergeRows>,
     ) -> error::Result<u64> {
         let mut affected = std::collections::HashSet::new();
+        let parameters = input.parameters;
+        if matches!(input.batch, WriteBatch::Empty) { return Ok(0); }
         let external = parameters;
         let mut apply = |parameters: &[ScalarValue]| {
             let table = match target {
                 Target::View(view) => {
+                    let input_batch = input.batch;
                     let (input, old) = if self.source.is_some() && !matches!(self.target.kind, crate::WriteKind::Insert) {
                         let width = view.metadata.columns.len();
                         let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
@@ -649,7 +662,7 @@ impl WritePlan {
                     let mut rows = view::ViewRows {
                         writer, access, checks: &self.target.checks, eval, control, old, captured,
                     };
-                    return executor::execute_write(&self.target.operation, mutation, &mut rows, view, eval, control);
+                    return executor::execute_write_batch(&self.target.operation, mutation, &mut rows, view, eval, control, input_batch, |_, _| Ok(true));
                 }
                 Target::Table(table) => table,
             };
@@ -662,7 +675,7 @@ impl WritePlan {
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 {
-                let result = self.target.execute(writer, table, parameters, eval, control)?;
+                let result = self.target.execute_batch(writer, table, parameters, eval, control, input.batch)?;
                 for (target, operation) in &self.target.also {
                     let mut nested = writer.nested();
                     let _active = writer.session.use_relation(target.oid());
@@ -680,6 +693,9 @@ impl WritePlan {
             }
             self.target.execute_joined(writer, table, parameters, width, eval, control)
         };
+        if let Some(row) = input.source {
+            return apply(row).map(|counts| self.target.affected(counts));
+        }
         let Some(source) = &self.source else {
             return apply(parameters).map(|counts| self.target.affected(counts));
         };
@@ -931,11 +947,25 @@ impl Session {
         }
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
+            if commands::has_commands(write.into()) {
+                let result = self.run_commands(access, writer, control, pending, after, write.into(), params)?;
+                let commands::Output::Write(result) = result else { return Err(sql_error::invalid_row()) };
+                return Ok(result);
+            }
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
                 crate::WriteSource { node: &body, ..write }, params);
         }
+        let mut plan = self.bind_mutation(access, writer, write, types)?;
+        let parameters = crate::relation_names::bind(access, types, parameters)?;
+        self.run_mutation(access, writer, control, pending, after, &mut plan,
+            MutationInput { parameters: &parameters, ..Default::default() }, write.node.merge_actions().is_some())
+    }
+
+    fn bind_mutation(
+        &self, access: &Access<'_>, writer: &Writer<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
+    ) -> error::Result<WritePlan> {
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
@@ -943,9 +973,16 @@ impl Session {
         {
             return Err(TxFailure::StaleWrite.into());
         }
-        let mut plan = plan?;
-        let parameters = crate::relation_names::bind(access, types, parameters)?;
+        let plan = plan?;
         if writer.tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
+        Ok(plan)
+    }
+
+    fn run_mutation(
+        &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan,
+        input: MutationInput<'_>, merging: bool,
+    ) -> error::Result<WriteResult> {
         let relation = match &plan.target.table {
             ModifyTarget::Table(id) => Some(access.resolve(id)?),
             ModifyTarget::View(_) => None,
@@ -956,10 +993,10 @@ impl Session {
         let events = plan.events(target);
         after.begin(writer, target, &events, pending)?;
         let actions = std::mem::take(&mut plan.actions);
-        let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
+        let mut merge = merging.then(MergeRows::default);
         writer.merge = merge.is_some();
-        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), &parameters, merge.as_mut());
-        let mut result = run(&mut plan)?;
+        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, merge.as_mut());
+        let mut result = run(plan)?;
         let mut changed = 0;
         for mut action in actions {
             let extra = run(&mut action)?;
@@ -981,9 +1018,10 @@ impl Session {
 
     fn execute_action(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
-        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan, relation: Option<&catalog::Relation>, parameters: &[ScalarValue],
+        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan, relation: Option<&catalog::Relation>, input: MutationInput<'_>,
         mut merge: Option<&mut MergeRows>,
     ) -> error::Result<WriteResult> {
+        let parameters = input.parameters;
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
@@ -1031,7 +1069,7 @@ impl Session {
                         }
                         Ok(count)
                     } else if index == 0 {
-                        plan.execute(access, writer, destination, parameters, eval, control, merge.as_deref_mut())
+                        plan.execute(access, writer, destination, input, eval, control, merge.as_deref_mut())
                     } else {
                         target.execute(writer, relation, parameters, eval, control)
                             .map(|counts| target.affected(counts))
@@ -1045,10 +1083,10 @@ impl Session {
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
         } else {
-            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, parameters, eval, control, merge))?;
+            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, input, eval, control, merge))?;
             pending.append(std::mem::take(&mut writer.trigger_checks));
         }
-        let returned = if let Some(output) = plan.returning.take() {
+        let returned = if let Some(output) = plan.returning.as_mut() {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let project = |image: values::Row, action, old_xmin: Option<u32>, leaf: catalog::Oid, system: bool| -> error::Result<values::Row> {
                 control.check()?;
@@ -1104,7 +1142,7 @@ impl Session {
                 }
                 Ok(values::Row::from_values(values))
             };
-            let rows = match output.projection {
+            let rows = match &mut output.projection {
                 ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
                     images.into_iter().map(|image| {
                         let image = project(image.row, image.event, image.old_xmin, image.table, false)?;
@@ -1113,8 +1151,9 @@ impl Session {
                         }).collect::<error::Result<Vec<_>>>()
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
-                ReturningProjection::Query(mut read) => {
+                ReturningProjection::Query(read) => {
                     let input = read.returning_input()?;
+                    input.clear();
                     for image in images {
                         input.push(project(image.row, image.event, image.old_xmin, image.table, true)?.into_values());
                     }
@@ -1133,7 +1172,7 @@ impl Session {
                 }
             };
             changed = rows.len() as u64;
-            Some((output.columns, rows))
+            Some((output.columns.clone(), rows))
         } else { None };
         let settings = functions.changes();
         pending.append(checks.into_inner());

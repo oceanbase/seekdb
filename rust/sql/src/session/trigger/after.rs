@@ -66,6 +66,7 @@ pub(in crate::session) struct AfterQueue {
     probes: References,
     events: VecDeque<Event>,
     batches: Vec<Batch>,
+    streaming: Option<Vec<usize>>,
 }
 
 enum Event {
@@ -120,7 +121,31 @@ impl AfterQueue {
         index
     }
 
+    pub(in crate::session) fn has_batches(&self) -> bool {
+        !self.batches.is_empty()
+    }
+
+    /// A producer with RETURNING reaches end-of-input only after its last
+    /// row has passed through every streaming consumer.
+    pub(in crate::session) fn streaming<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.streaming = Some(Vec::new());
+        let result = run(self);
+        for index in self.streaming.take().unwrap_or_default() {
+            self.schedule(index);
+        }
+        result
+    }
+
     fn schedule(&mut self, index: usize) {
+        if let Some(stream) = &mut self.streaming {
+            if !stream.contains(&index) {
+                stream.push(index);
+            }
+            return;
+        }
         let batch = &mut self.batches[index];
         batch.generation += 1;
         self.events.push_back(Event::Statement {

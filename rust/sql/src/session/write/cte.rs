@@ -37,6 +37,12 @@ impl Session {
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
+        if super::commands::has_commands(query) {
+            let result = self.run_commands(access, writer, control, pending, &mut after, query, params)?;
+            let super::commands::Output::Read(rows) = result else { return Err(sql_error::invalid_row()) };
+            after.finish(access, writer, pending)?;
+            return Ok(rows);
+        }
         let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
         let body = query.node.without_with_clause();
         let result = self.collect_common_rows(&access.with_common(&common), control, pending,
@@ -136,6 +142,13 @@ impl Session {
         (types, parameters): (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
         let plan = compile_read(access, query, types)?;
+        self.collect_plan(access, control, pending, &plan, parameters)
+    }
+
+    pub(super) fn collect_plan(
+        &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
+        plan: &crate::session::ReadPlan, parameters: &[ScalarValue],
+    ) -> error::Result<QueryRows> {
         let checks = Default::default();
         let functions = functions::Calls::new(self, access).with_checks(&checks);
         let mut rows = Vec::new();

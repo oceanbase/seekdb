@@ -281,6 +281,17 @@ impl Node {
         })
     }
 
+    /// Names read by this query body, excluding shadowed names and
+    /// definitions inside its own WITH list.
+    pub fn cte_inputs(&self) -> Vec<&[u8]> {
+        let mut inputs = Vec::new();
+        self.any_cte_input(|name, _| {
+            inputs.push(name);
+            false
+        });
+        inputs
+    }
+
     // A read-only definition is demanded by the main body or by a later
     // demanded definition. A data-changing definition always runs.
     pub fn required_ctes(&self) -> Vec<bool> {

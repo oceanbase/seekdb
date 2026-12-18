@@ -389,8 +389,15 @@ impl<T> CompiledWrite<T> {
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
+        self.execute_batch(writer, storage, parameters, eval, control, executor::WriteBatch::All)
+    }
+
+    pub(crate) fn execute_batch(
+        &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
+        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
+    ) -> error::Result<(u64, u64)> {
         let mut rows = writer.statement(&self.checks, eval);
         rows.delete_key = self.delete_key;
-        executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
+        executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
     }
 }
