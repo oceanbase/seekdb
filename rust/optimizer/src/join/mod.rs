@@ -20,6 +20,9 @@ use crate::{
     path::{valid_cost, ProbeKind},
 };
 
+mod equality;
+pub(crate) mod reorder;
+
 pub struct JoinStats {
     pub primary: u64,
     pub rows: Option<f64>,

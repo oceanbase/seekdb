@@ -1,0 +1,71 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Collect the unary output operators belonging to a single query block.
+
+use crate::{plan::ProjectionSpec, LogicalPlan, RowLimit, Unsupported};
+
+pub(super) struct Block<'sql> {
+    pub source: LogicalPlan<'sql>,
+    pub spec: ProjectionSpec<'sql>,
+    pub limit: RowLimit,
+}
+
+impl<'sql> Block<'sql> {
+    pub fn split(mut node: LogicalPlan<'sql>) -> Result<Self, Unsupported> {
+        let mut spec = ProjectionSpec::default();
+        let mut limit = crate::RowLimit::default();
+        // Fuse the block's projection with hidden ordering, grouping and window inputs.
+        if let LogicalPlan::Limit { input, limit: bounds } = node {
+            limit = bounds;
+            node = *input;
+        }
+        if let LogicalPlan::Order { input, keys } = node {
+            spec.order = keys;
+            node = *input;
+        }
+        if let LogicalPlan::Distinct { input } = node {
+            spec.distinct = true;
+            node = *input;
+        }
+        match node {
+            LogicalPlan::Aggregate { input, keys, columns } => {
+                spec.group_keys = keys;
+                spec.projection = columns;
+                node = *input;
+            }
+            LogicalPlan::Project {
+                input,
+                columns,
+                final_outputs,
+            }
+            | LogicalPlan::Window {
+                input,
+                columns,
+                final_outputs,
+            } => {
+                spec.final_outputs = final_outputs;
+                spec.projection = columns;
+                node = *input;
+            }
+            _ => return Err(Unsupported),
+        }
+        spec.filter = node.take_source_filters()?;
+        Ok(Self {
+            source: node,
+            spec,
+            limit,
+        })
+    }
+}

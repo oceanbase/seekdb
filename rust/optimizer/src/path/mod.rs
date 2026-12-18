@@ -15,14 +15,22 @@
 //! Physical access choices. The binding layer supplies metadata only.
 
 mod best;
+mod fulltext;
 mod index;
+mod keys;
 mod probe;
+mod properties;
+mod scan;
 
 pub(crate) use best::valid_cost;
 use catalog_types::FulltextIndex;
 use executor::plan::{IndexSearch, PrimaryKeySelection};
+pub(crate) use fulltext::match_predicate;
 pub use index::{equality, range, IndexRule};
+pub(crate) use keys::join_keys;
+pub(crate) use probe::join_method;
 pub use probe::ProbeKind;
+pub(crate) use scan::plan_scan;
 
 pub enum AccessStrategy<I> {
     Base(PrimaryKeySelection),

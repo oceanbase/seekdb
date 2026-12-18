@@ -15,6 +15,7 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod predicate;
+pub(crate) mod pushdown;
 mod rules;
 mod tree;
 

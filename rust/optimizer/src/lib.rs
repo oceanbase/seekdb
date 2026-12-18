@@ -23,7 +23,9 @@ pub mod join;
 mod logic;
 pub mod path;
 pub mod plan;
+mod planner;
 pub mod prep;
 
 pub use catalog::{PlanCatalog, ScanTable};
 pub use logic::{key_output, logical_plan, LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
+pub use planner::optimize;
