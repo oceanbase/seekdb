@@ -222,15 +222,28 @@ pub(crate) fn common<'a>(
     construct: &str,
 ) -> error::Result<ColumnDesc> {
     let mut values: Vec<_> = values.into_iter().collect();
+    common_at(catalog, &mut values, construct, |_| None)
+}
+
+pub(super) fn common_at(
+    catalog: &dyn Builtins,
+    values: &mut [&mut Expr],
+    construct: &str,
+    position: impl Fn(usize) -> Option<usize>,
+) -> error::Result<ColumnDesc> {
     let mut candidate = None;
     let mut nullable = false;
-    let mismatch = || {
-        Diagnostic::error(
-            if construct == "IN" { SqlState::UNDEFINED_FUNCTION } else { SqlState::DATATYPE_MISMATCH },
-            format!("{construct} types cannot be matched"),
-        )
+    let mismatch = |a, b, index| -> error::Result<error::Error> {
+        let state = if construct == "IN" { SqlState::UNDEFINED_FUNCTION } else { SqlState::DATATYPE_MISMATCH };
+        let message = format!("{construct} types {} and {} cannot be matched",
+            catalog.type_label(a)?, catalog.type_label(b)?);
+        let diagnostic = Diagnostic::error(state, message);
+        Ok(match position(index) {
+            Some(offset) => diagnostic.at_offset(offset).into(),
+            None => diagnostic.into(),
+        })
     };
-    for expr in &values {
+    for (index, expr) in values.iter().enumerate() {
         nullable |= expr.nullable();
         let Some(next) = input(expr) else { continue };
         let Some(current) = candidate else {
@@ -242,7 +255,7 @@ pub(crate) fn common<'a>(
         }
         let (category, preferred) = catalog.preference(current)?;
         if category != catalog.preference(next)?.0 {
-            return Err(mismatch().into());
+            return Err(mismatch(current, next, index)?);
         }
         if !preferred
             && allowed(catalog, current, next, Coercion::Implicit)?
@@ -253,8 +266,8 @@ pub(crate) fn common<'a>(
     }
     let target = candidate.unwrap_or(Oid::TEXT);
     let first = values.first().and_then(|v| v.sql_type());
-    // Collation is selected independently. Different input collations alone
-    // do not discard a common varchar length.
+    // Preserve a domain or typmod only for identical declarations. A user
+    // type cannot be reconstructed from the static built-in OID table.
     let preserve = values.iter().all(|v| {
         let ty = v.sql_type();
         ty == first
@@ -262,22 +275,32 @@ pub(crate) fn common<'a>(
                 ty.and_then(|ty| ty.with_collation_oid(expected.collation_oid())).as_ref() == Some(expected)
             })
     });
-    let result = first.filter(|_| preserve).unwrap_or_else(|| target.sql_type());
+    let result = first.filter(|_| preserve).or_else(|| {
+        values.iter().filter_map(|v| v.try_return_type())
+            .map(SqlType::base_type)
+            .find(|ty| ty.oid() == target && ty.builtin().is_none())
+            .map(|ty| ty.without_typmod())
+    }).unwrap_or_else(|| target.sql_type());
     let result = result_collation(result, values.iter().map(|v| &**v))?;
-    for expr in &mut values {
+    for (index, expr) in values.iter_mut().enumerate() {
         if let Some(from) = input(expr) {
             if !allowed(catalog, from, target, Coercion::Implicit)? {
-                return Err(mismatch().into());
+                return Err(mismatch(from, target, index)?);
             }
         }
-        let value = std::mem::replace(*expr, Expr::Null);
-        **expr = coerce(catalog, value, result.clone(), Coercion::Implicit)?;
-        if expr.sql_type() != Some(result.clone()) {
-            let value = std::mem::replace(*expr, Expr::Null);
-            **expr = call(Function::Cast, vec![value], result.clone())?;
-        }
+        coerce_common(catalog, expr, &result)?;
     }
     column_type(result, nullable)
+}
+
+pub(super) fn coerce_common(catalog: &dyn Builtins, expr: &mut Expr, result: &SqlType) -> error::Result<()> {
+    let value = std::mem::replace(expr, Expr::Null);
+    *expr = coerce(catalog, value, result.clone(), Coercion::Implicit)?;
+    if expr.sql_type().as_ref() != Some(result) {
+        let value = std::mem::replace(expr, Expr::Null);
+        *expr = call(Function::Cast, vec![value], result.clone())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn object_literal(oid: sql_types::postgres::Oid, target: SqlType) -> error::Result<Expr> {
@@ -680,8 +703,8 @@ fn bind_comparison(
     predicate: bool,
 ) -> error::Result<query::ComparisonOperator> {
     if let (
-        Expr::Call { function: Function::Record | Function::WholeRow(..), operands: a, return_type: at, .. },
-        Expr::Call { function: Function::Record | Function::WholeRow(..), operands: b, return_type: bt, .. },
+        Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
+        Expr::Call { function: Function::Record, operands: b, return_type: bt, .. },
     ) = (&mut *left, &mut *right) {
         if at.record_fields().is_some() && bt.record_fields().is_some() {
             if a.len() != b.len() {
@@ -693,6 +716,20 @@ fn bind_comparison(
             }
             return Ok(query::ComparisonOperator::Native(operator));
         }
+    }
+    // A row constructor compared to a named record must acquire the
+    // record descriptor before the expression is persisted in an index.
+    if matches!(operator, sql_types::postgres::Comparison::Eq | sql_types::postgres::Comparison::Ne) {
+        let align = |known: &Expr, other: &mut Expr| -> error::Result<()> {
+            if let Some(ty) = known.try_return_type().filter(|ty| ty.is_composite()) {
+                if matches!(InputType::of(other), InputType::Row) {
+                    *other = record::cast(catalog, std::mem::replace(other, Expr::Null), ty.oid(), Coercion::Implicit)?;
+                }
+            }
+            Ok(())
+        };
+        align(left, right)?;
+        align(right, left)?;
     }
     if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
         if a == b
