@@ -86,8 +86,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
     }
 
-    pub fn set_function_strict(&self, oid: Oid, strict: bool) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.set_function_strict(oid, strict)?))
+    pub fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_function(oid, change)?))
     }
 
     pub fn drop_function(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {

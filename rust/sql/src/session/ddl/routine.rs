@@ -232,12 +232,16 @@ impl Session {
             let Some(oid) = resolve_routine(
                 resolver, name, &args, syntax.omitted_signature, syntax.if_exists, notices, syntax.target, &syntax.args,
             )? else { return Ok(drop_tag) };
-            if let Some(schema) = syntax.set_schema {
-                ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?;
-                return Ok("ALTER FUNCTION");
-            }
-            if let Some(strict) = syntax.alter_strict {
-                ddl.set_function_strict(oid, strict)?;
+            if let Some(alter) = syntax.alter {
+                use catalog::FunctionChange;
+                use parser::FunctionAlter;
+                match alter {
+                    FunctionAlter::SetSchema(schema) =>
+                        ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?,
+                    FunctionAlter::Strict(strict) => ddl.alter_function(oid, FunctionChange::Strict(strict))?,
+                    FunctionAlter::Owner(name) => ddl.alter_function(oid, FunctionChange::Owner(std::str::from_utf8(name)?))?,
+                    FunctionAlter::Security(definer) => ddl.alter_function(oid, FunctionChange::Security(definer))?,
+                }
                 return Ok("ALTER FUNCTION");
             }
             let label = format!("function {}", resolver.object_name(catalog::Oid::REGPROCEDURE, oid)?);

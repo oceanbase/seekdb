@@ -3640,11 +3640,13 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _
-                action:(strict:function_strictness() { (strict, None) }
-                    / kw("set") kw("schema") dest:ident() { (false, Some(Node::name(dest))) }) {?
+                action:(strict:function_strictness() { (u64::from(strict), None) }
+                    / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
+                    / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
+                    / definer:trigger_security() { (4 + u64::from(definer), None) }) {?
                 let mut nodes = vec![Node::relation(name)?, Node::new(Kind::ExprList,args)];
                 nodes.extend(action.1);
-                Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0.into()))
+                Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))
             }
             / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?

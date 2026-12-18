@@ -358,15 +358,14 @@ impl Session {
     }
 }
 
-/// Keep the routed tuple descriptor alive until the event fires. Its
-/// trigger index refers to this statement's immutable descriptor list.
+/// Freeze the event and its caller. Deferred execution resolves the trigger
+/// by OID again so DROP, RENAME and function replacements take effect.
 pub(crate) struct AfterRow {
     actor: catalog::Oid,
-    table: Relation,
     event: TriggerEvent,
     old: Option<Vec<ScalarValue>>,
     new: Option<Vec<ScalarValue>>,
-    trigger: usize,
+    trigger: catalog::Oid,
 }
 
 impl AfterRow {
@@ -375,24 +374,15 @@ impl AfterRow {
         session: &Session,
         tx: &Transaction,
         checks: &mut DeferredChecks,
-    ) -> error::Result<()> {
-        self.fire_with_tables(session, tx, checks, &TransitionTables::default())
-    }
-
-    fn fire_with_tables(
-        &self,
-        session: &Session,
-        tx: &Transaction,
-        checks: &mut DeferredChecks,
+        table: &Relation,
         tables: &TransitionTables,
     ) -> error::Result<()> {
-        let trigger = self
-            .table
-            .row_triggers(self.event)
-            .nth(self.trigger)
-            .ok_or(catalog::Error::InvalidCatalog)?;
+        let Some(trigger) = table.triggers().iter().find(|t| t.oid == self.trigger) else {
+            // DROP TRIGGER cancels outstanding events for this identity.
+            return Ok(());
+        };
         let call = Call {
-            table: Target::Table(&self.table),
+            table: Target::Table(table),
             relations: tables.bindings(self.event, trigger)?,
             trigger,
             event: self.event,
@@ -439,7 +429,7 @@ impl Writer<'_> {
     ) -> error::Result<()> {
         if !leaf.has_triggers() { return Ok(()); }
         let assigned = leaf.leaf_ids(assigned)?;
-        for (index, trigger) in leaf.row_triggers(event).enumerate() {
+        for trigger in leaf.row_triggers(event) {
             if trigger.timing() != TriggerTiming::After
                 || !trigger.mode.enabled(self.session.is_replica())
                 || !trigger.matches_columns(event, &assigned)
@@ -456,11 +446,10 @@ impl Writer<'_> {
             }
             let row = AfterRow {
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
-                table: leaf.clone(),
                 event,
                 old: old.map(<[_]>::to_vec),
                 new: new.map(<[_]>::to_vec),
-                trigger: index,
+                trigger: trigger.oid,
             };
             if self
                 .session
@@ -469,18 +458,19 @@ impl Writer<'_> {
                 self.trigger_checks
                     .record_trigger(leaf.oid(), trigger.constraint, row);
             } else {
-                self.after_rows.push(row);
+                self.after_rows.push((leaf.clone(), row));
             }
         }
         Ok(())
     }
 
     pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
-        for row in self.after_rows.drain(..) {
-            row.fire_with_tables(
+        for (table, row) in self.after_rows.drain(..) {
+            row.fire(
                 self.session,
                 self.tx,
                 &mut self.trigger_checks,
+                &table,
                 &self.transitions,
             )?;
         }

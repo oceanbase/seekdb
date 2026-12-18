@@ -36,7 +36,7 @@ pub(crate) struct Writer<'a> {
     pub snapshot: &'a engine::Snapshot,
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
-    pub(crate) after_rows: Vec<AfterRow>,
+    pub(crate) after_rows: Vec<(catalog::Relation, AfterRow)>,
     pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,

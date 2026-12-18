@@ -70,7 +70,7 @@ mod policy;
 mod base_type;
 mod operator;
 pub use opclass::{FamilyChange, OperatorClassDefinition};
-pub use routine::FunctionDefinition;
+pub use routine::{FunctionChange, FunctionDefinition};
 pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;

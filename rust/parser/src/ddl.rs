@@ -2944,11 +2944,17 @@ impl Node {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RoutineTarget { Function, Procedure, Routine, Aggregate }
 
+pub enum FunctionAlter<'a> {
+    Strict(bool),
+    SetSchema(&'a [u8]),
+    Owner(&'a [u8]),
+    Security(bool),
+}
+
 pub struct FunctionSyntax<'a> {
     pub target: RoutineTarget,
     pub omitted_signature: bool,
-    pub alter_strict: Option<bool>,
-    pub set_schema: Option<&'a [u8]>,
+    pub alter: Option<FunctionAlter<'a>>,
     pub name: TableNameSyntax<'a>,
     pub args: Vec<(Option<&'a [u8]>, &'a Node)>,
     pub body: Option<SqlBodySyntax<'a>>,
@@ -3000,8 +3006,12 @@ impl Node {
                 _ => RoutineTarget::Function,
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
-            alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
-            set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
+            alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
+                2 => FunctionAlter::SetSchema(self.children[2].as_text()),
+                3 => FunctionAlter::Owner(self.children[2].as_text()),
+                4 | 5 => FunctionAlter::Security(self.value == 5),
+                _ => FunctionAlter::Strict(self.value != 0),
+            }),
             name: TableNameSyntax::from_relation(&self.children[0]),
             args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])

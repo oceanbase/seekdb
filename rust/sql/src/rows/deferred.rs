@@ -237,6 +237,34 @@ impl DeferredChecks {
         Ok(drops)
     }
 
+    /// Use one current relation descriptor per target for each round. The
+    /// next round may see DDL performed by an earlier trigger function.
+    fn fire_triggers(
+        events: &[Event], session: &crate::Session, store: &crate::RowStore,
+        tx: &engine::Transaction, path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
+    ) -> error::Result<Self> {
+        use std::collections::btree_map::Entry;
+        let mut generated = Self::default();
+        let mut targets = BTreeMap::new();
+        let transitions = crate::session::trigger::TransitionTables::default();
+        for event in events {
+            let Check::Trigger(row) = &event.check else { continue };
+            if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
+                continue;
+            }
+            let table = match targets.entry(event.relation) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let snapshot = store.engine().catalog_snapshot(tx)?;
+                    let resolver = store.catalog()?.resolver(&snapshot).with_search_path(path);
+                    entry.insert(resolver.cascade_target(event.relation)?)
+                }
+            };
+            row.fire(session, tx, &mut generated, table, &transitions)?;
+        }
+        Ok(generated)
+    }
+
     /// A named SET CONSTRAINTS switches only the selected constraints.
     /// Return the effects of this round to the transaction owner so it can
     /// append still-deferred events after marking the original set drained.
@@ -251,14 +279,7 @@ impl DeferredChecks {
         let control = session.nested_control(tx, std::time::Instant::now())?;
         // A deferred trigger can itself enqueue constraints. Process each
         // generation before opening the final-state index and FK snapshots.
-        let mut nested = Self::default();
-        for event in &self.events {
-            if event.pending && selected.is_none_or(|ids| ids.contains(&event.constraint)) {
-                if let Check::Trigger(row) = &event.check {
-                    row.fire(session, tx, &mut nested)?;
-                }
-            }
-        }
+        let mut nested = Self::fire_triggers(&self.events, session, store, tx, path, selected)?;
         if selected.is_some() {
             // The selected modes were already changed before firing. New
             // writes have checked immediate constraints in their own layer.
@@ -269,12 +290,7 @@ impl DeferredChecks {
         while offset < current.events.len() {
             control.check()?;
             let end = current.events.len();
-            let mut extra = Self::default();
-            for event in &current.events[offset..end] {
-                if let Check::Trigger(row) = &event.check {
-                    row.fire(session, tx, &mut extra)?;
-                }
-            }
+            let extra = Self::fire_triggers(&current.events[offset..end], session, store, tx, path, None)?;
             current.append(extra);
             offset = end;
         }

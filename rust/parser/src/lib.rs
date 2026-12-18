@@ -130,7 +130,7 @@ pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, s
 pub use ddl::{StatisticsCommand, LikeClause, TablePrimaryKey, TableRenameSyntax};
 pub use ddl::{CastAction, CastSyntax};
 pub use ddl::{PolicyAction, OperatorSyntax, OperatorAction, OperatorClassSyntax, OperatorClassAction, MemberSyntax, MemberObject};
-pub use ddl::{RoutineTarget, FunctionSyntax, SqlBodySyntax, FunctionVolatility};
+pub use ddl::{RoutineTarget, FunctionAlter, FunctionSyntax, SqlBodySyntax, FunctionVolatility};
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 pub use expression::{AstExpr, CollectionChildren};

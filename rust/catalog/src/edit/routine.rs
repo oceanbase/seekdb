@@ -17,6 +17,12 @@ use crate::DependencyEdge;
 use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
+pub enum FunctionChange<'a> {
+    Strict(bool),
+    Owner(&'a str),
+    Security(bool),
+}
+
 pub struct FunctionDefinition {
     pub cost: f32,
     pub leakproof: bool,
@@ -197,19 +203,43 @@ impl CatalogEdit<'_> {
         self.lock_record(&row, catalog_storage::ObjectLockKind::Procedure, mode)
     }
 
-    pub fn set_function_strict(&self, oid: Oid, strict: bool) -> Result<(), Error> {
+    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
         if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
             return Err(Error::NotOwner("function", old.proname));
         }
-        if old.proisstrict == i64::from(strict) {
-            return Ok(());
-        }
         let mut next = old.clone();
-        next.proisstrict = strict.into();
-        w.change(Some(&old), Some(&next))?;
+        match change {
+            FunctionChange::Owner(name) => {
+                let owner = w.read.role_id(name)?;
+                if owner == old.proowner { return Ok(()); }
+                if !w.read.role_privilege(self.actor, owner, "SET")? {
+                    return Err(Error::CannotSetRole(name.into()));
+                }
+                if !self.superuser()? && !w.read.schema_access(
+                    owner, old.pronamespace, sql_types::postgres::acl::Privileges::CREATE,
+                )? {
+                    let ns = w.read.require::<Namespace>(old.pronamespace)?;
+                    return Err(Error::RelationPermission("schema", ns.nspname));
+                }
+                next.proowner = owner;
+                w.transfer_acl(&old, &mut next)?;
+                w.change_owned(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Strict(strict) => {
+                if old.proisstrict == i64::from(strict) { return Ok(()); }
+                next.proisstrict = strict.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Security(definer) => {
+                if old.prorettype != Oid::TRIGGER { return Err(Error::WrongObjectType); }
+                if old.prosecdef == i64::from(definer) { return Ok(()); }
+                next.prosecdef = definer.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+        }
         self.invalidate_function_users(oid)
     }
 

@@ -351,6 +351,7 @@ pub struct TriggerChange<'a> {
 }
 
 pub struct TriggerDescriptor {
+    pub oid: Oid,
     pub definer: Option<Oid>,
     pub inherited: bool,
     pub mode: sql_types::postgres::TriggerMode,
