@@ -34,6 +34,8 @@ pub(super) use view::ViewRows;
 mod conflict;
 pub(super) mod cte;
 mod commands;
+mod merge;
+use merge::{ActionRows, MergeRows};
 use conflict::Conflict;
 
 /// When a query feeds a write it owns the user parameters. Projected rows
@@ -56,31 +58,6 @@ struct MutationInput<'a> {
     parameters: &'a [ScalarValue],
     batch: WriteBatch<'a>,
     source: Option<&'a [ScalarValue]>,
-}
-
-/// All branches share a statement snapshot and a single set of target
-/// identities. A second match is an error even if it took a different arm.
-#[derive(Default)]
-struct MergeRows {
-    seen: std::collections::HashSet<Vec<u8>>,
-    locators: Vec<[u8; 8]>,
-}
-
-impl MergeRows {
-    fn restore_scan_order(self, output: &mut Option<super::QueryRows>) -> error::Result<()> {
-        let Some((_, rows)) = output else { return Ok(()) };
-        // An anti join and an inner join consume disjoint subsets of the
-        // target heap. Interleave those images by their original position
-        // and leave the subsequent source-only inserts in their own order.
-        let count = self.locators.len();
-        if count > rows.len() { return Err(sql_error::invalid_row()); }
-        if !self.locators.is_sorted() {
-            let mut target = self.locators.into_iter().zip(rows.drain(..count)).collect::<Vec<_>>();
-            target.sort_unstable_by_key(|(key, _)| *key);
-            rows.splice(..0, target.into_iter().map(|(_, row)| row));
-        }
-        Ok(())
-    }
 }
 
 struct Returning {
@@ -612,7 +589,7 @@ impl WritePlan {
         let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
         let merging = merge.is_some();
         let mut local = std::collections::HashSet::new();
-        let seen = merge.as_mut().map_or(&mut local, |state| &mut state.seen);
+        let seen = merge.as_deref_mut().unwrap_or(&mut local);
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         source.execute(parameters, access, control, eval, |mut batches| {
@@ -690,7 +667,7 @@ impl WritePlan {
         // before changing its inputs, including for self joins.
         let mut local = std::collections::HashSet::new();
         let merging = merge.is_some();
-        let seen = merge.as_mut().map_or(&mut local, |state| &mut state.seen);
+        let seen = merge.as_deref_mut().unwrap_or(&mut local);
         let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
@@ -716,21 +693,8 @@ impl WritePlan {
             }
             Ok(())
         })?;
-        let first = merge.as_ref().map_or(0, |state| state.locators.len());
         for row in pending {
-            let (matched, written) = apply(&row)?;
-            if written != 0 && self.returning.is_some() && matches!(target, Target::Table(table) if crate::rows::heap_locator(table).is_some()) {
-                if let Some(state) = &mut merge {
-                    let locator = row[0].as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                    state.locators.push(row_store::key(locator));
-                }
-            }
-            changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
-        }
-        if let (Some(state), Target::Table(table)) = (merge, target) {
-            if state.locators.len() > first && !table.indexes().is_empty() {
-                access.instance.engine().heap_scan_positions(table.leaf()?.base.tablet, &mut state.locators[first..]);
-            }
+            changed += self.target.affected(apply(&row)?);
         }
         Ok(changed)
     }
@@ -1003,21 +967,12 @@ impl Session {
         }
         let events = plan.events(target);
         after.begin(writer, target, &events, pending)?;
-        let actions = std::mem::take(&mut plan.actions);
-        let mut merge = merging.then(MergeRows::default);
-        writer.merge = merge.is_some();
-        let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, merge.as_mut());
-        let mut result = run(plan)?;
-        let mut changed = 0;
-        for mut action in actions {
-            let extra = run(&mut action)?;
-            let Reply::Command(_, Some(count)) = extra.reply else { return Err(sql_error::unsupported()) };
-            changed += count;
-            if let Some((_, rows)) = extra.returned {
-                result.returned.as_mut().ok_or_else(sql_error::invalid_row)?.1.extend(rows);
-            }
-            result.settings = extra.settings.or(result.settings);
-        }
+        writer.merge = merging;
+        let result = if merging {
+            self.execute_merge(access, writer, control, pending, after, plan, relation.as_ref(), input, &events)?
+        } else {
+            self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, ActionRows::Write)?
+        };
         after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
         if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
             // Each product query owns its statement triggers. INSERT's
@@ -1025,18 +980,13 @@ impl Session {
             std::mem::take(after).finish(access, writer, pending)?;
             plan.run_rules(access, writer, plan.target.table.destination(relation.as_ref())?, control, pending, input, &mut rules)?;
         }
-        if let Some(merge) = merge {
-            let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
-            result.reply = Reply::Command("MERGE", Some(count + changed));
-            merge.restore_scan_order(&mut result.returned)?;
-        }
         Ok(result)
     }
 
     fn execute_action(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan, relation: Option<&catalog::Relation>, input: MutationInput<'_>,
-        mut merge: Option<&mut MergeRows>,
+        rows: ActionRows<'_>,
     ) -> error::Result<WriteResult> {
         let parameters = input.parameters;
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
@@ -1054,7 +1004,19 @@ impl Session {
             crate::WriteKind::Update => "UPDATE",
         };
         let mut changed = 0;
-        if let Target::Table(table) = destination {
+        if let ActionRows::Matched(rows) = rows {
+            let Target::Table(table) = destination else { return Err(sql_error::invalid_row()) };
+            let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
+            changed = functions.evaluate(|eval| {
+                rows.iter().try_fold(0, |count, row| {
+                    control.check()?;
+                    let counts = plan.target.execute_joined(writer, table, &row.fields, captured, eval, control)
+                        .map_err(|error| crate::diagnostic::with_assignment_target(error, table))?;
+                    Ok(count + plan.target.affected(counts))
+                })
+            })?;
+        } else if let Target::Table(table) = destination {
+            let mut merge = if let ActionRows::Scan(seen) = rows { Some(seen) } else { None };
             let catalog = self.instance.catalog()?;
             let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
             let inherited_join = !plan.children.is_empty() && plan.source.is_some();
@@ -1099,7 +1061,7 @@ impl Session {
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
         } else {
-            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, input, eval, control, merge))?;
+            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, input, eval, control, None))?;
             pending.append(std::mem::take(&mut writer.trigger_checks));
         }
         let returned = if let Some(output) = plan.returning.as_mut() {
