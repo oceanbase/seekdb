@@ -10,6 +10,8 @@ end;
 $$//
 --delimiter ;
 create constraint trigger guard after delete on shelf initially deferred for each row execute function no_move();
+--kill
+--start
 insert into shelf values(1);
 begin;
 update shelf set i=2;

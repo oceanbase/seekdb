@@ -636,6 +636,12 @@ impl Reader<'_> {
                 && (4..=63).contains(&t.tgtype) && t.tgtype & 33 != 33
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
+            if t.tgconstraint != Oid::INVALID {
+                let constraint = self.require::<Constraint>(t.tgconstraint)?;
+                ensure(constraint.contype == "t" && constraint.conrelid == t.tgrelid
+                    && constraint.condeferrable == t.tgdeferrable && constraint.condeferred == t.tginitdeferred
+                    && edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
+            }
             self.require::<Proc>(t.tgfoid)?.trigger_program_for(t.tgtype)?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
@@ -887,6 +893,12 @@ impl Reader<'_> {
                 (0, 0) => c.contype == "f",
                 _ => false,
             })?;
+            if c.contype == "t" {
+                ensure(self.children::<Trigger>(Oid(2699), c.oid)?.len() == 1
+                    && constraint_columns.remove(&address) == Some(Address::relation(c.conrelid))
+                    && edges.remove(&edge(address, Address::relation(c.conrelid), Auto)))?;
+                continue;
+            }
             if c.contype == "f" {
                 let fk = self.foreign_key(&c)?;
                 let child = self.require::<Class>(fk.child)?;
