@@ -694,3 +694,96 @@ func TestSerializableCommits(t *testing.T) {
 		t.Fatalf("expected exactly eight changes, got %q (%v)", result.Rows, result.Err)
 	}
 }
+
+// Build fixtures/trigger_api.c against PostgreSQL 19 and install it on the
+// server. The same test exercises its native ABI and the isolated host.
+func TestNativeTrigger(t *testing.T) {
+	lib := os.Getenv("PG_TRIGGER_TEST_LIBRARY")
+	if lib == "" {
+		t.Skip("set PG_TRIGGER_TEST_LIBRARY to the absolute path of the trigger fixture")
+	}
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	quoted := "'" + strings.ReplaceAll(lib, "'", "''") + "'"
+	exec(`BEGIN;
+CREATE TABLE native_rows(i integer primary key, label text, payload bytea);
+CREATE FUNCTION edit_row() RETURNS trigger AS ` + quoted + ` LANGUAGE C;
+CREATE FUNCTION verify_columns() RETURNS trigger LANGUAGE C AS ` + quoted + `, 'check_columns';
+CREATE FUNCTION stop_row() RETURNS trigger AS ` + quoted + `, 'interrupt_row' LANGUAGE C;
+CREATE TRIGGER prefix BEFORE INSERT OR UPDATE ON native_rows FOR EACH ROW EXECUTE FUNCTION edit_row('π');
+CREATE TRIGGER verify_after AFTER UPDATE OF label ON native_rows FOR EACH ROW EXECUTE FUNCTION verify_columns();
+CREATE TRIGGER verify_stmt BEFORE UPDATE OF label ON native_rows FOR EACH STATEMENT EXECUTE FUNCTION verify_columns();`)
+	rows := exec(`INSERT INTO native_rows VALUES(1,'a','\x0002'),(2,NULL,NULL),(3,'b',NULL) RETURNING *`)[0].Rows
+	if len(rows) != 2 || string(rows[0][1]) != "πa" || string(rows[0][2]) != `\x0002` || string(rows[1][0]) != "3" || rows[1][2] != nil {
+		t.Fatalf("rewritten and suppressed rows %q", rows)
+	}
+	exec("UPDATE native_rows SET label=label||'!'; UPDATE native_rows SET label='x' WHERE i=0")
+	row := exec("SELECT label,payload FROM native_rows WHERE i=1")[0].Rows[0]
+	if string(row[0]) != "ππa!" || string(row[1]) != `\x0002` {
+		t.Fatalf("updated row %q", row)
+	}
+	// Exceed a typical socket buffer in each direction.
+	row = exec("INSERT INTO native_rows VALUES(4,repeat('ñ',200000),NULL) RETURNING length(label),octet_length(label)")[0].Rows[0]
+	if string(row[0]) != "200001" || string(row[1]) != "400002" {
+		t.Fatalf("large row %q", row)
+	}
+
+	exec("SAVEPOINT clean")
+	fail := func(err error, code string) {
+		t.Helper()
+		report, ok := err.(*pgconn.PgError)
+		if !ok || report.Code != code || c.TxStatus() != 'E' {
+			t.Fatalf("wanted %s in an aborted transaction, got %v, status %c", code, err, c.TxStatus())
+		}
+		row := exec("ROLLBACK TO clean; SELECT pg_trigger_depth(),count(*) FROM native_rows")[1].Rows[0]
+		if string(row[0]) != "0" || string(row[1]) != "3" {
+			t.Fatalf("after rollback %q", row)
+		}
+	}
+	install := func(mode string) {
+		t.Helper()
+		exec("CREATE TRIGGER interrupt AFTER INSERT ON native_rows FOR EACH ROW EXECUTE FUNCTION stop_row('" + mode + "')")
+	}
+	const insert = "INSERT INTO native_rows VALUES(5,'failed',NULL)"
+	for _, tc := range []struct{ mode, state string }{{"raise", "23514"}, {"sql_null", "39P01"}, {"wait", "57014"}} {
+		install(tc.mode)
+		if tc.mode == "wait" {
+			exec("SET LOCAL statement_timeout='200ms'")
+		}
+		start := time.Now()
+		_, err := c.Exec(ctx, insert).ReadAll()
+		fail(err, tc.state)
+		if tc.mode == "wait" && time.Since(start) >= 4*time.Second {
+			t.Fatal("statement timeout did not interrupt the host")
+		}
+	}
+	install("wait")
+	reader := c.Exec(ctx, insert)
+	time.Sleep(150 * time.Millisecond)
+	start := time.Now()
+	if err := c.CancelRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := reader.ReadAll()
+	fail(err, "57014")
+	if time.Since(start) >= 4*time.Second {
+		t.Fatal("CancelRequest did not interrupt the host")
+	}
+
+	if os.Getenv("PG_TRIGGER_TEST_ISOLATED") == "1" {
+		// An unapproved entry point in an installed library cannot be invoked.
+		_, err := c.Exec(ctx, "CREATE FUNCTION denied() RETURNS trigger LANGUAGE C AS "+quoted+",'not_approved'").ReadAll()
+		fail(err, "42501")
+		install("stop_host")
+		_, err = c.Exec(ctx, insert).ReadAll()
+		fail(err, "38000")
+	}
+	exec("ROLLBACK")
+}
