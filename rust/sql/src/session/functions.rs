@@ -26,6 +26,7 @@ use sql_types::postgres::{Encoding, routines::SessionFunction};
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
+mod input;
 mod json;
 mod privilege;
 mod sequence;
@@ -789,7 +790,12 @@ Ok(self.access.resolver()?.constraint_definition(
             (TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
-            (SequenceData | SequenceParameters | SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
+            (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
+            (InputErrorInfo | SequenceData | SequenceParameters, args) => {
+                let types = function.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
+                Ok(scalar::record::construct(self.output_row(function, args)?, &types)?)
+            }
+            (SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (CurrentSnapshot, []) => {
                 let ids = self.access.snapshot.transaction_ids()?;
@@ -965,6 +971,17 @@ Ok(self.access.resolver()?.constraint_definition(
 }
 
 impl Calls<'_> {
+    /// A scalar with OUT arguments produces the same single row as a
+    /// FROM item and as a composite expression.
+    fn output_row(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<Vec<ScalarValue>> {
+        use SessionFunction::*;
+        match (function, arguments) {
+            (InputErrorInfo, [value, name]) => self.input_error_fields(value, name),
+            (SequenceParameters | SequenceData, [id]) => self.sequence_record(function, id),
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+
     fn invoke_set(
         &self,
         function: SessionFunction,
@@ -1005,8 +1022,8 @@ impl Calls<'_> {
                 });
                 Ok(Box::new(rows))
             }
-            (SessionFunction::SequenceParameters | SessionFunction::SequenceData, [id]) => {
-                let row = self.sequence_record(function, id).map_err(function_error)?;
+            (SessionFunction::InputErrorInfo | SessionFunction::SequenceParameters | SessionFunction::SequenceData, args) => {
+                let row = self.output_row(function, args).map_err(function_error)?;
                 Ok(Box::new(std::iter::once(row)))
             }
             (SessionFunction::PartitionTree, [id]) => {

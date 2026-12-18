@@ -19,7 +19,6 @@ use crate::Oid;
 use charset::TextCollation;
 
 const VAR_HEADER: i32 = 4;
-const MAX_CHARACTERS: i32 = 10_485_760;
 
 /// PostgreSQL NUMERIC accepts negative scales and scales greater than precision.
 /// This declaration range is wider than the current arithmetic implementation.
@@ -73,6 +72,8 @@ impl Oid {
 }
 
 impl SqlType {
+    pub const MAX_CHARACTERS: i32 = 10_485_760;
+
     pub(crate) const fn unmodified(builtin: Oid) -> Self {
         Self(Repr::catalog(builtin, -1, builtin.default_collation()))
     }
@@ -84,7 +85,7 @@ impl SqlType {
             Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR => {
-                typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + MAX_CHARACTERS).contains(&typmod)
+                typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + Self::MAX_CHARACTERS).contains(&typmod)
             }
             _ => oid.is_builtin() && typmod == -1,
         };
@@ -102,7 +103,7 @@ impl SqlType {
         let collation = match collation {
             TextCollation::C => Oid::C_COLLATION,
         };
-        if (1..=MAX_CHARACTERS as u32).contains(&length) {
+        if (1..=Self::MAX_CHARACTERS as u32).contains(&length) {
             Self(Repr::catalog(oid, length as i32 + VAR_HEADER, collation))
         } else {
             // An empty literal or an expression result may have a width

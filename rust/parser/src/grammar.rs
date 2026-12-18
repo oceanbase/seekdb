@@ -108,6 +108,22 @@ pub fn postgres_object_name(text: &str) -> Option<(Option<String>, String)> {
     sql::object_name(text.as_bytes(), mode, false, &Budget::lexical_scan(), &Diagnostics::default()).ok()
 }
 
+/// A standalone type name uses the CAST grammar without constructing a
+/// statement. Binding resolves names and checks modifiers on its snapshot.
+pub struct PostgresTypeName {
+    pub schema: Option<String>,
+    pub name: String,
+    pub modifiers: Vec<i32>,
+    pub array: bool,
+}
+
+pub fn postgres_type_name(text: &str) -> Result<PostgresTypeName, crate::Span> {
+    let mode = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
+    let diagnostics = Diagnostics::default();
+    sql::type_declaration(text.as_bytes(), mode, false, &Budget::lexical_scan(), &diagnostics)
+        .map_err(|e| crate::ParseFailure::syntax(text.as_bytes(), mode, e, &diagnostics).diagnostic.span)
+}
+
 pub(crate) struct ExecutableComment {
     pub start: usize,
     content: usize,
@@ -2143,10 +2159,27 @@ peg::parser! {
         rule pg_time_zone() -> bool
             = enabled(mode.postgres) zone:(kw("with") { true } / kw("without") { false })
               kw("time") kw("zone") { zone }
+        rule pg_type_target() -> (Option<Name>, String)
+            = enabled(mode.postgres) schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text) }
+            / name:pg_type_alias() { (None, name) }
+        rule type_modifier() -> i32
+            = sign:("-" _ { -1 } / "+" _ { 1 })? value:$( [b'0'..=b'9']+ ) _ {?
+                std::str::from_utf8(value).ok().and_then(|s| s.parse::<i32>().ok())
+                    .map(|n| n * sign.unwrap_or(1)).ok_or("type modifier")
+            }
+        pub rule type_declaration() -> PostgresTypeName
+            = _ target:pg_type_target()
+              parameters:("(" _ values:(type_modifier() ++ ("," _)) ")" _ { values })?
+              zone:(enabled(target.0.is_none() && matches!(target.1.as_str(), "time" | "timestamp"))
+                    z:pg_time_zone() { z })?
+              array:("[" _ type_size()? "]" _)* {
+                let (schema, mut name) = target;
+                if zone == Some(true) { name.push_str("tz"); }
+                PostgresTypeName { schema: schema.map(|s| s.text), name,
+                    modifiers: parameters.unwrap_or_default(), array: !array.is_empty() }
+            }
         rule pg_cast_type() -> Node
-            = start:position!() target:(
-                enabled(mode.postgres) schema:qualified_ident() "." _ name:qualified_ident() { (Some(Node::name(schema)), name.text) }
-                / name:pg_type_alias() { (None, name) })
+            = start:position!() target:pg_type_target()
               parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })?
               zone:(enabled(target.0.is_none() && target.1=="timestamp") z:pg_time_zone() { z })?
               array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
@@ -2154,7 +2187,7 @@ peg::parser! {
                 let name = if zone==Some(true) { "timestamptz".into() } else { name };
                 let name = if array.is_some() { format!("_{name}") } else {name};
                 let mut children = parameters.unwrap_or_default();
-                if let Some(schema) = schema { children.insert(0, schema); }
+                if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
                 Node::new(Kind::CastType,children).text(name).at(start,end)
             }
         rule pg_type_alias() -> String
@@ -2162,7 +2195,7 @@ peg::parser! {
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
                 / kw("decimal") { "numeric".into() }
-                / kw("character") kw("varying") { "varchar".into() }
+                / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
                 / (kw("char") / kw("character")) { "char".into() }
                 / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }

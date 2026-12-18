@@ -283,6 +283,8 @@ macro_rules! builtin_procedures {
             AVG_INTERVAL = 2106: avg(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
+            PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
             PG_GET_KEYWORDS = 1686: pg_get_keywords() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Keywords);
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
             GENERATE_SUBSCRIPTS = 1192: generate_subscripts(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));

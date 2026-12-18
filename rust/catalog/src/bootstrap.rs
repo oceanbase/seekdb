@@ -652,16 +652,18 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         let modes = input_modes.chain(fields.iter().map(|_| "o"));
         row.proargmodes = Some(encode_text_array(modes.map(str::to_owned)));
         if !fields.is_empty() {
-            let input = match procedure::implementation(p.oid) {
+            let inputs: &[&str] = match procedure::implementation(p.oid) {
+                Implementation::Session(SessionFunction::InputErrorInfo) => &["value", "type_name"],
                 Implementation::Session(SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
-                    | SessionFunction::JsonbEachText) => "from_json",
-                Implementation::Session(SessionFunction::OptionsToTable) => "options_array",
-                Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => "sequence_oid",
-                Implementation::Session(SessionFunction::PartitionTree) => "rootrelid",
-                Implementation::Session(SessionFunction::PartitionAncestors) => "relid",
-                _ => "",
+                    | SessionFunction::JsonbEachText) => &["from_json"],
+                Implementation::Session(SessionFunction::OptionsToTable) => &["options_array"],
+                Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => &["sequence_oid"],
+                Implementation::Session(SessionFunction::PartitionTree) => &["rootrelid"],
+                Implementation::Session(SessionFunction::PartitionAncestors) => &["relid"],
+                _ => &[],
             };
-            let names = std::iter::repeat_n(input, p.args.len()).chain(fields.iter().map(|(name, _)| *name));
+            let names = (0..p.args.len()).map(|i| inputs.get(i).copied().unwrap_or(""))
+                .chain(fields.iter().map(|(name, _)| *name));
             row.proargnames = Some(encode_text_array(names.map(str::to_owned)));
         }
     }

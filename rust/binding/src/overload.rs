@@ -565,6 +565,73 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
     }
 }
 
+fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
+    let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
+    match (builtin, sizes) {
+        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
+        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
+        (_, []) => Some(builtin.sql_type()),
+        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
+            let label = if builtin == Oid::BPCHAR { "char" } else { "varchar" };
+            if !(1..=SqlType::MAX_CHARACTERS).contains(n) {
+                let limit = if *n < 1 { "must be at least 1".into() }
+                    else { format!("cannot exceed {}", SqlType::MAX_CHARACTERS) };
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                    format!("length for type {label} {limit}")).into());
+            }
+            builtin.declared(*n as u32)
+        }
+        (Oid::NUMERIC, [p] | [p, _]) => {
+            let scale = sizes.get(1).copied().unwrap_or(0);
+            if !(1..=1000).contains(p) {
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                    format!("NUMERIC precision {p} must be between 1 and 1000")).into());
+            }
+            if !(-1000..=1000).contains(&scale) {
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                    format!("NUMERIC scale {scale} must be between -1000 and 1000")).into());
+            }
+            SqlType::numeric(*p as u16, scale as i16)
+        }
+        (Oid::NUMERIC, _) => return Err(Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE, "invalid NUMERIC type modifier").into()),
+        _ => None,
+    }.ok_or_else(|| invalid().into())
+}
+
+/// Resolve the target before evaluating the input function. An unknown
+/// type or invalid modifier is a statement error, not a rejected value.
+pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)> {
+    let spec = parser::postgres_type_name(raw).map_err(|span| {
+        if raw.trim().is_empty() {
+            return Diagnostic::error(SqlState::SYNTAX_ERROR, format!(r#"invalid type name "{raw}""#));
+        }
+        let token = raw.get(span.start..span.end).unwrap_or_default();
+        let message = if token.is_empty() { "syntax error at end of input".to_owned() }
+            else { format!(r#"syntax error at or near "{token}""#) };
+        let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, message);
+        report.context = Some(format!(r#"invalid type name "{raw}""#));
+        report.position = raw.get(..span.start).map(|prefix| prefix.chars().count() + 1);
+        report
+    })?;
+    let schema = spec.schema.as_deref();
+    let oid = cast_type_oid(catalog, schema, &spec.name)?;
+    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
+        builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
+    } else if spec.modifiers.is_empty() {
+        -1
+    } else {
+        return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier").into());
+    };
+    if !spec.array {
+        return Ok((oid, modifier));
+    }
+    let array = catalog.array_type_oid(oid)?.ok_or_else(|| {
+        Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!(r#"type "{raw}" does not exist"#))
+    })?;
+    Ok((array, modifier))
+}
+
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
     value: Expr,
@@ -621,20 +688,7 @@ pub(crate) fn explicit(
             std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok()).ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let target = match (builtin, sizes.as_slice()) {
-        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
-        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
-        (_, []) => Some(builtin.sql_type()),
-        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
-            builtin.declared(u32::try_from(*n).map_err(|_| invalid())?)
-        }
-        (Oid::NUMERIC, [p] | [p, _]) => {
-            let precision = u16::try_from(*p).map_err(|_| invalid())?;
-            let scale = i16::try_from(sizes.get(1).copied().unwrap_or(0)).map_err(|_| invalid())?;
-            SqlType::numeric(precision, scale)
-        }
-        _ => None,
-    }.ok_or_else(invalid)?;
+    let target = builtin_declaration(builtin, name, &sizes)?;
     let target = result_collation(target, std::iter::once(&value))?;
     validate_literal(&value, builtin, Some(offset))?;
     coerce(catalog, value, target, Coercion::Explicit)
@@ -1196,7 +1250,7 @@ fn apply_signature(
         Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,
     };
-    let result_type = if result == Oid::RECORD && proc.returns_set() {
+    let result_type = if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
         let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();
         SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?

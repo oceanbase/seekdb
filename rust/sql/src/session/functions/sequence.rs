@@ -36,17 +36,6 @@ impl Calls<'_> {
     ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
         match (function, arguments) {
-            (SequenceParameters | SequenceData, [id]) => {
-                let types = function
-                    .output_fields()
-                    .iter()
-                    .map(|(_, ty)| ty.sql_type())
-                    .collect::<Vec<_>>();
-                Ok(scalar::record::construct(
-                    self.sequence_record(function, id)?,
-                    &types,
-                )?)
-            }
             (SequenceLastValue, [id]) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 let edit = self.access.instance.engine().catalog_transaction(tx);
