@@ -129,40 +129,47 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
-        // A dependency scan does not serialize unrelated catalog editors.
-        // Keep role identities across retries if a local object's definition changes.
-        let selected = self.storage.view()?;
-        let ids = self.catalog.resolver(selected.as_ref()).reassign_role_ids(self.actor, roles, to)?;
-        let mut retries = 0;
-        loop {
+        let initial = self.storage.view()?;
+        let (sources, owner) = self.catalog.resolver(initial.as_ref()).reassign_role_ids(self.actor, roles, to)?;
+        self.storage.with_savepoint(|| {
+            // Each source has its own dependency scan. Do not open the next scan
+            // until every object from this one has been processed.
+            for &source in &sources {
+                let objects = {
+                    let snapshot = self.storage.view()?;
+                    self.catalog.edit(&self.storage, snapshot.as_ref()).owned_objects(source, owner)?
+                };
+                for object in objects {
+                    self.reassign_object(object, owner)?;
+                }
+            }
+            let current = self.storage.view()?;
+            let read = self.catalog.resolver(current.as_ref());
+            for (name, id) in roles.iter().copied().zip(sources).chain([(to, owner)]) {
+                if read.role_id(name)? != id {
+                    return Err(catalog::Error::MissingMember("role", name.into()).into());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn reassign_object(&self, object: catalog::ObjectAddress, owner: catalog::Oid) -> error::Result<()> {
+        // A concurrent rename or catalog edit can invalidate the object view.
+        // Retry the same class and OID without rebinding names or rescanning dependencies.
+        for _ in 0..=8 {
             let result = self.storage.with_savepoint(|| {
                 let snapshot = self.storage.view()?;
                 let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
                     .with_search_path(self.path).as_role(self.actor)?;
-                let check_roles = |read: catalog::Resolver<'_, '_>| -> error::Result<()> {
-                    for (name, &id) in roles.iter().copied().chain([to]).zip(&ids) {
-                        if read.role_id(name)? != id {
-                            return Err(catalog::Error::MissingMember("role", name.into()).into());
-                        }
-                    }
-                    Ok(())
-                };
-                check_roles(edit.resolver())?;
-                edit.reassign_owned(roles, to, selected.as_ref())?;
-                let current = self.storage.view()?;
-                check_roles(self.catalog.resolver(current.as_ref()))
+                Ok(edit.reassign_object(object, owner)?)
             });
-            match result {
-                Err(err) if matches!(err.downcast_ref::<catalog::Error>(),
-                    Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) => {
-                    if retries == 8 {
-                        return Err(catalog::Error::TupleUpdated.into());
-                    }
-                    retries += 1;
-                }
-                other => return other,
+            if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<catalog::Error>()),
+                Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
+                return result;
             }
         }
+        Err(catalog::Error::TupleUpdated.into())
     }
 
     pub fn drop_owned(

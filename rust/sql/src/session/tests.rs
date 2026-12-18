@@ -404,6 +404,61 @@ fn reassign_rolls_back_database_transfer_when_a_local_lock_times_out() {
 }
 
 #[test]
+fn reassign_uses_the_same_relation_oid_after_a_concurrent_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE donor", "CREATE ROLE dest", "CREATE ROLE interim",
+        "CREATE TABLE original(i int)", "ALTER TABLE original OWNER TO donor", "BEGIN",
+        "LOCK TABLE original IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "REASSIGN OWNED BY donor TO dest")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    for sql in ["ALTER TABLE original RENAME TO renamed", "ALTER TABLE renamed OWNER TO interim",
+        "CREATE TABLE original(i int)", "ALTER TABLE original OWNER TO donor", "COMMIT"] {
+        query(&mut holder, sql).unwrap();
+    }
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='renamed'").unwrap(),
+        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='dest'").unwrap());
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='original'").unwrap(),
+        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap());
+}
+
+#[test]
+fn reassign_missing_relation_rolls_back_an_earlier_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE db_owner", "CREATE ROLE table_owner", "CREATE ROLE dest",
+        "CREATE DATABASE earlier OWNER db_owner", "CREATE TABLE gone(i int)",
+        "ALTER TABLE gone OWNER TO table_owner", "BEGIN", "LOCK TABLE gone IN ACCESS EXCLUSIVE MODE"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "REASSIGN OWNED BY db_owner, table_owner TO dest")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "DROP TABLE gone").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let err = crate::into_diagnostic(job.join().unwrap().unwrap_err()).unwrap();
+    assert_eq!(err.state, sql_error::SqlState::INTERNAL_ERROR);
+    assert!(err.message.starts_with("could not open relation with OID "));
+    assert_eq!(query(&mut holder, "SELECT datdba FROM pg_database WHERE datname='earlier'").unwrap(),
+        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='db_owner'").unwrap());
+    query(&mut holder, "DROP ROLE dest").unwrap();
+}
+
+#[test]
 fn reassign_owned_checks_all_sources_before_the_destination() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

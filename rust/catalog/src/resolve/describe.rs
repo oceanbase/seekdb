@@ -99,13 +99,16 @@ impl Resolver<'_, '_> {
 
 
     /// Bind all source names before checking privileges, then resolve the destination.
-    pub fn reassign_role_ids(self, actor: Oid, names: &[&str], to: &str) -> Result<Vec<Oid>> {
-        let mut ids = names.iter().map(|name| self.role_id(name)).collect::<Result<Vec<_>>>()?;
+    pub fn reassign_role_ids(self, actor: Oid, names: &[&str], to: &str) -> Result<(Vec<Oid>, Oid)> {
+        let ids = names.iter().map(|name| self.role_id(name)).collect::<Result<Vec<_>>>()?;
         for (&id, &name) in ids.iter().zip(names) {
             self.reader.check_owned_source(actor, id, name, "reassign")?;
         }
-        ids.push(self.role_id(to)?);
-        Ok(ids)
+        let owner = self.role_id(to)?;
+        if !self.reader.role_privilege(actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(to.into()));
+        }
+        Ok((ids, owner))
     }
 
     pub fn role_identity(self, name: &str) -> Result<(Oid, bool)> {
