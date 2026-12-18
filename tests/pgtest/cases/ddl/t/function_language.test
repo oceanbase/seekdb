@@ -1,0 +1,56 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION price(a int) RETURNS int LANGUAGE SQL AS $$ SELECT a+1 $$//
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'sql' AS $$ SELECT a+2 $$//
+SELECT price(2)//
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int AS $$ SELECT a+3 $$ LANGUAGE "sql"//
+SELECT price(2)//
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'plpgsql' AS $$ BEGIN RETURN a+4; END $$//
+SELECT price(2)//
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int AS $$ BEGIN RETURN a+5; END $$ LANGUAGE "plpgsql"//
+SELECT price(2)//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'SQL' AS 'SELECT 1'//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE "SQL" AS 'SELECT 1'//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE nosuchlang AS 'SELECT 1'//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'nosuchlang' AS 'SELECT 1'//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE '' AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE "" AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'sql' LANGUAGE sql AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE sql LANGUAGE 'plpgsql' AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 123 AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE `sql` AS 'SELECT 1'//
+--error 42704
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE 'sq''l' AS 'SELECT 1'//
+--error 42601
+CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE null AS 'SELECT 1'//
+SELECT price(2)//
+--error 42P13
+CREATE FUNCTION inline_fn() RETURNS int LANGUAGE 'plpgsql' RETURN 42//
+--error 42704
+CREATE FUNCTION inline_fn() RETURNS int LANGUAGE 'bad' RETURN 42//
+CREATE FUNCTION inline_fn() RETURNS int LANGUAGE 'sql' RETURN 42//
+SELECT inline_fn()//
+DROP FUNCTION inline_fn()//
+--error 42601
+CREATE FUNCTION conflict() RETURNS int LANGUAGE 'sql' AS 'SELECT 1' IMMUTABLE STABLE//
+--error 42601
+CREATE FUNCTION conflict() RETURNS int LANGUAGE 'sql' STRICT STRICT AS 'SELECT 1'//
+--error 42601
+CREATE FUNCTION conflict() RETURNS int LANGUAGE 'sql' AS 'SELECT 1' AS 'SELECT 2'//
+--error 0A000
+CREATE FUNCTION unsupported_fn() RETURNS int LANGUAGE 'c' AS 'no_library'//
+CREATE FUNCTION quoted_trigger() RETURNS trigger LANGUAGE 'plpgsql' AS $$ BEGIN RETURN NEW; END $$//
+SELECT p.proname,l.lanname FROM pg_proc p JOIN pg_language l ON p.prolang=l.oid WHERE p.proname IN ('price','quoted_trigger') ORDER BY p.proname//
+--delimiter ;
+DROP FUNCTION quoted_trigger();
+DROP FUNCTION price(int);

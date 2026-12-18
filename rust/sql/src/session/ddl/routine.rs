@@ -126,6 +126,22 @@ impl Session {
             )?;
             return Ok("DROP FUNCTION");
         };
+        let plpgsql = match body.language {
+            None | Some(b"sql") => false,
+            Some(b"plpgsql") if body.standard => {
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_FUNCTION_DEFINITION,
+                    "inline SQL function body only valid for language SQL",
+                ).into());
+            }
+            Some(b"plpgsql") => true,
+            Some(b"c" | b"internal") => return Err(sql_error::unsupported()),
+            Some(language) => {
+                let name = std::str::from_utf8(language)?;
+                let message = format!(r#"language "{name}" does not exist"#);
+                return Err(Diagnostic::error(SqlState::UNDEFINED_OBJECT, message).into());
+            }
+        };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
         let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
@@ -140,8 +156,8 @@ impl Session {
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
         let result = match declared {
-            Some(Oid::VOID) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
-            Some(Oid::RECORD) if body.plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
+            Some(Oid::VOID) if plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
+            Some(Oid::RECORD) if plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
                 let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
@@ -217,7 +233,7 @@ impl Session {
             low: 0,
             high: usize::MAX,
         };
-        let block = body.plpgsql
+        let block = plpgsql
             && result.builtin().is_some()
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
                 if result.oid() == Oid::VOID {
@@ -239,7 +255,7 @@ impl Session {
                         )
                     })
             });
-        let program = if !block && body.plpgsql {
+        let program = if !block && plpgsql {
             parser::scalar_body(body.source, stack())
         } else {
             None
@@ -267,7 +283,7 @@ impl Session {
         let value = if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
-            let expr = if body.plpgsql && scalar.is_none() {
+            let expr = if plpgsql && scalar.is_none() {
                 if result.builtin().is_some() { return Err(sql_error::unsupported()); }
                 let program = parser::record_body(
                     body.source,
@@ -346,7 +362,7 @@ impl Session {
                 defaults,
                 standard: body.standard,
                 atomic: body.atomic,
-                plpgsql: body.plpgsql,
+                plpgsql,
                 strict: body.strict,
                 notices,
                 args,

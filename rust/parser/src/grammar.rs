@@ -2743,9 +2743,20 @@ peg::parser! {
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }
             / kw("called") kw("on") kw("null") kw("input") { false }
+        // SQL is reserved by the shared lexer. Other unquoted identifiers
+        // fold normally, while quoted identifiers and literals retain case.
+        rule function_language() -> Node
+            = kw("language") lang:(
+                kw("sql") { Node::new(Kind::String, vec![]).text("sql".into()) }
+                / string()
+                / name:pg_identifier() { Node::name(name) }
+            ) { lang }
+        rule trigger_language()
+            = lang:function_language() {?
+                if lang.as_text() == b"plpgsql" { Ok(()) } else { Err("plpgsql") }
+            }
         rule sql_function_option() -> (u8, Option<Node>)
-            = kw("language") kw("sql") { (0,None) }
-            / kw("language") kw("plpgsql") { (5,None) }
+            = lang:function_language() { (0,Some(lang)) }
             / kw("as") body:sql_body() { (1,Some(body)) }
             / kw("immutable") { (2,None) }
             / kw("parallel") (kw("safe") / kw("restricted") / kw("unsafe")) { (8,None) }
@@ -2898,8 +2909,8 @@ peg::parser! {
             / view_definition()
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
-                body:(kw("language") kw("plpgsql") kw("as") source:sql_body() { source }
-                    / kw("as") source:sql_body() kw("language") kw("plpgsql") { source }) {?
+                body:(trigger_language() kw("as") source:sql_body() { source }
+                    / kw("as") source:sql_body() trigger_language() { source }) {?
                 Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,body]).value(replace.is_some() as u64))
             }
             / enabled(mode.postgres) kw("create") kw("trigger") name:ident()
@@ -3037,7 +3048,7 @@ peg::parser! {
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
-                        0 | 5 if language.is_none() => language = Some(key),
+                        0 if language.is_none() => language = value,
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
@@ -3045,14 +3056,13 @@ peg::parser! {
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
-                let plpgsql = language == Some(5);
                 let body = match (body, standard) {
                     (Some(source), None) if language.is_some() => source.value(0),
-                    (None, Some(source)) if !plpgsql => source,
+                    (None, Some(source)) => source,
                     _ => return Err("function body"),
                 };
-                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
-                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
+                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body,Node::optional(language)]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _

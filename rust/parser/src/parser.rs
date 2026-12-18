@@ -182,6 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn quoted_function_languages_are_postgres_only() {
+        let postgres = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
+        for (language, expected) in [("SQL", "sql"), ("'sql'", "sql"), ("\"SQL\"", "SQL"), ("'plpgsql'", "plpgsql")] {
+            let sql = format!("CREATE FUNCTION f() RETURNS int LANGUAGE {language} AS 'SELECT 1'");
+            let statement = |mode| {
+                parse(sql.as_bytes(), mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+            };
+            let parsed = statement(postgres).unwrap();
+            let functions = parsed.root().sql_functions().unwrap();
+            assert_eq!(functions[0].body.as_ref().unwrap().language, Some(expected.as_bytes()));
+            assert!(statement(SqlMode::default()).is_err());
+        }
+    }
+
+    #[test]
     fn postgres_does_not_treat_hash_as_a_comment() {
         let sql = b"UPDATE t SET n = 1 # 2 WHERE id = 3";
         let postgres = SqlMode { postgres: true, ..SqlMode::default() };

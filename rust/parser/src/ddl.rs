@@ -2764,7 +2764,7 @@ pub struct SqlBodySyntax<'a> {
     pub outputs: Vec<(&'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
-    pub plpgsql: bool,
+    pub language: Option<&'a [u8]>,
     pub source: &'a [u8],
     pub result: &'a Node,
     pub returns_set: bool,
@@ -2809,7 +2809,7 @@ impl Node {
                 source: self.children[3].as_text(),
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
-                plpgsql: self.value & 16 != 0,
+                language: (self.children[4].kind != Kind::Missing).then(|| self.children[4].as_text()),
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,
