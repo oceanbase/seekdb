@@ -677,6 +677,10 @@ impl Reader<'_> {
             if t.tgisinternal != 0 {
                 ensure(table.relhastriggers == 1 && self.require::<Constraint>(t.tgconstraint)?.contype == "f")?;
                 ensure(edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
+                if t.tgparentid != Oid::INVALID && edges.remove(&edge(address,
+                    Address::whole(Trigger::DEF.oid, t.tgparentid), DependencyKind::PartitionPrimary)) {
+                    ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::PartitionSecondary)))?;
+                }
                 continue;
             }
             ensure(table.relhastriggers == 1
@@ -1002,8 +1006,10 @@ impl Reader<'_> {
                 for spec in specs {
                     // ALTER TRIGGER and ALTER TABLE may change the name and
                     // firing mode. All other RI fields derive from the key.
+                    let parent = self.foreign_trigger_parent(c.conparentid, spec.function)?;
                     ensure(triggers.iter().any(|t| {
                         let mut expected = spec.row(&c, t.oid);
+                        expected.tgparentid = parent;
                         expected.tgname.clone_from(&t.tgname);
                         expected.tgenabled.clone_from(&t.tgenabled);
                         *t == expected

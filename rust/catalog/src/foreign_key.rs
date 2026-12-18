@@ -194,7 +194,7 @@ impl Constraint {
 /// An AFTER ROW check belongs to the child, an action to the referenced
 /// relation. PostgreSQL orders actions before checks on self references.
 pub(crate) struct ReferenceTrigger {
-    check: bool,
+    pub(crate) check: bool,
     pub function: Oid,
     event: i64,
     may_defer: bool,
@@ -232,6 +232,15 @@ impl ReferenceTrigger {
 }
 
 impl Reader<'_> {
+    /// Each partition owns a distinct check or action constraint. Only
+    /// triggers for the same RI function belong to the same branch.
+    pub(crate) fn foreign_trigger_parent(self, constraint: Oid, function: Oid) -> Result<Oid> {
+        if constraint == Oid::INVALID { return Ok(Oid::INVALID); }
+        self.children::<Trigger>(Oid(2699), constraint)?.into_iter()
+            .find(|t| t.tgfoid == function && t.tgisinternal != 0)
+            .map(|t| t.oid).ok_or(Error::InvalidCatalog)
+    }
+
     pub(crate) fn implicit_reference_cast(self, source: Oid, target: Oid) -> Result<Option<Oid>> {
         if source == target || (source.is_builtin() && target.is_builtin()) { return Ok(None); }
         Ok(self.cast_by_types(source, target)?.filter(|cast|

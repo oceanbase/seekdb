@@ -345,6 +345,12 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let w = self.writer();
         w.change(Some(row), Some(next))?;
+        // A newly enforced child must be able to find its parent trigger.
+        if row.conenforced == 0 && next.conenforced != 0 {
+            let child = w.read.require::<Class>(row.conrelid)?;
+            let parent = w.read.require::<Class>(row.confrelid)?;
+            w.install_foreign_triggers(next, &child, &parent, owner)?;
+        }
         // A check-side child shares the target relation with its owner.
         // An action-side child shares the referencing relation instead.
         for (index, relation) in [(Oid(2665), row.conrelid), (Oid(5003), row.confrelid)] {
@@ -368,11 +374,6 @@ impl CatalogEdit<'_> {
         {
             return Ok(());
         }
-        if row.conenforced == 0 && next.conenforced != 0 {
-            let child = w.read.require::<Class>(row.conrelid)?;
-            let parent = w.read.require::<Class>(row.confrelid)?;
-            return w.install_foreign_triggers(next, &child, &parent, owner);
-        }
         if row.conenforced != 0 {
             let triggers = w.read.children::<Trigger>(Oid(2699), row.oid)?;
             for spec in row.foreign_triggers(owner)? {
@@ -380,7 +381,10 @@ impl CatalogEdit<'_> {
                 if next.conenforced == 0 {
                     w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, old.oid))?;
                 } else {
-                    let new = spec.row(next, old.oid);
+                    let mut new = spec.row(next, old.oid);
+                    new.tgparentid = old.tgparentid;
+                    new.tgenabled.clone_from(&old.tgenabled);
+                    new.tgname.clone_from(&old.tgname);
                     if *old != new {
                         w.change(Some(old), Some(&new))?;
                     }
@@ -440,15 +444,24 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
+    fn install_foreign_trigger(
+        self, key: &Constraint, spec: crate::foreign_key::ReferenceTrigger, read: Reader<'_>,
+    ) -> Result<(), Error> {
+        let mut trigger = spec.row(key, self.oid()?);
+        trigger.tgparentid = read.foreign_trigger_parent(key.conparentid, spec.function)?;
+        self.insert(&trigger)?;
+        self.record_dependency(
+            ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
+            ObjectAddress::constraint(key.oid),
+            DependencyKind::Internal,
+        )
+    }
+
     fn install_foreign_triggers(self, key: &Constraint, child: &Class, parent: &Class, owner: Option<&Constraint>) -> Result<(), Error> {
+        let snapshot = self.tx.view()?;
+        let read = Reader { snapshot: snapshot.as_ref(), ..self.read };
         for spec in key.foreign_triggers(owner)? {
-            let trigger = spec.row(key, self.oid()?);
-            self.insert(&trigger)?;
-            self.record_dependency(
-                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid),
-                ObjectAddress::constraint(key.oid),
-                DependencyKind::Internal,
-            )?;
+            self.install_foreign_trigger(key, spec, read)?;
         }
         for table in std::iter::once(child).chain((child.oid != parent.oid).then_some(parent)) {
             if owner.is_some_and(|root| table.oid == root.conrelid || table.oid == root.confrelid) {

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE p(i int PRIMARY KEY) PARTITION BY LIST(i);
+CREATE TABLE p1 PARTITION OF p FOR VALUES IN(1);
+CREATE TABLE t(i int REFERENCES p(i)) PARTITION BY LIST(i);
+CREATE TABLE t1 PARTITION OF t FOR VALUES IN(1);
+CREATE TABLE t2(i int REFERENCES p(i));
+CREATE VIEW links AS
+  SELECT g.tgrelid::regclass AS rel, g.tgfoid::regproc AS f, g.tgenabled AS en,
+         h.tgrelid::regclass AS parent, d.deptype, d.refclassid::regclass AS ref
+    FROM pg_trigger g LEFT JOIN pg_trigger h ON g.tgparentid=h.oid
+    LEFT JOIN pg_depend d ON d.objid=g.oid AND d.classid='pg_trigger'::regclass
+   WHERE g.tgrelid IN ('t'::regclass,'p'::regclass,'p1'::regclass,'t1'::regclass,'t2'::regclass)
+   ORDER BY rel, f, d.deptype;
+ALTER TABLE t2 DISABLE TRIGGER ALL;
+ALTER TABLE t ATTACH PARTITION t2 FOR VALUES IN(2);
+--kill
+--start
+SELECT * FROM links;
+ALTER TABLE t DISABLE TRIGGER ALL;
+ALTER TABLE t DETACH PARTITION t2;
+--kill
+--start
+SELECT * FROM links WHERE rel='t2'::regclass;
+DROP VIEW links;
+DROP TABLE t2,t,p;

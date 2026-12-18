@@ -318,7 +318,7 @@ impl CatalogEdit<'_> {
                 }
                 Ok(())
             };
-            if change.only || current.tgisinternal != 0 || current.tgtype & 1 == 0 {
+            if change.only || current.tgtype & 1 == 0 {
                 apply(&class, &current)?;
             } else {
                 self.visit_trigger_tree(&class, &current, ObjectLockMode::ShareRowExclusive, apply)?;

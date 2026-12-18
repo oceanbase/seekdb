@@ -146,8 +146,10 @@ impl CatalogEdit<'_> {
         {
             let parent = read.partition_link(child.oid)?.inhparent;
             let Some(&owner) = owners.get(&parent) else { continue };
-            let Some(inherited) = self.find_trigger(&child, &root.tgname)?
-                .filter(|t| t.tgparentid == owner) else {
+            // Internal triggers have generated names distinct from their
+            // parent's. The link, not the name, identifies each clone.
+            let Some(inherited) = read.children::<Trigger>(Oid(2701), child.oid)?
+                .into_iter().find(|t| t.tgparentid == owner) else {
                 // A partition added after a row-to-statement replacement
                 // has no clone. Older partitions still follow the parent.
                 if root.tgtype & 1 != 0 { return Err(Error::InvalidCatalog); }

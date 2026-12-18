@@ -159,6 +159,9 @@ impl CatalogEdit<'_> {
                 for trigger in read.children::<Trigger>(Oid(2699), existing.oid)? {
                     if trigger.tgrelid == existing.confrelid && trigger.tgfoid != Oid(1644) && trigger.tgfoid != Oid(1645) {
                         w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, trigger.oid))?;
+                    } else {
+                        let parent = read.foreign_trigger_parent(key.oid, trigger.tgfoid)?;
+                        w.reparent_foreign_trigger(trigger, parent)?;
                     }
                 }
                 self.update_foreign_branch(existing, &attached, Some(key))?;
@@ -208,9 +211,13 @@ impl CatalogEdit<'_> {
             let parent = r.require::<Class>(key.confrelid)?;
             if key.conenforced != 0 {
                 for trigger in r.children::<Trigger>(Oid(2699), key.oid)? {
-                    w.remove_object(ObjectAddress::whole(Trigger::DEF.oid, trigger.oid))?;
+                    w.reparent_foreign_trigger(trigger, Oid::INVALID)?;
                 }
-                w.install_foreign_triggers(&local, &r.require::<Class>(id)?, &parent, None)?;
+                // The check triggers keep their identity and firing modes.
+                // Only the action side becomes independent again.
+                for spec in local.foreign_triggers(None)?.filter(|spec| !spec.check) {
+                    w.install_foreign_trigger(&local, spec, r)?;
+                }
             }
             // Removing the edge can revise an ancestor's relhassubclass.
             // Lock against the new tree, while the former action names
@@ -232,6 +239,26 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
+    /// Fresh RI triggers depend on their constraint alone. Adopting
+    /// existing check triggers also creates the two partition dependencies.
+    fn reparent_foreign_trigger(self, trigger: Trigger, parent: Oid) -> Result<(), Error> {
+        let object = ObjectAddress::whole(Trigger::DEF.oid, trigger.oid);
+        let mut next = trigger.clone();
+        next.tgparentid = parent;
+        self.change(Some(&trigger), Some(&next))?;
+        if parent != Oid::INVALID {
+            self.record_dependency(object, ObjectAddress::whole(Trigger::DEF.oid, parent),
+                DependencyKind::PartitionPrimary)?;
+            self.record_dependency(object, ObjectAddress::relation(trigger.tgrelid),
+                DependencyKind::PartitionSecondary)?;
+        } else {
+            for edge in self.read.outgoing(object)? {
+                if matches!(edge.deptype.as_str(), "P" | "S") { self.remove(&edge)?; }
+            }
+        }
+        Ok(())
+    }
+
     fn remove_foreign_actions(self, key: &Constraint) -> Result<(), Error> {
         for child in self.read.children::<Constraint>(Oid(2665), key.conrelid)? {
             if child.conparentid == key.oid { self.remove_foreign_actions(&child)?; }
