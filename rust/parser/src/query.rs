@@ -1308,7 +1308,11 @@ pub(crate) fn table_alias(table: &Node) -> &Node {
 }
 
 pub(crate) fn query_qualifier_names(query: &Node) -> Vec<&Node> {
-    let mut tables: Vec<_> = query_sources(query).iter().rev().collect();
+    table_qualifier_names(query_sources(query))
+}
+
+pub(crate) fn table_qualifier_names(from: &[Node]) -> Vec<&Node> {
+    let mut tables: Vec<_> = from.iter().rev().collect();
     let mut names = Vec::new();
     while let Some(table) = tables.pop() {
         if table_has_alias(table) {

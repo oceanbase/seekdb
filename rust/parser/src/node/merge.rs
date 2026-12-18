@@ -60,6 +60,30 @@ impl Node {
         branches: Vec<MergeBranch>,
         output: Option<Vec<Self>>,
     ) -> Result<Self, &'static str> {
+        // The action binder places the target first. PostgreSQL expands
+        // a bare MERGE RETURNING * in source, then target, order.
+        let output = output.map(|items| {
+            let mut projections = Vec::new();
+            for item in items {
+                if item.children.first().is_some_and(|e| e.kind == Kind::Star) {
+                    let names = |node| crate::query::table_qualifier_names(std::slice::from_ref(node));
+                    let mut sources = names(&source);
+                    let targets = names(&table);
+                    if !sources.is_empty() && !targets.is_empty() {
+                        sources.extend(targets);
+                        for name in sources {
+                            let fields = Self::new(Kind::Column, vec![
+                                name.copy_subtree(), Self::new(Kind::Star, vec![]),
+                            ]);
+                            projections.push(Self::projection(fields, None));
+                        }
+                        continue;
+                    }
+                }
+                projections.push(item);
+            }
+            projections
+        });
         let mut prior: [Option<Node>; 3] = [None, None, None];
         let mut unconditional = [false; 3];
         let mut actions = Vec::new();
