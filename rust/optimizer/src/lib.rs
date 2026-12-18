@@ -269,8 +269,14 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
         {
             let Expr::Subquery { width: 1, kind, return_type: Some(ty), .. } = query.as_mut() else { return };
             let element = ty.oid();
-            if !matches!(element, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::UUID | Oid::TEXT)
-                || left.try_return_type().map(|t| t.oid()) != Some(element) { return; }
+            let Some(subject) = left.try_return_type().map(|t| t.oid()) else { return };
+            // regclass and oid share the unsigned OID representation and
+            // compare through oideq. Name resolution is only for display.
+            let object_id = |ty| matches!(ty, Oid::OID | Oid::REGCLASS);
+            if !(object_id(element) && object_id(subject))
+                && !(subject == element && matches!(element, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::UUID | Oid::TEXT)) {
+                return;
+            }
             let Some(array) = element.array_type() else { return };
             *kind = SubqueryKind::Array;
             *ty = array.sql_type();
