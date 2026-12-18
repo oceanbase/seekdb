@@ -130,6 +130,8 @@ impl MatchedJoin {
             WriteInput::View(view) => Some(view.columns.len()),
         };
         analyzed.write_input = Some(target);
+        let fixed = output.len();
+        let mut slots = Vec::new();
         let mut captured = Vec::new();
         let mut arms = Vec::with_capacity(inputs.len());
         for fields in inputs {
@@ -139,32 +141,12 @@ impl MatchedJoin {
             };
             let mut projection = Vec::with_capacity(fields.len());
             for mut expression in fields {
-                expression.substitute_columns(&mut |mut var, level| {
-                    if level != 0 {
-                        return None;
-                    }
-                    let slot = captured.iter().position(|v| v == &var).unwrap_or_else(|| {
-                        captured.push(var.clone());
-                        output.push(query::TargetEntry {
-                            sql_type: Some(var.column_type.sql_type.clone()),
-                            expression: query::Expr::Column(query::ColumnRef::Column(var.clone())),
-                            source_name: Default::default(),
-                            original_name: None,
-                            display_name: Default::default(),
-                            from_star: false,
-                            explicit_alias: false,
-                            parameter_template: None,
-                        });
-                        captured.len() - 1
-                    });
-                    var.relation = query::RelationIndex(0);
-                    var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(2 + slot));
-                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
+                expression.substitute_columns(&mut |var, level| {
+                    (level == 0)
+                        .then(|| super::super::capture_column(var, &mut captured, output, fixed))
                 });
-                projection.push(codegen::row_expression(
-                    &expression,
-                    &vec![0; output.len()],
-                )?);
+                slots.resize(output.len(), 0);
+                projection.push(codegen::row_expression(&expression, &slots)?);
             }
             arms.push(Some(projection));
         }

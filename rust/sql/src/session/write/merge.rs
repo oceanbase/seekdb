@@ -21,6 +21,7 @@ use super::{
 };
 use crate::rows::DeferredChecks;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 mod matched;
 pub(super) use matched::MatchedJoin;
 
@@ -108,34 +109,40 @@ impl Session {
             } else {
                 plan.source.as_ref().ok_or_else(sql_error::invalid_row)?
             };
-            let (_, rows) = self.collect_plan(access, control, pending, source, parameters)?;
-            control.account_rows(&mut retained, &rows)?;
             let checks = Default::default();
             let functions =
                 crate::session::functions::Calls::new(self, access).with_checks(&checks);
             functions.evaluate(|eval| {
-                for row in rows {
-                    control.check()?;
-                    let (action, fields) = if let Some(join) = shared {
-                        let Some(projected) = join.project(&row, parameters, eval)? else {
-                            continue;
-                        };
-                        projected
-                    } else {
-                        (branch, row)
-                    };
-                    if table.is_some() {
-                        let locator = fields
-                            .first()
-                            .ok_or_else(sql_error::invalid_row)?
-                            .as_i64()
-                            .map_err(scalar::Error::from)?
-                            .ok_or_else(sql_error::invalid_row)?;
-                        positions.push(row_store::key(locator));
+                source.execute(parameters, access, control, eval, |mut batches| {
+                    while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                        for row in batch {
+                            control.check()?;
+                            let (action, fields) = if let Some(join) = shared {
+                                let Some(projected) = join.project(&row, parameters, eval)? else {
+                                    continue;
+                                };
+                                projected
+                            } else {
+                                (branch, row)
+                            };
+                            control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
+                            control.account_bytes(&mut retained, std::mem::size_of_val(&action))?;
+                            if table.is_some() {
+                                control
+                                    .account_bytes(&mut retained, std::mem::size_of::<[u8; 8]>())?;
+                                let locator = fields
+                                    .first()
+                                    .ok_or_else(sql_error::invalid_row)?
+                                    .as_i64()
+                                    .map_err(scalar::Error::from)?
+                                    .ok_or_else(sql_error::invalid_row)?;
+                                positions.push(row_store::key(locator));
+                            }
+                            candidates.push(Candidate { action, fields });
+                        }
                     }
-                    candidates.push(Candidate { action, fields });
-                }
-                Ok(())
+                    Ok(())
+                })
             })?;
             pending.append(checks.into_inner());
         }

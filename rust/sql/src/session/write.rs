@@ -174,6 +174,28 @@ fn returned_field(
     (!invalid).then_some(field)
 }
 
+/// Project a referenced column once from the original join. The consumer
+/// addresses that value by ordinal after its own fixed input fields.
+fn capture_column(
+    mut var: query::Var, captured: &mut Vec<query::Var>,
+    inputs: &mut Vec<query::TargetEntry<'_>>, base: usize,
+) -> query::Expr {
+    let slot = captured.iter().position(|v| v == &var).unwrap_or_else(|| {
+        let slot = captured.len();
+        captured.push(var.clone());
+        inputs.push(query::TargetEntry {
+            sql_type: Some(var.column_type.sql_type.clone()),
+            expression: query::Expr::Column(query::ColumnRef::Column(var.clone())),
+            source_name: Default::default(), original_name: None, display_name: Default::default(),
+            from_star: false, explicit_alias: false, parameter_template: None,
+        });
+        slot
+    });
+    var.relation = query::RelationIndex(0);
+    var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(base + slot));
+    query::Expr::Column(query::ColumnRef::Column(var))
+}
+
 impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
@@ -282,23 +304,9 @@ impl Returning {
                     // Keep just the referenced source values from the exact
                     // join row chosen for this mutation. Target variables
                     // still read the final image after BEFORE triggers.
-                    let pos = captured.iter().position(|v| v == &var).unwrap_or_else(|| {
-                        let index = captured.len();
-                        captured.push(var.clone());
-                        inputs.push(query::TargetEntry {
-                            sql_type: Some(var.column_type.sql_type.clone()),
-                            expression: query::Expr::Column(query::ColumnRef::Column(var.clone())),
-                            source_name: Default::default(), original_name: None,
-                            display_name: Default::default(), from_star: false,
-                            explicit_alias: false, parameter_template: None,
-                        });
-                        slots.push(0); // Addressed by ordinal, never by catalog ID.
-                        index
-                    });
-                    var.relation = query::RelationIndex(0);
-                    var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(target_width + pos));
-                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
+                    Some(capture_column(var, &mut captured, inputs, target_width))
                 });
+                slots.resize(target_width + captured.len(), 0);
                 if let Some(slot) = whole {
                     expression = guard_image(expression, slot);
                 }
