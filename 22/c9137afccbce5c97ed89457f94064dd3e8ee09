@@ -1,0 +1,14 @@
+tools/arch/check_arch.rs
+  h_d1160405ddc8e9 136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "22c9137afccbce5c97ed89457f94064dd3e8ee09",
+  "prompts": {},
+  "humans": {
+    "h_d1160405ddc8e9": {
+      "author": "nijia.nj <nijia.nj@alipay.com>"
+    }
+  }
+}
