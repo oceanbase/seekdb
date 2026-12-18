@@ -55,7 +55,7 @@ struct Event {
 enum Check {
     Trigger(Box<crate::session::trigger::AfterRow>),
     Reference { key: Vec<u8>, parent_change: bool },
-    Index(Box<super::IndexRecheck>),
+    Index { row: Box<super::IndexRecheck>, conflict: bool },
 }
 
 fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
@@ -76,7 +76,8 @@ fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
 
 impl DeferredChecks {
     pub(crate) fn has_pending(&self, relation: Oid) -> bool {
-        self.events.iter().any(|event| event.pending && event.relation == relation)
+        self.events.iter().any(|event| event.pending && event.relation == relation
+            && !matches!(event.check, Check::Index { conflict: false, .. }))
     }
 
     pub(super) fn record(
@@ -99,10 +100,10 @@ impl DeferredChecks {
         self.events.push(Event { pending: true, relation, constraint, check: Check::Trigger(Box::new(row)) });
     }
 
-    pub(crate) fn record_index(&mut self, recheck: Box<super::IndexRecheck>) {
+    pub(crate) fn record_index(&mut self, recheck: Box<super::IndexRecheck>, conflict: bool) {
         self.events.push(Event {
             pending: true, relation: recheck.relation(), constraint: recheck.constraint(),
-            check: Check::Index(recheck),
+            check: Check::Index { row: recheck, conflict },
         });
     }
 
@@ -219,8 +220,8 @@ impl DeferredChecks {
             }
             let row = match &event.check {
                 Check::Trigger(row) => row,
-                Check::Index(recheck) => {
-                    recheck.validate(store, tx)?;
+                Check::Index { row, .. } => {
+                    row.validate(store, tx)?;
                     continue;
                 }
                 Check::Reference { .. } => continue,

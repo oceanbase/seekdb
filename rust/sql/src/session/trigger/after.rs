@@ -203,16 +203,22 @@ impl AfterQueue {
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         self.collect(writer, pending);
+        let mut snapshot = None;
         for row in writer.after_rows.drain(..) {
             // Choose the queue only after all row events, including
             // internal checks, have been ordered by trigger name.
             let group = match row {
-                RowEvent::Trigger(ref table, r) if r.deferred.is_some() => {
-                    pending.record_trigger(table.oid(), r.deferred.unwrap(), r);
+                RowEvent::Trigger(ref table, r) if let Some(constraint) = r.deferred => {
+                    pending.record_trigger(table.oid(), constraint, r);
                     continue;
                 }
                 RowEvent::Recheck(check) if check.deferred() => {
-                    pending.record_index(check);
+                    let current = match snapshot.as_ref() {
+                        Some(snapshot) => snapshot,
+                        None => snapshot.insert(writer.engine.catalog_snapshot(writer.tx)?),
+                    };
+                    let conflict = check.conflict(writer.engine, current)?;
+                    pending.record_index(check, conflict);
                     continue;
                 }
                 RowEvent::Trigger(_, ref r) => self.batch(target, r.event),

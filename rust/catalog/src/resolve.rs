@@ -109,6 +109,10 @@ impl Resolver<'_, '_> {
             .map(|c| (c.oid, c.condeferrable != 0)).collect())
     }
 
+    pub fn has_index(&self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.get::<IndexEntry>(oid)?.is_some())
+    }
+
     pub fn index_recheck_trigger(
         self, relation: Oid, index: Oid, replica: bool,
     ) -> Result<Option<(Oid, String)>> {

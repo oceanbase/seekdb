@@ -25,6 +25,7 @@ pub(super) struct Plan {
     relation: Oid,
     constraint: Oid,
     index: Oid,
+    tablet: engine::TabletId,
     deferred: bool,
     details: crate::diagnostic::RowDetails,
     style: sql_types::postgres::DateStyle,
@@ -49,6 +50,7 @@ impl Plan {
                 name,
                 constraint,
                 index: index.oid,
+                tablet: table.index_target(index.oid)?.tablet,
                 relation: table.oid(),
                 deferred: writer.session.defers_constraint(constraint, index.timing),
                 details: writer.details.clone(),
@@ -99,6 +101,48 @@ impl IndexRecheck {
         self.plan.constraint
     }
 
+    /// Only a potential conflict creates a pending trigger for DDL.
+    /// An uncontested key still needs the final concurrent-writer check.
+    pub(crate) fn conflict(
+        &self,
+        engine: &engine::StorageEngine,
+        snapshot: &engine::Snapshot,
+    ) -> error::Result<bool> {
+        self.conflict_on(engine, snapshot, self.plan.tablet)
+    }
+
+    fn conflict_on(
+        &self,
+        engine: &engine::StorageEngine,
+        snapshot: &engine::Snapshot,
+        tablet: engine::TabletId,
+    ) -> error::Result<bool> {
+        let index = engine.read(tablet, snapshot, None)?;
+        // A deferrable entry appends the physical locator to the key. Look
+        // for a second live locator with the same prefix. Existing duplicates
+        // on unrelated keys may predate ENABLE TRIGGER.
+        let mut upper = self.key.clone();
+        upper.extend_from_slice(&[u8::MAX; 8]);
+        let matches = index.scan(engine::ScanRange {
+            lower: Included(&self.key),
+            upper: Included(&upper),
+            reverse: false,
+            limit: usize::MAX,
+        })?;
+        // A later insertion by this transaction owns its own recheck. It
+        // must get a chance to run its earlier AFTER triggers first. A
+        // concurrent commit, however, must be considered at this boundary.
+        for entry in matches {
+            let (key, _) = entry?;
+            if key.get(self.key.len()..) != Some(self.primary.as_slice())
+                && !snapshot.changed_since(tablet, &key, self.position)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn validate(
         &self,
         store: &crate::RowStore,
@@ -116,34 +160,14 @@ impl IndexRecheck {
             false,
         )?;
         let snapshot = engine.catalog_snapshot(tx)?;
+        if plan.deferred && !catalog.resolver(&snapshot).has_index(plan.index)? {
+            return Ok(());
+        }
         let table = catalog.key_relation(&snapshot, plan.relation)?;
         let target = table.index_target(plan.index)?;
-        let index = engine.read(target.tablet, &snapshot, None)?;
-        // A deferrable entry appends the physical locator to the key. Look
-        // for a second live locator with the same prefix. Existing duplicates
-        // on unrelated keys may predate ENABLE TRIGGER.
-        let mut upper = self.key.clone();
-        upper.extend_from_slice(&[u8::MAX; 8]);
-        let matches = index.scan(engine::ScanRange {
-            lower: Included(&self.key),
-            upper: Included(&upper),
-            reverse: false,
-            limit: usize::MAX,
-        })?;
-        // A later insertion by this transaction owns its own recheck. It
-        // must get a chance to run its earlier AFTER triggers first. A
-        // concurrent commit, however, must be considered at this boundary.
-        let mut conflict = false;
-        for entry in matches {
-            let (key, _) = entry?;
-            if key.get(self.key.len()..) != Some(self.primary.as_slice())
-                && !snapshot.changed_since(target.tablet, &key, self.position)?
-            {
-                conflict = true;
-                break;
-            }
+        if !self.conflict_on(engine, &snapshot, target.tablet)? {
+            return Ok(());
         }
-        if !conflict { return Ok(()); }
         // An earlier event may have deleted or replaced the precise tuple
         // whose index insertion requested this recheck.
         let locator = row_store::LocatorBitmap::locator(&self.primary)?;
