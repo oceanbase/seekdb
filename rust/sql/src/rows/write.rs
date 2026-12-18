@@ -74,8 +74,6 @@ pub(crate) struct KeyUpdate {
 }
 
 pub(crate) struct RowAction<'a> {
-    pub columns: Vec<u64>,
-    pub before: bool,
     pub input: RowInput,
     pub target: Relation,
     pub writer: Writer<'a>,
@@ -83,7 +81,6 @@ pub(crate) struct RowAction<'a> {
 
 pub(crate) enum RowInput {
     Delete { slot: usize, key: std::sync::Arc<scalar::PhysicalExpr>, seen: std::collections::HashSet<i64> },
-    Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
     Projection(super::views::UpdateAction),
     Rule(Vec<(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)>),
 }
@@ -213,19 +210,9 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn fire_actions(
-        &mut self,
-        storage: &Relation,
-        before: bool,
-        assigned: &[u64],
-        old: &[ScalarValue],
-        new: &[ScalarValue],
-    ) -> error::Result<()> {
-        for action in self.row_actions.iter_mut().filter(|a| a.before == before) {
-            if !action.columns.is_empty() && !action.columns.iter().any(|id| assigned.contains(id)) {
-                continue;
-            }
-            let (row, plan) = match &mut action.input {
+    fn apply_rules(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<()> {
+        for action in &mut self.row_actions {
+            match &mut action.input {
                 RowInput::Delete { slot, key, seen } => {
                     let Some(value) = self.session.evaluate_rule(self.tx, key, old)?.as_i64().map_err(scalar::Error::from)? else { continue };
                     // A join can match the same target row through several
@@ -240,7 +227,6 @@ impl Writer<'_> {
                         Ok(())
                     })?;
                     for row in rows { nested.delete(&action.target, row.values())?; }
-                    continue;
                 }
                 RowInput::Rule(fields) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
@@ -248,26 +234,13 @@ impl Writer<'_> {
                         row[*dest] = self.session.evaluate_rule(self.tx, program, if *prior { old } else { new })?;
                     }
                     action.writer.direct().insert(&action.target, &row, false)?;
-                    continue;
                 }
                 RowInput::Projection(projection) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
                     projection.apply(old, new, &mut row)?;
                     action.writer.direct().insert(&action.target, &row, false)?;
-                    continue;
-                }
-                RowInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
-            };
-            let mut fields = Vec::new();
-            let mut types = Vec::new();
-            for (value,column) in row.iter().zip(storage.codec().columns()) {
-                if column.visibility == catalog_types::ColumnVisibility::Visible {
-                    types.push(column.column_type.sql_type.clone());
-                    fields.push(value.clone());
                 }
             }
-            let value = scalar::record::construct(fields, &types)?;
-            scalar::with_standalone_context(|eval| plan.execute(&mut action.writer, &action.target, &[value], eval, Default::default()))?;
         }
         Ok(())
     }
@@ -409,7 +382,7 @@ impl StatementRows<'_, '_> {
         let image = storage.parent_values(row)?;
         self.writer.references.record(self.writer.resolver, storage, false, None, Some(&image))?;
         if !self.writer.row_actions.is_empty() {
-            self.writer.fire_actions(target, false, &[], &[], &image)?;
+            self.writer.apply_rules(&[], &image)?;
         }
         self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
@@ -522,7 +495,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             return Ok(false);
         }
         if !self.writer.row_actions.is_empty() {
-            self.writer.fire_actions(storage, false, &[], row, &[])?;
+            self.writer.apply_rules(row, &[])?;
         }
         self.writer.capture_old(row)?;
         let target = storage;
@@ -589,7 +562,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let after = candidate.as_ref();
-        self.writer.fire_actions(storage, true, assigned, before, after)?;
         let target_columns = assigned;
         let old = before;
         let source = storage.route(before)?;
@@ -664,9 +636,9 @@ impl StatementWriter for StatementRows<'_, '_> {
                 old_xmin: None, table: dest.oid(),
             });
         }
-        if self.writer.row_actions.iter().any(|action| !action.before) {
+        if !self.writer.row_actions.is_empty() {
             let new = dest.parent_values(after)?;
-            self.writer.fire_actions(storage, false, target_columns, old, &new)?;
+            self.writer.apply_rules(old, &new)?;
         }
         Ok(true)
     }

@@ -239,13 +239,9 @@ impl Conflict {
         let mut conditions = Vec::new();
         let update = action
             .map(|(node, count, condition)| {
-                // Row blocks run in Writer::update, including UPDATE OF filtering.
-                // Other programs and statement triggers need separate setup.
                 let event = catalog::TriggerEvent::Update;
-                if select_lock.is_none() && (table.row_triggers(event).any(|trigger|
-                    !matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates))
-                    || [true, false].into_iter().any(|before|
-                        table.statement_triggers(event, before).next().is_some()))
+                if select_lock.is_none() && [true, false].into_iter().any(|before|
+                    table.statement_triggers(event, before).next().is_some())
                 {
                     return Err(sql_error::unsupported());
                 }

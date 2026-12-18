@@ -103,13 +103,6 @@ pub fn view_trigger(source: &str, event: &[u8]) -> Option<ViewTrigger> {
     Some(ViewTrigger { action, fields })
 }
 
-/// A record parameter is bound to the triggering row's type when the
-/// statement is planned. No values are interpolated into SQL text.
-pub fn row_trigger_inserts(text: &str) -> Option<Vec<(String, bool)>> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
-    sql::row_trigger_inserts(text.as_bytes(), mode, true, &Budget::lexical_scan(), &Diagnostics::default()).ok()
-}
-
 pub struct TransitionLoop {
     pub table: String,
     pub format: Vec<u8>,
@@ -3317,14 +3310,6 @@ peg::parser! {
                 let fields = assignments.into_iter().map(|(_,f,v)| (f,v)).collect();
                 Ok(RecordBody {schema,ty:ty.text,fields})
             }
-
-        pub rule row_trigger_inserts() -> Vec<(String, bool)>
-            = _ kw("begin") commands:(
-                prefix:$(kw("insert") kw("into") relation_name() ("(" _ ident() ")" _)? kw("values") "(" _)
-                old:(kw("old") {true} / kw("new") {false}) ")" _ ";" _ {
-                    (format!("{}$1)", String::from_utf8_lossy(prefix)), old)
-                }
-              )* kw("return") kw("new") ";" _ kw("end") (";" _)? { commands }
 
         pub rule transition_loop() -> TransitionLoop
             = _ kw("declare") var:ident() kw("record") ";" _ kw("begin")

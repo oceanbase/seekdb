@@ -54,7 +54,6 @@ pub(super) fn execute(
                 }
             } else {
                 parser::trigger_program(source).map(catalog::TriggerProgram::Statement)
-                .or_else(|| parser::row_trigger_inserts(source).map(catalog::TriggerProgram::UpdateRow))
                 .or_else(|| parser::anonymous_block(source.as_bytes(), parser::StackBounds {
                     low: 0, high: usize::MAX,
                 }).map(|_| catalog::TriggerProgram::Block(source.into())))
@@ -229,51 +228,21 @@ impl Session {
                     } else {
                         RowInput::Rule(projection)
                     };
-                    actions.push((false, Vec::new(), target, input));
+                    actions.push((target, input));
                 } else {
                     writer.suppress.extend(fields);
                 }
             }
         }
-        for trigger in source.row_triggers(event) {
-            if matches!(trigger.program, catalog::TriggerProgram::Block(_) | catalog::TriggerProgram::SuppressRedundantUpdates) {
-                if matches!(event, catalog::TriggerEvent::Truncate) {
-                    return Err(sql_error::unsupported());
-                }
-                continue;
-            }
-            let catalog::TriggerProgram::UpdateRow(inserts) = &trigger.program else {
-                return Err(sql_error::unsupported());
-            };
-            let oid = access.resolver()?.type_oid(Some(&source.schema_name), &source.name)?
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            let row_type=sql_types::SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;
-            for (sql, old) in inserts {
-                let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
-                let crate::Statement::Write(write) = parsed.classify()? else {
-                    return Err(sql_error::unsupported());
-                };
-                let types = [Some(row_type.clone())];
-                let plan = super::super::compile_write(access, write, binding::state::Parameters::Prepared(&types))?;
-                let target = access.resolve(&plan.table)?;
-                if target.has_triggers() || source.oid() == target.oid() {
-                    return Err(sql_error::unsupported());
-                }
-                actions.push((trigger.before(), trigger.columns.clone(), target, RowInput::Record { old: *old, plan }));
-            }
-        }
         if let Some(binding) = binding {
             for action in &access.binding(binding)?.update_actions {
-                actions.push((false, Vec::new(), action.target.clone(), RowInput::Projection(action.clone())));
+                actions.push((action.target.clone(), RowInput::Projection(action.clone())));
             }
         }
-        for (before, columns, target, input) in actions {
+        for (target, input) in actions {
             let mut nested = writer.nested();
-            if let RowInput::Record { plan, .. } = &input {
-                nested.details.clone_from(&plan.details);
-            }
             nested.prepare_references(self.instance.catalog()?, &target)?;
-            writer.row_actions.push(RowAction { before, columns, input, target, writer: nested });
+            writer.row_actions.push(RowAction { input, target, writer: nested });
         }
         Ok(())
     }

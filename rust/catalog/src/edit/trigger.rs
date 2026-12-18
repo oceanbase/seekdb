@@ -151,8 +151,6 @@ impl CatalogEdit<'_> {
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
             crate::TriggerProgram::Block(_) if event & 1 != 0 && event & !(3 | 4 | 8 | 16 | 64) == 0 => {}
             crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
-            crate::TriggerProgram::UpdateRow(inserts)
-                if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}
             _ => return Err(Error::UnsupportedConstraint),
         }
         if !columns.is_empty() && (event & 17 != 17 || old_table.is_some()) {

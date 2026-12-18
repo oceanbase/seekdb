@@ -330,7 +330,6 @@ pub enum TriggerProgram {
     SuppressRedundantUpdates,
     Statement(Vec<(usize, String)>),
     Block(String),
-    UpdateRow(Vec<(String, bool)>),
     TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
 
