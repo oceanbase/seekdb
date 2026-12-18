@@ -1324,10 +1324,19 @@ impl Session {
     }
 
     fn set_constraints(&mut self, names: &[crate::TableReference<'_>], deferred: bool) -> error::Result<()> {
+        let generated = self.constraints.attempt(|| {
+            self.change_constraints(&self.read_access()?, names, deferred)
+        })?;
+        self.deferred.finish_command(generated, &self.constraints);
+        Ok(())
+    }
+
+    fn change_constraints(
+        &self, access: &Access<'_>, names: &[crate::TableReference<'_>], deferred: bool,
+    ) -> error::Result<crate::rows::DeferredChecks> {
         use sql_error::{Diagnostic, SqlState};
         let mut selected = None;
         if !names.is_empty() {
-            let access = self.read_access()?;
             let resolver = access.resolver()?;
             let mut ids = std::collections::BTreeSet::new();
             for &target in names {
@@ -1348,20 +1357,16 @@ impl Session {
             }
             selected = Some(ids);
         }
-        let Some(tx) = &self.active else {
-            self.notices.get_mut().push(Notice::new("WARNING", SqlState::NO_ACTIVE_SQL_TRANSACTION,
+        let Some(tx) = access.owner else {
+            self.notices.borrow_mut().push(Notice::new("WARNING", SqlState::NO_ACTIVE_SQL_TRANSACTION,
                 "SET CONSTRAINTS can only be used in transaction blocks".into()));
-            return Ok(());
+            return Ok(Default::default());
         };
-        let generated = self.constraints.attempt(|| {
-            self.constraints.set_mode(selected.as_ref(), deferred);
-            if deferred {
-                return Ok(Default::default());
-            }
-            self.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
-        })?;
-        self.deferred.finish_command(generated, &self.constraints);
-        Ok(())
+        self.constraints.set_mode(selected.as_ref(), deferred);
+        if deferred {
+            return Ok(Default::default());
+        }
+        self.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
     }
 
     fn set_transaction(&mut self, settings: TransactionSetting) -> error::Result<()> {

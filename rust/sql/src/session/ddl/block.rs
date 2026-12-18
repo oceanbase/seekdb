@@ -1196,6 +1196,12 @@ impl Session {
                                     .map_err(|err| parsed.locate(err))?;
                                 0
                             }
+                            crate::Statement::Session(crate::SessionCommand::SetConstraints { names, deferred }) => {
+                                let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                                nested.set_constraints(pending, &names, deferred)
+                                    .map_err(|err| parsed.locate(err))?;
+                                0
+                            }
                             crate::Statement::Select { query, explain: None } => {
                                 let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())
                                     .map_err(|err| parsed.locate(err))?;

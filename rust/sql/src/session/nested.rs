@@ -173,6 +173,19 @@ impl<'a> NestedSql<'a> {
         Ok(())
     }
 
+    pub(super) fn set_constraints(
+        &self,
+        pending: &mut DeferredChecks,
+        names: &[crate::TableReference<'_>],
+        deferred: bool,
+    ) -> error::Result<()> {
+        let (generated, _) = self.statement(|access, _| {
+            self.session.change_constraints(access, names, deferred)
+        })?;
+        pending.append(generated);
+        Ok(())
+    }
+
     pub(super) fn write(
         &self,
         pending: &mut DeferredChecks,

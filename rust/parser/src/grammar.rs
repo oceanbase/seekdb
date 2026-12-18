@@ -3285,7 +3285,7 @@ peg::parser! {
             / start:position!() name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
                 BlockStatement::Read { span:crate::Span { start, end }, name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
-            / offset:position!() value:$(pg_relation_privileges() / ddl()) { BlockStatement::Utility { offset, query:value.to_vec() } }
+            / offset:position!() value:$(pg_relation_privileges() / pg_set_constraints() / ddl()) { BlockStatement::Utility { offset, query:value.to_vec() } }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {
@@ -4030,13 +4030,15 @@ peg::parser! {
             = kw("reset") name:parameter_name() { Node::new(Kind::ResetParameter, vec![]).text(name) }
             / kw("set") value:parameter_assignment() { value }
         rule enabled_pg_setting() -> Node = enabled(mode.postgres) action:pg_setting() { action }
-        rule pg_setting() -> Node
+        rule pg_set_constraints() -> Node
             = kw("set") kw("constraints") targets:(
                 kw("all") { vec![] }
                 / names:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) { names }
             ) deferred:(kw("deferred") { 1 } / kw("immediate") { 0 }) {
                 Node::new(Kind::SetConstraints, targets).value(deferred)
             }
+        rule pg_setting() -> Node
+            = pg_set_constraints()
             / kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
             / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }
