@@ -614,6 +614,10 @@ impl Session {
             });
         }
         let parsed = parse(query, settings)?;
+        for (original, clipped) in parsed.truncated_identifiers() {
+            self.notices.get_mut().push(Notice::new("NOTICE", sql_error::SqlState::NAME_TOO_LONG,
+                format!(r#"identifier "{original}" will be truncated to "{clipped}""#)));
+        }
         if parsed.is_empty() {
             return Ok(Reply::Empty);
         }

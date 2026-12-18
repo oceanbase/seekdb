@@ -82,6 +82,7 @@ fn integer(expr: &Expr) -> Option<String> {
 }
 
 pub(super) enum Terms {
+    Append(Vec<Range>),
     Left {
         left: Range,
         right: Range,
@@ -119,6 +120,26 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if !verbose {
+            let mut source = q;
+            while let [RangeTableEntry::View { query, .. }] = source.relations.as_slice() {
+                source = query;
+            }
+            if let Some(query::SetOperation {
+                operator: sql_types::query::SetOperator::UnionAll,
+                input: query::SetInput::Compound(branches),
+            }) = source.set.as_deref() {
+                let mut used = std::collections::BTreeSet::new();
+                let mut ranges = Vec::new();
+                for branch in branches {
+                    let [entry] = branch.query.relations.as_slice() else { return None };
+                    let mut range = Range::new(entry)?;
+                    range.alias = sql_types::postgres::identifier::unique(&range.alias, &mut used);
+                    ranges.push(range);
+                }
+                return Some(Self::Append(ranges));
+            }
+        }
         let term = |e: &Expr, qualified| {
             integer(e).or_else(|| resolver.plan_term(None, q, e, qualified).ok())
         };
@@ -366,6 +387,17 @@ impl Terms {
             node = input
         }
         match self {
+            Self::Append(ranges) => {
+                let Node::Append { children } = node else { return None };
+                if children.len() != ranges.len() {
+                    return None;
+                }
+                lines.push("Append".to_owned());
+                for (range, input) in ranges.iter().zip(children) {
+                    let scan = range.scan(access, base(input)?, false)?;
+                    lines.push(format!("  ->  {scan}"));
+                }
+            }
             Self::Left {
                 left,
                 right,

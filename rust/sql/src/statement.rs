@@ -147,6 +147,14 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub(crate) fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let parsed = match &self.syntax {
+            ParsedSyntax::Transaction(_) => None,
+            ParsedSyntax::Sql(parsed) => Some(parsed),
+        };
+        parsed.into_iter().flat_map(Parsed::truncated_identifiers)
+    }
+
     pub(crate) fn locate(&self, error: error::Error) -> error::Error {
         match error.downcast::<sql_error::LocatedDiagnostic>() {
             Ok(located) => {

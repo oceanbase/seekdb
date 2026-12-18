@@ -640,12 +640,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         for (level, query) in self.scopes.iter().take(depth).enumerate() {
             for (i, entry) in query.relations.iter().enumerate() {
                 let base = utf8(entry.visible_name())?;
-                let mut candidate = base.to_owned();
-                let mut suffix = 0;
-                while !used.insert(candidate.clone()) {
-                    suffix += 1;
-                    candidate = format!("{base}_{suffix}");
-                }
+                let candidate = sql_types::postgres::identifier::unique(base, &mut used);
                 if level + 1 == depth && i == index {
                     return display_name(candidate.as_bytes(), true);
                 }

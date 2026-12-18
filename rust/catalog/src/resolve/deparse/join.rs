@@ -25,20 +25,7 @@ pub(super) struct JoinNames {
     renamed: BTreeSet<usize>,
 }
 
-fn unique(base: &str, taken: &mut BTreeSet<String>) -> String {
-    let mut name = base.to_owned();
-    let mut suffix = 0;
-    while !taken.insert(name.clone()) {
-        suffix += 1;
-        let tail = format!("_{suffix}");
-        let mut limit = base.len().min(63 - tail.len());
-        while !base.is_char_boundary(limit) {
-            limit -= 1;
-        }
-        name = format!("{}{tail}", &base[..limit]);
-    }
-    name
-}
+use sql_types::postgres::identifier::unique;
 
 fn variable(mut expr: &Expr) -> Option<&query::Var> {
     while let Expr::Call {

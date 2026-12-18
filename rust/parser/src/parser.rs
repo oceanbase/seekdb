@@ -22,6 +22,7 @@ pub struct Parsed {
     expanded_sql: Vec<u8>,
     source_prefix: usize,
     parameters: Parameters,
+    truncated: Vec<(usize, String)>,
     pl: bool,
 }
 
@@ -128,6 +129,9 @@ impl Parsed {
             start: node.start.saturating_sub(self.source_prefix),
             end: node.end.saturating_sub(self.source_prefix),
         }
+    }
+    pub fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.truncated.iter().map(|(_, name)| (name.as_str(), sql_types::postgres::identifier::clip(name, 0)))
     }
     pub fn parameters(&self) -> usize { self.parameters.count }
     pub fn has_ordinal_parameters(&self) -> bool { self.parameters.ordinal }
@@ -475,16 +479,29 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         error.expanded_sql = std::mem::take(&mut expanded_sql);
         error
     })?;
-    let parameters = number_parameters(&mut root);
-    Ok(Parsed { root, expanded_sql, source_prefix, parameters, pl })
+    let mut truncated = Vec::new();
+    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated);
+    truncated.sort_unstable_by_key(|t| t.0);
+    truncated.dedup();
+    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, pl })
 }
 
-fn number_parameters(node: &mut Node) -> Parameters {
+fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>) -> Parameters {
     let mut bindings = Parameters { count: 0, ordinal: false, named: false };
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
+            if let Ok(name) = std::str::from_utf8(node.as_text()) {
+                let clipped = sql_types::postgres::identifier::clip(name, 0).to_owned();
+                truncated.push((node.start, name.to_owned()));
+                node.text = match &node.text {
+                    crate::node::NodeText::Text(_) => clipped.into(),
+                    crate::node::NodeText::Bytes(_) => crate::node::NodeText::Bytes(clipped.into_bytes()),
+                };
+            }
+        }
         if node.kind == Kind::Parameter {
             parameters.push(node);
         } else {

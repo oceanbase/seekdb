@@ -80,6 +80,25 @@ pub(super) fn unquoted(name: &str) -> bool {
         && COLUMN_KEYWORDS.binary_search(&name).is_err()
 }
 
+pub fn clip(text: &str, suffix_bytes: usize) -> &str {
+    let mut end = text.len().min(63usize.saturating_sub(suffix_bytes));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+pub fn unique(base: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
+    let mut name = clip(base, 0).to_owned();
+    let mut suffix = 0;
+    while !taken.insert(name.clone()) {
+        suffix += 1;
+        let tail = format!("_{suffix}");
+        name = format!("{}{tail}", clip(base, tail.len()));
+    }
+    name
+}
+
 pub fn quote(name: String) -> String {
     if unquoted(&name) {
         name
