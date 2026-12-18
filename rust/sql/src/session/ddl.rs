@@ -299,7 +299,7 @@ impl Session {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
             .with_pending_triggers(&self.deferred)
             .with_search_path(self.search_path())
-            .as_role(catalog::Oid(self.settings.current_role())))
+            .as_role(catalog::Oid(self.execution_settings().current_role())))
     }
 
     pub(super) fn drop_temporary_tables(&self, tx: &engine::Transaction, ids: &[catalog::Oid]) -> error::Result<()> {
@@ -365,7 +365,7 @@ impl Session {
     fn role_name<'a>(&'a self, role: parser::RoleSpec<'a>) -> &'a str {
         match role {
             parser::RoleSpec::Named(name) => name,
-            parser::RoleSpec::Current => self.settings.current_user(),
+            parser::RoleSpec::Current => self.execution_settings().current_user(),
             parser::RoleSpec::Session => self.settings.session_user(),
         }
     }
@@ -644,7 +644,7 @@ impl Session {
                 "CREATE SEQUENCE"
             }
             CreateSchema { name, if_absent, elements, source, .. } => {
-                let name = if name.is_empty() { self.settings.current_user() } else { name };
+                let name = if name.is_empty() { self.execution_settings().current_user() } else { name };
                 self.create_schema(ddl, name, if_absent, elements, source, notices, pending)?;
                 "CREATE SCHEMA"
             }

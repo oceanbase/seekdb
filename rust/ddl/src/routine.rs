@@ -21,8 +21,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         source: String,
         replace: bool,
+        definer: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace, definer)?))
     }
 
     pub fn create_trigger(

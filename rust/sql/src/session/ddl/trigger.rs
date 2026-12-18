@@ -117,6 +117,7 @@ pub(super) fn execute(
             name,
             source,
             replace,
+            definer,
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
@@ -125,7 +126,7 @@ pub(super) fn execute(
             }).ok_or_else(|| Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
             ))?;
-            ddl.create_trigger_function(target, source.into(), replace)?;
+            ddl.create_trigger_function(target, source.into(), replace, definer)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {

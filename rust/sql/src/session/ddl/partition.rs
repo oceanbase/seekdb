@@ -218,12 +218,12 @@ impl Session {
             let child = resolver.relation(name)?
                 .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
             Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
-                .as_role(catalog::Oid(session.settings.current_role()))
+                .as_role(catalog::Oid(session.execution_settings().current_role()))
                 .begin_detach(parent.name(), child.name())
         })?;
         self.with_statement(true, |session, _, writer, _, _| {
             Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
-                .as_role(catalog::Oid(session.settings.current_role()))
+                .as_role(catalog::Oid(session.execution_settings().current_role()))
                 .finish_detach(parent_id, child_id)
         })?;
         Ok(crate::session::Reply::Command("ALTER TABLE", None))
@@ -243,7 +243,7 @@ impl Session {
             statement: None,
             path: self.search_path(),
             prepared: Some(&self.statements),
-            settings: Some((self.config.as_ref(), &self.settings)),
+            settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],

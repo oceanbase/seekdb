@@ -34,7 +34,7 @@ impl Session {
             statement: None,
             path: self.search_path(),
             prepared: Some(&self.statements),
-            settings: Some((self.config.as_ref(), &self.settings)),
+            settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],

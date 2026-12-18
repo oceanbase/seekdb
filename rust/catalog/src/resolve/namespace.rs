@@ -895,6 +895,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 }
             }
             triggers.push(crate::TriggerDescriptor {
+                definer: (function.prosecdef != 0).then_some(function.proowner),
                 inherited: trigger.tgparentid != Oid::INVALID,
                 mode: sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled).ok_or(Error::InvalidCatalog)?,
                 constraint: trigger.tgconstraint,

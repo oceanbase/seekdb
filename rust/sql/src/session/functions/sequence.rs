@@ -19,7 +19,7 @@ impl Calls<'_> {
     pub(super) fn sequence_record(
         &self, function: SessionFunction, id: &ScalarValue,
     ) -> error::Result<Vec<ScalarValue>> {
-        let role = Oid(self.session.settings.current_role());
+        let role = Oid(self.session.execution_settings().current_role());
         let oid = oid_arg(id)?;
         if function == SessionFunction::SequenceParameters {
             return Ok(self.access.resolver()?.sequence_parameters(oid, role)?);
@@ -50,7 +50,7 @@ impl Calls<'_> {
             (SequenceLastValue, [id]) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 let edit = self.access.instance.engine().catalog_transaction(tx);
-                let role = Oid(self.session.settings.current_role());
+                let role = Oid(self.session.execution_settings().current_role());
                 let value =
                     self.access
                         .resolver()?
@@ -64,7 +64,7 @@ impl Calls<'_> {
                 let sequence = self.access.instance.catalog()?.sequence(
                     &edit,
                     oid,
-                    catalog::Oid(self.session.settings.current_role()),
+                    catalog::Oid(self.session.execution_settings().current_role()),
                     catalog::SequenceAccess::Set,
                 )?;
                 if tx.is_read_only() && !sequence.is_temporary() {
@@ -95,7 +95,7 @@ impl Calls<'_> {
                 let sequence = self.access.instance.catalog()?.sequence(
                     &self.access.instance.engine().catalog_transaction(tx),
                     oid,
-                    catalog::Oid(self.session.settings.current_role()),
+                    catalog::Oid(self.session.execution_settings().current_role()),
                     catalog::SequenceAccess::Current,
                 )?;
                 let current = self
@@ -122,7 +122,7 @@ impl Calls<'_> {
                         self.access.instance.catalog()?.sequence(
                             &self.access.instance.engine().catalog_transaction(tx),
                             oid,
-                            catalog::Oid(self.session.settings.current_role()),
+                            catalog::Oid(self.session.execution_settings().current_role()),
                             catalog::SequenceAccess::Current,
                         )?;
                         return Ok(ScalarValue::bigint(

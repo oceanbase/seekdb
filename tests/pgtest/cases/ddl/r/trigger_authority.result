@@ -1,0 +1,16 @@
+proname	prosecdef
+receive_item	t
+remember_actor	f
+k
+1
+current_user
+sender
+current_user
+sender
+k	actor	login_same
+1	gate	f
+11	gate	f
+k
+11
+restored
+t

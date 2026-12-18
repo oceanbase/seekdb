@@ -41,6 +41,7 @@ pub(crate) mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+mod authorization;
 mod nested;
 pub(crate) mod trigger;
 mod explain;
@@ -223,6 +224,7 @@ pub struct Session {
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     trigger_depth: std::cell::Cell<i32>,
+    execution_roles: authorization::ExecutionRoles,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -280,6 +282,7 @@ impl Session {
             notices: Default::default(),
             block_depth: Default::default(),
             trigger_depth: Default::default(),
+            execution_roles: Default::default(),
             nested_command: Default::default(),
         }
     }
@@ -426,6 +429,7 @@ impl Session {
     }
 
     fn reset_wait_limits(&mut self) {
+        self.execution_roles.reset();
         if self.active.is_some() {
             let statement = self.timeout(Key::QueryTimeout);
             let lock = self.timeout(Key::TransactionLockTimeout);
@@ -586,7 +590,7 @@ impl Session {
         Ok(Access {
             statement,
             prepared: Some(&self.statements),
-            settings: Some((self.config.as_ref(), &self.settings)),
+            settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
             statement_settings: None,
             bindings: Default::default(),
@@ -1183,7 +1187,7 @@ impl Session {
     }
 
     fn check_parameter_access(&self, key: Key) -> error::Result<()> {
-        if key == Key::SessionReplicationRole && !self.settings.superuser() {
+        if key == Key::SessionReplicationRole && !self.execution_settings().superuser() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"permission denied to set parameter "{}""#, key.name()),

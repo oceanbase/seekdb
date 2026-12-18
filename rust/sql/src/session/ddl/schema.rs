@@ -24,7 +24,7 @@ impl Session {
     pub(super) fn enter_schema(&mut self, name: &str, owner: Option<&str>) -> error::Result<SessionSettings> {
         // CREATE is checked as the invoker before AUTHORIZATION switches
         // the identity for the schema and its contained statements.
-        let actor = catalog::Oid(self.settings.current_role());
+        let actor = catalog::Oid(self.execution_settings().current_role());
         self.read_access()?.resolver()?.require_database(actor, sql_types::postgres::acl::Privileges::CREATE)?;
         let mut scoped = self.settings.clone();
         if let Some(owner) = owner {

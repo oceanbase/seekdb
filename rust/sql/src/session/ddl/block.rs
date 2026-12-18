@@ -396,7 +396,7 @@ impl Session {
     ) -> error::Result<ScalarValue> {
         let access = Access {
             statement: None, path: self.search_path(), prepared: Some(&self.statements),
-            settings: Some((self.config.as_ref(), &self.settings)), statement_settings: None,
+            settings: Some((self.config.as_ref(), self.execution_settings())), statement_settings: None,
             bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None,
             instance: &self.instance, snapshot: self.instance.engine().catalog_snapshot(tx)?,
         };
@@ -565,7 +565,7 @@ impl Session {
     ) -> error::Result<bool> {
         let access = Access {
             prepared: Some(&self.statements),
-            statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), &self.settings)),
+            statement: None, path: self.search_path(), settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None, instance: &self.instance,
             snapshot: self.instance.engine().catalog_snapshot(tx)?,

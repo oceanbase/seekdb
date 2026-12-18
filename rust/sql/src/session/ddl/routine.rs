@@ -253,7 +253,7 @@ impl Session {
         };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
-        if body.leakproof && !self.settings.superuser() {
+        if body.leakproof && !self.execution_settings().superuser() {
             return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                 "only superuser can define a leakproof function").into());
         }
@@ -397,7 +397,7 @@ impl Session {
             None
         };
         let scalar = if body.language_c {
-            if !self.settings.superuser() {
+            if !self.execution_settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language c").into());
             }
@@ -413,7 +413,7 @@ impl Session {
                 _ => return Err(sql_error::unsupported()),
             }
         } else if body.internal {
-            if !self.settings.superuser() {
+            if !self.execution_settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
             }
@@ -478,7 +478,7 @@ impl Session {
                 statement: None,
                 path: self.search_path(),
                 prepared: Some(&self.statements),
-                settings: Some((self.config.as_ref(), &self.settings)),
+                settings: Some((self.config.as_ref(), self.execution_settings())),
                 statement_settings: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],

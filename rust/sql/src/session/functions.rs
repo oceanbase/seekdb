@@ -399,7 +399,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                 let result = sql_types::postgres::time::Time { micros, east: with_zone.then_some(offset) }.to_string();
                 Ok(text(result))
             }
-            (User, []) => Ok(text(self.session.settings.current_user())),
+            (User, []) => Ok(text(self.session.execution_settings().current_user())),
             (SessionUser, []) => Ok(text(self.session.settings.session_user())),
             (UserById, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
@@ -612,7 +612,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     }
                 };
                 let actor = match actors {
-                    [] => Oid(self.session.settings.current_role()),
+                    [] => Oid(self.session.execution_settings().current_role()),
                     [user] => resolve(user)?,
                     _ => return Err(sql_error::invalid_row()),
                 };

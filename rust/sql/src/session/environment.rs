@@ -17,7 +17,7 @@ use crate::{rows::table_name, TableReference};
 
 impl Session {
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
+        catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.temporary.get())
     }
 
     pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {

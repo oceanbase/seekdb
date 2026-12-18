@@ -158,21 +158,24 @@ pub(super) enum Returned {
 }
 
 impl Session {
-    /// Count only the trigger function itself. WHEN evaluation and ordinary
-    /// PL calls observe the current depth without entering a new trigger.
     pub(crate) fn is_replica(&self) -> bool {
         matches!(self.settings.get(variables::Key::SessionReplicationRole),
             Some(variables::Value::Text(role)) if role == "replica")
     }
 
+    /// Count only the trigger function itself. A SECURITY INVOKER function
+    /// inherits the effective identity at the time the event was queued.
     fn invoke_trigger(
         &self, tx: &Transaction, call: Call<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<Returned> {
-        let depth = self.trigger_depth.get();
-        self.trigger_depth.set(depth + 1);
-        let result = self.execute_trigger_function(tx, call, pending);
-        self.trigger_depth.set(depth);
-        result
+        let actor = call.trigger.definer.unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
+        self.with_execution_role(tx, actor, || {
+            let depth = self.trigger_depth.get();
+            self.trigger_depth.set(depth + 1);
+            let result = self.execute_trigger_function(tx, call, pending);
+            self.trigger_depth.set(depth);
+            result
+        })
     }
 
     /// A BEFORE or INSTEAD OF chain passes each resulting NEW to its
@@ -356,6 +359,7 @@ impl Session {
 /// Keep the routed tuple descriptor alive until the event fires. Its
 /// trigger index refers to this statement's immutable descriptor list.
 pub(crate) struct AfterRow {
+    actor: catalog::Oid,
     table: Relation,
     event: TriggerEvent,
     old: Option<Vec<ScalarValue>>,
@@ -393,7 +397,7 @@ impl AfterRow {
             old: self.old.as_deref(),
             new: self.new.as_deref(),
         };
-        session.invoke_trigger(tx, call, checks)?;
+        session.with_execution_role(tx, self.actor, || session.invoke_trigger(tx, call, checks))?;
         Ok(())
     }
 }
@@ -449,6 +453,7 @@ impl Writer<'_> {
                 }
             }
             let row = AfterRow {
+                actor: catalog::Oid(self.session.execution_settings().current_role()),
                 table: leaf.clone(),
                 event,
                 old: old.map(<[_]>::to_vec),

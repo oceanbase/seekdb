@@ -37,6 +37,7 @@ impl CatalogEdit<'_> {
         name: TableName<'_>,
         source: String,
         replace: bool,
+        definer: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let w = self.writer();
@@ -59,7 +60,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+            proowner: self.actor, proparallel: "u".into(), prosecdef: definer.into(), proleakproof: 0, proacl: None,
             prolang: Proc::PLPGSQL,
             prorettype: Oid::TRIGGER,
             pronargs: 0,

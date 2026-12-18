@@ -118,6 +118,11 @@ impl Resolver<'_, '_> {
         self.reader.role_id(name)
     }
 
+    pub fn execution_identity(self, oid: Oid) -> Result<(String, bool)> {
+        let role = self.reader.require::<Role>(oid)?;
+        Ok((role.rolname, role.rolsuper != 0))
+    }
+
     pub fn user_name(self, oid: Oid) -> Result<String> {
         Ok(self
             .reader

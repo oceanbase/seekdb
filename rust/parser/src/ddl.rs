@@ -2894,7 +2894,7 @@ pub enum TransitionName<'a> {
 
 pub enum StatementTrigger<'a> {
     Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
-    Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool },
+    Function { name: TableNameSyntax<'a>, source: &'a [u8], replace: bool, definer: bool },
     Create { timing: Option<ConstraintTiming>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
@@ -2913,7 +2913,7 @@ impl Node {
         let relation = |i: usize| TableNameSyntax::from_relation(&self.children[i]);
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
-                name: relation(0), source: self.children[1].as_text(), replace: self.value != 0,
+                name: relation(0), source: self.children[1].as_text(), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2),

@@ -57,7 +57,7 @@ impl Calls<'_> {
         let privileges = text_arg(modes)?;
         let by_column = matches!(function, ColumnPrivilege | AnyColumnPrivilege);
         let role = match roles {
-            [] => Oid(self.session.settings.current_role()),
+            [] => Oid(self.session.execution_settings().current_role()),
             [arg] if arg.as_i64().is_ok() => oid_arg(arg)?,
             [arg] if text_arg(arg)? == "public" => Oid::INVALID,
             [arg] => resolver.role_id(text_arg(arg)?)?,
