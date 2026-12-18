@@ -30,6 +30,7 @@ pub(crate) enum RowEvent {
     Trigger(Relation, AfterRow),
     Reference(Box<Action>),
     Check(Box<RowCheck>),
+    Recheck(Box<crate::rows::IndexRecheck>),
 }
 
 impl RowEvent {
@@ -44,6 +45,7 @@ impl RowEvent {
                 .as_str(),
             Self::Reference(action) => &action.name,
             Self::Check(check) => &check.name,
+            Self::Recheck(check) => check.name(),
         }
     }
 }
@@ -202,9 +204,19 @@ impl AfterQueue {
     ) -> error::Result<()> {
         self.collect(writer, pending);
         for row in writer.after_rows.drain(..) {
-            let group = match &row {
-                RowEvent::Trigger(_, r) => self.batch(target, r.event),
-                RowEvent::Reference(_) | RowEvent::Check(_) => None,
+            // Choose the queue only after all row events, including
+            // internal checks, have been ordered by trigger name.
+            let group = match row {
+                RowEvent::Trigger(ref table, r) if r.deferred.is_some() => {
+                    pending.record_trigger(table.oid(), r.deferred.unwrap(), r);
+                    continue;
+                }
+                RowEvent::Recheck(check) if check.deferred() => {
+                    pending.record_index(check);
+                    continue;
+                }
+                RowEvent::Trigger(_, ref r) => self.batch(target, r.event),
+                RowEvent::Reference(_) | RowEvent::Check(_) | RowEvent::Recheck(_) => None,
             };
             self.events.push_back(Event::Row(group, row));
         }
@@ -236,10 +248,12 @@ impl AfterQueue {
             .any(|entry| matches!(entry, Event::Row(_, RowEvent::Reference(_))))
         {
             mem::take(&mut self.probes).validate(catalog, writer, pending)?;
-            pending.finish_indexes(session, &session.instance, writer.tx)?;
         }
         while let Some(event) = self.events.pop_front() {
             match event {
+                Event::Row(_, RowEvent::Recheck(check)) => {
+                    session.in_trigger(|| check.validate(&session.instance, writer.tx))?;
+                }
                 Event::Row(_, RowEvent::Check(check)) => {
                     session.in_trigger(|| check.validate(catalog, writer, pending))?;
                 }
@@ -283,8 +297,7 @@ impl AfterQueue {
                 }
             }
         }
-        self.probes.validate(catalog, writer, pending)?;
-        pending.finish_indexes(session, &session.instance, writer.tx)
+        self.probes.validate(catalog, writer, pending)
     }
 
     fn apply(

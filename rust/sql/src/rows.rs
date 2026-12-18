@@ -32,6 +32,8 @@ pub(crate) mod write;
 mod views;
 pub(crate) use views::bind_view_action;
 pub(crate) mod references;
+mod recheck;
+pub(crate) use recheck::IndexRecheck;
 mod deferred;
 pub(crate) use deferred::DeferredChecks;
 pub(crate) use write::{Writer, RowAction, RowInput, KeyUpdate};

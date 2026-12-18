@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Deferred index constraints check the final contents of a changed leaf.
+//! User and index recheck triggers run in event order at the requested boundary.
 //! Deferred foreign keys are checked against the final state of the affected
 //! keys. A full validation here would also reject pre-existing NOT VALID rows.
 use catalog::{ForeignKey, Oid};
@@ -55,12 +55,7 @@ struct Event {
 enum Check {
     Trigger(Box<crate::session::trigger::AfterRow>),
     Reference { key: Vec<u8>, parent_change: bool },
-    Index {
-        index: Oid,
-        timing: catalog::ConstraintTiming,
-        details: crate::diagnostic::RowDetails,
-        style: sql_types::postgres::DateStyle,
-    },
+    Index(Box<super::IndexRecheck>),
 }
 
 fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
@@ -104,38 +99,11 @@ impl DeferredChecks {
         self.events.push(Event { pending: true, relation, constraint, check: Check::Trigger(Box::new(row)) });
     }
 
-    pub(super) fn record_indexes(
-        &mut self, resolver: catalog::Resolver<'_, '_>, table: &catalog::Relation,
-        details: &crate::diagnostic::RowDetails, style: sql_types::postgres::DateStyle,
-    ) -> error::Result<()> {
-        for key in table.indexes() {
-            if key.timing == catalog::ConstraintTiming::Immediate
-                || self.events.iter().any(|e| matches!(e.check, Check::Index { index, .. } if index == key.oid))
-            {
-                continue;
-            }
-            self.events.push(Event {
-                pending: true, relation: table.oid(),
-                constraint: resolver.index_constraint_owner(table.oid(), key.oid)?,
-                check: Check::Index { index: key.oid, timing: key.timing, details: details.clone(), style },
-            });
-        }
-        Ok(())
-    }
-
-    pub(crate) fn finish_indexes(
-        &mut self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction,
-    ) -> error::Result<()> {
-        for event in &mut self.events {
-            let Check::Index { timing, .. } = event.check else { continue };
-            if event.pending && !session.defers_constraint(event.constraint, timing)
-            {
-                event.validate_index(store, tx)?;
-                event.pending = false;
-            }
-        }
-        self.events.retain(|event| event.pending);
-        Ok(())
+    pub(crate) fn record_index(&mut self, recheck: Box<super::IndexRecheck>) {
+        self.events.push(Event {
+            pending: true, relation: recheck.relation(), constraint: recheck.constraint(),
+            check: Check::Index(recheck),
+        });
     }
 
     pub(crate) fn append(&mut self, mut statement: Self) {
@@ -246,10 +214,17 @@ impl DeferredChecks {
         let mut targets = BTreeMap::new();
         let transitions = crate::session::trigger::TransitionTables::default();
         for event in events {
-            let Check::Trigger(row) = &event.check else { continue };
             if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
                 continue;
             }
+            let row = match &event.check {
+                Check::Trigger(row) => row,
+                Check::Index(recheck) => {
+                    recheck.validate(store, tx)?;
+                    continue;
+                }
+                Check::Reference { .. } => continue,
+            };
             let table = match targets.entry(event.relation) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
@@ -298,19 +273,11 @@ impl DeferredChecks {
         let catalog = store.catalog()?;
         let snapshot = engine.catalog_snapshot(tx)?;
         let resolver = catalog.resolver(&snapshot).with_search_path(path);
-        let mut checked = BTreeSet::new();
         let mut affected = BTreeMap::<Oid, BTreeMap<&[u8], bool>>::new();
         for event in self.events.iter().filter(|event| selected.is_none_or(|ids| ids.contains(&event.constraint)))
             .chain(&nested.events) {
-            if !event.pending || matches!(event.check, Check::Trigger(_)) {
-                continue;
-            }
-            let Check::Reference { key, parent_change } = &event.check else {
-                if checked.insert((event.relation, event.constraint)) {
-                    event.validate_index(store, tx)?;
-                }
-                continue;
-            };
+            if !event.pending { continue; }
+            let Check::Reference { key, parent_change } = &event.check else { continue };
             affected
                 .entry(event.constraint)
                 .or_default()
@@ -357,31 +324,5 @@ impl DeferredChecks {
             }
         }
         Ok(generated)
-    }
-}
-
-impl Event {
-    fn validate_index(&self, store: &crate::RowStore, tx: &engine::Transaction) -> error::Result<()> {
-        let Check::Index { index, details, style, .. } = &self.check else { unreachable!() };
-        let engine = store.engine();
-        let catalog = store.catalog()?;
-        // Serialize final checks, then acquire a fresh snapshot. Two concurrent
-        // transactions must not both validate against an absent committed key.
-        catalog.lock_relation(&engine.catalog_transaction(tx), *index, engine::ObjectLockMode::Exclusive, false)?;
-        let snapshot = engine.catalog_snapshot(tx)?;
-        let table = catalog.key_relation(&snapshot, self.relation)?;
-        let target = table.index_target(*index)?;
-        let base = engine.read(table.leaf()?.base.tablet, &snapshot, None)?;
-        let mut rows = row_store::scan(table.codec(), &base, None, None)?;
-        let mut seen = BTreeSet::new();
-        while let Some(row) = rows.advance()? {
-            if target.constraint_key(table.codec(), row.values())?
-                .is_some_and(|key| !seen.insert(key))
-            {
-                let error = row_store::Error::DuplicateKey { tablet: target.tablet };
-                return Err(crate::diagnostic::write_failure(details, *style, error, &table, row.values()));
-            }
-        }
-        Ok(())
     }
 }

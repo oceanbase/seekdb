@@ -349,6 +349,7 @@ impl Session {
 /// Freeze the event and its caller. Deferred execution resolves the trigger
 /// by OID again so DROP, RENAME and function replacements take effect.
 pub(crate) struct AfterRow {
+    deferred: Option<catalog::Oid>,
     actor: catalog::Oid,
     event: TriggerEvent,
     old: Option<Vec<ScalarValue>>,
@@ -452,21 +453,15 @@ impl Writer<'_> {
                 }
             }
             let row = AfterRow {
+                deferred: self.session.defers_constraint(trigger.constraint, trigger.constraint_timing)
+                    .then_some(trigger.constraint),
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
                 event,
                 old: old.map(<[_]>::to_vec),
                 new: new.map(<[_]>::to_vec),
                 trigger: trigger.oid,
             };
-            if self
-                .session
-                .defers_constraint(trigger.constraint, trigger.constraint_timing)
-            {
-                self.trigger_checks
-                    .record_trigger(leaf.oid(), trigger.constraint, row);
-            } else {
-                self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));
-            }
+            self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));
         }
         if has_actions {
             self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name()));

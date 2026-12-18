@@ -109,14 +109,21 @@ impl Resolver<'_, '_> {
             .map(|c| (c.oid, c.condeferrable != 0)).collect())
     }
 
-    pub fn index_constraint_owner(self, relation: Oid, index: Oid) -> Result<Oid> {
+    pub fn index_recheck_trigger(
+        self, relation: Oid, index: Oid, replica: bool,
+    ) -> Result<Option<(Oid, String)>> {
         let mut key = self.reader.children::<Constraint>(Oid(2665), relation)?.into_iter()
             .find(|c| c.conindid == index && matches!(c.contype.as_str(), "u" | "p" | "x"))
             .ok_or(Error::InvalidCatalog)?;
+        let trigger = self.reader.children::<Trigger>(Oid(2699), key.oid)?.into_iter()
+            .find(|t| t.tgfoid == Trigger::UNIQUE_RECHECK).ok_or(Error::InvalidCatalog)?;
+        let mode = sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled)
+            .ok_or(Error::InvalidCatalog)?;
+        if !mode.enabled(replica) { return Ok(None); }
         while key.conparentid != Oid::INVALID {
             key = self.reader.require::<Constraint>(key.conparentid)?;
         }
-        Ok(key.oid)
+        Ok(Some((key.oid, trigger.tgname)))
     }
 
     /// ON CONSTRAINT names a constraint owned by the target relation. A

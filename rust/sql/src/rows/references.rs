@@ -35,6 +35,7 @@ pub(crate) struct References {
 
 #[derive(Default)]
 struct Plans {
+    indexes: Vec<Arc<super::recheck::Plan>>,
     checks: Vec<Check>,
     actions: Vec<ActionPlan>,
 }
@@ -178,6 +179,7 @@ impl References {
     pub(super) fn record(
         &mut self,
         resolver: catalog::Resolver<'_, '_>,
+        snapshot: &engine::Snapshot,
         leaf: &Relation,
         moved_root: Option<catalog::Oid>,
         old: Option<&[ScalarValue]>,
@@ -187,6 +189,14 @@ impl References {
             // A cross-partition UPDATE checks the INSERT on the destination
             // even when its key is unchanged or the UPDATE trigger is off.
             let prior = old.filter(|_| moved_root.is_none());
+            if let Some(plan) = self.plans.get(&leaf.oid()).filter(|p| !p.indexes.is_empty()) {
+                let position = snapshot.current_write_position()?;
+                for index in &plan.indexes {
+                    if let Some(row) = index.capture(leaf, row, physical_key, position)? {
+                        self.queued.push(RowEvent::Recheck(Box::new(row)));
+                    }
+                }
+            }
             for check in self.plans.get_mut(&leaf.oid()).into_iter().flat_map(|p| &mut p.checks) {
                 let name = if prior.is_some() { &check.events.check_update } else { &check.events.check_insert };
                 let Some(name) = name else { continue };
@@ -319,6 +329,10 @@ impl Writer<'_> {
         let leaves = relation.leaves().iter().filter(|_| relation.is_partitioned());
         for target in std::iter::once(relation).chain(leaves) {
             let id = target.oid();
+            if !target.is_partitioned() {
+                let indexes = super::recheck::Plan::bind(self, target)?;
+                if !indexes.is_empty() { refs.plans.entry(id).or_default().indexes = indexes; }
+            }
             for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())? {
                 let deferred = self.session.defers(&key);
                 if !target.is_partitioned() && (events.check_insert.is_some() || events.check_update.is_some()) {

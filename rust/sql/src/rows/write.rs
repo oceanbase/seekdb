@@ -371,10 +371,9 @@ impl StatementRows<'_, '_> {
         } else {
             insert().map_err(diagnostic)?
         };
-        self.writer.trigger_checks.record_indexes(self.writer.resolver, storage, &self.writer.details, self.writer.date_style)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
-        self.writer.references.record(self.writer.resolver, storage, None, None, Some((&image, physical_key)))?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some((&image, physical_key)))?;
         if !self.writer.row_actions.is_empty() {
             self.writer.apply_rules(&[], &image)?;
         }
@@ -508,7 +507,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             None
         };
-        self.writer.references.record(self.writer.resolver, storage, None, Some(row), None)?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, Some(row), None)?;
         if storage.is_system() {
             if storage.oid() != catalog::Oid(2608) { return Err(sql_error::unsupported()); }
             let key = values[storage.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
@@ -581,7 +580,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.delete(source.leaf()?, before)?;
             self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
             let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
-                self.writer.references.record(self.writer.resolver, source, Some(storage.oid()), Some(old), None)?;
+                self.writer.references.record(self.writer.resolver, self.writer.snapshot, source, Some(storage.oid()), Some(old), None)?;
                 self.writer.queue_references();
                 return Ok(false);
             };
@@ -632,8 +631,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
-        self.writer.references.record(self.writer.resolver, dest, moved.then_some(storage.oid()), Some(old), Some((&image, physical_key)))?;
-        self.writer.trigger_checks.record_indexes(self.writer.resolver, dest, &self.writer.details, self.writer.date_style)?;
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some((&image, physical_key)))?;
         self.check_view(dest, after)?;
         self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
         if moved {
