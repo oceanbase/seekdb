@@ -140,7 +140,7 @@ impl ViewMapping {
                 ),
             },
             Expr::Call {
-                function: Function::WholeRow(_),
+                function: Function::WholeRow(..),
                 ..
             } => Err("View columns that return whole-row references are not updatable."),
             _ => Err("View columns that are not columns of their base relation are not updatable."),

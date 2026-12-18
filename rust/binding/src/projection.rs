@@ -74,6 +74,9 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
+    if input.row_expression().is_some() {
+        return b"row";
+    }
     if input.exists_query().is_some() {
         return b"exists";
     }

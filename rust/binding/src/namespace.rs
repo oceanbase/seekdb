@@ -360,6 +360,18 @@ pub(crate) fn bind_outer_column(
             Err(LookupError::UnknownColumn(..)) => (),
             Err(error) => return Err(error.into()),
         }
+        if let (true, [name], Some(builtins)) = (context.catalog_types, path, catalog.builtins()) {
+            if let Some(mut row) = crate::overload::whole_row(current.namespace.tables, name.as_text(), builtins)? {
+                if let Expr::Call { function: query::Function::WholeRow(_, depth), operands, .. } = &mut row {
+                    *depth = levels;
+                    for field in operands {
+                        let Expr::Column(value) = field else { return Ok(None) };
+                        *field = Expr::OuterColumn { levels, value: value.clone() };
+                    }
+                    return Ok(Some(row));
+                }
+            }
+        }
         if let (false, [name]) = (context.catalog_types, path) {
             match output_column(current.namespace, name.as_text(), location)? {
                 OutputReference::Found(Expr::OutputRef {

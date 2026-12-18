@@ -299,7 +299,7 @@ fn filter(
             function, return_type:result, ..
         } = value
         {
-            if matches!(function, Function::WholeRow(_)) {
+            if matches!(function, Function::WholeRow(..)) {
                 let ty = resolver.format_type(result.oid(), None)?;
                 let range = sql_types::postgres::identifier::quote(range.to_owned());
                 return Ok(format!("({range}.*)::{ty}"));

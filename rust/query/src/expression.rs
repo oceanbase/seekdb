@@ -676,7 +676,7 @@ impl Expr {
     pub fn explicitly_references_column(&self, id: super::CatalogColumnId) -> bool {
         match self {
             Self::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(id),
-            Self::Call { function: crate::Function::WholeRow(_), .. } => false,
+            Self::Call { function: crate::Function::WholeRow(..), .. } => false,
             _ => self.any_child(|operand| operand.explicitly_references_column(id)),
         }
     }

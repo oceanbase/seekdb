@@ -215,7 +215,7 @@ impl PartitionMap {
                         live.clone().map(|c| c.definition.storage.id).collect()
                     });
                     for (slot, id) in ids.iter().enumerate() {
-                        if !matches!(expr, query::Expr::Call { function: query::Function::WholeRow(_), .. })
+                        if !matches!(expr, query::Expr::Call { function: query::Function::WholeRow(..), .. })
                             && expr.references_column(query::CatalogColumnId(*id)) {
                             expression_slots.insert(slot);
                         }

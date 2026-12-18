@@ -70,7 +70,7 @@ pub(crate) fn whole_row(
             .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
             .map(|column| Expr::Column(query::ColumnRef::Column(table.column_ref(column))))
             .collect();
-        return construct(Function::WholeRow(table.id), fields, oid).map(Some);
+        return construct(Function::WholeRow(table.id, 0), fields, oid).map(Some);
     }
     Ok(None)
 }
@@ -137,7 +137,7 @@ pub(crate) fn bind_json_rows(
         if keys && i % 2 == 0 {
             continue;
         }
-        let Expr::Call { function: Function::WholeRow(id), return_type, operands, .. } = value else {
+        let Expr::Call { function: Function::WholeRow(id, 0), return_type, operands, .. } = value else {
             continue;
         };
         if return_type.oid() != Oid::RECORD {

@@ -500,7 +500,7 @@ impl<'a> Lowering<'a> {
                 inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
             },
             Expr::Call {
-                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_), operands, ..
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..), operands, ..
             } => PhysicalExprKind::Record {
                 inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                 types: operands
@@ -662,7 +662,7 @@ impl<'a> Lowering<'a> {
             // Row IS NULL and IS NOT NULL test each field. A row with
             // both null and non-null fields satisfies neither predicate.
             Predicate::NullTest {
-                operand: Expr::Call { function: query::Function::WholeRow(_) | query::Function::Record, operands, .. },
+                operand: Expr::Call { function: query::Function::WholeRow(..) | query::Function::Record, operands, .. },
                 negated,
             } if !operands.is_empty() => {
                 let fields = operands.iter().map(|field| {

@@ -279,7 +279,11 @@ impl<C: Catalog> Context<'_, C> {
                     ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
                         if left.sql_type().is_some_and(|ty| {
-                            ty.is_composite() && right.sql_type().as_ref() == Some(&ty)
+                            let operand = match &*right {
+                                Expr::Quantified { query, .. } => query.as_ref(),
+                                _ => &*right,
+                            };
+                            ty.is_composite() && operand.sql_type().as_ref() == Some(&ty)
                         }) => {}
                     _ => self.comparison(*operator, left, std::slice::from_ref(right))?,
                 }
@@ -440,11 +444,11 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
-            Function::WholeRow(relation) if !self.row_expression => {
+            Function::WholeRow(relation, levels) if !self.row_expression => {
                 // Persist the range-table identity, not a snapshot of the
                 // attributes. The row type is the stable dependency even
                 // after CREATE OR REPLACE VIEW adds output columns.
-                let Some(Slot::Base(oid)) = self.scope(0)?.slots.get(relation.0) else {
+                let Some(Slot::Base(oid)) = self.scope(levels)?.slots.get(relation.0) else {
                     return Err(Error::InvalidDefinition);
                 };
                 let source = &self.relations[oid];
@@ -454,13 +458,16 @@ impl<C: Catalog> Context<'_, C> {
                 *operands = match self.direction {
                     Direction::Store => Box::default(),
                     Direction::Load if operands.is_empty() => source.attributes.range(1..)
-                        .map(|(_, (id, ty))| Ok(Expr::Column(ColumnRef::Column(Var {
-                            relation,
-                            identity: ColumnIdentity::Catalog(*id),
-                            column_type: sql_types::ColumnDesc::new(ty.clone(), true),
-                            width: catalog_types::ColumnWidth::Default,
-                            generated: false,
-                        }))))
+                        .map(|(_, (id, ty))| {
+                            let value = ColumnRef::Column(Var {
+                                relation,
+                                identity: ColumnIdentity::Catalog(*id),
+                                column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+                                width: catalog_types::ColumnWidth::Default,
+                                generated: false,
+                            });
+                            Ok(if levels == 0 { Expr::Column(value) } else { Expr::OuterColumn { value, levels } })
+                        })
                         .collect::<Result<_, _>>()?,
                     Direction::Load => return Err(Error::InvalidDefinition),
                 };
@@ -470,7 +477,7 @@ impl<C: Catalog> Context<'_, C> {
             // Anonymous ROW constructors have no persistent attribute numbers.
             // Their operands are still walked and checked below.
             Function::Record if result.builtin() == Some(Oid::TEXT) => {}
-            Function::Record | Function::RecordLiteral | Function::WholeRow(_) => {
+            Function::Record | Function::RecordLiteral | Function::WholeRow(..) => {
                 if result.builtin().is_some() {
                     return Err(Error::Unsupported);
                 }

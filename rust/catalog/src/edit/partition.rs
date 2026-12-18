@@ -162,9 +162,9 @@ impl CatalogEdit<'_> {
             // Whole-row references depend on the row type, not on each
             // field independently. Explicit ROW constructors keep column edges.
             let specific = if expressions.iter().any(|e| matches!(e,
-                query::Expr::Call { function: query::Function::WholeRow(_), .. })) {
+                query::Expr::Call { function: query::Function::WholeRow(..), .. })) {
                 let named: Vec<_> = expressions.iter().filter(|e| !matches!(e,
-                    query::Expr::Call { function: query::Function::WholeRow(_), .. })).cloned().collect();
+                    query::Expr::Call { function: query::Function::WholeRow(..), .. })).cloned().collect();
                 Some(if named.is_empty() {
                     Default::default()
                 } else {

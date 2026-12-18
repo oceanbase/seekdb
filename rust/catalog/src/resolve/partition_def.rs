@@ -63,7 +63,7 @@ impl Resolver<'_, '_> {
             .into_iter()
             .map(|key| {
                 let whole_row = matches!(&key.source, KeyDefinition::Expression(query::Expr::Call {
-                    function: query::Function::WholeRow(_), ..
+                    function: query::Function::WholeRow(..), ..
                 }));
                 let (name, ty, wrap) = match key.source {
                     KeyDefinition::Column(number) => {

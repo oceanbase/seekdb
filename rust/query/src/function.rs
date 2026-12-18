@@ -35,7 +35,8 @@ pub enum Function {
     Range,
     /// Text fields retain their original input, unlike typed ROW arguments.
     RecordLiteral,
-    WholeRow(crate::RelationIndex),
+    /// Relation slot and number of enclosing scopes to cross.
+    WholeRow(crate::RelationIndex, usize),
     /// Evaluate a virtual value only for a present outer-join input row.
     NullExtend,
     Cast,

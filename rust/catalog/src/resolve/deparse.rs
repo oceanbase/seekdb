@@ -520,7 +520,17 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 break;
             }
         }
-        self.expr(cell)
+        self.row_field(cell)
+    }
+
+    fn row_field(&mut self, cell: &'a Expr) -> Result<String> {
+        let field = self.expr(cell)?;
+        if self.pretty {
+            if let Expr::Call { function: Function::WholeRow(..), return_type, .. } = cell {
+                return Ok(format!("{field}::{}", self.resolver.format_type(return_type.oid(), None)?));
+            }
+        }
+        Ok(field)
     }
 
     fn source(&mut self, id: SourceId) -> Result<String> {
@@ -554,9 +564,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         self.joins.pop();
                         format!("({body})")
                     }
-                    RangeTableEntry::Derived { query, .. } if self.pretty => {
+                    RangeTableEntry::Derived { query, lateral, .. } if self.pretty => {
                         let body = self.select(query, None)?.replace('\n', "\n        ");
-                        format!("( {body})")
+                        let prefix = if *lateral { "LATERAL " } else { "" };
+                        format!("{prefix}( {body})")
                     }
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
                     RangeTableEntry::Values { column_types, cells, .. } => {
@@ -826,7 +837,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let mut terms = Vec::with_capacity(filters.len());
         for filter in filters {
             let text = self.predicate(filter)?;
-            if self.pretty && matches!(filter, Predicate::Compare { .. } | Predicate::NullTest { .. }) {
+            if self.pretty && matches!(filter, Predicate::Compare { .. } | Predicate::NullTest { .. })
+                && !matches!(filter, Predicate::Compare { right: Expr::Quantified { .. }, .. })
+            {
                 if let Some(body) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
                     terms.push(body.to_owned());
                     continue;
@@ -884,7 +897,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Compare { left, right, operator, .. } => {
                 let lhs = self.comparison_arg(left, right)?;
                 let rhs = self.comparison_arg(right, left)?;
-                format!("({lhs} {} {rhs})", self.comparison_symbol(*operator)?)
+                let op = self.comparison_symbol(*operator)?;
+                if self.pretty && op == "=" && matches!(right, Expr::Quantified { any: true, .. }) {
+                    format!("({lhs} IN {})", rhs.strip_prefix("ANY ").ok_or(Error::InvalidCatalog)?)
+                } else {
+                    format!("({lhs} {op} {rhs})")
+                }
             }
             NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } if self.pretty => format!("{}(EXISTS {})", not(*negated), self.expr(query)?),
@@ -1039,18 +1057,20 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::NullExtend => self.expr(operands.get(1).ok_or(Error::InvalidCatalog)?)?,
                 Function::Range => format!("{}({})", self.resolver.format_type(result.oid(), None)?, self.args(operands)?),
                 Function::Record if result.builtin() == Some(sql_types::Oid::TEXT) => format!("ROW({})", self.args(operands)?),
-                Function::Record | Function::RecordLiteral => format!("ROW({})::{}", self.args(operands)?,
-                    self.resolver.format_type(result.oid(), None)?),
-                Function::WholeRow(_) if self.expand_rows => format!("ROW({})", self.args(operands)?),
-                Function::WholeRow(relation) => {
+                Function::Record | Function::RecordLiteral => {
+                    let fields = operands.iter().map(|field| self.row_field(field)).collect::<Result<Vec<_>>>()?;
+                    format!("ROW({})::{}", fields.join(", "), self.resolver.format_type(result.oid(), None)?)
+                }
+                Function::WholeRow(..) if self.expand_rows => format!("ROW({})", self.args(operands)?),
+                Function::WholeRow(relation, levels) => {
                     // Partition and index expressions have a row descriptor,
                     // but no query scope or range-table aliases.
                     if self.fields.is_none() {
-                        if let Some(alias) = self.alias(0, relation.0)? {
+                        if let Some(alias) = self.alias(*levels, relation.0)? {
                             return Ok(format!("{alias}.*"));
                         }
                         if self.pretty {
-                            if let Some(RangeTableEntry::Table(table)) = self.scope(0)?.relations.get(relation.0) {
+                            if let Some(RangeTableEntry::Table(table)) = self.scope(*levels)?.relations.get(relation.0) {
                                 if let Some(alias) = &table.alias {
                                     return Ok(format!("{}.*", display_name(alias, true)?));
                                 }

@@ -250,6 +250,7 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some(path) = (if context.catalog_types {
             node.column_path().filter(|path| (1..=3).contains(&path.len()))
+                .or_else(|| node.wildcard_path().filter(|p| depth > 0 && p.len() == 1))
         } else { ordinary_column_path(node, context.hidden_rowid_visible) })
             .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node, context.hidden_rowid_visible)).flatten())
         {

@@ -301,7 +301,7 @@ impl Attribute {
             atttypmod: ty.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen: ty.builtin().map_or(-1, |t| i64::from(t.len_bytes())),
-            attstorage: ty.builtin().map_or("p", |t| t.storage()).into(),
+            attstorage: ty.builtin().map_or(if ty.is_composite() { "x" } else { "p" }, |t| t.storage()).into(),
             attcompression: String::new(),
             attstattarget: None,
             attoptions: None,

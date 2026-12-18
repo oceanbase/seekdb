@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE pair_src(a int, b int);
+INSERT INTO pair_src VALUES (1,2),(3,4);
+CREATE VIEW lateral_pairs AS SELECT * FROM pair_src p, LATERAL(VALUES(p)) s;
+CREATE VIEW retained_pairs AS SELECT * FROM pair_src p WHERE p IN (VALUES(p));
+--kill
+--start
+SELECT * FROM lateral_pairs ORDER BY a;
+SELECT * FROM retained_pairs ORDER BY a;
+DROP VIEW retained_pairs, lateral_pairs;
+DROP TABLE pair_src;
