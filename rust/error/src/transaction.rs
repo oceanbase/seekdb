@@ -27,6 +27,8 @@ pub enum Failure {
     Deadlock,
     #[error("stale write")]
     StaleWrite,
+    #[error("could not serialize access due to read/write dependencies among transactions")]
+    Serialization,
     #[error("stale schema")]
     StaleSchema,
     #[error("duplicate key at batch offset {row}")]

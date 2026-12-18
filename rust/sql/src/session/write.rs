@@ -1254,7 +1254,8 @@ impl Session {
                 }
                 Err(ref error)
                     if transaction_failure(error) == Some(StaleWrite)
-                        && (implicit || txn.isolation() == Isolation::ReadCommitted)
+                        && (txn.isolation() == Isolation::ReadCommitted
+                            || implicit && txn.isolation() == Isolation::RepeatableRead)
                         && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
                     if implicit && transaction_failure(error) == Some(StaleSchema)
@@ -1273,7 +1274,7 @@ impl Session {
                 }
                 result => return result,
             }
-            if implicit {
+            if implicit && txn.isolation() != Isolation::Serializable {
                 engine.refresh_retry_snapshot(&txn)?;
             }
         })();

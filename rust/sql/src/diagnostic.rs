@@ -637,6 +637,10 @@ fn transaction(failure: Failure) -> Diagnostic {
             SqlState::SERIALIZATION_FAILURE,
             "transaction snapshot was invalidated",
         ),
+        Serialization => (
+            SqlState::SERIALIZATION_FAILURE,
+            "could not serialize access due to read/write dependencies among transactions",
+        ),
         Deadlock => (SqlState::DEADLOCK_DETECTED, "deadlock detected"),
         CommitUnknown => (
             SqlState::STATEMENT_COMPLETION_UNKNOWN,

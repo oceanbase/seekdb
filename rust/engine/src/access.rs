@@ -27,6 +27,7 @@ use crate::{
 pub enum Isolation {
     ReadCommitted,
     RepeatableRead,
+    Serializable,
 }
 
 impl Isolation {
@@ -34,6 +35,7 @@ impl Isolation {
         match self {
             Self::ReadCommitted => transaction::Isolation::ReadCommitted,
             Self::RepeatableRead => transaction::Isolation::RepeatableRead,
+            Self::Serializable => transaction::Isolation::Serializable,
         }
     }
 }
@@ -106,6 +108,7 @@ impl Transaction {
         match self.0.isolation() {
             transaction::Isolation::ReadCommitted => Isolation::ReadCommitted,
             transaction::Isolation::RepeatableRead => Isolation::RepeatableRead,
+            transaction::Isolation::Serializable => Isolation::Serializable,
         }
     }
 

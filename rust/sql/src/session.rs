@@ -1390,6 +1390,7 @@ impl Session {
             TransactionIsolation::Default => None,
             TransactionIsolation::ReadCommitted => Some(Isolation::ReadCommitted),
             TransactionIsolation::RepeatableRead => Some(Isolation::RepeatableRead),
+            TransactionIsolation::Serializable => Some(Isolation::Serializable),
             _ => return Err(sql_error::unsupported()),
         };
         match settings.scope {
@@ -1552,6 +1553,7 @@ fn transaction_isolation(isolation: ConfigIsolation) -> Isolation {
     match isolation {
         ConfigIsolation::ReadCommitted => Isolation::ReadCommitted,
         ConfigIsolation::RepeatableRead => Isolation::RepeatableRead,
+        ConfigIsolation::Serializable => Isolation::Serializable,
     }
 }
 
@@ -1559,6 +1561,7 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     match isolation {
         Isolation::ReadCommitted => ConfigIsolation::ReadCommitted,
         Isolation::RepeatableRead => ConfigIsolation::RepeatableRead,
+        Isolation::Serializable => ConfigIsolation::Serializable,
     }
 }
 

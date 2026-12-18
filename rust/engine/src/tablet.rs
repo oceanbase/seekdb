@@ -428,6 +428,7 @@ impl TabletRead {
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
+        self.overlay.observe_range(&range);
         let live = self
             .overlay
             .read_live_changes(&[])

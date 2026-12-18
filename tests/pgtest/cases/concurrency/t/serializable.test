@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE shifts (id int PRIMARY KEY, on_call bool);
+INSERT INTO shifts VALUES (1,true),(2,true);
+--connect peer
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT count(*) AS available FROM shifts WHERE on_call;
+--switch default
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SHOW transaction_isolation;
+SELECT count(*) AS available FROM shifts WHERE on_call;
+UPDATE shifts SET on_call=false WHERE id=1;
+--switch peer
+UPDATE shifts SET on_call=false WHERE id=2;
+--switch default
+COMMIT;
+--switch peer
+--error 40001
+COMMIT;
+SELECT id FROM shifts WHERE on_call;
+BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;
+SELECT count(*) AS before_change FROM shifts;
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+INSERT INTO shifts VALUES(3,true);
+COMMIT;
+--switch peer
+SELECT count(*) AS pinned FROM shifts;
+COMMIT;
+SELECT count(*) AS after_change FROM shifts;
+--disconnect peer
+--switch default
+DROP TABLE shifts;

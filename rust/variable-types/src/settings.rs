@@ -249,7 +249,7 @@ impl Key {
 
     pub fn choices(self) -> Option<&'static [&'static str]> {
         match self {
-            Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read"]),
+            Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
@@ -442,6 +442,7 @@ impl Key {
 pub enum Isolation {
     ReadCommitted,
     RepeatableRead,
+    Serializable,
 }
 
 impl Isolation {
@@ -449,6 +450,7 @@ impl Isolation {
         match self {
             Self::ReadCommitted => "READ-COMMITTED",
             Self::RepeatableRead => "REPEATABLE-READ",
+            Self::Serializable => "SERIALIZABLE",
         }
     }
 }
@@ -581,6 +583,7 @@ impl Kind {
                 Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
                     "READ-COMMITTED" => Isolation::ReadCommitted,
                     "REPEATABLE-READ" => Isolation::RepeatableRead,
+                    "SERIALIZABLE" => Isolation::Serializable,
                     _ => return None,
                 })
             }

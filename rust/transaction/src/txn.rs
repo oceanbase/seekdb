@@ -21,6 +21,7 @@ use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
 mod parallel;
 mod statement;
+mod serializable;
 mod directory;
 mod xid;
 pub use xid::TransactionIds;
@@ -155,6 +156,7 @@ pub struct TransactionActivity {
 pub enum Isolation {
     ReadCommitted,
     RepeatableRead,
+    Serializable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -499,6 +501,7 @@ impl Drop for SnapshotReservation {
 
 #[derive(Clone)]
 struct SnapshotTransaction {
+    serial: Option<Arc<serializable::Tracking>>,
     visibility: Arc<TxVisibility>,
     read: Arc<Mutex<TransactionReadState>>,
 }
@@ -769,6 +772,10 @@ impl Snapshot {
         Ok(Some(read))
     }
 
+    fn serial(&self) -> Option<&serializable::Tracking> {
+        self.handles.transaction.as_ref()?.serial.as_deref()
+    }
+
     fn view_for(&self, tablet: TabletId) -> ReadView {
         let mut view = self.view;
         if let Some(branch) = &self.branch {
@@ -846,6 +853,14 @@ impl PrefetchedScan {
 }
 
 impl PhysicalReadLease {
+    /// Physical scans can be satisfied entirely from a persisted base.
+    /// Record the requested bounds before looking for resident changes.
+    pub fn observe_range(&self, range: &ScanRange<'_>) {
+        if let Some(serial) = self.snapshot.serial() {
+            serial.scan(self.tablet, range);
+        }
+    }
+
     /// Column IDs requested by the SQL reader. Reconstructed images need
     /// only supply the requested fields.
     pub fn set_projection(&mut self, ids: &[u32]) {
@@ -930,6 +945,7 @@ impl PhysicalReadLease {
         if empty_range(&range)? {
             return Ok((0, true));
         }
+        self.observe_range(&range);
         Ok(state.rows.count_visible_rows(
             self.tablet,
             self.snapshot.view_for(self.tablet),
@@ -949,6 +965,9 @@ impl PhysicalReadLease {
             return Ok(Some(0));
         }
         state.require_physical_coverage(self.tablet, self.coverage)?;
+        if let Some(serial) = self.snapshot.serial() {
+            serial.table(self.tablet);
+        }
         Ok(state.rows.estimate_live_rows(
             self.tablet,
             self.snapshot.view_for(self.tablet),
@@ -970,6 +989,9 @@ impl PhysicalReadLease {
             return Err(Error::PhysicalMergeRequired);
         }
         state.require_physical_coverage(self.tablet, Some(coverage))?;
+        if let Some(serial) = self.snapshot.serial() {
+            serial.table(self.tablet);
+        }
         state.rows.count_uncovered_row_delta(
             self.tablet, self.snapshot.view_for(self.tablet), coverage, version_budget,
         )
@@ -1302,6 +1324,7 @@ impl TxVisibility {
 
 #[derive(Default)]
 struct TransactionWorkspace {
+    serial: Option<Arc<serializable::Tracking>>,
     // The first relation read before any savepoint can live with the owner.
     // Only an exclusive requester needs to inspect these slots.
     first_relation: AtomicU64,
@@ -1609,6 +1632,7 @@ pub(crate) struct State {
 // so lock release and publication stay atomic for readers and waiters.
 #[derive(Default)]
 struct LiveState {
+    serializable: Arc<Mutex<serializable::History>>,
     index_builds: BTreeMap<TabletId, Mutex<BTreeSet<Vec<u8>>>>,
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
@@ -1768,7 +1792,7 @@ impl State {
         }
 
         let read_version = statement_version.or_else(|| {
-            if tx.isolation == Isolation::RepeatableRead {
+            if tx.isolation != Isolation::ReadCommitted {
                 self.transactions[&tx.id].read_state().version()
             } else {
                 None
@@ -2364,6 +2388,7 @@ impl Reader {
             handles: SnapshotHandles::Owned(SnapshotAccess {
                 reader: Arc::clone(self),
                 transaction: transaction.map(|entry| SnapshotTransaction {
+                    serial: entry.workspace().serial.clone(),
                     visibility: Arc::clone(&entry.visibility),
                     read: Arc::clone(&entry.workspace().read),
                 }),
@@ -2420,6 +2445,9 @@ impl Reader {
             return Ok(vec![None; keys.len()]);
         }
         state.require_physical_coverage(tablet, None)?;
+        if let Some(serial) = snapshot.serial() {
+            serial.points(tablet, keys);
+        }
         let view = snapshot.view_for(tablet);
         state.rows.get_many(tablet, view, keys)
     }
@@ -2438,6 +2466,9 @@ impl Reader {
             return Ok(None);
         }
         state.require_physical_coverage(tablet, coverage)?;
+        if let Some(serial) = snapshot.serial() {
+            serial.points(tablet, keys);
+        }
         let view = snapshot.view_for(tablet);
         state.rows.point_changes(tablet, view, keys, coverage, projection).map(Some)
     }
@@ -2497,6 +2528,9 @@ impl Reader {
             });
         }
         let borrow = ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker());
+        if let Some(serial) = snapshot.serial() {
+            serial.scan(tablet, &range);
+        }
         let rows = state.rows.scan_borrowed(tablet, snapshot.view_for(tablet), range, projection, coverage)?;
         drop(state);
         Ok(BorrowedScanPage { rows, _borrow: borrow })
@@ -2531,6 +2565,9 @@ impl Reader {
         state.require_physical_coverage(tablet, coverage)?;
         if empty_range(&range)? {
             return Ok(Vec::new());
+        }
+        if let Some(serial) = snapshot.serial() {
+            serial.scan(tablet, &range);
         }
         state.rows.scan(tablet, snapshot.view_for(tablet), range, coverage, project)
     }
@@ -2745,6 +2782,9 @@ fn release_decision_resources(
     entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
     let mut retired = entry.workspace.take();
     if let Some(workspace) = retired.as_mut() {
+        if let Some(serial) = &workspace.serial {
+            serial.finish(outcome);
+        }
         if let Some(deadline) = workspace.deadline {
             deadlines.remove(deadline, id);
         }
@@ -3691,6 +3731,8 @@ impl Engine {
                 let entry = TxEntry {
                     workspace: OnceLock::from(Box::new(TransactionWorkspace {
                         client_id, explicit, read_only, deadline,
+                        serial: (isolation == Isolation::Serializable)
+                            .then(|| serializable::Tracking::new(id, &state.live.serializable)),
                         ..TransactionWorkspace::default()
                     })),
                     ..TxEntry::new(id)
@@ -3702,6 +3744,7 @@ impl Engine {
                         (Arc::downgrade(pin), Arc::new(SnapshotAccess {
                             reader: Arc::clone(&self.reader),
                             transaction: Some(SnapshotTransaction {
+                                serial: None,
                                 visibility: Arc::clone(&entry.visibility),
                                 read: Arc::clone(&entry.workspace().read),
                             }),
@@ -3874,7 +3917,13 @@ impl Engine {
             return Ok(false);
         }
         drop(read);
-        state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?.workspace_mut().read_only = read_only;
+        let serial = state.live.serializable.clone();
+        let workspace = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?.workspace_mut();
+        workspace.read_only = read_only;
+        if isolation != tx.isolation {
+            workspace.serial = (isolation == Isolation::Serializable)
+                .then(|| serializable::Tracking::new(tx.id, &serial));
+        }
         drop(operation);
         tx.isolation = isolation;
         tx.read_only = read_only;
@@ -3911,7 +3960,7 @@ impl Engine {
             }
             let state = self.reader.state.read().unwrap();
             state.running()?;
-            self.pin_repeatable_read(&state, tx)?;
+            self.pin_transaction_snapshot(&state, tx)?;
             let mut snapshot = self.snapshot_locked(&state, transaction)?;
             if matches!(*operation, TransactionOperation::Unmodified(_))
                 && tx.isolation == Isolation::ReadCommitted &&
@@ -3951,13 +4000,18 @@ impl Engine {
         Ok(self.wal.applied_tail().map_err(Error::Wal)?.prev_scn)
     }
 
-    fn pin_repeatable_read(&self, state: &State, tx: &Transaction) -> Result<()> {
-        if tx.isolation == Isolation::RepeatableRead {
+    fn pin_transaction_snapshot(&self, state: &State, tx: &Transaction) -> Result<()> {
+        if tx.isolation != Isolation::ReadCommitted {
             let entry = &state.transactions[&tx.id];
             if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            entry.read_state().reservation.get_or_insert_with(|| self.reader.current_pin(state));
+            entry.read_state().reservation.get_or_insert_with(|| {
+                if let Some(serial) = &entry.workspace().serial {
+                    serial.pin();
+                }
+                self.reader.current_pin(state)
+            });
         }
         Ok(())
     }
@@ -4002,7 +4056,7 @@ impl Engine {
                 return Err(Error::Finished);
             }
             let read = entry.read_state();
-            if tx.isolation == Isolation::RepeatableRead {
+            if tx.isolation != Isolation::ReadCommitted {
                 let pin = read.reservation.as_ref().ok_or(Error::InvalidSnapshot)?;
                 view.version = pin.version;
                 pinned = Some(Arc::clone(pin));
@@ -4421,7 +4475,7 @@ impl Engine {
                 state.rows.ensure_tablet(tablet);
             };
             state.running()?;
-            self.pin_repeatable_read(&state, tx)?;
+            self.pin_transaction_snapshot(&state, tx)?;
             let access = state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
                 if mutations.iter().any(|row| locks.get(row.key()).and_then(|owners| owners.conflicting_owner(tx.id, RowLockMode::NoKeyUpdate)).is_some()) {
@@ -4454,8 +4508,9 @@ impl Engine {
                 }
             }
             let visibility = Arc::clone(&entry.visibility);
+            let serial = entry.workspace().serial.clone();
             let read_version = statement_version.or(match tx.isolation {
-                Isolation::RepeatableRead => reserved_version,
+                Isolation::RepeatableRead | Isolation::Serializable => reserved_version,
                 Isolation::ReadCommitted => None,
             });
             let view = ReadView {
@@ -4542,6 +4597,9 @@ impl Engine {
                     drop(redo);
                     visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
                     visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
+                    if let Some(tracking) = serial {
+                        tracking.write(tablet, first, mutations.iter().map(|row| row.key()));
+                    }
                     if let Some(affected) = affected_rows { *affected = *count; }
                     return Ok(log::UndoRange { after: first - 1, through });
                 }
@@ -4618,6 +4676,9 @@ impl Engine {
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         entry.sequence = through;
         entry.part = last_part;
+        if let Some(serial) = &entry.workspace().serial {
+            serial.write(tablet, first, mutations.iter().map(|row| row.key()));
+        }
         entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
         drop(state);
         self.check_append(apply.mark_applied())?;
@@ -5028,7 +5089,7 @@ impl Engine {
         self.reader.check_owner(&tx.owner)?;
         {
             let mut operation = tx.operation.state.lock().unwrap();
-            if matches!(*operation, TransactionOperation::Unmodified(_)) {
+            if tx.isolation != Isolation::Serializable && matches!(*operation, TransactionOperation::Unmodified(_)) {
                 self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
                 let state = self.reader.state.read().unwrap();
                 state.running()?;
@@ -5235,6 +5296,9 @@ impl Engine {
                         drop(state);
                         return Err(self.handle_append_error(error));
                     }
+                    if let Some(serial) = &entry.workspace().serial {
+                        serial.admit()?;
+                    }
                     let outcome = Outcome::Committed { version: state.latest_version };
                     if entry.visibility.exposed.load(Ordering::Acquire) {
                         state.finish_xid(id);
@@ -5275,7 +5339,11 @@ impl Engine {
         notify: impl FnOnce(Result<Outcome>) + Send + 'static,
     ) -> Result<bool> {
         self.reader.check_owner(&tx.owner)?;
-        if matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_)) {
+        // Serializable admission can fail. Retain ownership until the
+        // ordinary commit path checks predicates before submitting to WAL.
+        if tx.isolation == Isolation::Serializable
+            || matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_))
+        {
             return Ok(false);
         }
         let mut operation = self.lock_active_operation(tx)?;
@@ -5332,9 +5400,15 @@ impl Engine {
         payload: Vec<u8>,
         register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
     ) -> Result<T> {
-        let mut records = self.reader.state.read().unwrap().buffered_records(id);
+        let (mut records, serial) = {
+            let state = self.reader.state.read().unwrap();
+            (state.buffered_records(id), state.transactions[&id].workspace().serial.clone())
+        };
         let result = {
             let _admission = self.commit_admission.lock().unwrap();
+            if let Some(serial) = serial {
+                serial.admit()?;
+            }
             let on_error = |error| self.handle_append_error(error);
             let ticket = if records.is_empty() {
                 self.enqueue(payload, 0, on_error)?.into()

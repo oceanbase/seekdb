@@ -1,0 +1,23 @@
+default_transaction_isolation
+serializable
+available
+0
+available
+0
+id	occupied
+11	t
+occupied
+t
+occupied
+t
+occupied
+f
+existing
+1
+existing
+1
+id	occupied
+11	f
+13	t
+id
+1

@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -643,5 +644,53 @@ func TestJoinMethods(t *testing.T) {
 	}
 	if _, err := c.Exec(ctx, "rollback").ReadAll(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Both contenders have already read both rows and changed disjoint rows
+// when the two commits race. Exactly one decision may reach durable storage.
+func TestSerializableCommits(t *testing.T) {
+	ctx, a := connect(t)
+	_, b := connect(t)
+	run := func(c *pgconn.PgConn, sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(a, "create table counters(k int primary key, n int); insert into counters values (1,0),(2,0)")
+	defer run(a, "drop table counters")
+	run(b, "set synchronous_commit=off")
+	const begin = "begin isolation level serializable; select sum(n) from counters; "
+	for round := 0; round < 8; round++ {
+		run(a, begin+"update counters set n=n+1 where k=1")
+		run(b, begin+"update counters set n=n+1 where k=2")
+		start := make(chan struct{})
+		errorsSeen := make(chan error, 2)
+		for _, conn := range []*pgconn.PgConn{a, b} {
+			go func(c *pgconn.PgConn) {
+				<-start
+				_, err := c.Exec(ctx, "commit").ReadAll()
+				errorsSeen <- err
+			}(conn)
+		}
+		close(start)
+		failed := 0
+		for _, err := range []error{<-errorsSeen, <-errorsSeen} {
+			if err != nil {
+				var pg *pgconn.PgError
+				if !errors.As(err, &pg) || pg.Code != "40001" {
+					t.Fatal(err)
+				}
+				failed++
+			}
+		}
+		if failed != 1 {
+			t.Fatalf("round %d had %d serialization failures", round, failed)
+		}
+	}
+	result := a.ExecParams(ctx, "select sum(n) from counters", nil, nil, nil, nil).Read()
+	if result.Err != nil || len(result.Rows) != 1 || string(result.Rows[0][0]) != "8" {
+		t.Fatalf("expected exactly eight changes, got %q (%v)", result.Rows, result.Err)
 	}
 }

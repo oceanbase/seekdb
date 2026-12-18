@@ -26,7 +26,7 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        self.pin_repeatable_read(&state, tx)?;
+        self.pin_transaction_snapshot(&state, tx)?;
         let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
         let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
@@ -441,6 +441,9 @@ impl Engine {
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         if after < through {
             entry.undo(after, through);
+            if let Some(serial) = &entry.workspace().serial {
+                serial.rollback(after);
+            }
         }
         if let Some(part) = part {
             entry.part = part;

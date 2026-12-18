@@ -21,7 +21,7 @@ read committed
 min_val	max_val	boot_val	reset_val
 0	2147483647	0	0
 enumvals
-{"read committed","repeatable read"}
+{"read committed","repeatable read",serializable}
 current_setting
 UTC
 TimeZone
