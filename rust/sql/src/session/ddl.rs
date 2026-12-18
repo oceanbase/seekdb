@@ -298,7 +298,7 @@ impl Session {
 
     fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-            .with_relation_use(self)
+            .with_relation_use(&self.activity)
             .with_search_path(self.search_path())
             .as_role(catalog::Oid(self.execution_settings().current_role())))
     }
@@ -355,13 +355,13 @@ impl Session {
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
         let mut changes = None;
-        let reply = self.constraints.attempt(|| {
+        let reply = self.activity.constraints.attempt(|| {
             self.instance.engine().with_savepoint(tx, || {
                 self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
             })
         })?;
         *settings = changes;
-        self.deferred.finish_command(pending, &self.constraints);
+        self.deferred.finish_command(pending, &self.activity.constraints);
         Ok(reply)
     }
 

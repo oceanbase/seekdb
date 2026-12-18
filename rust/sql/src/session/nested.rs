@@ -24,6 +24,14 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 use values::ScalarValue;
 
+/// A DDL operation checks both the relation stack and the transaction's
+/// deferred events. It needs no access to the rest of the session.
+#[derive(Default)]
+pub(crate) struct RelationActivity {
+    active: RefCell<Vec<catalog::Oid>>,
+    pub(crate) constraints: crate::rows::ConstraintEvents,
+}
+
 /// A user function may re-enter arbitrarily many commands. Keep the
 /// relation stack, never a borrow of the stack, across those calls.
 pub(crate) struct ActiveRelation<'a>(&'a RefCell<Vec<catalog::Oid>>);
@@ -36,14 +44,14 @@ impl Drop for ActiveRelation<'_> {
 
 impl Session {
     pub(crate) fn use_relation(&self, oid: catalog::Oid) -> ActiveRelation<'_> {
-        self.active_relations.borrow_mut().push(oid);
-        ActiveRelation(&self.active_relations)
+        self.activity.active.borrow_mut().push(oid);
+        ActiveRelation(&self.activity.active)
     }
 }
 
-impl ddl::RelationUse for Session {
+impl ddl::RelationUse for RelationActivity {
     fn is_active(&self, oid: catalog::Oid) -> bool {
-        self.active_relations.borrow().contains(&oid)
+        self.active.borrow().contains(&oid)
     }
 
     fn has_pending(&self, oid: catalog::Oid) -> bool {
@@ -86,7 +94,7 @@ impl<'a> NestedSql<'a> {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
             let mut read_version = None;
-            let attempt: error::Result<_> = self.session.constraints.attempt(|| {
+            let attempt: error::Result<_> = self.session.activity.constraints.attempt(|| {
                 let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
                 read_version = Some(access.snapshot.version());
                 access.transition_tables = self.relations;

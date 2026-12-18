@@ -222,7 +222,7 @@ impl AfterQueue {
     /// invoking the first immediate trigger of this generation.
     fn prepare_round(&mut self, writer: &Writer<'_>) -> error::Result<()> {
         let session = writer.session;
-        let constraints = &session.constraints;
+        let constraints = &session.activity.constraints;
         let mut snapshot = None;
         let mut locked = BTreeSet::new();
         let separate = self.events.extract_if(.., |event| match event {

@@ -1219,7 +1219,7 @@ impl Session {
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
             let mut read_version = None;
-            let attempt = self.constraints.attempt(|| {
+            let attempt = self.activity.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
                 read_version = Some(access.snapshot.version());
                 access.statement_settings = Some(&changes);
@@ -1247,7 +1247,7 @@ impl Session {
             drop(statement);
             if attempt.is_ok() {
                 successful_settings = changes.into_inner();
-                self.deferred.finish_command(pending, &self.constraints);
+                self.deferred.finish_command(pending, &self.activity.constraints);
             }
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
@@ -1305,7 +1305,7 @@ impl Session {
         if implicit && result.is_ok() {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
-            self.constraints = Default::default();
+            self.activity.constraints = Default::default();
             if let Err(error) = ready.and_then(|drops| self.drop_temporary_tables(&txn, &drops)) {
                 let _ = engine.abort(&txn);
                 return Err(error);
@@ -1337,7 +1337,7 @@ impl Session {
                 }
                 return Err(error.into());
             }
-            self.constraints = Default::default();
+            self.activity.constraints = Default::default();
             self.deferred = Default::default();
         } else {
             self.active = Some(txn);

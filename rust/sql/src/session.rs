@@ -226,8 +226,7 @@ pub struct Session {
     trigger_depth: std::cell::Cell<i32>,
     trigger_conditions: trigger::Conditions,
     execution_roles: authorization::ExecutionRoles,
-    active_relations: std::cell::RefCell<Vec<catalog::Oid>>,
-    pub(crate) constraints: crate::rows::ConstraintEvents,
+    pub(crate) activity: nested::RelationActivity,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -287,8 +286,7 @@ impl Session {
             trigger_depth: Default::default(),
             trigger_conditions: Default::default(),
             execution_roles: Default::default(),
-            active_relations: Default::default(),
-            constraints: Default::default(),
+            activity: Default::default(),
             nested_command: Default::default(),
         }
     }
@@ -396,7 +394,7 @@ impl Session {
         if let Some(tx) = self.active.as_ref() {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
-                    self.deferred.rollback_to(name, &self.constraints);
+                    self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
                     return Ok(());
                 }
@@ -1080,7 +1078,7 @@ impl Session {
         // have been sent. The entire query uses one post-wait data view.
         let (columns, changes) = self.with_read_access(compile, run)?;
         if !implicit {
-            self.deferred.finish_command(checks.into_inner(), &self.constraints);
+            self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
         }
         emit(&columns, Vec::new(), ObjectNames(None))?;
         self.publish_read(changes, control)?;
@@ -1136,7 +1134,7 @@ impl Session {
             if refresh {
                 access.snapshot = self.instance.engine().snapshot(owner)?;
             }
-            self.constraints.attempt(|| run(self, &access, execution))
+            self.activity.constraints.attempt(|| run(self, &access, execution))
         })();
         if temporary {
             let command = if result.is_ok() {
@@ -1324,18 +1322,18 @@ impl Session {
     }
 
     pub(crate) fn defers(&self, key: &catalog::ForeignKey) -> bool {
-        self.constraints.defers(key.oid, key.timing)
+        self.activity.constraints.defers(key.oid, key.timing)
     }
 
     pub(crate) fn defers_constraint(&self, oid: catalog::Oid, timing: catalog::ConstraintTiming) -> bool {
-        self.constraints.defers(oid, timing)
+        self.activity.constraints.defers(oid, timing)
     }
 
     fn set_constraints(&mut self, names: &[crate::TableReference<'_>], deferred: bool) -> error::Result<()> {
-        let generated = self.constraints.attempt(|| {
+        let generated = self.activity.constraints.attempt(|| {
             self.change_constraints(&self.read_access()?, names, deferred)
         })?;
-        self.deferred.finish_command(generated, &self.constraints);
+        self.deferred.finish_command(generated, &self.activity.constraints);
         Ok(())
     }
 
@@ -1370,11 +1368,11 @@ impl Session {
                 "SET CONSTRAINTS can only be used in transaction blocks".into()));
             return Ok(Default::default());
         };
-        self.constraints.set_mode(selected.as_ref(), deferred);
+        self.activity.constraints.set_mode(selected.as_ref(), deferred);
         if deferred {
             return Ok(Default::default());
         }
-        self.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
+        self.activity.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
     }
 
     fn set_transaction(&mut self, settings: TransactionSetting) -> error::Result<()> {
@@ -1434,7 +1432,7 @@ impl Session {
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
         self.next = TransactionOverrides::default();
         self.deferred = Default::default();
-        self.constraints = Default::default();
+        self.activity.constraints = Default::default();
         Ok(tx)
     }
 
@@ -1469,15 +1467,15 @@ impl Session {
         if self.active.is_some() {
             match command {
                 SavepointCommand::Create(name) => {
-                    self.deferred.savepoint(name, &self.constraints);
+                    self.deferred.savepoint(name, &self.activity.constraints);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
-                    self.deferred.rollback_to(name, &self.constraints);
+                    self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
-                    self.deferred.release(name, &self.constraints);
+                    self.deferred.release(name, &self.activity.constraints);
                     self.settings.release(name);
                 }
             }
@@ -1514,7 +1512,7 @@ impl Session {
                     .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };
             self.deferred = Default::default();
-            self.constraints = Default::default();
+            self.activity.constraints = Default::default();
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
                 let _ = engine.abort(&tx);

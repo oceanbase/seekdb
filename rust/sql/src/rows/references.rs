@@ -98,7 +98,7 @@ impl RowCheck {
                 &writer.engine.catalog_transaction(writer.tx), self.key.parent, ObjectLockMode::Share, false,
             )?;
         }
-        writer.session.constraints.record_reference(
+        writer.session.activity.constraints.record_reference(
             self.key.oid, self.leaf.oid(), DeferredReference::Child(self.row),
         );
         Ok(())

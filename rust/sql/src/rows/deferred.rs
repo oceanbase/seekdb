@@ -103,7 +103,7 @@ impl DeferredChecks {
         tx: &engine::Transaction,
         path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<Oid>> {
-        let mut extra = session
+        let mut extra = session.activity
             .constraints
             .validate_selected(session, store, tx, path, None, true)?;
         let mut drops = self.drop_on_commit.clone();
