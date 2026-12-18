@@ -32,7 +32,7 @@ mod views;
 mod references;
 mod deferred;
 pub(crate) use deferred::DeferredChecks;
-pub(crate) use write::{Writer, RowInsert, InsertInput};
+pub(crate) use write::{Writer, RowAction, RowInput};
 
 /// A relation version identifies a catalog object. Its separate scan
 /// bindings may have different ONLY clauses and partition restrictions.
@@ -331,14 +331,16 @@ impl Access<'_> {
             .flatten())
     }
 
-    pub(crate) fn rule_target(&self, target: &catalog::RuleTarget) -> error::Result<Relation> {
+    pub(crate) fn rule_target(&self, target: &catalog::RuleTarget, delete: bool) -> error::Result<Relation> {
         let name = catalog::TableName { schema: &target.schema, table: &target.table };
         self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {
             if relation.oid() != target.oid {
                 return Err(catalog::Error::InvalidCatalog.into());
             }
-            relation.authorize(target.owner, None, Privileges::INSERT)?;
-            let table = relation.open_for_write(self.path)?;
+            if delete { relation.authorize(target.owner, None, Privileges::SELECT)?; }
+            relation.authorize(target.owner, None, if delete { Privileges::DELETE } else { Privileges::INSERT })?;
+            let actor = relation.policy_actor(target.owner, None)?;
+            let table = self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?;
             if table.has_triggers() || table.has_rules {
                 return Err(sql_error::unsupported());
             }

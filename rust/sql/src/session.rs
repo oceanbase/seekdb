@@ -513,6 +513,13 @@ impl Session {
                 };
                 (inputs, explain::json_columns())
             }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) }
+                if query.node.as_delete().is_some() => {
+                let plan = compile_write(&self.read_access()?, crate::WriteSource {
+                    node: query.node, source: query.source, settings: query.settings,
+                }, hints)?;
+                (plan.parameter_types(count), explain::columns())
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) } => {
                 let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;

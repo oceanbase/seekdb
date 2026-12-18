@@ -18,7 +18,7 @@ use crate::rule::InsertAction;
 impl CatalogEdit<'_> {
     pub fn stage_row_rule(
         &self, view: TableName<'_>, name: &str, target: Option<TableName<'_>>,
-        update: bool, fields: Vec<(bool, query::Expr)>,
+        update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,
     ) -> Result<(), Error> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -34,6 +34,7 @@ impl CatalogEdit<'_> {
                 return Err(Error::UnsupportedView);
             }
             for column in w.read.attributes(table.oid)?.iter().filter(|a| a.attisdropped == 0) {
+                if delete_column.is_some_and(|field| field != column.attname) { continue; }
                 if !column.attgenerated.is_empty() || !column.attidentity.is_empty() {
                     return Err(Error::UnsupportedView);
                 }
@@ -52,7 +53,7 @@ impl CatalogEdit<'_> {
         let action = crate::rule::StoredRowRule { target, attributes, old, values };
         let rule = Rewrite {
             oid: w.oid()?, rulename: name.into(), ev_class: owner.oid,
-            ev_type: if update { "2" } else { "3" }.into(), ev_enabled: "O".into(),
+            ev_type: if delete_column.is_some() { "4" } else if update { "2" } else { "3" }.into(), ev_enabled: "O".into(),
             is_instead: target.is_none().into(), ev_qual: qual, ev_action: action.encode()?,
         };
         let (_, deps) = crate::rule::StoredRowRule::load(w.read, &rule)?;

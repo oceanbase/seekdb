@@ -226,6 +226,8 @@ impl Node {
     pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
         match (self.kind, self.children.as_slice()) {
             (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
+            (Kind::Explain, [format, query]) if query.kind == Kind::Delete && format.kind == Kind::ExplainCostsOff =>
+                Some((query, ExplainFormat::CostsOff { verbose: false })),
             (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
                 Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff => Some((query,
                     ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),

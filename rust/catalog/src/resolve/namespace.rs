@@ -857,10 +857,16 @@ impl Relation {
 }
 
 impl Resolver<'_, '_> {
-    pub fn row_rules(self, oid: Oid, update: bool) -> Result<Vec<crate::RowRule>> {
+    pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
         let mut actions = Vec::new();
+        let code = match event {
+            crate::TriggerEvent::Delete => "4",
+            crate::TriggerEvent::Update => "2",
+            crate::TriggerEvent::Insert => "3",
+            crate::TriggerEvent::Truncate => return Ok(actions),
+        };
         for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == (if update { "2" } else { "3" }) && rule.ev_enabled == "O"
+            if rule.ev_type == code && rule.ev_enabled == "O"
                 && rule.ev_action.starts_with("ROW ") {
                 actions.push(crate::rule::StoredRowRule::load(self.reader, &rule)?.0);
             }

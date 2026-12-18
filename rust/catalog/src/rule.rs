@@ -184,7 +184,8 @@ impl StoredRowRule {
         let code = stored.values.as_deref().unwrap_or(&rule.ev_qual);
         let (values, refs) = crate::expression::load_expressions(&reader.resolver(), source.oid, code)?;
         if values.is_empty() || values.len() != stored.old.len()
-            || !matches!(rule.ev_type.as_str(), "2" | "3")
+            || !matches!(rule.ev_type.as_str(), "2" | "3" | "4")
+            || (rule.ev_type == "4" && (stored.target.is_none() || stored.old != [true]))
             || (rule.ev_type == "3" && stored.old.contains(&true))
         {
             return Err(Error::InvalidCatalog);

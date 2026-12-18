@@ -32,6 +32,7 @@ pub(super) fn describe(
     types: Parameters<'_>,
     verbose: bool,
 ) -> error::Result<QueryRows> {
+    if query.node.as_delete().is_some() { return describe_delete(access,query,types); }
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(
         resolver,
@@ -328,4 +329,49 @@ fn filter(
         }
         other => expression(&Expr::Predicate(Box::new(other.clone()))),
     }
+}
+
+/// A DO ALSO delete joins the original scan to the rule target. Equality
+/// with OLD propagates a constant into the inner scan's filter.
+fn describe_delete(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>) -> error::Result<QueryRows> {
+    use sql_types::postgres::identifier::quote;
+    let plan = super::compile_write(access, crate::WriteSource {
+        node: query.node, source: query.source, settings: query.settings,
+    }, types)?;
+    let table = access.resolve(&plan.table)?;
+    let name = quote(table.name.clone());
+    let key = plan.delete_key.ok_or_else(sql_error::unsupported)?;
+    let column = |table: &catalog::Relation, id: u64| -> error::Result<String> {
+        let c = table.codec().columns().iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;
+        Ok(quote(String::from_utf8(c.name.clone())?))
+    };
+    let field = column(&table, key.column)?;
+    let (scan, condition) = if let Some((index, _)) = key.index(&table) {
+        (format!("Index Scan using {} on {name}", quote(String::from_utf8(index.to_vec())?)), "Index Cond")
+    } else {
+        (format!("Seq Scan on {name}"), "Filter")
+    };
+    let filter = format!("{condition}: ({field} = {})", key.value);
+    let mut lines = Vec::new();
+    for rule in access.resolver()?.row_rules(table.oid(), catalog::TriggerEvent::Delete)? {
+        let target = rule.target.ok_or_else(sql_error::invalid_row)?;
+        let dest = access.rule_target(&target, true)?;
+        let [(true, Expr::Column(query::ColumnRef::Column(var)))] = rule.fields.as_slice() else {
+            return Err(sql_error::unsupported());
+        };
+        if var.catalog_id().map(|id| id.0) != Some(key.column) { return Err(sql_error::unsupported()); }
+        let inner = quote(dest.name.clone());
+        let attribute = column(&dest, target.columns[0])?;
+        lines.extend([
+            format!("Delete on {inner}"),
+            "  ->  Nested Loop".into(),
+            format!("        ->  {scan}"),
+            format!("              {filter}"),
+            format!("        ->  Seq Scan on {inner}"),
+            format!("              Filter: ({attribute} = {})", key.value),
+            String::new(),
+        ]);
+    }
+    lines.extend([format!("Delete on {name}"),format!("  ->  {scan}"),format!("        {filter}")]);
+    Ok((columns(),lines.into_iter().map(|s| vec![system_view::text(s)]).collect()))
 }

@@ -51,7 +51,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<AfterRow>,
     pub(crate) suppress: Vec<(bool, row_store::RowExpression)>,
-    pub(crate) row_actions: Vec<RowInsert<'a>>,
+    pub(crate) row_actions: Vec<RowAction<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
     pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
@@ -67,15 +67,16 @@ pub(crate) struct ReturnedRow {
     pub table: catalog::Oid,
 }
 
-pub(crate) struct RowInsert<'a> {
+pub(crate) struct RowAction<'a> {
     pub columns: Vec<u64>,
     pub before: bool,
-    pub input: InsertInput,
+    pub input: RowInput,
     pub target: Relation,
     pub writer: Writer<'a>,
 }
 
-pub(crate) enum InsertInput {
+pub(crate) enum RowInput {
+    Delete { slot: usize, key: row_store::RowExpression, seen: std::collections::HashSet<i64> },
     Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
     Projection(Vec<(usize, usize)>),
     Rule(Vec<(usize, bool, row_store::RowExpression)>),
@@ -217,24 +218,40 @@ impl Writer<'_> {
             if !action.columns.is_empty() && !action.columns.iter().any(|id| assigned.contains(id)) {
                 continue;
             }
-            let (row, plan) = match &action.input {
-                InsertInput::Rule(fields) => {
+            let (row, plan) = match &mut action.input {
+                RowInput::Delete { slot, key, seen } => {
+                    let Some(value) = key.evaluate(old)?.as_i64().map_err(scalar::Error::from)? else { continue };
+                    // A join can match the same target row through several
+                    // source rows. Each matching key drives one inner scan.
+                    if !seen.insert(value) { continue; }
+                    let mut rows = Vec::new();
+                    let mut nested = action.writer.direct();
+                    nested.visit(&action.target, ScanBounds::Full, |row| {
+                        if row.values()[*slot].as_i64().map_err(scalar::Error::from)? == Some(value) {
+                            rows.push(row);
+                        }
+                        Ok(())
+                    })?;
+                    for row in rows { nested.delete(&action.target, row.values())?; }
+                    continue;
+                }
+                RowInput::Rule(fields) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    for (dest, prior, program) in fields {
+                    for (dest, prior, program) in fields.iter() {
                         row[*dest] = program.evaluate(if *prior { old } else { new })?;
                     }
                     action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
                 }
-                InsertInput::Projection(slots) => {
+                RowInput::Projection(slots) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    for &(src, dest) in slots {
+                    for &(src, dest) in slots.iter() {
                         row[dest] = new[src].clone();
                     }
                     action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
                 }
-                InsertInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
+                RowInput::Record { old: prior, plan } => (if *prior { old } else { new }, plan),
             };
             let mut fields = Vec::new();
             let mut types = Vec::new();
@@ -288,6 +305,7 @@ impl Writer<'_> {
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) probing_conflict: bool,
+    pub(crate) delete_key: Option<crate::write::DeleteKey>,
     pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -298,11 +316,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, probing_conflict: false, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, probing_conflict: false, delete_key: None, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, probing_conflict: false, view: None }
+        StatementRows { writer: self, probing_conflict: false, delete_key: None, view: None }
     }
 }
 
@@ -428,6 +446,16 @@ impl StatementWriter for StatementRows<'_, '_> {
         selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
+        let mut selection = selection;
+        if let Some(key) = self.delete_key {
+            if let Some((_, probe)) = key.index(storage) {
+                let index = self.writer.engine.read(probe.tablet, self.writer.snapshot, None)?;
+                let value = probe.key(&[ScalarValue::bigint(key.value)])?;
+                let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(()) };
+                let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
+                selection = ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?);
+            }
+        }
         for leaf in storage.leaves() {
             let read = self.writer
                 .engine
@@ -451,6 +479,9 @@ impl StatementWriter for StatementRows<'_, '_> {
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
         if self.writer.session.row_blocks(self.writer.tx, storage, None, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
+        }
+        if !self.writer.row_actions.is_empty() {
+            self.writer.fire_actions(storage, false, &[], row, &[])?;
         }
         self.writer.capture_old(row)?;
         let target = storage;

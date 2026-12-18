@@ -752,7 +752,7 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
             }
-            Rule { update, view, name, target, if_exists, values, row_rule } => {
+            Rule { update, view, name, target, if_exists, values, row_rule, delete_column } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
@@ -762,10 +762,17 @@ impl Session {
                         let columns = dest.as_ref().map(|relation| relation.metadata());
                         let mut fields = Vec::new();
                         for (idx, expr) in values.iter().enumerate() {
-                            let old = update && expr.find_row_reference(b"old", |_| true).is_some();
+                            let old = delete_column.is_some() || update && expr.find_row_reference(b"old", |_| true).is_some();
                             let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
                             let usage = if let Some(columns) = &columns {
-                                let column = columns.columns.get(idx).ok_or_else(sql_error::unsupported)?;
+                                let column = if let Some(field) = delete_column {
+                                    let col = columns.columns.iter().find(|c| c.name == field.as_bytes())
+                                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                                    if !col.column_type.sql_type.is_signed_integer() { return Err(sql_error::unsupported()); }
+                                    col
+                                } else {
+                                    columns.columns.get(idx).ok_or_else(sql_error::unsupported)?
+                                };
                                 ::ddl::ExpressionUse::Assignment(column.column_type.sql_type.clone())
                             } else {
                                 ::ddl::ExpressionUse::Check
@@ -774,7 +781,7 @@ impl Session {
                             fields.push((old, value));
                         }
                         let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
-                        ddl.create_row_rule(owner, name, dest, update, fields)?;
+                        ddl.create_row_rule(owner, name, dest, update, delete_column, fields)?;
                     } else {
                         let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
                         let mut expressions = Vec::new();

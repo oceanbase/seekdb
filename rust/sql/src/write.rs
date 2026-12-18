@@ -57,8 +57,37 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
+    pub(crate) delete_key: Option<DeleteKey>,
     pub(crate) checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DeleteKey {
+    pub column: u64,
+    pub value: i64,
+}
+
+impl DeleteKey {
+    fn bind(write: &query::BoundWrite) -> Option<Self> {
+        let query::BoundWrite::Delete { filter } = write else { return None };
+        let [query::Predicate::Compare {
+            left: query::Expr::Column(query::ColumnRef::Column(var)),
+            right: query::Expr::SignedInteger { value, .. }, operator, ..
+        }] = filter.as_slice() else { return None };
+        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+            || !var.column_type.sql_type.is_signed_integer() { return None; }
+        Some(Self { column: var.catalog_id()?.0, value: *value })
+    }
+
+    pub fn index(self, table: &catalog::Relation) -> Option<(&[u8], row_store::UniqueProbe)> {
+        if table.has_descendants() || table.is_partitioned() { return None; }
+        let index = table.indexes().iter().find(|i| i.primary)?;
+        let target = table.index_target(index.oid).ok()?;
+        if !target.unique { return None; }
+        let probe = table.leaf().ok()?.unique_probe(Some(target), &[self.column]).ok()?;
+        Some((&index.name, probe))
+    }
 }
 
 pub fn prepare_write<T>(
@@ -110,6 +139,7 @@ pub fn prepare_write<T>(
             }
         }
     }
+    let delete_key = DeleteKey::bind(&bound);
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     // Lowering instantiates only defaults that a VALUES row or an explicit
     // DEFAULT assignment actually uses. An overridden default needs no grant.
@@ -123,6 +153,7 @@ pub fn prepare_write<T>(
         }
     }
     Ok(CompiledWrite {
+        delete_key,
         checks,
         details,
         table: table.handle,
@@ -238,6 +269,7 @@ impl<T> CompiledWrite<T> {
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         let mut rows = writer.statement(&self.checks, eval);
+        rows.delete_key = self.delete_key;
         executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
     }
 }

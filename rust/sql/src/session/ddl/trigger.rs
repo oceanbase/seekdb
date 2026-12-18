@@ -152,13 +152,13 @@ impl Session {
         event: catalog::TriggerEvent,
         binding: Option<&crate::rows::BindingId>,
     ) -> error::Result<()> {
-        use crate::rows::{InsertInput, RowInsert};
-        let mut inserts_to_run = Vec::new();
+        use crate::rows::{RowInput, RowAction};
+        let mut actions = Vec::new();
         writer.suppress.clear();
-        if source.has_rules && matches!(event, catalog::TriggerEvent::Update | catalog::TriggerEvent::Insert) {
+        if source.has_rules {
             let ids = source.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
-            let update = matches!(event, catalog::TriggerEvent::Update);
-            for rule in access.resolver()?.row_rules(source.oid(), update)? {
+            let delete = matches!(event, catalog::TriggerEvent::Delete);
+            for rule in access.resolver()?.row_rules(source.oid(), event)? {
                 let mut fields = Vec::new();
                 for (old, mut expr) in rule.fields {
                     source.virtual_columns().expand_row(&mut expr);
@@ -166,14 +166,22 @@ impl Session {
                     fields.push((old, program));
                 }
                 if let Some(dest) = rule.target {
-                    let target = access.rule_target(&dest)?;
+                    let target = access.rule_target(&dest, delete)?;
                     let mut projection = Vec::new();
                     for (id, (old, program)) in dest.columns.into_iter().zip(fields) {
                         let slot = target.codec().columns().iter().position(|c| c.id == id)
                             .ok_or(catalog::Error::InvalidCatalog)?;
                         projection.push((slot, old, program));
                     }
-                    inserts_to_run.push((false, Vec::new(), target, InsertInput::Rule(projection)));
+                    let input = if delete {
+                        let [(slot, true, key)]: [_; 1] = projection.try_into().map_err(|_| sql_error::invalid_row())? else {
+                            return Err(sql_error::invalid_row());
+                        };
+                        RowInput::Delete { slot, key, seen: Default::default() }
+                    } else {
+                        RowInput::Rule(projection)
+                    };
+                    actions.push((false, Vec::new(), target, input));
                 } else {
                     writer.suppress.extend(fields);
                 }
@@ -203,21 +211,21 @@ impl Session {
                 if target.has_triggers() || source.oid() == target.oid() {
                     return Err(sql_error::unsupported());
                 }
-                inserts_to_run.push((trigger.before(), trigger.columns.clone(), target, InsertInput::Record { old: *old, plan }));
+                actions.push((trigger.before(), trigger.columns.clone(), target, RowInput::Record { old: *old, plan }));
             }
         }
         if let Some(binding) = binding {
             for action in &access.binding(binding)?.update_actions {
-                inserts_to_run.push((false, Vec::new(), action.target.clone(), InsertInput::Projection(action.slots.clone())));
+                actions.push((false, Vec::new(), action.target.clone(), RowInput::Projection(action.slots.clone())));
             }
         }
-        for (before, columns, target, input) in inserts_to_run {
+        for (before, columns, target, input) in actions {
             let mut nested = writer.nested();
-            if let InsertInput::Record { plan, .. } = &input {
+            if let RowInput::Record { plan, .. } = &input {
                 nested.details.clone_from(&plan.details);
             }
             nested.prepare_references(self.instance.catalog()?, &target)?;
-            writer.row_actions.push(RowInsert { before, columns, input, target, writer: nested });
+            writer.row_actions.push(RowAction { before, columns, input, target, writer: nested });
         }
         Ok(())
     }

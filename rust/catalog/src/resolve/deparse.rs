@@ -47,7 +47,7 @@ impl<'s> Resolver<'s, '_> {
         };
         if rule.ev_action.starts_with("ROW ") {
             let (action, _) = crate::rule::StoredRowRule::load(self.reader, &rule)?;
-            let event = if rule.ev_type == "2" { "UPDATE" } else { "INSERT" };
+            let event = match rule.ev_type.as_str() { "4" => "DELETE", "2" => "UPDATE", _ => "INSERT" };
             let head = format!("CREATE RULE {} AS\n    ON {event} TO {target}", quote(rule.rulename));
             let fields = self.reader.attributes(owner.oid)?;
             let values = action.fields.iter().map(|(old, expr)| {
@@ -67,6 +67,10 @@ impl<'s> Resolver<'s, '_> {
             let fields = self.reader.attributes(dest.oid)?;
             let names = dest.columns.iter().map(|&id| fields.iter().find(|a| a._id as u64 == id)
                 .map(|a| quote(a.attname.clone())).ok_or(Error::InvalidCatalog)).collect::<Result<Vec<_>>>()?;
+            if rule.ev_type == "4" {
+                return Ok(Some(format!("{head} DO  DELETE FROM {relation}\n  WHERE ({}.{} = {});",
+                    quote(dest.table), names[0], values[0])));
+            }
             return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({})\n  VALUES ({});",
                 names.join(", "), values.join(", "))));
         }

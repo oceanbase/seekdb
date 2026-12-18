@@ -2325,7 +2325,12 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
+    pub fn delete_rule_column(&self) -> Option<&[u8]> {
+        (self.kind == Kind::PgRule && self.value & 16 != 0).then(|| self.children[2].as_text())
+    }
+
     pub fn rule_values(&self) -> &[Node] {
+        if self.delete_rule_column().is_some() { return &self.children[3..]; }
         if self.value & 8 != 0 {
             &self.children[1..]
         } else {

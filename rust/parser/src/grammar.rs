@@ -3272,6 +3272,17 @@ peg::parser! {
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?
+              kw("delete") kw("from") target:relation_name() kw("where") column:name() "=" _ rhs:expr(0) {?
+                if column.len() > 2 || (column.len() == 2 && column[0].text != target.last().unwrap().text) {
+                    return Err("delete rule target column");
+                }
+                let Some([image, _]) = rhs.column_path() else { return Err("OLD column") };
+                if image.as_text() != b"old" { return Err("OLD column"); }
+                let field = Node::name(column.into_iter().last().unwrap());
+                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?, field, rhs]).text(name.text).value(20))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("update") kw("to") view:relation_name() kw("where") condition:expr(0)
               kw("do") kw("instead") kw("nothing") {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, condition]).text(name.text).value(13))
