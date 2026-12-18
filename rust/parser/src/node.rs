@@ -613,7 +613,8 @@ impl Node {
             let mut used = false;
             while let Some(node) = nodes.pop() {
                 // A subquery can declare its own aliases named old or new.
-                if node.kind == Kind::Select && !crate::query::query_sources(node).is_empty() {
+                if node.kind == Kind::Select && crate::query::query_qualifier_names(node)
+                    .iter().any(|name| name.as_text() == image.as_bytes()) {
                     continue;
                 }
                 if node.kind == Kind::Column && matches!(node.children.len(), 1 | 2)

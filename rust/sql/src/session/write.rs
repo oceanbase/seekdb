@@ -179,7 +179,20 @@ impl Returning {
         };
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
-        let analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
+        let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
+        // RETURNING expressions run on captured row images. Lift singleton
+        // subqueries before planning so the scan planner never has to reopen
+        // an outer image inside a nested VALUES relation.
+        if !images.is_empty() && !analyzed.query.subqueries.is_empty() {
+            let lifted = (0..analyzed.query.projection.len())
+                .map(|slot| analyzed.query.scalar_projection(slot)).collect::<Option<Vec<_>>>();
+            if let Some(lifted) = lifted {
+                for (target, expr) in analyzed.query.projection.iter_mut().zip(lifted) {
+                    target.expression = expr;
+                }
+                analyzed.query.subqueries.clear();
+            }
+        }
         slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
         let image_width = table.codec().columns().len();
         let image_start = slots.len();

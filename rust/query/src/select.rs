@@ -404,13 +404,31 @@ impl Sampling {
 }
 
 impl Query<'_> {
-    /// Lift a source-free, one-row scalar SELECT into its consumer's
-    /// namespace. Never discard a filter or change the number of rows.
+    fn singleton_source(&self) -> bool {
+        match self.relations.as_slice() {
+            [] => true,
+            [RangeTableEntry::Derived { query, .. }] => {
+                // A one-row VALUES list is represented as SELECT with no
+                // input. Only discard unused, side-effect-free expressions.
+                query.relations.is_empty() && query.filter.is_empty()
+                    && query.common_tables.is_empty() && query.having.is_empty()
+                    && query.order.is_empty() && query.grouping.is_none()
+                    && query.limit.is_none() && query.set.is_none() && query.lock.is_none()
+                    && (0..query.projection.len()).all(|slot| query.scalar_projection(slot)
+                        .is_some_and(|expr| !expr.contains_set_returning_call()
+                            && !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Lift a one-row scalar SELECT into its consumer's namespace.
+    /// Never discard a filter or change the number of rows.
     pub fn scalar_projection(&self, position: usize) -> Option<Expr> {
         let mut expr = self.projection.get(position)?.expression.clone();
         if let Expr::Subquery { index, kind: super::SubqueryKind::Scalar, width: 1, .. } = expr {
             let q = self.subqueries.get(index)?;
-            if q.projection.len() != 1 || !q.relations.is_empty() || !q.filter.is_empty()
+            if q.projection.len() != 1 || !q.singleton_source() || !q.filter.is_empty()
                 || !q.common_tables.is_empty() || !q.having.is_empty() || !q.order.is_empty()
                 || q.grouping.is_some() || q.limit.is_some() || q.set.is_some()
             {
@@ -420,11 +438,14 @@ impl Query<'_> {
             if expr.contains_aggregate() || expr.contains_window() || expr.contains_set_returning_call() {
                 return None;
             }
+            let mut local = false;
             expr.substitute_columns(&mut |var, levels| {
+                local |= levels == 0;
                 let value = ColumnRef::Column(var);
                 Some(if levels == 1 { Expr::Column(value) }
                     else { Expr::OuterColumn { value, levels: levels.checked_sub(1)? } })
             });
+            if local { return None; }
         }
         fn nested(expr: &Expr) -> bool {
             matches!(expr, Expr::Subquery { .. }) || expr.any_child(nested)
