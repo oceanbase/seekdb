@@ -287,13 +287,12 @@ impl CatalogEdit<'_> {
                     (prev.atttypid, prev.atttypmod, prev.attcollation)
                         != (a.atttypid, a.atttypmod, a.attcollation)
                 })
-                && writer
-                    .read
-                    .incoming(ObjectAddress::column(class.oid, a.attnum)?)?
-                    .iter()
-                    .any(|dep| dep.classid == Rewrite::DEF.oid)
             {
-                return Err(Error::ColumnUsedByView);
+                let dependencies = writer.read.incoming(ObjectAddress::column(class.oid, a.attnum)?)?;
+                if let Some(dep) = dependencies.iter().find(|dep| dep.classid == Rewrite::DEF.oid) {
+                    let rule = self.resolver().describe_object(dep.classid, dep.objid, 0)?.ok_or(Error::InvalidCatalog)?;
+                    return Err(Error::ColumnUsedByView(rule, a.attname));
+                }
             }
             if a.attisdropped == 0 && old.is_none_or(|old| old.atttypid != a.atttypid) {
                 if let Some(builtin) = sql_types::postgres::Oid::as_builtin(a.atttypid) {

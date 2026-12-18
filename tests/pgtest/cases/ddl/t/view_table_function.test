@@ -15,6 +15,28 @@ $$//
 create view stream_view as select x.a,x.d from stream_rows() x;
 select * from stream_view order by a;
 select refobjsubid from pg_depend where refobjid='streams'::regclass and classid='pg_rewrite'::regclass order by 1;
+--error 2BP01
+alter table streams drop column d;
+begin;
+delete from pg_depend where objid=(select oid from pg_rewrite where ev_class='stream_view'::regclass and rulename='_RETURN') and refobjsubid=4 returning refobjsubid;
+alter table streams drop column d;
+select a from stream_view order by a;
+--error 42703
+select * from stream_view;
+rollback;
+begin;
+delete from pg_depend where objid=(select oid from pg_rewrite where ev_class='stream_view'::regclass and rulename='_RETURN') and refobjsubid=4;
+alter table streams alter column d type int using a;
+select a from stream_view order by a;
+--error 42804
+select * from stream_view;
+rollback;
+begin;
+delete from pg_depend where objid=(select oid from pg_rewrite where ev_class='stream_view'::regclass and rulename='_RETURN') and refobjsubid=4;
+--error 2BP01
+commit;
+--error 2BP01
+alter table streams drop column d;
 alter table streams drop column c;
 --kill
 --start

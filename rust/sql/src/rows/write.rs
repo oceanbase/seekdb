@@ -497,8 +497,18 @@ impl StatementWriter for StatementRows<'_, '_> {
             None
         };
         self.writer.references.record(self.writer.resolver, storage, false, Some(row), None)?;
-        self.writer.rows.delete(storage.leaf()?, &values)
-            .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
+        if storage.is_system() {
+            if storage.oid() != catalog::Oid(2608) { return Err(sql_error::unsupported()); }
+            let key = values[storage.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
+                .ok_or_else(sql_error::invalid_row)?;
+            let tx = self.writer.engine.catalog_transaction(self.writer.tx);
+            let snapshot = self.writer.engine.catalog_snapshot(self.writer.tx)?;
+            self.writer.session.statement_catalog()?.edit(&tx, &snapshot).delete_dependency(key)?;
+            self.writer.trigger_checks.catalog_changed = true;
+        } else {
+            self.writer.rows.delete(storage.leaf()?, &values)
+                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
+        }
         self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Delete, Some(&values), None, &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = row.to_vec();

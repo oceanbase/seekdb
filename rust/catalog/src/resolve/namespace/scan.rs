@@ -68,8 +68,10 @@ impl ResolvedRelation<'_, '_> {
             let codec = table.codec();
             let slots = codec.columns().iter().map(|c| c.id).collect();
             if !descendants {
-                hidden_key = codec.columns().first()
-                    .filter(|c| c.id == 1 && c.visibility == ColumnVisibility::Hidden).cloned();
+                // Catalog heaps use a different starting column ID but the
+                // hidden primary key can still locate joined DELETE targets.
+                hidden_key = codec.columns().first().filter(|c|
+                    (c.id == 1 || self.is_system()) && c.visibility == ColumnVisibility::Hidden).cloned();
             }
             let primary = codec.columns()[codec.primary_slot()].id;
             (

@@ -236,6 +236,15 @@ impl CatalogEdit<'_> {
             tx: self.tx,
         }
     }
+    /// Direct catalog DELETE uses the same secondary index keys and
+    /// cache invalidations as DROP. Internal ownership edges stay protected.
+    pub fn delete_dependency(&self, key: i64) -> Result<(), Error> {
+        let writer = self.writer();
+        let row = writer.read.require::<Dependency>(key)?;
+        if row.deptype != "n" { return Err(Error::UnsupportedConstraint); }
+        writer.remove(&row)
+    }
+
     pub fn new_relations(&self, count: usize) -> Result<Vec<NewRelation>, Error> {
         self.writer().ids(count)?.map(|id| {
             let oid = Oid(id.try_into()?);

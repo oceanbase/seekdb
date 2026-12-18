@@ -83,6 +83,7 @@ fn integer(expr: &Expr) -> Option<String> {
 
 pub(super) enum Terms {
     Records(super::records::Records),
+    FunctionScan { name: String, alias: String, output: String, call: String },
     Append(Vec<Range>),
     Left {
         left: Range,
@@ -116,12 +117,37 @@ pub(super) enum Terms {
 }
 
 impl Terms {
+    fn function_scan(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [RangeTableEntry::View { query, .. }] = q.relations.as_slice() else { return None };
+        let [RangeTableEntry::Generator { argument, alias, columns, .. }] = query.relations.as_slice() else { return None };
+        let Expr::Call { function: Function::Sql { oid, .. }, .. } = argument else { return None };
+        let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+        let mut output = Vec::new();
+        for target in &q.projection {
+            let Expr::Column(query::ColumnRef::Column(var)) = &target.expression else { return None };
+            let i = usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1)?;
+            let field = query.projection.get(i)?;
+            let Expr::Column(query::ColumnRef::Column(attr)) = &field.expression else { return None };
+            let label = match attr.identity {
+                query::ColumnIdentity::Output(slot) => columns.get(slot.0)?.as_slice(),
+                query::ColumnIdentity::Stale { .. } => field.display_name.as_ref(),
+                _ => return None,
+            };
+            output.push(format!("{}.{}", alias, quote(String::from_utf8(label.to_vec()).ok()?)));
+        }
+        Some(Self::FunctionScan {
+            name: resolver.qualified_function_label(*oid).ok()?, alias, output: output.join(", "),
+            call: resolver.plan_term(None, query, argument, true).ok()?,
+        })
+    }
+
     pub(super) fn capture(
         resolver: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
         if verbose {
+            if let Some(scan) = Self::function_scan(resolver, q) { return Some(scan); }
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
         if !verbose {
@@ -392,6 +418,12 @@ impl Terms {
         }
         match self {
             Self::Records(records) => return records.render(node),
+            Self::FunctionScan { name, alias, output, call } => {
+                if !matches!(node, Node::FunctionScan { .. }) { return None; }
+                lines.push(format!("Function Scan on {name} {alias}"));
+                lines.push(format!("  Output: {output}"));
+                lines.push(format!("  Function Call: {call}"));
+            }
             Self::Append(ranges) => {
                 let Node::Append { children } = node else { return None };
                 if children.len() != ranges.len() {

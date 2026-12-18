@@ -19,7 +19,36 @@ use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, 
 mod generated;
 pub use generated::{expand_virtuals, expand_write};
 
+/// An inline view retains its physical output width. Do not evaluate an
+/// invalidated attribute just to fill a slot the consumer never reads.
+fn discard_unused_attributes(block: &mut Query<'_>) {
+    use query::{ColumnIdentity, ColumnRef};
+    let stale = |e: &Expr| matches!(e, Expr::Column(ColumnRef::Column(v))
+        if matches!(v.identity, ColumnIdentity::Stale { .. }));
+    if !block.relations.iter().any(|r| matches!(r, RangeTableEntry::View { query, .. }
+        if query.projection.iter().any(|c| stale(&c.expression)))) { return; }
+    let mut needed = std::collections::BTreeSet::new();
+    if block.visit_selected_columns(|_, oid, id| {
+        if let Some(i) = id { needed.insert((oid, i)); }
+        false
+    }) { return; }
+    for entry in &mut block.relations {
+        let RangeTableEntry::View { table, query } = entry else { continue };
+        if !query.order.is_empty() || query.grouping.is_some() || query.options.distinct { continue; }
+        for (i, target) in query.projection.iter_mut().enumerate() {
+            if stale(&target.expression) && !needed.contains(&(table.id, i as u64 + 1)) {
+                let Some(ty) = target.sql_type.clone() else { continue };
+                target.expression = Expr::Call {
+                    function: query::Function::Cast, sql: None, operands: Box::new([Expr::Null]),
+                    return_type: ty, nullable: true,
+                };
+            }
+        }
+    }
+}
+
 pub fn query(block: &mut Query<'_>) {
+    discard_unused_attributes(block);
     for child in &mut block.subqueries {
         query(child);
     }

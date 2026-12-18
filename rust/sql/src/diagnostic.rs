@@ -151,6 +151,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     }
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
+            Catalog::ColumnUsedByView(rule, column) => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(format!(r#"{rule} depends on column "{column}"."#));
+                return Ok(report);
+            }
             Catalog::InheritanceCycle { child, parent } => {
                 let mut report = Diagnostic::error(SqlState::DUPLICATE_TABLE, catalog.to_string());
                 report.detail = Some(format!(r#""{parent}" is already a child of "{child}"."#));
@@ -565,7 +570,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
-            Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::ColumnUsedByView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)

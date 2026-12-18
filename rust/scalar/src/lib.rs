@@ -552,6 +552,7 @@ pub struct InputSlot(pub usize);
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
+    InvalidAttribute { number: i16, current: Option<Oid> },
     Parameter {
         slot: usize,
     },
@@ -694,6 +695,7 @@ impl<T> PhysicalExprKind<T> {
     ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
+            Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Like { input, pattern, escape, cache, insensitive } => PhysicalExprKind::Like {
                 input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache, insensitive,
@@ -830,6 +832,7 @@ impl<T> PhysicalExprKind<T> {
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
             Self::Input(_)
+            | Self::InvalidAttribute { .. }
             | Self::Parameter { .. }
             | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
@@ -1260,6 +1263,20 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
+            PhysicalExprKind::InvalidAttribute { number, current } => {
+                use sql_error::{Diagnostic, SqlState};
+                let diagnostic = if let Some(actual) = current {
+                    let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        format!("attribute {number} of type record has wrong type"));
+                    report.detail = Some(format!("Table has type {}, but query expects {}.",
+                        actual.display_name(), self.result_type.oid().display_name()));
+                    report
+                } else {
+                    Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                        format!("attribute {number} of type record has been dropped"))
+                };
+                Err(Error::Function(Box::new(diagnostic)))
+            }
             PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
                 if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }

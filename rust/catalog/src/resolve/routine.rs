@@ -225,6 +225,12 @@ impl Resolver<'_, '_> {
         Ok(self.signature(None, &p.proname, &p.proargtypes)? == Some(p.oid))
     }
 
+    pub fn qualified_function_label(self, oid: Oid) -> Result<String> {
+        let p = self.reader.require::<Proc>(oid)?;
+        let schema = self.reader.require::<Namespace>(p.pronamespace)?;
+        Ok(format!("{}.{}", identifier::quote(schema.nspname), identifier::quote(p.proname)))
+    }
+
     pub fn function_label(self, oid: Oid) -> Result<String> {
         let p = self.reader.require::<Proc>(oid)?;
         if self.visible_function(&p)? {

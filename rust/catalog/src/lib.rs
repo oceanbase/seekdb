@@ -351,7 +351,7 @@ pub enum Error {
     #[error("column already exists")]
     DuplicateColumn,
     #[error("cannot alter type of a column used by a view or rule")]
-    ColumnUsedByView,
+    ColumnUsedByView(String, String),
     #[error("cannot alter table \"{0}\" because {1} uses its row type")]
     RowTypeInUse(String, String),
     #[error("unexpected object depending on column: table {0}")]

@@ -440,6 +440,9 @@ impl<'a> Lowering<'a> {
                 let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
                 let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
                 let index = match column.identity {
+                    query::ColumnIdentity::Stale { number, current } => {
+                        return Self::build(PhysicalExprKind::InvalidAttribute { number, current }, result_type);
+                    }
                     query::ColumnIdentity::Catalog(id) => ids.iter().position(|&slot| slot == id.0),
                     query::ColumnIdentity::Output(query::OutputOrdinal(slot)) if slot < ids.len() => {
                         Some(slot)

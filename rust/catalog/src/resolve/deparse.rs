@@ -795,6 +795,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 display_name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name, quote_minimally)?
             }
             (RangeTableEntry::Values { .. }, ColumnIdentity::Output(i)) => format!("column{}", i.0 + 1),
+            (RangeTableEntry::Generator { .. }, ColumnIdentity::Stale { current: None, .. }) =>
+                "\"?dropped?column?\"".into(),
+            (RangeTableEntry::Generator { columns, argument, .. }, ColumnIdentity::Stale { number, .. }) => {
+                let oid = argument.sql_type().ok_or(Error::InvalidCatalog)?.oid();
+                let slots = self.resolver.composite_slots(oid)?;
+                let i = slots.iter().take(number as usize - 1).flatten().count();
+                display_name(columns.get(i).ok_or(Error::InvalidCatalog)?, quote_minimally)?
+            }
             (RangeTableEntry::Generator { columns, .. }, ColumnIdentity::Output(i)) =>
                 display_name(columns.get(i.0).ok_or(Error::InvalidCatalog)?, quote_minimally)?,
             (RangeTableEntry::JsonTable(_), _) =>

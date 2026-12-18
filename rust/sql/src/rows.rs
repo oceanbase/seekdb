@@ -474,7 +474,10 @@ impl Access<'_> {
             Ok((self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?, None))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
-        if table.is_system() {
+        if table.is_system() && !(table.oid() == Oid(2608)
+            && matches!(kind, Some(crate::WriteKind::Delete))
+            && self.settings.is_some_and(|(_, settings)| settings.superuser()))
+        {
             return Err(sql_error::unsupported());
         }
         let mut columns: Vec<_> = table
@@ -741,8 +744,10 @@ fn has_heap_locator(table: &Relation) -> bool {
 pub(crate) const HEAP_LOCATOR: &str = "\0heap_locator";
 
 pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
-    if !has_heap_locator(table) { return None; }
+    if !has_heap_locator(table) && !table.is_system() { return None; }
+    if table.codec().primary_slot() != 0 { return None; }
     let mut column = table.codec().columns().first()?.clone();
+    if column.visibility != catalog_types::ColumnVisibility::Hidden { return None; }
     column.name = HEAP_LOCATOR.as_bytes().to_vec();
     Some(column)
 }
@@ -809,7 +814,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         column.name = HEAP_LOCATOR.as_bytes().to_vec();
         column
     });
-    if locator.is_some() {
+    if locator.as_ref().is_some_and(|c| c.id == 1) {
         system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
     }
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;

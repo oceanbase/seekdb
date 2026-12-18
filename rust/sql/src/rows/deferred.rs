@@ -22,6 +22,7 @@ use values::ScalarValue;
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     events: Vec<Event>,
+    pub(crate) catalog_changed: bool,
     pub(crate) drop_on_commit: Vec<Oid>,
     modes: Modes,
     savepoints: Vec<Savepoint>,
@@ -39,6 +40,7 @@ struct Savepoint {
     name: Vec<u8>,
     events: usize,
     drops: usize,
+    catalog_changed: bool,
     drained: usize,
     modes: Modes,
 }
@@ -139,6 +141,7 @@ impl DeferredChecks {
     }
 
     pub(crate) fn append(&mut self, mut statement: Self) {
+        self.catalog_changed |= statement.catalog_changed;
         self.events.append(&mut statement.events);
         self.drop_on_commit.append(&mut statement.drop_on_commit);
     }
@@ -178,6 +181,7 @@ impl DeferredChecks {
 
     pub(crate) fn savepoint(&mut self, name: &[u8]) {
         self.savepoints.push(Savepoint {
+            catalog_changed: self.catalog_changed,
             name: name.to_vec(), events: self.events.len(), drops: self.drop_on_commit.len(),
             drained: self.drained.len(), modes: self.modes.clone(),
         });
@@ -189,6 +193,7 @@ impl DeferredChecks {
             for slot in self.drained.drain(point.drained..) {
                 self.events[slot].pending = true;
             }
+            self.catalog_changed = point.catalog_changed;
             self.events.truncate(point.events);
             self.drop_on_commit.truncate(point.drops);
             self.modes.clone_from(&point.modes);
@@ -206,7 +211,18 @@ impl DeferredChecks {
     pub(crate) fn validate(
         &self, session: &crate::Session, store: &crate::RowStore, tx: &engine::Transaction, path: catalog::SearchPath<'_>,
     ) -> error::Result<()> {
-        self.validate_selected(session, store, tx, path, None)
+        self.validate_selected(session, store, tx, path, None)?;
+        // Permit temporary catalog repairs, but never commit a dependency
+        // graph that would fail validation at the next server start.
+        if self.catalog_changed {
+            let snapshot = store.engine().catalog_snapshot(tx)?;
+            if let Err(error) = store.catalog()?.resolver(&snapshot).check_dependencies() {
+                if !matches!(error, catalog::Error::InvalidCatalog) { return Err(error.into()); }
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST,
+                    "cannot commit an inconsistent catalog dependency graph").into());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_selected(

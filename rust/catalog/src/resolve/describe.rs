@@ -23,6 +23,10 @@ fn mapped_node(class: &Class) -> Option<Oid> {
 }
 
 impl Resolver<'_, '_> {
+    pub fn check_dependencies(self) -> Result<()> {
+        self.reader.verify_dependencies()
+    }
+
     pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }
@@ -728,6 +732,11 @@ impl Resolver<'_, '_> {
         use sql_types::postgres::identifier::quote;
         if oid == Oid::INVALID { return Ok(None); }
         Ok(Some(match class {
+            Oid(2618) => {
+                let Some(rule) = self.reader.get::<Rewrite>(oid)? else { return Ok(None) };
+                let target = self.describe_object(Class::DEF.oid, rule.ev_class, 0)?.ok_or(Error::InvalidCatalog)?;
+                format!("rule {} on {target}", rule.rulename)
+            }
             Oid(2606) => {
                 let Some(c) = self.reader.get::<Constraint>(oid)? else { return Ok(None) };
                 let name = quote(c.conname);
