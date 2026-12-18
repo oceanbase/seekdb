@@ -627,6 +627,32 @@ fn stored_casts_check_identity_signatures_and_typmod_functions() {
 }
 
 #[test]
+fn stored_conditions_reject_untyped_operands_and_illegal_cast_contexts() {
+    use ::sql_types::postgres::routines::Coercion;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let bytes = store(&instance, b"SELECT 1::smallint WHERE true").unwrap();
+    let db = database(instance.main.engine());
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
+    let resolver = db.resolver(&snapshot);
+
+    let mut invalid = load(&instance, &bytes).unwrap();
+    invalid.filter = vec![::query::Predicate::Truth(Expr::Null)];
+    assert!(matches!(codec::encode(invalid, &resolver), Err(codec::Error::InvalidDefinition)));
+
+    let mut changed = load(&instance, &bytes).unwrap();
+    let Expr::Call { function: Function::CatalogCast { context, .. }, .. } =
+        &mut changed.projection[0].expression else { panic!("expected a narrowing cast") };
+    *context = Coercion::Implicit;
+    assert!(matches!(codec::encode(changed, &resolver), Err(codec::Error::InvalidDefinition)));
+
+    let text = String::from_utf8(bytes).unwrap();
+    let damaged = text.replace(r#""context":"Explicit""#, r#""context":"Implicit""#);
+    assert_ne!(damaged, text);
+    assert!(matches!(load(&instance, damaged.as_bytes()), Err(codec::Error::InvalidDefinition)));
+}
+
+#[test]
 fn stored_calls_validate_decimal_declarations_before_planning() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -640,7 +666,7 @@ fn stored_calls_validate_decimal_declarations_before_planning() {
         Some((6, 2))
     );
     let encoded = String::from_utf8(bytes).unwrap();
-    assert!(encoded.starts_with("Q8\n"));
+    assert!(encoded.starts_with("Q9\n"));
     let numeric = r#"{"oid":1700,"typmod":393222,"collation":0}"#;
     for invalid in [
         // Precision zero with scale two.

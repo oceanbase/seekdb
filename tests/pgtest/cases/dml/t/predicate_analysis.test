@@ -32,7 +32,7 @@ SELECT count(*) AS accepted FROM sem_checks;
 --error 42804
 SELECT NULL UNION SELECT NULL UNION SELECT 1;
 SELECT * FROM (VALUES (NULL), (NULL), (1)) AS x(v) ORDER BY v;
-CREATE VIEW sem_enabled AS SELECT id FROM sem_flags WHERE enabled AND 'y';
+CREATE VIEW sem_enabled AS SELECT id FROM sem_flags WHERE enabled IS TRUE AND 'y';
 --kill
 --start
 SELECT * FROM sem_enabled;

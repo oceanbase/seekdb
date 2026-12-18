@@ -1074,6 +1074,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         };
         if let Compare { left, right, operator: query::ComparisonOperator::Native(
             sql_types::postgres::Comparison::NullSafeEq), .. } = comparison {
+            if let Expr::Boolean(expected) = right {
+                let value = if *expected { "TRUE" } else { "FALSE" };
+                return Ok(format!("({} IS {}{value})", self.expr(left)?, not(distinct)));
+            }
             let lhs = self.comparison_arg(left, right)?;
             let rhs = self.comparison_arg(right, left)?;
             let test = format!("{lhs} IS DISTINCT FROM {rhs}");

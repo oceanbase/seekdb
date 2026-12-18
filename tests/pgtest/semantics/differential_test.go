@@ -19,11 +19,13 @@ package semantics
 import (
 	"context"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgconn"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type response struct {
@@ -48,6 +50,9 @@ func TestSemanticAnalysis(t *testing.T) {
 		return conn
 	}
 	reference, product := connect("REFERENCE_URL"), connect("DATABASE_URL")
+	if version := reference.ParameterStatus("server_version"); !strings.HasPrefix(version, "19.") {
+		t.Fatalf("expected PostgreSQL 19, got %q", version)
+	}
 	run := func(c *pgconn.PgConn, q string) response {
 		r, e := c.Exec(ctx, q).ReadAll()
 		if err, ok := e.(*pgconn.PgError); ok {
@@ -184,6 +189,37 @@ func TestSemanticAnalysis(t *testing.T) {
 		"select 1 where false and 'f'::text",
 		"select 1 where ('f' collate \"C\")",
 		"select 1 where 'x' collate \"C\"",
+	} {
+		query(q)
+	}
+	for _, q := range []string{
+		"create temp table sem_deep(i int, b bool, t text)",
+		"insert into sem_deep values(1,true,'yes'),(2,false,'no'),(3,null,null)",
+		"create temp view sem_ist as select i,b is not false as test from sem_deep where b is true",
+		"select * from sem_ist",
+		"create temp view sem_isu as select i from sem_deep where b is unknown",
+		"select * from sem_isu",
+		"select 1 where null collate \"C\"",
+		"select 1 where (1::int+1)",
+		"select 1 where 1+1",
+		"select 'zz' where -1",
+		"select 1 where CAST('t' AS text)",
+		"select case when true then 1 else false end",
+		"select 1 where 1::integer < 2 and 'foo'",
+		"select i from sem_deep where b IS NOT UNKNOWN order by i",
+		"select 1 where coalesce(null,1)",
+		"select 1 from sem_deep where t::bool",
+		"select bool_and(b) filter(where i) from sem_deep",
+		"select b from sem_deep where int4 '1'",
+		"select 1 where 1.23::numeric",
+		"select 1 where 9999999999",
+		"select 1 where exists(select 1 where 5)",
+		"select 1 where (select null)",
+		"select 1 where (select 't')",
+		"select true and null",
+		"select 't' and 'f'",
+		"select (1,2) is true",
+		"select 1 where 'nonsense'::bool",
 	} {
 		query(q)
 	}

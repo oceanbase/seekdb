@@ -24,10 +24,15 @@ use sql_types::{
 };
 
 pub(crate) fn offset(mut node: &parser::Node) -> usize {
-    while node.kind() == parser::NodeKind::Parenthesized {
-        node = parser::expression::parenthesized_expression(node);
+    loop {
+        if node.kind() == parser::NodeKind::Parenthesized {
+            node = parser::expression::parenthesized_expression(node);
+        } else if let Some((input, ..)) = node.named_cast() {
+            node = input;
+        } else {
+            return node.span().start;
+        }
     }
-    node.span().start
 }
 
 /// The label names the immediate construct, e.g. AND inside WHERE.

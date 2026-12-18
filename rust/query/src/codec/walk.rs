@@ -347,7 +347,9 @@ impl<C: Catalog> Context<'_, C> {
                             return Err(Error::InvalidDefinition);
                         }
                     }
-                    ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
+                    ComparisonOperator::Native(Comparison::NullSafeEq)
+                        if self.row_expression || (matches!(right, Expr::Boolean(_))
+                            && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
                         let operand = match &*right {
                             Expr::Quantified { query, .. } => query.as_ref(),
@@ -695,8 +697,8 @@ impl<C: Catalog> Context<'_, C> {
             Function::MinMax { .. } if operands.is_empty() || operands.iter().any(|v| {
                 v.sql_type().map(|ty| ty.oid()) != Some(result.oid())
             }) => return Err(Error::InvalidDefinition),
-            Function::CatalogCast { cast, .. } => {
-                if operands.len() != 1
+            Function::CatalogCast { cast, context } => {
+                if cast.context > context || operands.len() != 1
                     || operands[0].sql_type().map(|ty| ty.base_type().oid()) != Some(cast.source)
                     || result.oid() != cast.target
                 {

@@ -77,8 +77,9 @@ enum Direction {
 
 /// A format tag belongs to the stored tree, independent of the current
 /// transaction, schema revision and plan. One catalog row holds one tree.
-/// Q8 stores all ordinary functions as OID references with their actual arguments.
-const FORMAT: &[u8] = b"Q8\n";
+/// Q9 and the expression formats below store the conversion method and
+/// call-site context of each catalog cast.
+const FORMAT: &[u8] = b"Q9\n";
 
 /// One entry per base relation, even for SELECT 1 FROM t. A nonempty
 /// set names exactly the attributes used across all scopes and aliases.
@@ -306,7 +307,7 @@ impl<'a, C: Catalog> Context<'a, C> {
 
 /// A list of scalar expressions evaluated on one row of the owning relation.
 /// The owner already lives in the enclosing catalog tuple.
-const EXPRESSIONS: &[u8] = b"E1\n";
+const EXPRESSIONS: &[u8] = b"E2\n";
 
 /// Retarget the variables of an analyzed row expression without resolving
 /// its functions or operators again. The target must have matching types.
@@ -369,7 +370,7 @@ pub fn decode_default_definition<C: Catalog>(
 }
 
 // A domain predicate has a single typed VALUE slot and no owning relation.
-const DOMAIN_CHECK: &[u8] = b"D1\n";
+const DOMAIN_CHECK: &[u8] = b"D2\n";
 
 pub fn encode_domain_check<C: Catalog>(
     mut value: Expr,
@@ -393,7 +394,7 @@ pub fn decode_domain_check<C: Catalog>(
     Ok((value, refs))
 }
 
-const ARGUMENT_DEFAULTS: &[u8] = b"A1\n";
+const ARGUMENT_DEFAULTS: &[u8] = b"A2\n";
 
 fn argument_defaults<C: Catalog>(
     values: &mut [Expr], catalog: &C, direction: Direction,
@@ -432,7 +433,7 @@ pub fn decode_argument_defaults<C: Catalog>(
     Ok((values, references))
 }
 
-const BODY: &[u8] = b"F2\n";
+const BODY: &[u8] = b"F3\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RoutineBody {

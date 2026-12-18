@@ -94,7 +94,10 @@ fn apply_conversion(
             Ok(value)
         }
         ArgumentConversion::Exact => Ok(value),
-        ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => coerce(catalog, value, target.sql_type(), Coercion::Implicit),
+        ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
+            let ty = result_collation(target.sql_type(), std::iter::once(&value))?;
+            coerce(catalog, value, ty, Coercion::Implicit)
+        }
         ArgumentConversion::Cast(cast) => {
             let result = result_collation(cast.target.sql_type(), std::iter::once(&value))?;
             if cast.sql_function().is_some() {
