@@ -583,13 +583,11 @@ impl WritePlan {
 
     fn route_inherited_rows(
         &self, access: &Access<'_>, parameters: &[ScalarValue], eval: scalar::EvalContext<'_>,
-        control: ExecContext<'_>, mut merge: Option<&mut MergeRows>,
+        control: ExecContext<'_>, merging: bool,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
         let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
-        let merging = merge.is_some();
-        let mut local = std::collections::HashSet::new();
-        let seen = merge.as_deref_mut().unwrap_or(&mut local);
+        let mut seen = std::collections::HashSet::new();
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         source.execute(parameters, access, control, eval, |mut batches| {
@@ -598,11 +596,9 @@ impl WritePlan {
                     let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
                     let oid = catalog::Oid(oid.as_i64().map_err(scalar::Error::from)?
                         .ok_or_else(sql_error::invalid_row)? as u32);
-                    let mut key = row_store::not_distinct_key(&fields[..self.key_width])?;
-                    key.extend_from_slice(&oid.0.to_be_bytes());
-                    if seen.insert(key) {
+                    if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
-                    } else if merging { return Err(duplicate_merge_target()); }
+                    }
                 }
             }
             Ok(())
@@ -665,20 +661,15 @@ impl WritePlan {
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let mut local = std::collections::HashSet::new();
-        let merging = merge.is_some();
-        let seen = merge.as_deref_mut().unwrap_or(&mut local);
+        let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
         let mut changed = 0;
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
                     if self.key_width > 0 {
-                        let key = row_store::not_distinct_key(&row[..self.key_width])?;
-                        if seen.insert(key) {
+                        if merge.is_some() || seen.insert(row_store::not_distinct_key(&row[..self.key_width])?) {
                             pending.push(row);
-                        } else if merging {
-                            return Err(duplicate_merge_target());
                         }
                         continue;
                     }
@@ -694,7 +685,9 @@ impl WritePlan {
             Ok(())
         })?;
         for row in pending {
-            changed += self.target.affected(apply(&row)?);
+            changed += MergeRows::apply(merge.as_deref_mut(), target.oid(), &row[..self.key_width], || {
+                Ok(self.target.affected(apply(&row)?))
+            })?;
         }
         Ok(changed)
     }
@@ -1004,15 +997,18 @@ impl Session {
             crate::WriteKind::Update => "UPDATE",
         };
         let mut changed = 0;
-        if let ActionRows::Matched(rows) = rows {
+        if let ActionRows::Matched(rows, modified) = rows {
             let Target::Table(table) = destination else { return Err(sql_error::invalid_row()) };
             let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
             changed = functions.evaluate(|eval| {
                 rows.iter().try_fold(0, |count, row| {
                     control.check()?;
-                    let counts = plan.target.execute_joined(writer, table, &row.fields, captured, eval, control)
-                        .map_err(|error| crate::diagnostic::with_assignment_target(error, table))?;
-                    Ok(count + plan.target.affected(counts))
+                    let changed = MergeRows::apply(Some(modified), table.oid(), &row.fields[..plan.key_width], || {
+                        let counts = plan.target.execute_joined(writer, table, &row.fields, captured, eval, control)
+                            .map_err(|error| crate::diagnostic::with_assignment_target(error, table))?;
+                        Ok(plan.target.affected(counts))
+                    })?;
+                    Ok(count + changed)
                 })
             })?;
         } else if let Target::Table(table) = destination {
@@ -1038,12 +1034,14 @@ impl Session {
                 changed += functions.evaluate(|eval| {
                     let result = if inherited_join {
                         if index == 0 {
-                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.as_deref_mut())?;
+                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.is_some())?;
                         }
                         let mut count = 0;
                         let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
                         for row in routed.remove(&relation.oid()).unwrap_or_default() {
-                            count += target.affected(target.execute_joined(writer, relation, &row, captured, eval, control)?);
+                            count += MergeRows::apply(merge.as_deref_mut(), relation.oid(), &row[..plan.key_width], || {
+                                Ok(target.affected(target.execute_joined(writer, relation, &row, captured, eval, control)?))
+                            })?;
                         }
                         Ok(count)
                     } else if index == 0 {

@@ -22,12 +22,37 @@ use super::{
 use crate::rows::DeferredChecks;
 use std::collections::HashSet;
 
-pub(super) type MergeRows = HashSet<Vec<u8>>;
+/// A join match does not consume a target row. BEFORE can suppress an
+/// operation, leaving the tuple available even to a different WHEN arm.
+#[derive(Default)]
+pub(super) struct MergeRows(HashSet<(catalog::Oid, Vec<u8>)>);
+
+impl MergeRows {
+    pub(super) fn apply(
+        modified: Option<&mut Self>,
+        table: catalog::Oid,
+        fields: &[ScalarValue],
+        write: impl FnOnce() -> error::Result<u64>,
+    ) -> error::Result<u64> {
+        let Some(modified) = modified.filter(|_| !fields.is_empty()) else {
+            return write();
+        };
+        let key = (table, row_store::not_distinct_key(fields)?);
+        if modified.0.contains(&key) {
+            return Err(duplicate_merge_target());
+        }
+        let count = write()?;
+        if count != 0 {
+            modified.0.insert(key);
+        }
+        Ok(count)
+    }
+}
 
 pub(super) enum ActionRows<'a> {
     Write,
     Scan(&'a mut MergeRows),
-    Matched(&'a [Candidate]),
+    Matched(&'a [Candidate], &'a mut MergeRows),
 }
 
 pub(super) struct Candidate {
@@ -70,7 +95,6 @@ impl Session {
     ) -> error::Result<Vec<Candidate>> {
         let mut retained = 0;
         let mut candidates = Vec::new();
-        let mut seen = HashSet::new();
         for (action, plan) in actions.iter().enumerate() {
             let source = plan.source.as_ref().ok_or_else(sql_error::invalid_row)?;
             let (_, rows) = self.collect_plan(access, control, pending, source, parameters)?;
@@ -82,9 +106,6 @@ impl Session {
                     .as_i64()
                     .map_err(scalar::Error::from)?
                     .ok_or_else(sql_error::invalid_row)?;
-                if !seen.insert(locator) {
-                    return Err(duplicate_merge_target());
-                }
                 candidates.push(Candidate {
                     action,
                     position: row_store::key(locator),
@@ -104,7 +125,7 @@ impl Session {
                 row.position = position;
             }
         }
-        candidates.sort_unstable_by_key(|row| row.position);
+        candidates.sort_by_key(|row| row.position);
         Ok(candidates)
     }
 
@@ -131,6 +152,7 @@ impl Session {
         let mut rest = std::mem::take(&mut plan.actions);
         let mut actions: Vec<_> = std::iter::once(plan).chain(&mut rest).collect();
         let mut first = 0;
+        let mut modified = MergeRows::default();
         // Inheritance scans route by (relation, locator), and logical views
         // have no physical locator. Retain those destinations' own routing.
         if let Some(table) = relation.filter(|table| {
@@ -163,13 +185,12 @@ impl Session {
                         actions[run[0].action],
                         relation,
                         input,
-                        ActionRows::Matched(run),
+                        ActionRows::Matched(run, &mut modified),
                     )?)?;
                 }
                 after.collect(writer, pending);
             }
         }
-        let mut seen = MergeRows::default();
         for action in &mut actions[first..] {
             result.append_action(self.execute_action(
                 access,
@@ -180,7 +201,7 @@ impl Session {
                 action,
                 relation,
                 input,
-                ActionRows::Scan(&mut seen),
+                ActionRows::Scan(&mut modified),
             )?)?;
         }
         Ok(result)
