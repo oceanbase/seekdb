@@ -41,8 +41,13 @@ impl TransitionTables {
             return;
         }
         for image in part.images {
-            if let Some(current) = self.images.iter_mut().find(|i| i.event == image.event && i.old == image.old) {
-                Arc::make_mut(&mut current.table.rows).extend(Arc::unwrap_or_clone(image.table.rows));
+            if let Some(current) = self
+                .images
+                .iter_mut()
+                .find(|i| i.event == image.event && i.old == image.old)
+            {
+                Arc::make_mut(&mut current.table.rows)
+                    .extend(Arc::unwrap_or_clone(image.table.rows));
             } else {
                 self.images.push(image);
             }
@@ -78,9 +83,13 @@ impl TransitionTables {
                 .columns()
                 .iter()
                 .filter(|c| c.visibility == ColumnVisibility::Visible);
-            let slots = member.inherited_slots(root)?.into_iter()
+            let slots = member
+                .inherited_slots(root)?
+                .into_iter()
                 .zip(root.codec().columns())
-                .filter_map(|(slot, column)| (column.visibility == ColumnVisibility::Visible).then_some(slot))
+                .filter_map(|(slot, column)| {
+                    (column.visibility == ColumnVisibility::Visible).then_some(slot)
+                })
                 .collect();
             if let Some(image) = self
                 .images

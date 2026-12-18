@@ -21,15 +21,25 @@ impl CatalogEdit<'_> {
     /// Check the reverse DDL order too: a standalone table can already
     /// have row triggers that use a transition relation when attached.
     pub(in crate::edit) fn check_child_triggers(
-        &self, child: &Class, partition: bool,
+        &self,
+        child: &Class,
+        partition: bool,
     ) -> Result<(), Error> {
         if child.relhastriggers == 0 {
             return Ok(());
         }
-        for trigger in self.writer().read.children::<Trigger>(Oid(2701), child.oid)? {
-            if trigger.tgtype & 1 != 0 && (trigger.tgoldtable.is_some() || trigger.tgnewtable.is_some()) {
+        for trigger in self
+            .writer()
+            .read
+            .children::<Trigger>(Oid(2701), child.oid)?
+        {
+            if trigger.tgtype & 1 != 0
+                && (trigger.tgoldtable.is_some() || trigger.tgnewtable.is_some())
+            {
                 return Err(Error::TransitionTriggerOnChild {
-                    trigger: trigger.tgname, table: child.relname.clone(), partition,
+                    trigger: trigger.tgname,
+                    table: child.relname.clone(),
+                    partition,
                 });
             }
         }
@@ -145,14 +155,21 @@ impl CatalogEdit<'_> {
             .skip(1)
         {
             let parent = read.partition_link(child.oid)?.inhparent;
-            let Some(&owner) = owners.get(&parent) else { continue };
+            let Some(&owner) = owners.get(&parent) else {
+                continue;
+            };
             // Internal triggers have generated names distinct from their
             // parent's. The link, not the name, identifies each clone.
-            let Some(inherited) = read.children::<Trigger>(Oid(2701), child.oid)?
-                .into_iter().find(|t| t.tgparentid == owner) else {
+            let Some(inherited) = read
+                .children::<Trigger>(Oid(2701), child.oid)?
+                .into_iter()
+                .find(|t| t.tgparentid == owner)
+            else {
                 // A partition added after a row-to-statement replacement
                 // has no clone. Older partitions still follow the parent.
-                if root.tgtype & 1 != 0 { return Err(Error::InvalidCatalog); }
+                if root.tgtype & 1 != 0 {
+                    return Err(Error::InvalidCatalog);
+                }
                 continue;
             };
             visit(&child, &inherited)?;

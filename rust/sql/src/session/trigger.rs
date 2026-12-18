@@ -17,12 +17,12 @@
 mod after;
 mod condition;
 mod transition;
-pub(super) use after::AfterQueue;
-pub(crate) use after::RowEvent;
-pub(super) use condition::Conditions;
 use super::Session;
 use crate::rows::{DeferredChecks, Writer};
+pub(super) use after::AfterQueue;
+pub(crate) use after::RowEvent;
 use catalog::{Relation, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+pub(super) use condition::Conditions;
 use engine::Transaction;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -94,7 +94,10 @@ pub(super) struct StatementEvents {
 
 impl StatementEvents {
     pub(super) fn single(event: TriggerEvent) -> Self {
-        Self { mask: event as i64, updated: Vec::new() }
+        Self {
+            mask: event as i64,
+            updated: Vec::new(),
+        }
     }
 
     pub fn include(
@@ -121,10 +124,15 @@ impl StatementEvents {
 
     fn ordered(&self, before: bool) -> impl Iterator<Item = TriggerEvent> + '_ {
         use TriggerEvent::*;
-        let order = if before { [Insert, Update, Delete] } else { [Delete, Update, Insert] };
-        order.into_iter().filter(|&event| self.mask & event as i64 != 0)
+        let order = if before {
+            [Insert, Update, Delete]
+        } else {
+            [Delete, Update, Insert]
+        };
+        order
+            .into_iter()
+            .filter(|&event| self.mask & event as i64 != 0)
     }
-
 }
 
 pub(super) struct Call<'a> {
@@ -152,10 +160,16 @@ impl Session {
     /// Count only the trigger function itself. A SECURITY INVOKER function
     /// inherits the effective identity at the time the event was queued.
     fn invoke_trigger(
-        &self, tx: &Transaction, call: Call<'_>, pending: &mut DeferredChecks,
+        &self,
+        tx: &Transaction,
+        call: Call<'_>,
+        pending: &mut DeferredChecks,
     ) -> error::Result<Returned> {
         let _active = self.use_relation(call.table.oid());
-        let actor = call.trigger.definer.unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
+        let actor = call
+            .trigger
+            .definer
+            .unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
         self.with_execution_role(tx, actor, || {
             self.in_trigger(|| self.execute_trigger_function(tx, call, pending))
         })
@@ -250,9 +264,14 @@ impl Session {
                 Returned::Tuple(_) => {}
             }
             if let Some(root) = insert_root.filter(|_| trigger.inherited) {
-                let Target::Table(leaf) = table else { return Err(sql_error::invalid_row()) };
+                let Target::Table(leaf) = table else {
+                    return Err(sql_error::invalid_row());
+                };
                 let image = leaf.parent_values(&candidate)?;
-                if !root.route(&image).is_ok_and(|dest| dest.oid() == leaf.oid()) {
+                if !root
+                    .route(&image)
+                    .is_ok_and(|dest| dest.oid() == leaf.oid())
+                {
                     let mut error = sql_error::Diagnostic::error(
                         sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                         "moving row to another partition during a BEFORE FOR EACH ROW trigger is not supported",
@@ -326,9 +345,13 @@ impl Session {
             .cascade_target(oid)?;
         let event = TriggerEvent::Truncate;
         for trigger in table.statement_triggers(event, before) {
-            if !trigger.mode.enabled(self.is_replica()) { continue; }
+            if !trigger.mode.enabled(self.is_replica()) {
+                continue;
+            }
             if let Some(condition) = &trigger.condition {
-                if !self.trigger_condition(tx, None, None, None, condition)? { continue; }
+                if !self.trigger_condition(tx, None, None, None, condition)? {
+                    continue;
+                }
             }
             self.invoke_trigger(
                 tx,
@@ -396,13 +419,19 @@ impl Writer<'_> {
     /// were evaluating a row expression or a BEFORE trigger. Reusing the
     /// old version would update stale index entries or revive a deleted row.
     pub(crate) fn check_reentry(
-        &self, leaf: &Relation, old: &[ScalarValue], operation: Modification,
+        &self,
+        leaf: &Relation,
+        old: &[ScalarValue],
+        operation: Modification,
     ) -> error::Result<()> {
         if self.nested_command == self.session.nested_command.get() {
             return Ok(());
         }
         let key = row_store::row_key(leaf.codec(), old)?;
-        if self.snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
+        if self
+            .snapshot
+            .changed_by_owner(leaf.leaf()?.base.tablet, &key)?
+        {
             let action = match operation {
                 // PostgreSQL fetches the tuple for update before either
                 // BEFORE UPDATE or BEFORE DELETE can inspect it.
@@ -435,7 +464,9 @@ impl Writer<'_> {
         self.queue_references();
         let has_actions = self.after_rows.len() != start;
         if !leaf.has_triggers() {
-            if has_actions { self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name())); }
+            if has_actions {
+                self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name()));
+            }
             return Ok(());
         }
         let assigned = leaf.leaf_ids(assigned)?;
@@ -458,7 +489,10 @@ impl Writer<'_> {
             // Freeze once, only after a trigger qualifies. Each PL call
             // gets its own mutable records built from these same images.
             let (old, new) = images.get_or_insert_with(|| {
-                (old.map(Arc::<[ScalarValue]>::from), new.map(Arc::<[ScalarValue]>::from))
+                (
+                    old.map(Arc::<[ScalarValue]>::from),
+                    new.map(Arc::<[ScalarValue]>::from),
+                )
             });
             let row = AfterRow {
                 constraint: trigger.constraint,

@@ -15,7 +15,7 @@
 //! Reentrant SQL borrows the caller's transaction. Only the current inner
 //! statement may be retried. Its changes to constraint modes and queued
 //! events are visible to callees and roll back with the failed attempt.
-use super::{Access, Parameters, QueryRows, Session, Transaction, compile_read, functions};
+use super::{compile_read, functions, Access, Parameters, QueryRows, Session, Transaction};
 use crate::rows::DeferredChecks;
 use crate::{QuerySource, WriteSource};
 use executor::ExecContext;
@@ -78,7 +78,9 @@ impl<'a> NestedSql<'a> {
         mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
     ) -> error::Result<(T, DeferredChecks)> {
         let engine = self.session.instance.engine();
-        self.session.nested_command.set(self.session.nested_command.get().wrapping_add(1));
+        self.session
+            .nested_command
+            .set(self.session.nested_command.get().wrapping_add(1));
         let mut waiting = None;
         loop {
             self.control.check()?;
@@ -97,7 +99,11 @@ impl<'a> NestedSql<'a> {
                 // gone. Preserve the cause through every enclosing command.
                 use error::transaction::Failure::{Deadlock, TimedOut};
                 return match &attempt {
-                    Err(e) if matches!(engine::transaction_failure(e), Some(Deadlock | TimedOut)) => attempt,
+                    Err(e)
+                        if matches!(engine::transaction_failure(e), Some(Deadlock | TimedOut)) =>
+                    {
+                        attempt
+                    }
                     _ => Err(cleanup.into()),
                 };
             }
@@ -167,11 +173,20 @@ impl<'a> NestedSql<'a> {
             _ => return Err(sql_error::unsupported()),
         }
         let mut checks = DeferredChecks::default();
-        self.session.instance.engine().with_savepoint(self.tx, || -> error::Result<()> {
-            self.session
-                .stage_utility(ddl, command, notices, settings, &mut checks, self.relations)?;
-            Ok(())
-        })?;
+        self.session
+            .instance
+            .engine()
+            .with_savepoint(self.tx, || -> error::Result<()> {
+                self.session.stage_utility(
+                    ddl,
+                    command,
+                    notices,
+                    settings,
+                    &mut checks,
+                    self.relations,
+                )?;
+                Ok(())
+            })?;
         pending.append(checks);
         Ok(())
     }
@@ -182,9 +197,8 @@ impl<'a> NestedSql<'a> {
         names: &[crate::TableReference<'_>],
         deferred: bool,
     ) -> error::Result<()> {
-        let (generated, _) = self.statement(|access, _| {
-            self.session.change_constraints(access, names, deferred)
-        })?;
+        let (generated, _) =
+            self.statement(|access, _| self.session.change_constraints(access, names, deferred))?;
         pending.append(generated);
         Ok(())
     }

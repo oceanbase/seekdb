@@ -239,7 +239,9 @@ impl AfterQueue {
                 }
                 Event::Reference(action) if action.deferred(session) => action.defer(constraints),
                 Event::Reference(action) => self.probes.batch_action(*action)?,
-                Event::Check(check) if check.deferred(session) => check.defer(writer, &mut locked)?,
+                Event::Check(check) if check.deferred(session) => {
+                    check.defer(writer, &mut locked)?
+                }
                 Event::Check(check) => self.probes.batch_check(*check)?,
                 Event::Recheck(check) => {
                     let current = match snapshot.as_ref() {

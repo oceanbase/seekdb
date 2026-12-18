@@ -23,8 +23,8 @@ use crate::rows::{Binding, CommonRows, DeferredChecks};
 use crate::session::{QueryRows, ReadPlan};
 use crate::{QuerySource, WriteSource};
 use binding::state::Parameters;
+use executor::plan::{write::WriteOperation, PhysicalNode};
 use executor::WriteBatch;
-use executor::plan::{PhysicalNode, write::WriteOperation};
 use std::mem;
 
 pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
@@ -121,7 +121,9 @@ impl Command {
                 source: part.source,
                 settings: part.settings,
             };
-            let plan = writer.session.bind_mutation(scope, writer, write, types, rule_scope)?;
+            let plan = writer
+                .session
+                .bind_mutation(scope, writer, write, types, rule_scope)?;
             Operation::Write {
                 plan: Box::new(plan),
                 merge: part.node.merge_actions().is_some(),
@@ -435,7 +437,8 @@ impl Session {
         let mut commands = Vec::new();
         let common =
             super::cte::walk_definitions(access, query, params.0, control, &[], |scope, part| {
-                let command = Command::bind(scope, writer, part, params.0, super::RuleScope::Definition)?;
+                let command =
+                    Command::bind(scope, writer, part, params.0, super::RuleScope::Definition)?;
                 let columns = command.columns().to_vec();
                 commands.push(command);
                 Ok((columns, Vec::new()))
