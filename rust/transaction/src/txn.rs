@@ -1492,6 +1492,7 @@ struct DmlDelta {
 }
 
 struct HeapUpdate {
+    same_index_keys: bool,
     tablet: TabletId,
     sequence: u64,
     old: [u8; 8],
@@ -1577,6 +1578,9 @@ struct LiveState {
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
     buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
+    // Advisory scan order only. Never use an old position as a lookup
+    // key or as a row lock identity. A miss uses the current tuple.
+    heap_positions: BTreeMap<(TabletId, [u8; 8]), [u8; 8]>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
@@ -2701,6 +2705,15 @@ fn release_decision_resources(
             for delta in &writer.dml_stats {
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
+                }
+            }
+            for update in writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)) {
+                let positions = &mut state.live.heap_positions;
+                let root = positions.remove(&(update.tablet, update.old)).unwrap_or(update.old);
+                if update.same_index_keys {
+                    // Bound the lifetime cost of deleted or rewritten heaps.
+                    if positions.len() >= 16384 { positions.pop_first(); }
+                    positions.insert((update.tablet, update.new), root);
                 }
             }
             if !writer.heap_updates.is_empty() && !state.live.row_locks.is_empty() {
@@ -4077,10 +4090,22 @@ impl Engine {
         })
     }
 
+    /// Recover the scan positions of recently updated index entries.
+    /// Order among rows without ORDER BY is not durable across restarts.
+    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
+        let state = self.reader.state.read().unwrap();
+        for key in keys {
+            if let Some(position) = state.live.heap_positions.get(&(tablet, *key)) {
+                *key = *position;
+            }
+        }
+    }
+
     /// The row store allocated a fresh locator and staged both base writes
     /// and their secondary indexes under a single statement savepoint.
     pub fn record_heap_update(
         &self, tx: &Transaction, statement: &Statement, tablet: TabletId, old: [u8; 8], new: [u8; 8],
+        same_index_keys: bool,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_write_operation(tx, None)?;
@@ -4105,7 +4130,7 @@ impl Engine {
         insert.counts.updated += 1;
         delete.counts.deleted -= 1;
         let sequence = insert.first;
-        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new });
+        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new, same_index_keys });
         Ok(())
     }
 

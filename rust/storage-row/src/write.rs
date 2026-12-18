@@ -30,7 +30,7 @@ pub trait StatementWrite {
 
     /// Finish one logical update staged as a deletion and an insertion.
     /// Both physical keys are in the same heap and statement.
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()>;
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()>;
 
     /// Allocate a hidden row key, including for a tablet staged by this transaction.
     fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64>;
@@ -59,8 +59,8 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
         (**self).check_index(tablet, conflict)
     }
 
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {
-        (**self).record_heap_update(tablet, old, new)
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
+        (**self).record_heap_update(tablet, old, new, same_index_keys)
     }
 
     fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {

@@ -1,0 +1,15 @@
+--disable_query_log
+create table ranked(k int primary key, v text);
+insert into ranked values(1,'one'),(2,'two'),(3,'three');
+create view positives as select * from ranked where k>0;
+update ranked set v='first' where k=1;
+update ranked set k=4 where k=2;
+begin;
+update ranked set k=5 where k=1;
+rollback;
+merge into positives t using (values(1),(4)) s(n) on t.k=s.n
+when matched then update set v='seen'
+when not matched by source then delete returning merge_action(),old,new;
+select * from ranked order by k;
+drop view positives;
+drop table ranked;

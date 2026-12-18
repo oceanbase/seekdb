@@ -46,7 +46,7 @@ pub(super) struct WritePlan {
 #[derive(Default)]
 struct MergeRows {
     seen: std::collections::HashSet<Vec<u8>>,
-    locators: Vec<i64>,
+    locators: Vec<[u8; 8]>,
 }
 
 impl MergeRows {
@@ -562,15 +562,21 @@ impl WritePlan {
             }
             Ok(())
         })?;
+        let first = merge.as_ref().map_or(0, |state| state.locators.len());
         for row in pending {
             let (matched, written) = apply(&row)?;
             if written != 0 && self.returning.is_some() && crate::rows::heap_locator(table).is_some() {
                 if let Some(state) = &mut merge {
                     let locator = row[0].as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                    state.locators.push(locator);
+                    state.locators.push(row_store::key(locator));
                 }
             }
             changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
+        }
+        if let Some(state) = merge {
+            if state.locators.len() > first && !table.indexes().is_empty() {
+                writer.engine.heap_scan_positions(table.leaf()?.base.tablet, &mut state.locators[first..]);
+            }
         }
         Ok(changed)
     }

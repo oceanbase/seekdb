@@ -264,8 +264,8 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
         Ok(())
     }
 
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8]) -> error::Result<()> {
-        self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new)
+    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
+        self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new, same_index_keys)
             .map_err(TransactionError::classify)?;
         Ok(())
     }
@@ -297,6 +297,10 @@ pub(crate) fn transaction_lock_mode(mode: ObjectLockMode) -> transaction::Object
 }
 
 impl StorageEngine {
+    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
+        self.engine.heap_scan_positions(tablet, keys)
+    }
+
     pub fn statement_writes<'a>(
         &'a self,
         tx: &'a Transaction,

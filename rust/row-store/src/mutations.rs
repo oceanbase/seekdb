@@ -268,7 +268,23 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
             self.delete(table, before)?;
             let next = self.insert_row(table, after, false, None)?;
-            return self.writes.record_heap_update(table.base.tablet, key, next).map_err(Error::Engine);
+            // A bitmap scan can retain the original posting position when
+            // all indexed attributes are unchanged. Treat expression and
+            // partial indexes conservatively without re-evaluating them.
+            let unchanged = |id| table.codec.columns().iter().position(|c| c.id == id)
+                .is_some_and(|slot| before[slot] == after[slot]);
+            let same_index_keys = !table.indexes.is_empty() && table.indexes.iter().all(|index| {
+                index.predicate.is_none() && if index.parts.is_empty() {
+                    unchanged(index.column)
+                } else {
+                    index.parts.iter().all(|part| match part {
+                        crate::KeyPart::Column(slot, _) => before[*slot] == after[*slot],
+                        crate::KeyPart::Included(id) => unchanged(*id),
+                        _ => false,
+                    })
+                }
+            });
+            return self.writes.record_heap_update(table.base.tablet, key, next, same_index_keys).map_err(Error::Engine);
         }
         let old = table.codec.encode_before(before)?;
         let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;
