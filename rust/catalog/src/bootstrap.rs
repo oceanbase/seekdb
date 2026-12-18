@@ -91,11 +91,30 @@ impl ClusterCatalog {
             tablet: METADATA_TABLET,
         };
         if let Some(found) = marker.get(MARKER)? {
-            return if found == FORMAT {
+            if found != FORMAT {
+                return Err(Error::InvalidCatalog);
+            }
+            // Earlier catalogs already have pg_extension and both indexes,
+            // but no extension rows. Populate only that empty inventory,
+            // atomically across databases, before verifying the seed tuples.
+            let shared = self.shared(&snapshot);
+            let mut empty = Vec::new();
+            for db in shared.all::<Database>()? {
+                let read = shared.open_database(&db)?;
+                if read.all::<Extension>()?.is_empty() {
+                    read.require::<Language>(Proc::PLPGSQL)?;
+                    empty.push(read);
+                }
+            }
+            if empty.is_empty() {
+                return Ok(());
+            }
+            return engine.initialize(|tx| {
+                for read in empty {
+                    Writer { read, tx }.insert(&Extension::plpgsql())?;
+                }
                 Ok(())
-            } else {
-                Err(Error::InvalidCatalog)
-            };
+            });
         }
         if snapshot
             .scan(METADATA_TABLET, ScanRange {
@@ -406,6 +425,7 @@ trait Seed: Copy {
                 nspowner: Oid(10),
             })?;
         }
+        self.accept(&Extension::plpgsql())?;
         for (oid, name, trusted, handler) in [
             (Oid(12), "internal", false, 0),
             (Oid(13), "c", false, 0),

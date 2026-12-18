@@ -526,6 +526,29 @@ impl Session {
                 }
                 "CREATE SEQUENCE"
             }
+            CreateExtension { name, if_absent } => {
+                use catalog::ExtensionDeclaration;
+                use sql_error::{Diagnostic, SqlState};
+                match ddl.declare_extension(name)? {
+                    ExtensionDeclaration::Unavailable => {
+                        let message = format!(r#"extension "{name}" is not available"#);
+                        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).into());
+                    }
+                    ExtensionDeclaration::Existing => {
+                        let message = format!(r#"extension "{name}" already exists"#);
+                        let state = SqlState::DUPLICATE_OBJECT;
+                        if !if_absent {
+                            return Err(Diagnostic::error(state, message).into());
+                        }
+                        notices.push((state, format!("{message}, skipping")));
+                    }
+                    ExtensionDeclaration::Declared => {
+                        notices.push((SqlState::SUCCESSFUL_COMPLETION,
+                            format!(r#"extension "{name}" declared only, no extension objects installed"#)));
+                    }
+                }
+                "CREATE EXTENSION"
+            }
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { self.settings.current_user() } else { name };
                 self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)?;

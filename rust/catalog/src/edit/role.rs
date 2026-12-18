@@ -254,6 +254,8 @@ impl Reader<'_> {
             format!("type {name}")
         } else if edge.classid == Statistics::DEF.oid {
             format!("statistics object {}", local.require::<Statistics>(edge.objid)?.stxname)
+        } else if edge.classid == Extension::DEF.oid {
+            format!("extension {}", local.require::<Extension>(edge.objid)?.extname)
         } else if edge.classid == Publication::DEF.oid {
             format!(
                 "publication {}",

@@ -32,6 +32,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.transfer(object, schema)?))
     }
 
+    pub fn declare_extension(&self, name: &str) -> error::Result<catalog::ExtensionDeclaration> {
+        self.execute(|catalog| Ok(catalog.declare_extension(name)?))
+    }
+
     pub fn create_schema(&self, name: &str, if_absent: bool) -> error::Result<()> {
         self.execute(|catalog| {
             catalog

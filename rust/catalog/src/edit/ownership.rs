@@ -76,6 +76,12 @@ impl OwnedRecord for Statistics {
     }
 }
 
+impl OwnedRecord for Extension {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.extowner)
+    }
+}
+
 impl OwnedRecord for Publication {
     fn owner(&self) -> Option<Oid> {
         Some(self.pubowner)
@@ -243,6 +249,14 @@ impl CatalogEdit<'_> {
                 if let Some(owner) = target {
                     let mut next = row.clone();
                     next.stxowner = owner;
+                    writer.change_owned(Some(&row), Some(&next))?;
+                }
+            }
+            kind if kind == Extension::DEF.oid => {
+                let row = read.require::<Extension>(id)?;
+                self.lock_record(&row, ObjectLockKind::Extension, AccessExclusive)?;
+                if let Some(owner) = target {
+                    let next = Extension { extowner: owner, ..row.clone() };
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
             }

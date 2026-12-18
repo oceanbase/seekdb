@@ -33,6 +33,7 @@ pub enum ObjectLockKind {
     OperatorClass,
     OperatorFamily,
     Publication,
+    Extension,
     SchemaMember,
 
 }

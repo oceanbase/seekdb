@@ -15,6 +15,8 @@
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
 mod dependencies;
 mod namespace;
+mod extension;
+pub use extension::ExtensionDeclaration;
 use super::records::*;
 use super::storage::*;
 use super::RelationVersion;

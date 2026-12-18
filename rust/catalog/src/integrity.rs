@@ -110,6 +110,7 @@ impl Reader<'_> {
                 }
                 id if id == Statistics::DEF.oid => local.require::<Statistics>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Publication::DEF.oid => local.require::<Publication>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == Extension::DEF.oid => local.require::<Extension>(edge.objid)?.owner_dependency(edge.dbid),
                 _ => return Err(Error::InvalidCatalog),
             };
             ensure(expected == Some(edge))?;
@@ -140,6 +141,10 @@ impl Reader<'_> {
         for namespace in self.all::<Namespace>()? {
             self.verify_owner(&namespace)?;
             self.verify_acl(&namespace)?;
+        }
+        for extension in self.all::<Extension>()? {
+            self.verify_owner(&extension)?;
+            self.require::<Namespace>(extension.extnamespace)?;
         }
         for publication in self.all::<Publication>()? {
             self.verify_owner(&publication)?;

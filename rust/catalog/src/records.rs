@@ -708,7 +708,7 @@ relations! {
         extversion: TEXT,
     }
     primary 3080 pg_extension_oid_index (oid);
-    index 3081 pg_extension_name_index (extname) true;
+    index 3081 pg_extension_name_index (extname) true as NAME_INDEX;
 
     table Description pg_description 2609 false {
         _key: HiddenInt, objoid: OID, classoid: OID, objsubid: INT4, description: TEXT,

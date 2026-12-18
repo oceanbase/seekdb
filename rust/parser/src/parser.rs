@@ -171,6 +171,17 @@ mod tests {
     }
 
     #[test]
+    fn extension_declarations_are_postgres_only() {
+        let sql = br#"CREATE EXTENSION IF NOT EXISTS "uuid-ossp""#;
+        let postgres = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
+        let parse_statement = |mode| {
+            parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+        };
+        assert!(parse_statement(postgres).is_ok());
+        assert!(parse_statement(SqlMode::default()).is_err());
+    }
+
+    #[test]
     fn postgres_does_not_treat_hash_as_a_comment() {
         let sql = b"UPDATE t SET n = 1 # 2 WHERE id = 3";
         let postgres = SqlMode { postgres: true, ..SqlMode::default() };

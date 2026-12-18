@@ -929,6 +929,7 @@ impl Writer<'_> {
                 self.change_owned(Some(&self.read.require::<Statistics>(oid)?), None)?;
             }
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
+            id if id == Extension::DEF.oid => self.change_owned(Some(&self.read.require::<Extension>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,

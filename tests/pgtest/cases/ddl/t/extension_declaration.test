@@ -1,0 +1,91 @@
+--disable_query_log
+SELECT e.extname, e.extversion, l.lanname FROM pg_extension e JOIN pg_language l ON e.extname=l.lanname WHERE e.extname='plpgsql';
+CREATE EXTENSION IF NOT EXISTS plpgsql;
+CREATE EXTENSION IF NOT EXISTS plpgsql;
+--error 42710
+CREATE EXTENSION plpgsql;
+--error 0A000
+CREATE EXTENSION IF NOT EXISTS unknown_ext;
+--error 0A000
+CREATE EXTENSION "VECTOR";
+--error 42601
+CREATE EXTENSION vector WITH SCHEMA public;
+--error 42601
+CREATE EXTENSION vector VERSION '1';
+--error 42601
+CREATE EXTENSION vector CASCADE;
+--error 42601
+CREATE EXTENSION 'vector';
+--error 42601
+CREATE EXTENSION `vector`;
+--error 42601
+CREATE EXTENSION "";
+--error 42601
+CREATE EXTENSION uuid-ossp;
+CREATE DATABASE ext_other;
+CREATE ROLE ext_author;
+CREATE ROLE ext_successor;
+SET ROLE ext_author;
+CREATE EXTENSION IF NOT EXISTS plpgsql;
+--error 42501
+CREATE EXTENSION IF NOT EXISTS vector;
+RESET ROLE;
+GRANT CREATE ON DATABASE ext_other TO ext_author;
+--connect (author,,,,ext_other)
+SET ROLE ext_author;
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS vector;
+SELECT count(*) AS inside_tx FROM pg_extension WHERE extname='vector';
+ROLLBACK;
+SELECT count(*) AS after_rollback FROM pg_extension WHERE extname='vector';
+--let $holder_pid = `SELECT pg_backend_pid()`
+--connect (waiter,,,,ext_other)
+--let $waiter_pid = `SELECT pg_backend_pid()`
+--connect (observer,,,,ext_other)
+--let $observer_pid = `SELECT pg_backend_pid()`
+--switch author
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS VECTOR;
+--switch waiter
+--send
+CREATE EXTENSION IF NOT EXISTS vector;
+--source include/wait_for_ddl_lock.inc
+--switch author
+COMMIT;
+--switch waiter
+--reap
+--switch author
+--disconnect waiter
+--disconnect observer
+--error 42710
+CREATE EXTENSION vector;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+RESET ROLE;
+--switch default
+SELECT extname FROM pg_extension ORDER BY extname;
+REVOKE CREATE ON DATABASE ext_other FROM ext_author;
+--error 2BP01
+DROP ROLE ext_author;
+--kill
+--start
+--connect (other,,,,ext_other)
+SELECT extname, extversion, extowner::regrole AS owner FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname;
+SELECT count(*) AS available FROM pg_available_extensions() WHERE name IN ('pgcrypto','vector','uuid-ossp','pg_trgm');
+--error 42883
+SELECT uuid_generate_v4();
+SET ROLE ext_successor;
+CREATE EXTENSION IF NOT EXISTS vector;
+RESET ROLE;
+REASSIGN OWNED BY ext_author TO ext_successor;
+DROP ROLE ext_author;
+DROP OWNED BY ext_successor;
+DROP ROLE ext_successor;
+SELECT extname FROM pg_extension ORDER BY extname;
+--disconnect other
+--switch default
+DROP DATABASE ext_other;

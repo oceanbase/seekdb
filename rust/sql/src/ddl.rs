@@ -164,6 +164,10 @@ pub(crate) enum DdlStatement<'sql> {
         table: TableReference<'sql>,
         name: &'sql [u8],
     },
+    CreateExtension {
+        name: &'sql str,
+        if_absent: bool,
+    },
     CreateSchema {
         name: &'sql str,
         owner: Option<&'sql str>,
@@ -646,6 +650,10 @@ pub(crate) fn prepare_ddl<'a>(
                 },
                 name: syntax.index.as_text(),
             }
+        }
+        NodeKind::CreateExtension => {
+            let (name, if_absent) = node.extension_declaration().ok_or_else(sql_error::syntax)?;
+            DdlStatement::CreateExtension { name: std::str::from_utf8(name)?, if_absent }
         }
         NodeKind::CreateSchema | NodeKind::RenameSchema => {
             let (name, dest, optional) = node.schema_change().ok_or_else(sql_error::unsupported)?;

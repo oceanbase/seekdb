@@ -33,6 +33,7 @@ pub enum ObjectLockKind {
     OperatorFamily = 12,
     Publication = 13,
     SchemaMember = 14,
+    Extension = 15,
 }
 
 impl ObjectLockKind {
@@ -52,6 +53,7 @@ impl ObjectLockKind {
             12 => Some(Self::OperatorFamily),
             13 => Some(Self::Publication),
             14 => Some(Self::SchemaMember),
+            15 => Some(Self::Extension),
             _ => None,
         }
     }

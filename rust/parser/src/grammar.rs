@@ -347,6 +347,11 @@ peg::parser! {
                 start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
             } / expected!("identifier")
+        // The shared identifier rule also accepts MySQL quoting and digit prefixes.
+        rule pg_identifier() -> Name
+            = !("`" / [b'0'..=b'9']) name:ident() {?
+                if name.text.is_empty() { Err("nonempty identifier") } else { Ok(name) }
+            }
         rule name_keyword() -> Name
             = &reserved_word() !(kw("all") / kw("distinct") / kw("from") / kw("select")
                 / kw("straight_join") / kw("unique") / kw("when") / kw("both") / kw("leading") / kw("trailing")
@@ -3148,6 +3153,9 @@ peg::parser! {
                 let mut children=vec![Node::relation(name)?];
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
+            }
+            / enabled(mode.postgres) kw("create") kw("extension") absent:if_not_exists()? name:pg_identifier() {
+                Node::new(Kind::CreateExtension, vec![]).text(name.text).value(absent.is_some().into())
             }
             / kw("create") kw("schema") absent:if_not_exists()? spec:(
                 enabled(mode.postgres) owner:schema_authorization() { (Node::missing(),owner) }
