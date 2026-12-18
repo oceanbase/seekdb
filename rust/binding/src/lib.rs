@@ -25,7 +25,7 @@ mod cte;
 pub mod ddl;
 mod defaults;
 mod expressions;
-pub use expressions::{bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
+pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
 mod grouping;
 pub mod index_expression;

@@ -18,6 +18,46 @@ use super::{
     SourceName, append_relation, assignment_expression, bind_schema_expression,
 };
 
+/// OLD and NEW are distinct range entries even when the event allows only
+/// one of them. Their indexes are part of the stored condition's contract.
+pub fn bind_trigger_condition(
+    node: &Node, table: Option<(catalog_types::Table, &[u8])>,
+    mut context: BindingContext<'_>, catalog: &(impl CatalogSnapshot + ParameterFacts),
+) -> error::Result<Expr> {
+    use sql_error::{Diagnostic, SqlState};
+    if node.contains_subquery() {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot use subquery in trigger WHEN condition").at_offset(node.span().start).into());
+    }
+    context.set_catalog_mode(true);
+    context.view_definition = true;
+    let mut tables = RangeTable::default();
+    if let Some((mut table, name)) = table {
+        table.columns.push(catalog_types::Column {
+            id: ::catalog::TABLE_OID_COLUMN,
+            name: ::catalog::TABLE_OID_NAME.as_bytes().to_vec(),
+            visibility: catalog_types::ColumnVisibility::Hidden,
+            width: catalog_types::ColumnWidth::Default,
+            not_null_for_read: true, auto_increment: false, generated: false,
+            column_type: crate::column_type(sql_types::Oid::OID.sql_type(), false)?,
+        });
+        for alias in [b"old", b"new"] {
+            let source = SourceName {
+                only: false, offset: None, schema: table.schema.clone(), name: name.to_vec(),
+                alias: Some(alias), schema_explicit: false, index_hints: None, sampling: None,
+            };
+            append_relation(&mut tables, source, Ok(RelationLookup::Table(table.clone())), context)?
+                .ok_or_else(sql_error::unsupported)?;
+        }
+    }
+    let expr = bind_schema_expression(node, &tables, context, catalog, true)?;
+    if expr.sql_type().and_then(|ty| ty.builtin()) != Some(sql_types::Oid::BOOL) {
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            "argument of WHEN must be type boolean").at_offset(node.span().start).into());
+    }
+    Ok(expr)
+}
+
 /// Resolve one target row without imposing rules for stored expressions.
 /// ON CONFLICT uses the result only to infer an existing arbiter index.
 pub fn bind_table_expression(

@@ -297,6 +297,12 @@ impl CatalogEdit<'_> {
                     let label = resolver.default_label(&expr)?;
                     pending.push_back((column, Some(label.clone())));
                     label
+                } else if row.classid == Trigger::DEF.oid {
+                    let trigger = read.require::<Trigger>(row.objid)?;
+                    if roots.contains_key(&ObjectAddress::relation(trigger.tgrelid)) || !seen.insert(edge.dependent) {
+                        continue;
+                    }
+                    format!("trigger {} on table {}", quote(trigger.tgname), name(trigger.tgrelid)?)
                 } else if row.classid == Constraint::DEF.oid {
                     let key = read.require::<Constraint>(row.objid)?;
                     if roots.contains_key(&ObjectAddress::relation(key.conrelid)) { continue; }

@@ -14,7 +14,9 @@
 
 //! Statement scheduling and row chaining share one invocation contract.
 //! The PL adapter owns its variables and never sees an event queue.
+mod condition;
 mod transition;
+pub(super) use condition::Conditions;
 use super::Session;
 use crate::rows::{DeferredChecks, Writer};
 use catalog::{Relation, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
@@ -228,7 +230,7 @@ impl Session {
                 let Target::Table(relation) = table else {
                     return Err(catalog::Error::InvalidCatalog.into());
                 };
-                if !self.trigger_condition(tx, relation, old, current, condition)? {
+                if !self.trigger_condition(tx, Some(relation), old, current, condition)? {
                     continue;
                 }
             }
@@ -299,7 +301,7 @@ impl Session {
                 && t.matches_columns(event, assigned)
         }) {
             if let Some(condition) = &trigger.condition {
-                if !self.statement_condition(writer.tx, condition, false)? {
+                if !self.trigger_condition(writer.tx, None, None, None, condition)? {
                     continue;
                 }
             }
@@ -337,7 +339,7 @@ impl Session {
         for trigger in table.statement_triggers(event, before) {
             if !trigger.mode.enabled(self.is_replica()) { continue; }
             if let Some(condition) = &trigger.condition {
-                if !self.statement_condition(tx, condition, false)? { continue; }
+                if !self.trigger_condition(tx, None, None, None, condition)? { continue; }
             }
             self.invoke_trigger(
                 tx,
@@ -447,7 +449,7 @@ impl Writer<'_> {
             if let Some(condition) = &trigger.condition {
                 if !self
                     .session
-                    .trigger_condition(self.tx, leaf, old, new, condition)?
+                    .trigger_condition(self.tx, Some(leaf), old, new, condition)?
                 {
                     continue;
                 }

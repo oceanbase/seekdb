@@ -698,6 +698,7 @@ impl Resolver<'_, '_> {
             let ns = self.reader.require::<Namespace>(class.relnamespace)?;
             format!("{}.{}", quote(ns.nspname), quote(class.relname))
         };
+        let qualification = t.qualification(self.reader)?;
         let constraint = t.tgconstraint != Oid::INVALID;
         let kind = if constraint { "CONSTRAINT " } else { "" };
         let timing = if t.tgtype & 64 != 0 { "INSTEAD OF" } else if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
@@ -732,7 +733,8 @@ impl Resolver<'_, '_> {
             .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
             .collect::<Vec<_>>().join(", ");
         sql.push_str(&format!(" FOR EACH {each}"));
-        if let Some(condition) = t.tgqual {
+        if let Some((condition, _)) = qualification {
+            let condition = self.render_trigger(t.tgrelid, &condition, pretty)?;
             sql.push_str(&format!(" WHEN ({condition})"));
         }
         sql.push_str(&format!(" EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));

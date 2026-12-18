@@ -332,7 +332,7 @@ pub struct TriggerDefinition<'a> {
     pub old_table: Option<&'a str>,
     pub new_table: Option<&'a str>,
     pub columns: &'a [&'a str],
-    pub condition: Option<&'a str>,
+    pub condition: Option<&'a query::Expr>,
     pub replace: bool,
     pub timing: Option<crate::ConstraintTiming>,
 }
@@ -357,7 +357,7 @@ pub struct TriggerDescriptor {
     pub constraint: Oid,
     pub constraint_timing: crate::ConstraintTiming,
     pub name: String,
-    pub condition: Option<String>,
+    pub condition: Option<std::sync::Arc<query::Expr>>,
     /// Storage IDs of UPDATE OF columns. Other events ignore this list.
     pub columns: Vec<u64>,
     pub(crate) kind: i64,

@@ -359,6 +359,27 @@ impl<'s> Resolver<'s, '_> {
         self.render_row(relation, values, false)
     }
 
+    pub(super) fn render_trigger(self, relation: Oid, condition: &Expr, pretty: bool) -> Result<String> {
+        let mut fields = BTreeMap::new();
+        for field in self.reader.attributes(relation)? {
+            if field.attisdropped == 0 {
+                fields.insert(field._id.try_into()?, super::identifier::quote(field.attname));
+            }
+        }
+        fields.insert(crate::TABLE_OID_COLUMN, crate::TABLE_OID_NAME.into());
+        let mut out = Definition::new(self, Some(&fields));
+        out.pretty = pretty;
+        out.show_operators = true;
+        out.trigger_type = Some(self.relation_type_oid(relation)?);
+        let text = out.expr(condition)?;
+        if pretty && matches!(condition, Expr::Predicate(_)) {
+            if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                return Ok(inner.to_owned());
+            }
+        }
+        Ok(text)
+    }
+
     pub(super) fn render_row(self, relation: Oid, values: &[Expr], pretty: bool) -> Result<Vec<String>> {
         let mut fields = BTreeMap::new();
         if values.iter().any(|expr| !matches!(expr, Expr::SignedInteger { .. } | Expr::Null)) {
@@ -382,6 +403,14 @@ enum KeyContext {
     LocalOrder,
 }
 
+fn trigger_image(range: query::RelationIndex) -> Result<&'static str> {
+    match range.0 {
+        0 => Ok("old"),
+        1 => Ok("new"),
+        _ => Err(Error::InvalidCatalog),
+    }
+}
+
 struct Definition<'a, 's, 'p> {
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
@@ -393,6 +422,7 @@ struct Definition<'a, 's, 'p> {
     expand_rows: bool,
     show_operators: bool,
     plan_aliases: Option<bool>,
+    trigger_type: Option<Oid>,
     write_range: Option<&'a str>,
     write_params: Option<&'a [String]>,
     columns: BTreeMap<Oid, BTreeMap<u64, String>>,
@@ -420,7 +450,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, plan_aliases: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -811,7 +841,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             if id.0 == crate::TABLE_OID_COLUMN && !fields.contains_key(&id.0) {
                 return Ok(crate::TABLE_OID_NAME.into());
             }
-            return fields.get(&id.0).cloned().ok_or(Error::InvalidCatalog);
+            let name = fields.get(&id.0).ok_or(Error::InvalidCatalog)?;
+            return if self.trigger_type.is_some() {
+                Ok(format!("{}.{name}", trigger_image(var.relation)?))
+            } else { Ok(name.clone()) };
         }
         let q = self.scope(levels)?;
         let var = match c {
@@ -1033,6 +1066,21 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn predicate(&mut self, p: &'a Predicate) -> Result<String> {
         use Predicate::*;
         let not = |negated: bool| if negated { "NOT " } else { "" };
+        // PostgreSQL represents the positive test as a negated null-safe
+        // equality. Neither form can be deparsed using the MySQL operator.
+        let (comparison, distinct) = match p {
+            Not(Expr::Predicate(inner)) => (&**inner, true),
+            _ => (p, false),
+        };
+        if let Compare { left, right, operator: query::ComparisonOperator::Native(
+            sql_types::postgres::Comparison::NullSafeEq), .. } = comparison {
+            let lhs = self.comparison_arg(left, right)?;
+            let rhs = self.comparison_arg(right, left)?;
+            let test = format!("{lhs} IS DISTINCT FROM {rhs}");
+            return Ok(if distinct { format!("({test})") }
+                else if self.pretty { format!("NOT {test}") }
+                else { format!("(NOT ({test}))") });
+        }
         Ok(match p {
             Truth(e) => self.expr(e)?,
             Not(Expr::Predicate(p)) if self.pretty && matches!(&**p, Compare { .. } | NullTest { .. }) => {
@@ -1315,6 +1363,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::Record | Function::RecordLiteral => {
                     let fields = operands.iter().map(|field| self.row_field(field)).collect::<Result<Vec<_>>>()?;
                     format!("ROW({})::{}", fields.join(", "), self.resolver.format_type(result.oid(), None)?)
+                }
+                Function::WholeRow(relation, 0) if self.trigger_type.is_some() => {
+                    let name = trigger_image(*relation)?;
+                    if self.trigger_type == Some(result.oid()) {
+                        format!("{name}.*")
+                    } else {
+                        format!("({name}.*)::{}", self.resolver.format_type(result.oid(), None)?)
+                    }
                 }
                 Function::WholeRow(..) if self.write_range.is_some_and(|s| !s.is_empty()) =>
                     format!("{}.*", self.write_range.unwrap()),

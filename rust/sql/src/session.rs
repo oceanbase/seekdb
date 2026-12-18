@@ -224,6 +224,7 @@ pub struct Session {
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     trigger_depth: std::cell::Cell<i32>,
+    trigger_conditions: trigger::Conditions,
     execution_roles: authorization::ExecutionRoles,
     nested_command: std::cell::Cell<u64>,
 }
@@ -282,6 +283,7 @@ impl Session {
             notices: Default::default(),
             block_depth: Default::default(),
             trigger_depth: Default::default(),
+            trigger_conditions: Default::default(),
             execution_roles: Default::default(),
             nested_command: Default::default(),
         }
@@ -429,6 +431,7 @@ impl Session {
     }
 
     fn reset_wait_limits(&mut self) {
+        self.trigger_conditions = Default::default();
         self.execution_roles.reset();
         if self.active.is_some() {
             let statement = self.timeout(Key::QueryTimeout);

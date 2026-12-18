@@ -106,7 +106,6 @@ fn validate_target<'a>(
 
 pub(super) fn execute(
     session: &Session,
-    tx: &engine::Transaction,
     ddl: &Ddl<'_>,
     resolver: Resolver<'_, '_>,
     syntax: StatementTrigger<'_>,
@@ -165,7 +164,8 @@ pub(super) fn execute(
                         format!(r#"column "{column}" specified more than once"#)).into());
                 }
             }
-            if let Some((source, expr)) = condition.filter(|_| event & 1 != 0) {
+            let mut input = None;
+            if let Some((_, expr)) = condition.filter(|_| event & 1 != 0) {
                 for (mask, image, operation) in [(4, "old", "INSERT"), (8, "new", "DELETE")] {
                     if event & mask != 0 {
                         if let Some((row, _)) = expr.find_row_reference(image.as_bytes(), |_| true) {
@@ -197,9 +197,9 @@ pub(super) fn execute(
                         return Err(report.into());
                     }
                 }
-                session.validate_row_condition(tx, &table, event, text(source)?)?;
+                input = Some((table.metadata(), target.name().table.as_bytes()));
             }
-            if let Some((source, expr)) = condition.filter(|_| event & 1 == 0) {
+            if let Some((_, expr)) = condition.filter(|_| event & 1 == 0) {
                 for name in ["old", "new"] {
                     if let Some((row, _)) = expr.find_row_reference(name.as_bytes(), |_| true) {
                         return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
@@ -207,11 +207,15 @@ pub(super) fn execute(
                             .at_offset(row.span().start).into());
                     }
                 }
-                session.statement_condition(tx, text(source)?, true)?;
             }
+            let condition = condition.map(|(_, expr)| {
+                let lookup = binding::state::Binder::simple(resolver);
+                let context = session.compile_settings().binding(target.name().schema.as_bytes(), false);
+                binding::bind_trigger_condition(expr, input, context, &lookup)
+            }).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
                 function: oid, event, arguments: &arguments, old_table, new_table, columns: &columns,
-                condition: condition.map(|(source, _)| text(source)).transpose()?,
+                condition: condition.as_ref(),
                 replace, timing: timing.map(crate::ddl::definition::key_timing),
             })?;
             Ok("CREATE TRIGGER")

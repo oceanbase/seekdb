@@ -881,7 +881,7 @@ impl Session {
             Trigger(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                trigger::execute(self, tx, ddl, resolver, syntax, notices)?
+                trigger::execute(self, ddl, resolver, syntax, notices)?
             }
             Function(functions, behavior) => {
                 let mut tag = None;

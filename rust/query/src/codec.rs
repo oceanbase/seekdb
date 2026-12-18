@@ -152,6 +152,7 @@ struct Context<'a, C> {
     catalog: &'a C,
     direction: Direction,
     row_expression: bool,
+    trigger_type: Option<Oid>,
     column_map: Option<&'a BTreeMap<u64, u64>>,
     relations: BTreeMap<Oid, Relation>,
     references: References,
@@ -165,6 +166,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             catalog,
             direction,
             row_expression: false,
+            trigger_type: None,
             column_map: None,
             relations: BTreeMap::new(),
             references: References::default(),
@@ -470,6 +472,30 @@ pub fn decode_body<C: Catalog>(
     Ok((value, refs))
 }
 
+/// A trigger qualification has two tuple variables backed by the same
+/// relation. Persist attribute numbers while retaining each image's range
+/// index. Whole-row references expand against the current descriptor.
+pub fn encode_trigger<C: Catalog>(
+    owner: Oid, mut condition: Expr, catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let references = Context::new(catalog, Direction::Store).trigger(owner, &mut condition)?;
+    let mut bytes = TRIGGER.to_vec();
+    format::write(&mut bytes, &condition).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, references))
+}
+
+const TRIGGER: &[u8] = b"T1
+";
+
+pub fn decode_trigger<C: Catalog>(
+    owner: Oid, data: &[u8], catalog: &C,
+) -> Result<(Expr, References), Error<C::Error>> {
+    let data = data.strip_prefix(TRIGGER).ok_or(Error::UnknownFormat)?;
+    let mut condition: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let references = Context::new(catalog, Direction::Load).trigger(owner, &mut condition)?;
+    Ok((condition, references))
+}
+
 pub fn encode_expressions<C: Catalog>(
     owner: Oid,
     mut values: Vec<Expr>,
@@ -527,6 +553,24 @@ impl<C: Catalog> Context<'_, C> {
         self.expr(value)?;
         if !self.references.procedures.is_empty() || value.contains_set_returning_call() {
             return Err(Error::Unsupported);
+        }
+        Ok(self.references)
+    }
+
+    fn trigger(mut self, oid: Oid, value: &mut Expr) -> Result<References, Error<C::Error>> {
+        self.register(oid)?;
+        self.row_expression = true;
+        self.trigger_type = Some(self.relations[&oid].row_type);
+        self.levels.push(Scope {
+            slots: vec![Slot::Base(oid), Slot::Base(oid)],
+            targets: 0,
+            subqueries: Vec::new(),
+            cte_widths: Vec::new(),
+        });
+        self.expr(value)?;
+        if value.sql_type().and_then(|ty| ty.builtin()) != Some(sql_types::Oid::BOOL)
+            || value.contains_set_returning_call() {
+            return Err(Error::InvalidDefinition);
         }
         Ok(self.references)
     }

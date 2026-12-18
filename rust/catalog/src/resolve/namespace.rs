@@ -904,7 +904,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     else { crate::ConstraintTiming::Immediate },
                 name: trigger.tgname.clone(),
                 kind: trigger.tgtype,
-                condition: trigger.tgqual.clone(),
+                condition: trigger.qualification(self.reader)?.map(|(expr, _)| std::sync::Arc::new(expr)),
                 columns,
                 arguments: std::str::from_utf8(&trigger.tgargs)
                     .map_err(|_| Error::InvalidCatalog)?

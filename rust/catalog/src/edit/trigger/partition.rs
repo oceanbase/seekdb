@@ -82,6 +82,7 @@ impl CatalogEdit<'_> {
                 None => w.oid()?,
             };
             trigger.tgrelid = child.oid;
+            trigger.tgqual = self.inherited_condition(source, child.oid)?;
             trigger.tgparentid = owner;
             let mut attributes = Vec::with_capacity(columns.len());
             for column in &columns {
@@ -111,7 +112,7 @@ impl CatalogEdit<'_> {
                 )?;
                 trigger.tgconstraint = constraint.oid;
             }
-            self.store_trigger(child, &trigger, &attributes, existing.as_ref())?;
+            self.store_trigger(child, &trigger, existing.as_ref())?;
             owners.insert(child.oid, trigger.oid);
         }
         Ok(())

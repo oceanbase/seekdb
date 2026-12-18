@@ -525,7 +525,11 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
-            Function::WholeRow(relation, levels) if !self.row_expression => {
+            // A local trigger row keeps its relation identity. A partition
+            // clone returning a parent composite retains the mapped fields
+            // in parent order via the record arm below.
+            Function::WholeRow(relation, levels)
+                if !self.row_expression || self.trigger_type == Some(result.oid()) => {
                 // Persist the range-table identity, not a snapshot of the
                 // attributes. The row type is the stable dependency even
                 // after CREATE OR REPLACE VIEW adds output columns.

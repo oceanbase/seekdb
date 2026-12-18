@@ -14,6 +14,7 @@
 
 //! Statement triggers depend automatically on the table and normally on
 //! their function. Replacing the function preserves its identity.
+mod condition;
 mod partition;
 use super::*;
 use sql_types::postgres::acl::Privileges;
@@ -205,17 +206,17 @@ impl CatalogEdit<'_> {
             tgnargs: arguments.len() as i64,
             tgattr: attributes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
             tgargs: args,
-            tgqual: condition.map(str::to_owned),
+            tgqual: condition.map(|expr| self.store_condition(class.oid, expr.clone())).transpose()?,
             tgoldtable: old_table.map(str::to_owned),
             tgnewtable: new_table.map(str::to_owned),
         };
-        self.store_trigger(&class, &trigger, &attributes, existing.as_ref())?;
+        self.store_trigger(&class, &trigger, existing.as_ref())?;
         Ok((class.relkind == "p" && (event & 1 != 0 || existing.is_some_and(|t| t.tgtype & 1 != 0)))
             .then_some(oid))
     }
 
     fn store_trigger(
-        &self, class: &Class, trigger: &Trigger, attributes: &[i64], existing: Option<&Trigger>,
+        &self, class: &Class, trigger: &Trigger, existing: Option<&Trigger>,
     ) -> Result<(), Error> {
         let w = self.writer();
         let object = ObjectAddress::whole(Trigger::DEF.oid, trigger.oid);
@@ -240,13 +241,8 @@ impl CatalogEdit<'_> {
             ObjectAddress::relation(class.oid),
             DependencyKind::Auto,
         )?;
-        w.record_dependency(
-            object,
-            ObjectAddress::procedure(trigger.tgfoid),
-            DependencyKind::Normal,
-        )?;
-        for &number in attributes {
-            w.record_dependency(object, ObjectAddress::column(class.oid, number)?, DependencyKind::Normal)?;
+        for target in trigger.normal_dependencies(w.read)? {
+            w.record_dependency(object, target, DependencyKind::Normal)?;
         }
         // PostgreSQL keeps this hint set after DROP until catalog maintenance.
         if class.relhastriggers == 0 {

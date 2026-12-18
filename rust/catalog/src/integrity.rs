@@ -154,6 +154,7 @@ impl Reader<'_> {
         use DependencyKind::{Auto, Internal, Normal};
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();
+        let mut trigger_references = BTreeMap::<Address, Vec<Address>>::new();
         let mut constraint_columns = BTreeMap::new();
         let mut key_columns = BTreeMap::<Oid, Vec<i32>>::new();
         for row in self.all::<Dependency>()? {
@@ -172,7 +173,11 @@ impl Reader<'_> {
             if edge.dependent.class_id == Constraint::DEF.oid && edge.kind == Auto {
                 constraint_columns.insert(edge.dependent, edge.referenced);
             }
-            ensure(edges.insert(edge))?;
+            if edge.kind == Normal && edge.dependent.class_id == Trigger::DEF.oid {
+                trigger_references.entry(edge.dependent).or_default().push(edge.referenced);
+            } else {
+                ensure(edges.insert(edge))?;
+            }
         }
         for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
             self.require::<TypeDefinition>(cast.castsource)?;
@@ -693,11 +698,11 @@ impl Reader<'_> {
             }
             self.require::<Proc>(t.tgfoid)?.trigger_program()?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
-            ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
-            for column in t.update_attributes(self)? {
-                ensure(edges.remove(&edge(address, Address::column(t.tgrelid, column.attnum)?, Normal)))?;
-            }
+            let mut references = trigger_references.remove(&address).unwrap_or_default();
+            references.sort_unstable();
+            ensure(references == t.normal_dependencies(self)?)?;
         }
+        ensure(trigger_references.is_empty())?;
         for p in self.all::<Proc>()? {
             self.verify_acl(&p)?;
             if !p.user_defined() {
