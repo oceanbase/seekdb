@@ -432,6 +432,7 @@ pub enum NodeKind {
     DropSqlFunction,
     AlterSqlFunction,
     FunctionArgument,
+    CreateBaseType,
     CreateEnum,
     CreateRange,
     RangeSubtype,

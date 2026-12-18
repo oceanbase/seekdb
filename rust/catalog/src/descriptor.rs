@@ -105,6 +105,7 @@ impl Class {
             typlen: -1,
             typcollation: Oid::INVALID,
             typcategory: "C".into(),
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typispreferred: 0,
             typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,

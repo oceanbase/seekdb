@@ -67,6 +67,7 @@ mod trigger;
 mod cast;
 mod opclass;
 mod policy;
+mod base_type;
 mod operator;
 pub use opclass::{FamilyChange, OperatorClassDefinition};
 pub use routine::FunctionDefinition;

@@ -345,6 +345,9 @@ fn cast_rule(catalog: &dyn Builtins, value: &Expr, to: Oid) -> error::Result<Opt
         return Ok(None);
     }
     let Some(ty) = value.sql_type() else { return Ok(None) };
+    if ty.is_domain() && ty.oid() != to {
+        if let Some(cast) = catalog.cast(ty.oid(), to)? { return Ok(Some(cast)); }
+    }
     let from = ty.base_type().oid();
     if from == to || from == Oid::INVALID || from == Oid::RECORD {
         return Ok(None);
@@ -414,6 +417,7 @@ pub(crate) fn coerce(
         return Err(sql_error::unsupported());
     }
     if target.is_domain() {
+        if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         return coerce(catalog, value, target.base_type().clone(), context);
     }
     let rule = cast_rule(catalog, &value, target.oid())?;
@@ -1007,6 +1011,20 @@ pub(super) fn bind_function(
         }
         values
     };
+    // An exact overload on the declared type wins before considering
+    // its storage representation or any implicit cast.
+    if values.iter().any(|v| v.sql_type().is_some_and(|ty| ty.is_domain())) {
+        let declared = values.iter().map(|v| v.sql_type().map(|ty| ty.oid())).collect::<Vec<_>>();
+        if declared.iter().all(Option::is_some) {
+            for candidate in catalog.function_candidates(syntax.schema, name, &declared)? {
+                if let Candidate::Sql(def) = candidate {
+                    if def.args.iter().map(|arg| Some(arg.oid())).eq(declared.iter().copied()) {
+                        return sql_call(catalog, def, values).map(BoundCall::Scalar);
+                    }
+                }
+            }
+        }
+    }
     let inputs = values.iter().map(|value| {
         input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
     }).collect::<Vec<_>>();

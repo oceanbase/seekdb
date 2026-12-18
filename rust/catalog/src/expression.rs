@@ -308,6 +308,7 @@ impl crate::storage::Reader<'_> {
         let domain = self.require::<crate::records::TypeDefinition>(oid)?;
         let name = domain.typname.clone();
         let ns = domain.typnamespace;
+        if domain.is_base_definition() { return Ok(()); }
         let chain = self.domain_chain(domain)?;
         if chain.iter().any(|d| d.typnotnull != 0) {
             checks.push(Check {

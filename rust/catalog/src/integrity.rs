@@ -177,7 +177,7 @@ impl Reader<'_> {
         for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
             self.require::<TypeDefinition>(cast.castsource)?;
             self.require::<TypeDefinition>(cast.casttarget)?;
-            ensure(cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
+            ensure(cast.compatible_io(self)? || cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
             for referenced in cast.references() {
                 ensure(edges.remove(&DependencyEdge {
                     dependent: cast.address(), referenced, kind: DependencyKind::Normal,
@@ -685,7 +685,10 @@ impl Reader<'_> {
             self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
-            if p.prorettype == sql_types::postgres::Oid::TRIGGER {
+            if let Some((id, _, _)) = p.base_io() {
+                ensure(self.require::<TypeDefinition>(id)?.is_base_definition()
+                    && edges.remove(&edge(Address::procedure(p.oid), Address::row_type(id), Normal)))?;
+            } else if p.prorettype == sql_types::postgres::Oid::TRIGGER {
                 p.trigger_program()?;
             } else {
                 let address = Address::procedure(p.oid);
@@ -740,6 +743,23 @@ impl Reader<'_> {
                 continue;
             }
             ensure(ty.typarray >= first && self.require::<TypeDefinition>(ty.typarray)?.typelem == ty.oid)?;
+            if ty.is_base_definition() {
+                self.verify_owner(&ty)?;
+                self.verify_acl(&ty)?;
+                self.require::<Namespace>(ty.typnamespace)?;
+                let address = Address::row_type(ty.oid);
+                ensure(edges.remove(&edge(address, Address::namespace(ty.typnamespace), Normal)))?;
+                if ty.typisdefined == 1 {
+                    let base = self.require::<TypeDefinition>(self.base_storage(&ty)?)?;
+                    ensure(ty.typlen == base.typlen && (ty.typcollation == Oid::INVALID || ty.typcollation == base.typcollation))?;
+                    for proc in [ty.typinput, ty.typoutput] {
+                        ensure(edges.remove(&edge(address, Address::procedure(proc), Normal)))?;
+                    }
+                } else {
+                    ensure(ty.typisdefined == 0 && ty.typinput == Oid::INVALID && ty.typoutput == Oid::INVALID)?;
+                }
+                continue;
+            }
             if matches!(ty.typtype.as_str(), "e" | "r" | "m") {
                 self.require::<Namespace>(ty.typnamespace)?;
                 let mut expected = if ty.typtype == "e" {

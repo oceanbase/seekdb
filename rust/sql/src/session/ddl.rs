@@ -865,6 +865,27 @@ impl Session {
                 ddl.create_range(name, range::bind(resolver, options)?)?;
                 "CREATE TYPE"
             }
+            CreateBaseType(target, options) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = resolver.creation_target(table_name(target)?)?;
+                if options.is_empty() {
+                    ddl.create_shell(name)?;
+                } else {
+                    let id = resolver.type_oid(Some(name.schema),name.table)?.ok_or_else(sql_error::unsupported)?;
+                    let function = |node: &parser::Node, arg| -> error::Result<_> {
+                        let relation = parser::TableNameSyntax::from_relation(node);
+                        let function = opclass::object_name(&relation)?;
+                        resolver.function_oid((!function.schema.is_empty()).then_some(function.schema),function.table,&[arg])?
+                            .ok_or_else(sql_error::unsupported)
+                    };
+                    let input = function(&options[0], catalog::Oid::CSTRING)?;
+                    let output = function(&options[1],id)?;
+                    let storage = routine::signature_type(resolver,&options[2])?.oid();
+                    ddl.complete_base_type(id,input,output,storage,options.len() == 4)?;
+                }
+                "CREATE TYPE"
+            }
             CreateEnum(target, labels) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());

@@ -113,6 +113,7 @@ pub(crate) enum DdlStatement<'sql> {
     Trigger(parser::StatementTrigger<'sql>),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     CreateRange(TableReference<'sql>, &'sql [Node]),
+    CreateBaseType(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
     AlterDomain(TableReference<'sql>, &'sql Node, DropBehavior),
     CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
@@ -426,7 +427,7 @@ pub(crate) fn prepare_ddl<'a>(
                 TableReference { schema: ty.schema.map(Node::as_text), name: ty.table.as_text() },
             )
         }
-        NodeKind::CreateEnum
+        NodeKind::CreateBaseType | NodeKind::CreateEnum
         | NodeKind::CreateRange
         | NodeKind::AlterDomain
         | NodeKind::CreateDomain
@@ -452,6 +453,8 @@ pub(crate) fn prepare_ddl<'a>(
                 }
             } else if node.kind() == NodeKind::CreateRange {
                 DdlStatement::CreateRange(target, elements)
+            } else if node.kind() == NodeKind::CreateBaseType {
+                DdlStatement::CreateBaseType(target, elements)
             } else if node.kind() == NodeKind::CreateEnum {
                 DdlStatement::CreateEnum(target, elements)
             } else if node.kind() == NodeKind::AlterDomain {
@@ -973,10 +976,11 @@ pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser:
     crate::ddl::resolve_column_type(resolver, node, &mut column)?;
     let ty = column.sql_type.ok_or_else(sql_error::unsupported)?;
     if let Some(t) = ty.builtin() {
+        if ty.is_domain() && resolver.type_definition(ty.oid())?.is_some_and(|row| row.is_base_definition()) { return Ok(ty); }
         if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
         return Ok(t.sql_type());
     }
-    if ty.enum_members().is_none() { resolver.composite_fields(ty.oid())?; }
+    if ty.enum_members().is_none() && !ty.is_domain() { resolver.composite_fields(ty.oid())?; }
     Ok(ty)
 }
 

@@ -119,6 +119,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Keep the expression on its type so DROP DEFAULT restores inheritance.
     pub fn domain_default(self, oid: Oid) -> Result<Option<query::Expr>> {
         let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.is_base_definition() { return Ok(None); }
         if ty.typtype != "d" {
             return Err(Error::WrongObjectType);
         }
@@ -149,7 +150,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     pub fn domain_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         let row = self.reader.require::<TypeDefinition>(oid)?;
-        if row.typtype != "d" {
+        if row.typtype != "d" && !(row.is_base_definition() && row.typisdefined == 1) {
             return Ok(None);
         }
         self.resolve_type(oid, -1, row.typcollation).map(Some)

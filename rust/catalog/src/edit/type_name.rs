@@ -54,6 +54,7 @@ impl TypeDefinition {
             typlen: -1,
             typcollation: self.typcollation,
             typcategory: "A".into(),
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typispreferred: 0,
             typnotnull: 0,
             typbasetype: Oid::INVALID,

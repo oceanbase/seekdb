@@ -58,6 +58,7 @@ impl Resolver<'_, '_> {
             })
         };
         match (row.castmethod, row.castfunc) {
+            (CastMethod::InputOutput, Oid::INVALID) if row.oid >= Oid(FIRST) && row.compatible_io(self.reader)? => {}
             (CastMethod::Binary | CastMethod::InputOutput, Oid::INVALID) if registered() => {}
             (CastMethod::Function, function) if function >= Oid(FIRST) && row.oid >= Oid(FIRST) => {
                 row.validate_function(&self.reader.require::<Proc>(function)?)

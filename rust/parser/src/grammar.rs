@@ -3403,6 +3403,11 @@ peg::parser! {
                 Ok(Node::new(Kind::CommentRelation,nodes).value(target.0))
             }
             / enabled(mode.postgres) kw("create") kw("cast")
+                "(" _ source:data_type() kw("as") target:data_type() ")" _ kw("with") kw("inout")
+                context:(kw("as") kw("assignment") {1} / kw("as") kw("implicit") {2} / {0}) {
+                Node::new(Kind::CreateCast, vec![source,target]).value(context)
+            }
+            / enabled(mode.postgres) kw("create") kw("cast")
                 "(" _ source:data_type() kw("as") target:data_type() ")" _
                 kw("with") kw("function") name:expression_name()
                 signature:("(" _ args:(data_type() ** ("," _)) ")" _ { Node::new(Kind::ExprList, args) })?
@@ -3579,6 +3584,18 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?];
                 children.extend(fields);
                 Ok(Node::new(Kind::CreateComposite, children))
+            }
+            / enabled(mode.postgres) kw("create") kw("type") name:relation_name()
+                options:("(" _ kw("input") "=" _ input:relation_name() "," _
+                    kw("output") "=" _ output:relation_name() "," _ kw("like") "=" _ base:data_type()
+                    collatable:("," _ kw("collatable") "=" _ kw("true"))? ")" _ {?
+                    let mut items = vec![Node::relation(input)?, Node::relation(output)?, base];
+                    if collatable.is_some() { items.push(Node::missing()); }
+                    Ok(items)
+                })? {?
+                let mut args = vec![Node::relation(name)?];
+                args.extend(options.unwrap_or_default());
+                Ok(Node::new(Kind::CreateBaseType, args))
             }
             / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
                 actions:(composite_action() ++ ("," _)) {?

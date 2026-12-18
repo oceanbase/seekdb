@@ -20,7 +20,7 @@ use sql_types::SqlType;
 
 impl TypeDefinition {
     pub(crate) fn is_declared_scalar(&self) -> bool {
-        matches!(self.typtype.as_str(), "e" | "d" | "r")
+        matches!(self.typtype.as_str(), "e" | "d" | "r") || self.is_base_definition()
     }
 
     pub(crate) fn enumeration(oid: Oid, name: &str, ns: Oid) -> Self {
@@ -33,6 +33,7 @@ impl TypeDefinition {
             typlen: 4,
             typrelid: Oid::INVALID,
             typcollation: Oid::INVALID,
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typispreferred: 0,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,
@@ -49,6 +50,7 @@ impl TypeDefinition {
             typname: name.into(),
             typnamespace: ns,
             typtype: "d".into(),
+            typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typbasetype: self.oid,
             typrelid: Oid::INVALID,
             typacl: None,

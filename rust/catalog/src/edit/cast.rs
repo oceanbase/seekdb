@@ -23,7 +23,8 @@ impl Cast {
     }
 
     pub(crate) fn references(&self) -> BTreeSet<ObjectAddress> {
-        let mut refs = BTreeSet::from([ObjectAddress::procedure(self.castfunc)]);
+        let mut refs = BTreeSet::new();
+        if self.castfunc != Oid::INVALID { refs.insert(ObjectAddress::procedure(self.castfunc)); }
         refs.extend(
             [self.castsource, self.casttarget]
                 .into_iter()
@@ -31,6 +32,12 @@ impl Cast {
                 .map(ObjectAddress::row_type),
         );
         refs
+    }
+
+    pub(crate) fn compatible_io(&self, reader: Reader<'_>) -> Result<bool, Error> {
+        if self.castmethod != CastMethod::InputOutput || self.castfunc != Oid::INVALID { return Ok(false); }
+        let source = reader.require::<TypeDefinition>(self.castsource)?;
+        Ok(source.is_base_definition() && source.typisdefined == 1 && reader.base_storage(&source)? == self.casttarget)
     }
 
     pub(crate) fn validate_function(&self, p: &Proc) -> Result<(), Error> {
@@ -116,9 +123,13 @@ impl CatalogEdit<'_> {
             casttarget: target,
             castfunc: function,
             castcontext: context,
-            castmethod: CastMethod::Function,
+            castmethod: if function == Oid::INVALID { CastMethod::InputOutput } else { CastMethod::Function },
         };
-        cast.validate_function(&w.read.require::<Proc>(function)?)?;
+        if function == Oid::INVALID {
+            if !cast.compatible_io(w.read)? { return Err(Error::UnsupportedConstraint); }
+        } else {
+            cast.validate_function(&w.read.require::<Proc>(function)?)?;
+        }
         w.insert(&cast)?;
         for target in cast.references() {
             w.record_dependency(cast.address(), target, DependencyKind::Normal)?;

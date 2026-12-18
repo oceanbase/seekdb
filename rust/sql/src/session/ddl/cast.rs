@@ -49,6 +49,10 @@ pub(super) fn execute(
         return Ok("DROP CAST");
     };
     match syntax.action {
+        CastAction::InputOutput(context) => {
+            ddl.create_cast(source, target, Oid::INVALID, context)?;
+            Ok("CREATE CAST")
+        }
         CastAction::Create {
             function,
             signature,

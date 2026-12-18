@@ -594,6 +594,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         typlen: ty.len_bytes().into(),
         typcollation: ty.default_collation(),
         typcategory: ty.category().into(),
+        typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
         typispreferred: ty.preferred().into(),
         typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,

@@ -116,6 +116,9 @@ impl Resolver<'_, '_> {
                 return Err(Error::InvalidCatalog);
             }
             SqlType::composite(oid)
+        } else if row.is_base_definition() && row.typisdefined == 1 {
+            let storage = self.reader.base_storage(&row)?;
+            SqlType::domain(oid, self.resolve_type(storage, typmod, collation)?)
         } else if row.typtype == "d" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

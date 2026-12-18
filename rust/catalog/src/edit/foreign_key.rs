@@ -67,6 +67,11 @@ fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[At
             continue;
         }
         if read.implicit_reference_cast(a.atttypid, b.atttypid)?.is_some() { continue; }
+        if !a.atttypid.is_builtin() {
+            if let Some(cast) = read.cast_by_types(a.atttypid,b.atttypid)? {
+                if cast.castcontext == sql_types::postgres::routines::Coercion::Implicit && cast.compatible_io(read)? { continue; }
+            }
+        }
         let base = |mut id: Oid| -> Result<Oid, Error> {
             while id.as_builtin().is_none() {
                 let ty = read.require::<TypeDefinition>(id)?;

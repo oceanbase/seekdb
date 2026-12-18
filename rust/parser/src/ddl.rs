@@ -1535,7 +1535,7 @@ impl Node {
     pub fn type_statement(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         matches!(
             self.kind,
-            Kind::CreateEnum
+            Kind::CreateEnum | Kind::CreateBaseType
                 | Kind::CreateRange
                 | Kind::CreateDomain
                 | Kind::AlterDomain
@@ -2492,6 +2492,7 @@ pub struct CastSyntax<'a> {
 }
 
 pub enum CastAction<'a> {
+    InputOutput(sql_types::postgres::routines::Coercion),
     Create {
         function: TableNameSyntax<'a>,
         signature: Option<&'a [Node]>,
@@ -2766,6 +2767,12 @@ impl Node {
 
     pub fn cast_ddl(&self) -> Option<CastSyntax<'_>> {
         let action = match self.kind {
+            Kind::CreateCast if self.children.len() == 2 => CastAction::InputOutput(match self.value {
+                0 => sql_types::postgres::routines::Coercion::Explicit,
+                1 => sql_types::postgres::routines::Coercion::Assignment,
+                2 => sql_types::postgres::routines::Coercion::Implicit,
+                _ => return None,
+            }),
             Kind::CreateCast => CastAction::Create {
                 function: TableNameSyntax::from_relation(&self.children[2]),
                 signature: self.children.get(3).map(|args| args.children.as_slice()),

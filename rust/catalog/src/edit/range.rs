@@ -36,6 +36,7 @@ impl TypeDefinition {
             typcategory: "R".into(),
             typlen: -1,
             typtypmod: -1,
+            typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typispreferred: 0,
             typnotnull: 0,
             typrelid: Oid::INVALID,

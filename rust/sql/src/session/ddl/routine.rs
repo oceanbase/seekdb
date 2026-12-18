@@ -204,6 +204,23 @@ impl Session {
             super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
             return Ok(drop_tag);
         }
+        if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
+            && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
+            && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out")) {
+            let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
+            let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
+            let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
+            ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?)?;
+            for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
+                if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
+                    let mut notice = super::super::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
+                        format!("{kind} type {} is only a shell",row.typname));
+                    notice.position = position;
+                    notices.0.push(notice);
+                }
+            }
+            return Ok("CREATE FUNCTION");
+        }
         let mut args = Vec::with_capacity(syntax.args.len());
         for (_, node) in &syntax.args {
             if syntax.if_exists && !super::type_drop::signature_exists(resolver, node, notices)? {
@@ -378,6 +395,7 @@ impl Session {
             // symbol is never interpolated into SQL or dynamically loaded.
             let inputs = args.iter().map(|ty| ty.oid()).collect::<Vec<_>>();
             let expression = match (body.source, inputs.as_slice(), result.oid()) {
+                (b"lower", [_], Oid::TEXT) if args[0].base_type().oid() == Oid::TEXT => "SELECT lower($1)",
                 (b"int4eq", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 = $2",
                 (b"int4lt", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 < $2",
                 (name, [a,b], Oid::BOOL) if a == b && a == &Oid::INT4_ARRAY => match name {
