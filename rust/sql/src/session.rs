@@ -339,6 +339,11 @@ impl Session {
         zone.offset()
     }
 
+    pub fn extra_float_digits(&self) -> i8 {
+        let Some(Setting::Signed(n)) = self.settings.get(Key::ExtraFloatDigits) else { unreachable!() };
+        *n as i8
+    }
+
     pub fn interval_style(&self) -> &str {
         let Some(Setting::Text(style)) = self.settings.get(Key::IntervalStyle) else { unreachable!() };
         style

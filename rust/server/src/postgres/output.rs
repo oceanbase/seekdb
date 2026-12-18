@@ -37,7 +37,7 @@ pub(super) struct Rows<'a> {
     encoder: Option<types::RowEncoder>,
     pending: BytesMut,
     count: usize,
-    temporal_formats: Option<pgwire::types::format::FormatOptions>,
+    formats: Option<pgwire::types::format::FormatOptions>,
     zone: chrono::FixedOffset,
 }
 
@@ -54,7 +54,7 @@ impl<'a> Rows<'a> {
             encoder: None,
             pending: BytesMut::new(),
             count: 0,
-            temporal_formats: None,
+            formats: None,
             zone: chrono::Utc.fix(),
         }
     }
@@ -68,10 +68,11 @@ impl<'a> Rows<'a> {
         self.send(&pgwire::messages::response::NoticeResponse::from(info))
     }
 
-    pub(super) fn set_temporal_format(&mut self, style: &str, interval: &str, zone: chrono::FixedOffset) {
-        self.temporal_formats = (style != "ISO, MDY" || interval != "postgres").then(|| {
+    pub(super) fn set_format(&mut self, style: &str, interval: &str, zone: chrono::FixedOffset, extra: i8) {
+        self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1).then(|| {
             let mut options = pgwire::types::format::FormatOptions::default();
             options.date_style = style.to_owned();
+            options.extra_float_digits = extra;
             options.interval_style = interval.to_owned();
             options
         });
@@ -100,7 +101,7 @@ impl<'a> Rows<'a> {
     ) -> error::Result<()> {
         if self.encoder.is_none() {
             let mut fields = types::fields(columns, self.format)?;
-            if let Some(options) = self.temporal_formats.take() {
+            if let Some(options) = self.formats.take() {
                 let options = Arc::new(options);
                 fields = fields
                     .into_iter()

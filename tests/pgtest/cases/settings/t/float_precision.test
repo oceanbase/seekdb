@@ -1,0 +1,13 @@
+--disable_query_log
+select min_val,max_val,boot_val from pg_settings where name='extra_float_digits';
+set extra_float_digits = 0;
+select 3.141592653589793::float8 as d, 3.14159265::float4 as s, 0.000000324::float8 as tiny, 1000000000000000.0::float8 as big;
+begin;
+set local extra_float_digits = -15;
+select 1.89::float8 as d, -91.23::float4 as s, 0.000123::float8 as tiny;
+rollback;
+--error 22023
+set extra_float_digits=4;
+show extra_float_digits;
+reset extra_float_digits;
+show extra_float_digits;

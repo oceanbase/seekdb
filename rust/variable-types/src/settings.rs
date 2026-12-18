@@ -116,6 +116,7 @@ settings! {
     EnableIndexonlyscan => enable_indexonlyscan: SessionDefault, Bool(true), "enable index-only scan plans";
     EnableIndexscan => enable_indexscan: SessionDefault, Bool(true), "enable index scan plans";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
+    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
@@ -230,6 +231,7 @@ impl Key {
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
+            Kind::Signed if self == Self::ExtraFloatDigits => Some((-15, 3)),
             Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
             _ => None,
         }
@@ -312,6 +314,14 @@ impl Key {
                 _ => None,
             };
             if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
+        }
+        if self == Self::ExtraFloatDigits {
+            let value = text.parse::<i64>().map_err(|_| invalid())?;
+            if !(-15..=3).contains(&value) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    format!(r#"{value} is outside the valid range for parameter "extra_float_digits" (-15 .. 3)"#)));
+            }
+            return Ok(Value::Signed(value));
         }
         if self == Self::WorkMem {
             return parse_kilobytes(text).map(Value::Integer).ok_or_else(invalid);

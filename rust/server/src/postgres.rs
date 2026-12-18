@@ -415,7 +415,7 @@ impl QueryHandler {
         let mut output = output::Rows::new(&self.output, format, expected);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
-        output.set_temporal_format(session.date_style(), session.interval_style(), session.time_zone());
+        output.set_format(session.date_style(), session.interval_style(), session.time_zone(), session.extra_float_digits());
         let parameters = prepared.map(|(statement, values)| (&statement.metadata, values));
         let reply = session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
             output.write(columns, batch, names)
