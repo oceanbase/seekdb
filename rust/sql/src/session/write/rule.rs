@@ -38,7 +38,6 @@ impl Session {
         writer: &mut crate::rows::Writer<'_>,
         source: &catalog::Relation,
         event: catalog::TriggerEvent,
-        binding: Option<&crate::rows::BindingId>,
         returning: bool,
     ) -> error::Result<Vec<RowAction>> {
         let mut actions = Vec::new();
@@ -113,14 +112,6 @@ impl Session {
                 }
             }
         }
-        if let Some(binding) = binding {
-            for action in &access.binding(binding)?.update_actions {
-                actions.push(RowAction {
-                    target: action.target.clone(),
-                    input: RowInput::Projection(action.clone()),
-                });
-            }
-        }
         Ok(actions)
     }
 }
@@ -161,12 +152,11 @@ impl super::WritePlan {
         if scope == RuleScope::Statement && !conflict {
             return Ok(());
         }
-        let mut extra = !self.target.also.is_empty();
+        let mut extra = !self.target.also.is_empty() || !self.target.update_actions.is_empty();
         let mut update = false;
         if let super::ModifyTarget::Table(id) = &self.target.table {
             let binding = access.binding(id)?;
             let table = &binding.table;
-            extra |= !binding.update_actions.is_empty();
             if table.has_rules {
                 let event = match self.target.kind {
                     crate::WriteKind::Insert => Insert,
@@ -269,12 +259,27 @@ impl super::WritePlan {
         };
         calls.evaluate(|eval| {
             for rule in rules {
-                let Target::Table(table) = source else {
-                    return Err(sql_error::invalid_row());
-                };
                 session.run_row_rule(access, writer, pending, rule, |rows| {
                     rows.delete_key = self.target.delete_key;
                     self.for_inputs(access, source, input, eval, control, None, |p| {
+                        let table = match source {
+                            Target::Table(table) => table,
+                            Target::View(view) => {
+                                let RowInput::Projection(action) = &*rows.input else {
+                                    return Err(sql_error::invalid_row());
+                                };
+                                return self.apply_view(
+                                    access,
+                                    rows.writer,
+                                    view,
+                                    p,
+                                    eval,
+                                    control,
+                                    input.batch,
+                                    Some(action),
+                                );
+                            }
+                        };
                         executor::execute_write_batch(
                             &self.target.operation,
                             &p[..params(p)?],

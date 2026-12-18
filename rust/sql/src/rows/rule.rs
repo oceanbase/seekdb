@@ -55,9 +55,9 @@ pub(crate) struct RuleRows<'w, 'a> {
 
 impl RuleRows<'_, '_> {
     fn project(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
-        let mut row = vec![ScalarValue::NULL; self.target.codec().columns().len()];
         match self.input {
             RowInput::Rule(fields) => {
+                let mut row = vec![ScalarValue::NULL; self.target.codec().columns().len()];
                 for (dest, prior, program) in fields.iter() {
                     row[*dest] = self.writer.session.evaluate_rule(
                         self.writer.tx,
@@ -65,11 +65,11 @@ impl RuleRows<'_, '_> {
                         if *prior { old } else { new },
                     )?;
                 }
+                self.writer.direct().insert(self.target, &row, false)
             }
-            RowInput::Projection(projection) => projection.apply(old, new, &mut row)?,
-            RowInput::Delete { .. } => return Err(sql_error::invalid_row()),
+            RowInput::Projection(projection) => projection.write(self.writer, old, new),
+            RowInput::Delete { .. } => Err(sql_error::invalid_row()),
         }
-        self.writer.direct().insert(self.target, &row, false)
     }
 }
 

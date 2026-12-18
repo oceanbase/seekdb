@@ -317,6 +317,7 @@ impl Session {
                     Target::Table(table) => copy.consume(source, &mut writer.direct(), table, eval, control),
                     Target::View(view) => {
                         let mut rows = ViewRows {
+                            action: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };
                         copy.consume(source, &mut rows, view, eval, control)

@@ -105,13 +105,17 @@ impl Access<'_> {
                     metadata, layout, triggers, also, name: view.name().table.into(),
                     defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
                 };
-                return Ok(ViewWrite {
+                let mut route = ViewWrite {
                     base: ModifyTarget::View(std::sync::Arc::new(target)),
                     children: Vec::new(),
                     base_reads: view.column_access(self.actor()?, None, Privileges::default(), true)?,
                     views: Vec::new(),
                     actions: Vec::new(),
-                });
+                };
+                if matches!(kind, WriteKind::Update) {
+                    self.bind_update_rule(&view, &mut route)?;
+                }
+                return Ok(route);
             }
             partial_trigger_set = command == ViewCommand::Merge && triggers.iter().any(instead);
         }
@@ -220,9 +224,15 @@ impl Access<'_> {
         let mut layer = WriteView::new(&view, kind, command, mapping, access, rule)?;
         layer.also = also;
         route.views.push(layer);
-        if !matches!(kind, WriteKind::Update) {
-            return Ok(route);
+        if matches!(kind, WriteKind::Update) {
+            self.bind_update_rule(&view, &mut route)?;
         }
+        Ok(route)
+    }
+
+    fn bind_update_rule(
+        &self, view: &ResolvedRelation<'_, '_>, route: &mut ViewWrite,
+    ) -> error::Result<()> {
         if let Some(rule) = view.update_projection()? {
             let name = catalog::TableName {
                 schema: &rule.schema,
@@ -244,7 +254,7 @@ impl Access<'_> {
                 .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
             if target.has_rules
                 || target.is_system()
-                || target.oid() == route.base.stored()?.oid()
+                || matches!(&route.base, ModifyTarget::Table(table) if target.oid() == table.oid())
                 || rule.columns.len() != visible.count()
                 || (rule.images.is_empty() && rule.columns.len() > view.view_columns()?.len())
             {
@@ -258,8 +268,11 @@ impl Access<'_> {
                 for layer in route.views.iter().rev() {
                     id = layer.target(id, false)?;
                 }
-                let slot = route.base.stored()?.codec().columns().iter().position(|c| c.id == id)
-                    .ok_or(catalog::Error::InvalidCatalog)?;
+                let columns = match &route.base {
+                    ModifyTarget::Table(table) => table.codec().columns(),
+                    ModifyTarget::View(view) => &view.metadata.columns,
+                };
+                let slot = columns.iter().position(|c| c.id == id).ok_or(catalog::Error::InvalidCatalog)?;
                 source.push((slot, ty));
             }
             for (index, dest) in rule.columns.into_iter().enumerate() {
@@ -274,12 +287,19 @@ impl Access<'_> {
             }
             route.actions.push(UpdateAction { target, slots, source, images: rule.images });
         }
-        Ok(route)
+        Ok(())
     }
 }
 
 impl UpdateAction {
-    pub(super) fn apply(&self, old: &[values::ScalarValue], new: &[values::ScalarValue],
+    pub(crate) fn write(&self, writer: &mut super::Writer<'_>, old: &[values::ScalarValue], new: &[values::ScalarValue]) -> error::Result<bool> {
+        use executor::StatementWriter;
+        let mut row = vec![values::ScalarValue::NULL; self.target.codec().columns().len()];
+        self.apply(old, new, &mut row)?;
+        writer.direct().insert(&self.target, &row, false)
+    }
+
+    fn apply(&self, old: &[values::ScalarValue], new: &[values::ScalarValue],
         output: &mut [values::ScalarValue]) -> error::Result<()> {
         use catalog::ImageExpression;
         use values::ScalarValue;

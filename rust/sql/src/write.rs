@@ -52,6 +52,7 @@ impl<T> ModifyTarget<T> {
 }
 
 pub(crate) struct WriteTable<T> {
+    pub(crate) update_actions: Vec<crate::rows::UpdateAction>,
     pub via_view: bool,
     pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
@@ -93,6 +94,7 @@ pub(crate) struct RuleImage {
 }
 
 pub(crate) struct CompiledWrite<T> {
+    pub(crate) update_actions: Vec<crate::rows::UpdateAction>,
     pub(crate) rule_image: Option<Box<RuleImage>>,
     pub terms: Option<Box<WriteTerms>>,
     pub details: crate::diagnostic::RowDetails,
@@ -244,6 +246,7 @@ pub(crate) fn prepare_action<T>(
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
         details,
+        update_actions: table.update_actions,
         views: table.views,
         access: table.access,
         table: table.handle,

@@ -647,22 +647,7 @@ impl WritePlan {
         self.for_inputs(access, target, input, eval, control, merge, |parameters| {
             let table = match target {
                 Target::View(view) => {
-                    let input_batch = input.batch;
-                    let (input, old) = if self.source.is_some() && !matches!(self.target.kind, crate::WriteKind::Insert) {
-                        let width = view.metadata.columns.len();
-                        let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
-                        let (params, image) = parameters.split_at(split);
-                        (params, Some(image))
-                    } else {
-                        (parameters, None)
-                    };
-                    let width = self.returning.as_ref().map_or(0, |output| output.source_width);
-                    let split = input.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
-                    let (mutation, captured) = input.split_at(split);
-                    let mut rows = view::ViewRows {
-                        writer, access, checks: &self.target.checks, eval, control, old, captured,
-                    };
-                    return executor::execute_write_batch(&self.target.operation, mutation, &mut rows, view, eval, control, input_batch, |_, _| Ok(true));
+                    return self.apply_view(access, writer, view, parameters, eval, control, input.batch, None);
                 }
                 Target::Table(table) => table,
             };
@@ -1004,10 +989,13 @@ impl Session {
         writer.transitions = Default::default();
         let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
         let mut rules = if let Target::Table(table) = target {
-            self.prepare_row_actions(access, writer, table, plan.event(), Some(plan.target.table.stored()?), plan.returning.is_some())?
+            self.prepare_row_actions(access, writer, table, plan.event(), plan.returning.is_some())?
         } else {
             Vec::new()
         };
+        rules.extend(std::mem::take(&mut plan.target.update_actions).into_iter().map(|action| crate::rows::RowAction {
+            target: action.target.clone(), input: crate::rows::RowInput::Projection(action),
+        }));
         if !insert && !rules.is_empty() {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }

@@ -30,7 +30,7 @@ mod tuple;
 pub(crate) use tuple::{bitmap_probe, path_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
-pub(crate) use views::bind_view_action;
+pub(crate) use views::{bind_view_action, UpdateAction};
 pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
@@ -89,7 +89,6 @@ impl VirtualSource {
 }
 
 pub(crate) struct Binding {
-    pub(crate) update_actions: Vec<views::UpdateAction>,
     pub(crate) table: Relation,
     selected: Option<Vec<usize>>,
 }
@@ -210,13 +209,9 @@ impl Access<'_> {
     }
 
     pub fn bind(&self, table: Relation) -> BindingId {
-        self.bind_actions(table, Vec::new())
-    }
-
-    fn bind_actions(&self, table: Relation, update_actions: Vec<views::UpdateAction>) -> BindingId {
         let mut bindings = self.bindings.borrow_mut();
         let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };
-        bindings.push(Binding { table, selected: None, update_actions });
+        bindings.push(Binding { table, selected: None });
         id
     }
 
@@ -526,7 +521,7 @@ impl Access<'_> {
                     }
                 }).collect();
                 return Ok(WriteTable {
-                    via_view: !views.is_empty(), base_reads, views, access,
+                    via_view: !views.is_empty(), base_reads, views, access, update_actions: actions,
                     virtuals: Default::default(), catalog: target.metadata.clone(),
                     handle: ModifyTarget::View(target), columns,
                 });
@@ -571,7 +566,8 @@ impl Access<'_> {
             access,
             virtuals: table.virtual_columns().clone(),
             catalog,
-            handle: ModifyTarget::Table(self.bind_actions(table, actions)),
+            handle: ModifyTarget::Table(self.bind(table)),
+            update_actions: actions,
             columns,
         })
     }

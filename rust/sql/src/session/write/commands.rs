@@ -249,6 +249,7 @@ impl Command {
                         }
                         ModifyTarget::View(view) => {
                             let mut rows = super::ViewRows {
+                                action: None,
                                 writer: &mut nested,
                                 access,
                                 checks: &plan.target.checks,

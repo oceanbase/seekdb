@@ -346,7 +346,7 @@ impl AfterQueue {
             };
             nested.prepare_references(catalog, &table)?;
             nested.transitions.bind(&table, &table, event)?;
-            for mut rule in session.prepare_row_actions(access, &mut nested, &table, event, None, false)? {
+            for mut rule in session.prepare_row_actions(access, &mut nested, &table, event, false)? {
                 session.run_row_rule(access, writer, pending, &mut rule, |rows| {
                     action.apply(writer, rows, catalog, &snapshot, &table)
                 })?;

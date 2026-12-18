@@ -24,6 +24,7 @@ use values::{Row, ScalarValue};
 
 pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub writer: &'a mut Writer<'tx>,
+    pub action: Option<&'a crate::rows::UpdateAction>,
     pub access: &'a Access<'read>,
     pub old: Option<&'a [ScalarValue]>,
     pub captured: &'a [ScalarValue],
@@ -42,6 +43,13 @@ impl ViewRows<'_, '_, '_> {
         assigned: &[u64],
     ) -> error::Result<bool> {
         let writer = &mut self.writer;
+        if let Some(action) = self.action {
+            return action.write(
+                writer,
+                old.ok_or_else(sql_error::invalid_row)?,
+                new.ok_or_else(sql_error::invalid_row)?,
+            );
+        }
         let Some(row) = writer.session.trigger_row(
             writer.tx,
             Target::View(view),
@@ -162,5 +170,61 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         columns: &[u64],
     ) -> error::Result<bool> {
         self.apply(view, TriggerEvent::Update, Some(old), Some(new), columns)
+    }
+}
+
+impl super::WritePlan {
+    pub(super) fn apply_view(
+        &self,
+        access: &Access<'_>,
+        writer: &mut Writer<'_>,
+        view: &TriggerView,
+        parameters: &[ScalarValue],
+        eval: scalar::EvalContext<'_>,
+        control: ExecContext<'_>,
+        input_batch: executor::WriteBatch<'_>,
+        action: Option<&crate::rows::UpdateAction>,
+    ) -> error::Result<(u64, u64)> {
+        let (input, old) =
+            if self.source.is_some() && !matches!(self.target.kind, crate::WriteKind::Insert) {
+                let width = view.metadata.columns.len();
+                let split = parameters
+                    .len()
+                    .checked_sub(width)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let (params, image) = parameters.split_at(split);
+                (params, Some(image))
+            } else {
+                (parameters, None)
+            };
+        let width = self
+            .returning
+            .as_ref()
+            .map_or(0, |output| output.source_width);
+        let split = input
+            .len()
+            .checked_sub(width)
+            .ok_or_else(sql_error::invalid_row)?;
+        let (mutation, captured) = input.split_at(split);
+        let mut rows = ViewRows {
+            writer,
+            access,
+            action,
+            checks: &self.target.checks,
+            eval,
+            control,
+            old,
+            captured,
+        };
+        executor::execute_write_batch(
+            &self.target.operation,
+            mutation,
+            &mut rows,
+            view,
+            eval,
+            control,
+            input_batch,
+            |_, _| Ok(true),
+        )
     }
 }
