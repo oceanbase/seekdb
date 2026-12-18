@@ -836,7 +836,7 @@ impl DependencyClosure<'_> {
                     if !tables.contains(&label) { tables.push(label); }
                 }
             }
-            if dropping_schema && object.class_id == Proc::DEF.oid {
+            if object.class_id == Proc::DEF.oid && (dropping_schema || roots.iter().any(|r| r.class_id == Class::DEF.oid)) {
                 if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {
                     continue;
                 }
@@ -845,7 +845,8 @@ impl DependencyClosure<'_> {
                     let oid = s.parse().map_err(|_| Error::InvalidCatalog)?;
                     resolver.format_type(Oid(oid), None)
                 }).collect::<Result<Vec<_>, Error>>()?;
-                tables.push(format!("function {}({})", resolver.function_label(proc.oid)?, args.join(",")));
+                let label = format!("function {}({})", resolver.function_label(proc.oid)?, args.join(","));
+                if !tables.contains(&label) { tables.push(label); }
             }
             if dropping_schema && object.class_id == TypeDefinition::DEF.oid {
                 let ty = read.require::<TypeDefinition>(object.object_id)?;
