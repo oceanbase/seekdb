@@ -102,6 +102,7 @@ impl NullBehavior {
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
+    ViewPredicate(Oid),
     ArrayPosition(Oid),
     JsonbArrayElements,
     JsonbEach,
@@ -277,7 +278,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
     }
 }
 

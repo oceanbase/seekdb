@@ -170,6 +170,7 @@ pub(super) struct Calls<'a> {
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<catalog::Check>>>,
+    view_filters: RefCell<std::collections::BTreeMap<Oid, Arc<super::ReadPlan>>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -196,6 +197,7 @@ impl<'a> Calls<'a> {
             checks: None,
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
+            view_filters: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -407,6 +409,24 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let names = self.access.resolver()?.current_schemas(implicit != 0)?;
                 Ok(scalar::text_array(names.into_iter().map(Some).collect()))
 
+            }
+            (ViewPredicate(oid), args) => {
+                let cached = self.view_filters.borrow().get(&oid).cloned();
+                let plan = if let Some(plan) = cached { plan } else {
+                    let resolver = self.access.resolver()?;
+                    let plan = Arc::new(crate::select::plan_stored(
+                        resolver, self.access, oid, resolver.view_predicate(oid)?,
+                    )?);
+                    self.view_filters.borrow_mut().insert(oid, plan.clone());
+                    plan
+                };
+                let probe = self.session.cancellation_probe();
+                let mut found = false;
+                self.evaluate(|eval| plan.execute(args, self.access, self.session.read_control(&probe), eval, |mut batches| {
+                    found = batches.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+                    Ok(())
+                }))?;
+                Ok(ScalarValue::boolean(found))
             }
             (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),

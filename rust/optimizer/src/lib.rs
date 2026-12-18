@@ -76,7 +76,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             },
             _ => return Err(Unsupported),
         }
-    } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty()
+    } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
         || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single

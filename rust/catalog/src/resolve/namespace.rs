@@ -168,6 +168,23 @@ impl<'s, 'p> Resolver<'s, 'p> {
         crate::IndexPart::expression(self.reader, relation, value, order)
     }
 
+    pub fn view_predicate(self, view: Oid) -> Result<query::Query<'static>> {
+        let class = self.reader.require::<Class>(view)?;
+        let (mut query, _) = self.reader.view_definition(&class)?;
+        crate::view::update::parameterize_filter(&mut query);
+        query.relations.clear();
+        query.sources.nodes.clear();
+        query.sources.roots.clear();
+        query.order.clear();
+        query.projection = vec![query::TargetEntry {
+            expression: query::Expr::Boolean(true), sql_type: Some(Oid::BOOL.sql_type()),
+            source_name: Default::default(), original_name: None,
+            display_name: Default::default(), from_star: false,
+            explicit_alias: false, parameter_template: None,
+        }];
+        Ok(query)
+    }
+
     pub fn security_barrier(self, view: Oid) -> Result<bool> {
         let class = self.reader.require::<Class>(view)?;
         Ok(class.reloptions.as_deref().is_some_and(|options|

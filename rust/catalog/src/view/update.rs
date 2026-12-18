@@ -58,7 +58,68 @@ pub struct ViewColumn {
     pub target: std::result::Result<u64, &'static str>,
 }
 
+fn has_filter_subquery(query: &Query<'_>) -> bool {
+    fn nested(expr: &Expr) -> bool {
+        matches!(expr, Expr::Subquery { .. }) || expr.any_child(nested)
+    }
+    query.filter.iter().any(|p| p.any_child(nested))
+}
+
+/// Turn the current tuple's attributes into parameters in a standalone
+/// membership query. A correlated reference belongs to the candidate
+/// only if it crosses exactly the number of nested query levels.
+pub(crate) fn parameterize_filter(query: &mut Query<'_>) -> Vec<Expr> {
+    fn visit(query: &mut Query<'_>, depth: usize, args: &mut Vec<Expr>) {
+        let mut bind = |var: query::Var, levels| {
+            if levels != depth || var.relation.0 != 0 { return None; }
+            let ty = var.column_type.sql_type.clone();
+            let expr = Expr::Column(ColumnRef::Column(var));
+            let index = args.iter().position(|arg| arg == &expr).unwrap_or_else(|| {
+                args.push(expr);
+                args.len() - 1
+            });
+            Some(Expr::Parameter(query::BoundParameter::Prepare { index, sql_type: Some(ty) }))
+        };
+        for condition in &mut query.filter { condition.substitute_columns(&mut bind); }
+        if depth > 0 {
+            for entry in &mut query.projection { entry.expression.substitute_columns(&mut bind); }
+        }
+        for child in &mut query.subqueries { visit(child, depth + 1, args); }
+    }
+    // Projection-only subqueries do not participate in membership. Drop
+    // them before preparing probes and renumber the remaining references.
+    fn remap(expr: &mut Expr, slots: &mut Vec<usize>) {
+        if let Expr::Subquery { index, .. } = expr {
+            *index = slots.iter().position(|i| *i == *index).unwrap_or_else(|| {
+                slots.push(*index);
+                slots.len() - 1
+            });
+        } else {
+            expr.for_each_child_mut(|e| remap(e, slots));
+        }
+    }
+    let mut slots = Vec::new();
+    for predicate in &mut query.filter {
+        predicate.for_each_child_mut(|e| remap(e, &mut slots));
+    }
+    let mut children = std::mem::take(&mut query.subqueries).into_iter().map(Some).collect::<Vec<_>>();
+    query.subqueries = slots.into_iter().filter_map(|i| children.get_mut(i)?.take()).collect();
+    let mut args = Vec::new();
+    visit(query, 0, &mut args);
+    args
+}
+
 impl ViewMapping {
+    pub fn bind_filter(view: Oid, query: &mut Query<'_>) {
+        if !has_filter_subquery(query) { return; }
+        let operands = parameterize_filter(query);
+        query.filter = vec![query::Predicate::Truth(Expr::Call {
+            function: Function::ViewPredicate(view), return_type: Oid::BOOL.sql_type(),
+            operands: operands.into(), nullable: false, sql: None,
+        })];
+        query.subqueries.clear();
+    }
+
     pub const NO_SOURCE: &'static str =
         "Views that do not select from a single table or view are not automatically updatable.";
 
@@ -110,7 +171,8 @@ impl ViewMapping {
             );
         }
         if !matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
-            || (!query.subqueries.is_empty() && (query.subqueries.len() != query.projection.iter()
+            || (!query.subqueries.is_empty() && !has_filter_subquery(query)
+                && (query.subqueries.len() != query.projection.iter()
                 .filter(|t| matches!(t.expression, Expr::Subquery { .. })).count()
                 || (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none())))
         {
@@ -152,7 +214,7 @@ impl ViewMapping {
 
     pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
         Self::validate(&query)?;
-        if !query.subqueries.is_empty() {
+        if !query.subqueries.is_empty() && !has_filter_subquery(&query) {
             for i in 0..query.projection.len() {
                 query.projection[i].expression = query.scalar_projection(i).ok_or(Self::NO_SOURCE)?;
             }

@@ -102,6 +102,9 @@ impl Access<'_> {
                 self.expand_trigger_source(&mut query, action.target)?;
             }
         }
+        if !query.subqueries.is_empty() && query.limit.is_none() {
+            catalog::ViewMapping::bind_filter(view.oid(), &mut query);
+        }
         let mapping = catalog::ViewMapping::analyze(query).map_err(denied)?;
         if let Some(action) = rule.as_ref().filter(|a| a.instead) {
             if action.target != mapping.source.id { return Err(sql_error::unsupported()); }

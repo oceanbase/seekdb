@@ -195,6 +195,13 @@ impl<'a> Lowering<'a> {
     ) -> Result<PhysicalExprKind, LoweringError> {
         use query::Function::*;
         let (procedure, arguments, types) = match (function, operands) {
+            (ViewPredicate(oid), _) => {
+                let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
+                return Ok(PhysicalExprKind::SessionCall {
+                    function: sql_types::postgres::routines::SessionFunction::ViewPredicate(oid),
+                    arguments,
+                });
+            }
             (NullExtend, [presence, value]) => {
                 let guard = Self::build(PhysicalExprKind::IsNotNull(self.expression(presence)?), Oid::BOOL.sql_type())?;
                 return Ok(PhysicalExprKind::Case {

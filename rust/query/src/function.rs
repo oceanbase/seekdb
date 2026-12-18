@@ -25,6 +25,9 @@ use ::sql_types::postgres::{
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Function {
+    /// Statement-local membership check introduced after catalog binding.
+    #[serde(skip)]
+    ViewPredicate(Oid),
     Procedure(ProcedureRef),
     /// Store the supplied arity even though execution sees all arguments.
     Sql { oid: Oid, supplied: usize },
@@ -212,7 +215,7 @@ impl Function {
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
             Self::RecordInput(_) | Self::DomainCast(_) | Self::EnumCast(_) => Volatility::Stable,
-            Self::Sql { .. } => Volatility::Volatile,
+            Self::Sql { .. } | Self::ViewPredicate(_) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }
     }

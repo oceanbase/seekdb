@@ -1239,6 +1239,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
+                Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),

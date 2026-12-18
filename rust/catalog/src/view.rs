@@ -19,7 +19,7 @@ use query::{codec, Query, TargetEntry};
 
 use sql_types::SqlType;
 
-mod update;
+pub(crate) mod update;
 pub use update::{ViewCheckOption, ViewColumn, ViewMapping};
 pub(crate) use update::WriteCapabilities;
 
