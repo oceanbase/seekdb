@@ -21,6 +21,11 @@ fn identifier(text: &str, mode: SqlMode) -> String {
     if mode.postgres { text.to_ascii_lowercase() } else { text.to_owned() }
 }
 
+pub struct BlockTarget {
+    pub name: String,
+    pub field: Option<String>,
+}
+
 /// Parse the supported PL/pgSQL statement block using the SQL lexer. Preserve
 /// byte offsets so runtime errors point at the executing PL statement.
 /// SQL fragments have already passed the corresponding grammar rule.
@@ -35,18 +40,18 @@ pub enum BlockStatement {
     Read { name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
     AssignField { name: String, field: String, query: Vec<u8> },
-    SelectInto { names: Vec<String>, query: Vec<u8> },
+    SelectInto { names: Vec<BlockTarget>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
     Continue,
     Noop,
     IntegerLoop { name: String, first: Vec<u8>, last: Vec<u8>, body: Vec<BlockStatement> },
-    ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
+    ForQuery { names: Vec<BlockTarget>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { offset: usize, info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility(Vec<u8>),
     Execute { offset: usize, query: Vec<u8> },
-    ExecuteInto { query: Vec<u8>, name: String },
-    Write { query: Vec<u8>, into: Vec<String> },
+    ExecuteInto { query: Vec<u8>, into: Vec<BlockTarget> },
+    Write { query: Vec<u8>, into: Vec<BlockTarget> },
     ReturnRow { old: bool },
     ReturnQuery(Vec<u8>),
     ReturnNext(String),
@@ -62,7 +67,7 @@ pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
         [ReturnQuery(sql)] => Some(sql),
         [Declare { name, schema: None, ty, row_type: false, initial: None },
          ForQuery { names, query, body }]
-            if ty == "record" && names == std::slice::from_ref(name)
+            if ty == "record" && matches!(names.as_slice(), [BlockTarget { name: var, field: None }] if var == name)
                 && matches!(body.as_slice(), [ReturnNext(row)] if row == name) => Some(query),
         _ => None,
     }
@@ -3134,12 +3139,16 @@ peg::parser! {
               initial:((":=" _ / "=" _ / kw("default")) value:$(expr(0)) { [b"SELECT ".as_slice(),value].concat() })? ";" _ {
                 BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, row_type:row_type.is_some(), initial }
             }
-        rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
+        rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))? / kw("where") expr(0)
         rule block_body(level: usize) -> Vec<BlockStatement>
             = body:(value:block_statement(level) ";" _ { value })* { body }
         rule handler(level: usize) -> (Option<String>, Vec<BlockStatement>)
             = kw("exception") kw("when") condition:(kw("others") { None } / name:ident() { Some(name.text) })
               kw("then") body:block_body(level+1) { (condition, body) }
+        rule block_target() -> BlockTarget
+            = name:ident() field:("." _ field:ident() { field.text })? {
+                BlockTarget { name: name.text, field }
+            }
         rule block_statement(level: usize) -> BlockStatement
             = depth(level) kw("begin") body:block_body(level+1) handler:handler(level+1) kw("end") {
                 BlockStatement::Exception { body, condition:handler.0, handler:handler.1 }
@@ -3170,9 +3179,9 @@ peg::parser! {
                     last: [b"SELECT (".as_slice(), last, b")::int4"].concat(),
                 }
             }
-            / depth(level) kw("for") names:(ident() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
+            / depth(level) kw("for") names:(block_target() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
-                BlockStatement::ForQuery { names:names.into_iter().map(|n| n.text).collect(), query:query.to_vec(), body }
+                BlockStatement::ForQuery { names, query:query.to_vec(), body }
             }
             / depth(level) kw("while") condition:$(expr(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
@@ -3181,8 +3190,8 @@ peg::parser! {
             / offset:position!() kw("execute") value:$(expr(0)) &";" {
                 BlockStatement::Execute { offset, query: [b"SELECT ".as_slice(),value].concat() }
             }
-            / kw("execute") value:$(expr(0)) kw("into") name:ident() {
-                BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
+            / kw("execute") value:$(expr(0)) kw("into") into:(block_target() ++ ("," _)) {
+                BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), into }
             }
             / kw("get") kw("stacked") kw("diagnostics") name:ident() (":=" / "=") _ kw("constraint_name") {
                 BlockStatement::StackedConstraint(name.text)
@@ -3193,8 +3202,8 @@ peg::parser! {
             / kw("perform") value:$((item(0) ++ ("," _)) block_from()? lock()?) {
                 BlockStatement::Perform([b"SELECT ".as_slice(),value].concat())
             }
-            / value:$(write_statement()) into:(kw("into") names:(ident() ++ ("," _)) { names })? {
-                BlockStatement::Write { query:value.to_vec(), into:into.unwrap_or_default().into_iter().map(|n| n.text).collect() }
+            / value:$(write_statement()) into:(kw("into") names:(block_target() ++ ("," _)) { names })? {
+                BlockStatement::Write { query:value.to_vec(), into:into.unwrap_or_default() }
             }
             / kw("return") &";" { BlockStatement::ReturnVoid }
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
@@ -3207,9 +3216,9 @@ peg::parser! {
                   ("=" / ":=") _ value:$(expr(level+1)) { (name.to_owned(), [b"SELECT ".as_slice(),value].concat()) }) ++ ("," _)) { pairs })? {
                 BlockStatement::Raise { offset, info: severity == 2, exception: severity == 1, format:message.as_text().to_vec(), arguments, options:options.unwrap_or_default() }
             }
-            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(ident() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
+            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(block_target() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
                 BlockStatement::SelectInto {
-                    names:names.into_iter().map(|n| n.text).collect(),
+                    names,
                     query:[values,b" ",tail].concat(),
                 }
             }

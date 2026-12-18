@@ -17,7 +17,7 @@
 use super::{Ddl, Notices, Session};
 use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::{Oid, Resolver};
-use parser::BlockStatement;
+use parser::{BlockStatement, BlockTarget};
 use crate::session::trigger::Target;
 use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroUsize};
@@ -143,6 +143,13 @@ struct BlockRows {
 }
 
 impl BlockRows {
+    fn from_query((output, rows): crate::session::QueryRows) -> error::Result<Self> {
+        let columns = output.into_iter().map(|column| {
+            Ok((String::from_utf8(column.name).map_err(|_| sql_error::invalid_row())?, column.descriptor.sql_type))
+        }).collect::<error::Result<Vec<_>>>()?;
+        Ok(Self { columns, rows: rows.into_iter() })
+    }
+
     fn record(&self, resolver: Resolver<'_, '_>, values: Option<Vec<ScalarValue>>) -> error::Result<Datum> {
         if values.as_ref().is_some_and(|row| row.len() != self.columns.len()) {
             return Err(sql_error::invalid_row());
@@ -248,23 +255,77 @@ impl Variable {
     }
 }
 
-fn assign_into(resolver: Resolver<'_, '_>, variables: &mut BTreeMap<String, Variable>, names: &[String], value: Datum) -> error::Result<()> {
-    if let [name] = names {
-        let target = variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-        if target.accepts_row() {
-            target.prepare_fields(resolver)?;
-            target.assign(value)?;
-            return Ok(());
+impl BlockFrame {
+    fn assign_field(
+        &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, value: Datum,
+    ) -> error::Result<()> {
+        let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+        variable.prepare_fields(resolver)?;
+        let Datum::Row(fields) = &mut variable.value else {
+            return Err(sql_error::unsupported());
+        };
+        let (_, ty, target) = fields.iter_mut().find(|(n, _, _)| n == field)
+            .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+        let scalar = match value {
+            Datum::Null => ScalarValue::NULL,
+            Datum::Text(text) => scalar::postgres_input(
+                text, ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod(),
+            )?,
+            _ => return Err(sql_error::unsupported()),
+        };
+        *target = Datum::read(resolver, ty.clone(), scalar.clone())?;
+        if matches!(name, "old" | "new") && self.variables.contains_key("tg_op") {
+            self.changes.entry(name.to_owned()).or_default().insert(field.to_owned(), scalar);
+        }
+        Ok(())
+    }
+
+    fn assign_variable(
+        &mut self, resolver: Resolver<'_, '_>, name: &str, value: Datum,
+    ) -> error::Result<()> {
+        if matches!(name, "old" | "new") && self.variables.contains_key("tg_op") {
+            // Assign by position. A replacement must supersede any earlier
+            // field assignment, including when the query returned no rows.
+            let variable = self.variables.get(name).ok_or_else(sql_error::syntax)?;
+            let names = variable.value.fields(resolver)?.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+            let fields = match value {
+                Datum::Null => Vec::new(),
+                _ => value.fields(resolver)?,
+            };
+            let mut fields = fields.into_iter();
+            for field in names {
+                let datum = fields.next().map_or(Datum::Null, |(_, v)| v.clone());
+                self.assign_field(resolver, name, &field, datum)?;
+            }
+            Ok(())
+        } else {
+            self.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)
         }
     }
-    let Datum::Row(fields) = value else { return Err(sql_error::invalid_row()) };
-    let mut fields = fields.into_iter();
-    // Non-STRICT SELECT INTO pads missing columns with NULL.
-    for name in names {
-        let value = fields.next().map_or(Datum::Null, |(_, _, value)| value);
-        variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+
+    fn assign_into(
+        &mut self, resolver: Resolver<'_, '_>, names: &[BlockTarget], value: Datum,
+    ) -> error::Result<()> {
+        if let [BlockTarget { name, field: None }] = names {
+            let target = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+            if target.accepts_row() {
+                target.prepare_fields(resolver)?;
+                return self.assign_variable(resolver, name, value);
+            }
+        }
+        let Datum::Row(fields) = value else { return Err(sql_error::invalid_row()) };
+        let mut fields = fields.into_iter();
+        // Non-STRICT SELECT INTO pads missing columns with NULL.
+        for BlockTarget { name, field } in names {
+            let value = fields.next().map_or(Datum::Null, |(_, _, value)| value);
+            if let Some(field) = field {
+                self.assign_field(resolver, name, field, value)?;
+            } else {
+                self.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn block_parameters(
@@ -362,10 +423,7 @@ impl Session {
         let (output, rows) = NestedSql::new(self, tx, control).with_relations(&frame.relations)
             .query(query, (mode, &parameters), first_only, frame.checks.as_ref())
             .map_err(|err| parsed.locate(err))?;
-        let columns = output.into_iter().map(|column| {
-            Ok((String::from_utf8(column.name).map_err(|_| sql_error::invalid_row())?, column.descriptor.sql_type))
-        }).collect::<error::Result<Vec<_>>>()?;
-        Ok(BlockRows { columns, rows: rows.into_iter() })
+        BlockRows::from_query((output, rows))
     }
 
     fn block_query(
@@ -803,7 +861,7 @@ impl Session {
             Run(&'a BlockStatement),
             Repeat(&'a BlockStatement),
             IntegerLoop(&'a str, std::ops::RangeInclusive<i32>, &'a [BlockStatement], Option<Variable>, bool),
-            Rows(&'a [String], BlockRows, &'a [BlockStatement]),
+            Rows(&'a [BlockTarget], BlockRows, &'a [BlockStatement]),
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
@@ -828,7 +886,7 @@ impl Session {
                 Step::Rows(names, mut rows, body) => {
                     if let Some(values) = rows.rows.next() {
                         let value = rows.record(resolver, Some(values))?;
-                        assign_into(resolver, &mut frame.variables, names, value)?;
+                        frame.assign_into(resolver, names, value)?;
                         stack.push(Step::Rows(names, rows, body));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
@@ -946,18 +1004,15 @@ impl Session {
                             return Err(sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_ROWS,
                                 "query returned more than one row").into());
                         }
-                        let columns = columns.into_iter().map(|c| {
-                            Ok((std::str::from_utf8(&c.name)?.to_owned(), c.descriptor.sql_type))
-                        }).collect::<error::Result<Vec<_>>>()?;
-                        let mut output = BlockRows { columns, rows: rows.into_iter() };
+                        let mut output = BlockRows::from_query((columns, rows))?;
                         let values = output.rows.next();
                         let value = output.record(resolver, values)?;
-                        assign_into(resolver, &mut frame.variables, into, value)?;
+                        frame.assign_into(resolver, into, value)?;
                     } else if !into.is_empty() {
                         return Err(sql_error::syntax());
                     }
                 }
-                BlockStatement::ExecuteInto { query, name } => {
+                BlockStatement::ExecuteInto { query, into } => {
                     let Datum::Text(sql) = self.block_query(&access, query, frame, control)? else {
                         return Err(sql_error::unsupported());
                     };
@@ -966,13 +1021,10 @@ impl Session {
                         return Err(sql_error::unsupported());
                     };
                     let (columns, rows) = nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())?;
-                    let [column] = columns.as_slice() else { return Err(sql_error::unsupported()) };
-                    let value = match rows.into_iter().next() {
-                        Some(mut row) => Datum::read(resolver, column.descriptor.sql_type.clone(),
-                            row.pop().ok_or_else(sql_error::invalid_row)?)?,
-                        None => Datum::Null,
-                    };
-                    frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+                    let mut output = BlockRows::from_query((columns, rows))?;
+                    let values = output.rows.next();
+                    frame.row_count = u64::from(values.is_some());
+                    frame.assign_into(resolver, into, output.record(resolver, values)?)?;
                 }
                 BlockStatement::Noop => {}
                 BlockStatement::IntegerLoop { name, first, last, body } => {
@@ -1000,14 +1052,16 @@ impl Session {
                     }
                 }
                 BlockStatement::ForQuery { names, query, body } => {
-                    for name in names {
+                    for BlockTarget { name, field } in names {
                         let target = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
-                        if names.len() > 1 && target.accepts_row() { return Err(sql_error::syntax()); }
+                        if names.len() > 1 && field.is_none() && target.accepts_row() {
+                            return Err(sql_error::syntax());
+                        }
                     }
                     let rows = self.read_block_rows(&access, query, false, control, frame)?;
                     if rows.rows.len() == 0 {
                         frame.set_found(false);
-                        assign_into(resolver, &mut frame.variables, names, rows.record(resolver, None)?)?;
+                        frame.assign_into(resolver, names, rows.record(resolver, None)?)?;
                     } else {
                         stack.push(Step::Rows(names, rows, body));
                     }
@@ -1035,35 +1089,15 @@ impl Session {
                     frame.row_count = u64::from(first.is_some());
                     frame.set_found(first.is_some());
                     let value = rows.record(resolver, first)?;
-                    assign_into(resolver, &mut frame.variables, names, value)?;
+                    frame.assign_into(resolver, names, value)?;
                 }
                 BlockStatement::AssignField { name, field, query } => {
                     let value = self.block_query(&access, query, frame, control)?;
-                    let variable = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-                    variable.prepare_fields(resolver)?;
-                    let Datum::Row(fields) = &mut variable.value else {
-                        return Err(sql_error::unsupported());
-                    };
-                    let (_, ty, target) = fields.iter_mut().find(|(n, _, _)| n == field)
-                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-                    let scalar = match value {
-                        Datum::Null => ScalarValue::NULL,
-                        Datum::Text(text) => scalar::postgres_input(
-                            text, ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod(),
-                        )?,
-                        _ => return Err(sql_error::unsupported()),
-                    };
-                    *target = Datum::read(resolver, ty.clone(), scalar.clone())?;
-                    if matches!(name.as_str(), "old" | "new") && frame.variables.contains_key("tg_op") {
-                        frame.changes.entry(name.clone()).or_default().insert(field.clone(), scalar);
-                    }
+                    frame.assign_field(resolver, name, field, value)?;
                 }
                 BlockStatement::Read { name, query } => {
                     let value = self.block_query(&access, query, frame, control)?;
-                    frame.variables
-                        .get_mut(name)
-                        .ok_or_else(sql_error::syntax)?
-                        .assign(value)?;
+                    frame.assign_variable(resolver, name, value)?;
                 }
                 BlockStatement::Field {
                     name,
@@ -1080,10 +1114,7 @@ impl Session {
                         .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?
                         .1
                         .clone();
-                    frame.variables
-                        .get_mut(name)
-                        .ok_or_else(sql_error::syntax)?
-                        .assign(value)?;
+                    frame.assign_variable(resolver, name, value)?;
                 }
                 BlockStatement::Raise { offset, info, exception, format, arguments, options } => {
                     let mut chars = std::str::from_utf8(format)?.chars().peekable();
