@@ -264,8 +264,9 @@ def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
-            for literal in ("DATE '2026-02-30'", "TIMESTAMP 'infinity'"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "22008")
+            expect_error(cursor, "SELECT DATE '2026-02-30' IS NULL", "22008")
+            cursor.execute("SELECT TIMESTAMP 'infinity'::text")
+            assert cursor.fetchone() == ("infinity",)
             cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
             assert cursor.fetchone() == (False,)
             for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
@@ -300,8 +301,8 @@ def run_error_fields(binary, work):
             cursor.execute("INSERT INTO items VALUES (1,10),(2,10)")
             # A hash must never consume the WHERE clause as a line comment.
             query = "UPDATE items SET amount = 8 # 3 WHERE false"
-            diag = expect_error(cursor, query, "42601")
-            assert diag.statement_position == str(query.index("#") + 1)
+            cursor.execute(query)
+            assert cursor.rowcount == 0
             cursor.execute("SELECT amount FROM items ORDER BY id")
             assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
@@ -1242,7 +1243,7 @@ def run_catalog_contention(binary, work):
             a.execute("SELECT * FROM contested")
             with b.cursor() as cursor:
                 cursor.execute("SET ob_query_timeout=150000")
-                expect_error(cursor, "DROP TABLE contested", "57014", "statement timeout")
+                expect_error(cursor, "DROP TABLE contested", "57014", "canceling statement due to statement timeout")
                 cursor.execute("SET ob_query_timeout=10000000")
             with b.cursor() as cursor:
                 pending = pool.submit(expect_error, cursor, "DROP TABLE contested", "57014")
@@ -1303,7 +1304,8 @@ def run_row_lock_waits(binary, work):
 
             waiter.execute("SET ob_trx_lock_timeout=-1")
             waiter.execute("SET ob_query_timeout=160000")
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '57014', "statement timeout")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", "57014",
+                         "canceling statement due to statement timeout")
             waiter.execute("SET ob_query_timeout=10000000")
             waiter.execute("SET ob_trx_timeout=500000")
             waiter.execute("BEGIN")

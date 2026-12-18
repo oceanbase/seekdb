@@ -262,9 +262,9 @@ mod tests {
         let statement = |sql: &[u8], mode| {
             parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
         };
-        let error = statement(sql, postgres).err().expect("WHERE must not be discarded");
-        assert_eq!(error.kind, ParseErrorKind::Syntax);
-        assert_eq!(sql[error.diagnostic.span.start], b'#');
+        let parsed = statement(sql, postgres).unwrap();
+        let update = parsed.root().as_update().unwrap();
+        assert!(update.filter().is_some(), "WHERE must not be discarded");
         assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
         let prefix = b"# comment\nSELECT 1";
         assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
