@@ -60,6 +60,7 @@ pub(crate) fn apply<E>(
     optimizer: &Optimizer,
     mut node: &mut LogicalPlan<'_>,
     filters: &mut Vec<Predicate>,
+    local: &mut [Predicate],
     lookup: impl Fn(&query::RelationRef<'_>) -> Result<Option<JoinStats>, E>,
 ) -> Result<SearchResult, E> {
     let mut scans = Vec::new();
@@ -116,7 +117,7 @@ pub(crate) fn apply<E>(
         })
         .collect();
     let mut edges = Vec::new();
-    for p in clauses.iter().flat_map(|c| c.iter()).chain(filters.iter()) {
+    for p in clauses.iter().flat_map(|c| c.iter()).chain(filters.iter()).chain(local.iter()) {
         let Predicate::Compare {
             left,
             right,
@@ -179,7 +180,7 @@ pub(crate) fn apply<E>(
             )
         }));
     }
-    super::equality::infer_points(optimizer, &mut inputs, &stats, &clauses, filters);
+    super::equality::infer_points(optimizer, &mut inputs, &stats, &clauses, filters, local);
     let Some(order) = (optimizer.join_search)(&inputs, &edges, optimizer.probe_cost)
         .filter(|order| valid_order(order, scans.len()))
     else {
@@ -199,7 +200,7 @@ pub(crate) fn apply<E>(
         }
     }
     // An inner ON comparison can run as soon as both operands exist.
-    for p in &mut *filters {
+    for p in filters.iter_mut().chain(local) {
         remap(p, &positions);
     }
     let start = filters.len();

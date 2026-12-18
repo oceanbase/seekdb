@@ -27,7 +27,7 @@ impl<C: PlanCatalog> Planner<'_, C> {
         let mut plans = Vec::with_capacity(probes.len());
         for mut probe in probes {
             // Probe predicates belong to the child, never to the outer join.
-            crate::prep::pushdown::collect_inner_filters(&mut probe.input, &mut probe.predicates)?;
+            probe.input.collect_inner_filters(&mut probe.predicates)?;
             let fast = integer_probe(&probe);
             let input = self.joins(probe.input, &mut Vec::new(), true, &[])?;
             let strategy = match fast {

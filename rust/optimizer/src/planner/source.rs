@@ -29,7 +29,10 @@ impl<C: PlanCatalog> Planner<'_, C> {
             return Err(Unsupported.into());
         }
         Ok(match node {
-            node if correlated => Source::Correlated(self.joins(node, &mut spec.filter, true, &[])?),
+            mut node if correlated => {
+                node.collect_inner_filters(&mut spec.filter)?;
+                Source::Correlated(self.joins(node, &mut spec.filter, true, &[])?)
+            }
             LogicalPlan::Scan { relation, table } => path::plan_scan(
                 self.optimizer,
                 self.catalog,
@@ -44,7 +47,8 @@ impl<C: PlanCatalog> Planner<'_, C> {
             }
             LogicalPlan::ScalarApply { outer, probes } => {
                 let mut outer = *outer;
-                let mut filters = outer.take_source_filters()?;
+                let mut filters = outer.take_filters();
+                outer.collect_inner_filters(&mut filters)?;
                 let outer = self.joins(outer, &mut filters, false, &[])?;
                 Source::Apply {
                     outer,

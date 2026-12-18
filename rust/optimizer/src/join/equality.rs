@@ -25,8 +25,10 @@ pub(super) fn infer_points(
     stats: &[JoinStats],
     clauses: &[&mut Vec<Predicate>],
     filters: &mut Vec<Predicate>,
+    local: &[Predicate],
 ) {
-    if !filters.iter().any(|p| {
+    let constants = || filters.iter().chain(local);
+    if !constants().any(|p| {
         matches!(
             p,
             Predicate::Compare {
@@ -65,7 +67,7 @@ pub(super) fn infer_points(
             if inputs[i].point || key.catalog_id().is_none_or(|id| id.0 != stats[i].primary) {
                 continue;
             }
-            let constant = filters.iter().find_map(|f| match f {
+            let constant = constants().find_map(|f| match f {
                 Predicate::Compare {
                     operator,
                     left: Expr::Column(ColumnRef::Column(v)),

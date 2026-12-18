@@ -29,10 +29,10 @@ pub fn optimize<'sql, C: PlanCatalog>(
     optimizer: &Optimizer,
 ) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
     let mut logical = crate::logical_plan(query)?;
+    logical.apply_rule(&optimizer.predicates)?;
     for &rule in &optimizer.plan_rules {
         logical.apply_rule(rule)?;
     }
-    logical.apply_rule(&optimizer.predicates)?;
     Planner { catalog, optimizer }.block(logical, parallel, false)
 }
 

@@ -20,6 +20,7 @@ mod rules;
 mod tree;
 
 pub use predicate::{Phase, Pipeline, Rule};
+pub use pushdown::PredicatePushDown;
 pub use rules::{ColumnOnLeft, FoldIntegerKeys};
 pub use tree::{PlanRule, Traversal};
 

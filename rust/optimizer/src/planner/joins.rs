@@ -14,9 +14,9 @@
 
 //! Plan a left-deep join in execution order.
 use super::Planner;
-use crate::{access::read_primary, path, plan::*, LogicalPlan, PlanCatalog, Unsupported};
+use crate::{access::read_primary, path, plan::*, prep::pushdown, LogicalPlan, PlanCatalog, Unsupported};
 use executor::plan::PrimaryKeySelection;
-use query::{JoinKind, Predicate, RelationIndex};
+use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
 impl<C: PlanCatalog> Planner<'_, C> {
     pub(super) fn plan_join<'sql>(
@@ -27,12 +27,44 @@ impl<C: PlanCatalog> Planner<'_, C> {
         if path::match_predicate(filters).is_some() {
             return Err(Unsupported.into());
         }
-        let search = crate::join::reorder::apply(self.optimizer, &mut source, filters, |table| {
-            self.catalog.join_stats(table)
-        })?;
+        let mut local = Vec::new();
+        source.collect_inner_filters(&mut local)?;
+        let search =
+            crate::join::reorder::apply(self.optimizer, &mut source, filters, &mut local, |table| {
+                self.catalog.join_stats(table)
+            })?;
+        if !search.inputs.is_empty() {
+            self.place_probe_filters(&mut source, &mut local);
+        }
+        // Driver predicates feed the early/PK path. Other unplaced filters
+        // retain the same fallback as a query with no structural rules.
+        filters.append(&mut local);
         let plan = self.joins(source, filters, false, &search.inputs)?;
         let positions = search.layout.map(|l| l.restore(filters));
         Ok(Source::Join { plan, positions })
+    }
+
+    /// Called after validating a plain inner join and remapping relation IDs.
+    /// A probe-local comparison can run as soon as its row is available.
+    fn place_probe_filters(&self, mut node: &mut LogicalPlan<'_>, local: &mut Vec<Predicate>) {
+        while let LogicalPlan::Join {
+            left,
+            right,
+            conditions,
+            ..
+        } = node
+        {
+            if local.is_empty() {
+                break;
+            }
+            let LogicalPlan::Scan { relation, .. } = right.as_ref() else {
+                break;
+            };
+            conditions.extend(local.extract_if(.., |p| {
+                pushdown::local_relation(p) == Some(*relation) && self.optimizer.can_push(p, relation.0 + 1)
+            }));
+            node = left;
+        }
     }
 
     pub(super) fn joins<'sql>(
@@ -121,5 +153,43 @@ impl<C: PlanCatalog> Planner<'_, C> {
             selection,
             steps,
         })
+    }
+}
+
+fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
+    fn available(expr: &Expr, width: usize) -> bool {
+        match expr {
+            Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
+            Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
+            Expr::Call {
+                function: query::Function::Cast | query::Function::AssignmentCast,
+                operands,
+                ..
+            } => operands.iter().all(|v| available(v, width)),
+            _ => false,
+        }
+    }
+    matches!(predicate, Predicate::Compare { left, right, .. }
+        if available(left, width) && available(right, width))
+}
+
+impl crate::Optimizer {
+    fn can_push(&self, predicate: &Predicate, width: usize) -> bool {
+        prefix_filter(predicate, width) && (self.pushdown)(predicate, width)
+    }
+
+    /// Search sees logical IDs. Test a validated column/literal equality in
+    /// the same physical position it would have as the first join input.
+    pub(crate) fn can_drive(&self, predicate: &Predicate) -> bool {
+        let mut candidate = predicate.clone();
+        let Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(key)),
+            ..
+        } = &mut candidate
+        else {
+            return false;
+        };
+        key.relation = RelationIndex(0);
+        self.can_push(&candidate, 1)
     }
 }

@@ -14,7 +14,8 @@
 
 //! Collect the unary output operators belonging to a single query block.
 
-use crate::{plan::ProjectionSpec, LogicalPlan, RowLimit, Unsupported};
+use crate::{plan::ProjectionSpec, prep::pushdown::local_relation, LogicalPlan, RowLimit, Unsupported};
+use query::{JoinKind, Predicate};
 
 pub(super) struct Block<'sql> {
     pub source: LogicalPlan<'sql>,
@@ -61,11 +62,61 @@ impl<'sql> Block<'sql> {
             }
             _ => return Err(Unsupported),
         }
-        spec.filter = node.take_source_filters()?;
+        spec.filter = node.take_filters();
         Ok(Self {
             source: node,
             spec,
             limit,
         })
+    }
+}
+
+impl LogicalPlan<'_> {
+    /// Strip only adjacent layers, innermost predicates first. A filter on
+    /// a join input stays with that input until the join planner consumes it.
+    pub(super) fn take_filters(&mut self) -> Vec<Predicate> {
+        let mut result = Vec::new();
+        while let Self::Filter { input, predicates } = self {
+            predicates.append(&mut result);
+            result = std::mem::take(predicates);
+            *self = std::mem::replace(input.as_mut(), Self::OneRow);
+        }
+        result
+    }
+
+    /// Local comparisons carry their relation identity through join search.
+    /// Never lift a predicate across a null-extending join.
+    pub(super) fn collect_inner_filters(&mut self, filters: &mut Vec<Predicate>) -> Result<(), Unsupported> {
+        let mut node = self;
+        while let Self::Join {
+            left,
+            right,
+            kind: JoinKind::Inner,
+            ..
+        } = node
+        {
+            right.collect_scan_filters(filters)?;
+            node = left;
+        }
+        node.collect_scan_filters(filters)
+    }
+
+    fn collect_scan_filters(&mut self, filters: &mut Vec<Predicate>) -> Result<(), Unsupported> {
+        if !matches!(self, Self::Filter { .. }) {
+            return Ok(());
+        }
+        let local = self.take_filters();
+        let Self::Scan { relation, .. } = self else {
+            return Err(Unsupported);
+        };
+        if local.iter().any(|p| local_relation(p) != Some(*relation)) {
+            return Err(Unsupported);
+        }
+        if filters.is_empty() {
+            *filters = local;
+        } else {
+            filters.extend(local);
+        }
+        Ok(())
     }
 }

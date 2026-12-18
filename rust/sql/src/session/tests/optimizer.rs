@@ -699,6 +699,62 @@ fn inner_equality_can_supply_a_point_driver_without_losing_residuals() {
 }
 
 #[test]
+fn inner_filters_follow_their_scan_across_join_orders() {
+    use optimizer::plan::Source;
+    with_tables(|s| {
+        let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer                    WHERE 1+0=b.id AND o.region=8 ORDER BY o.id";
+        check(s, sql, &[1, 2]);
+        let mut config = crate::select::default_optimizer();
+        for reverse in [false, true] {
+            config.join_search = if reverse { |_, _, _| Some(vec![1, 0]) } else { |_, _, _| None };
+            inspect_with(s, sql, &config, |p| {
+                let Source::Join { plan, positions } = p.input else { panic!("expected join") };
+                assert_eq!(positions.is_some(), reverse);
+                assert_eq!(plan.steps[0].early.len(), 1);
+                assert_eq!(plan.steps[0].conditions.len(), 2);
+                assert!(p.spec.filter.is_empty());
+            });
+            check_extension(s, sql, &config);
+        }
+
+        // A physical veto must preserve both residuals with their SQL identities.
+        config.pushdown = |_, _| false;
+        inspect_with(s, sql, &config, |p| {
+            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
+            assert!(plan.steps[0].early.is_empty());
+            assert_eq!(plan.steps[0].conditions.len(), 1);
+            assert_eq!(p.spec.filter.len(), 2);
+        });
+        check_extension(s, sql, &config);
+    });
+}
+
+#[test]
+fn pushdown_preserves_join_boundaries_and_cross_table_filters() {
+    use optimizer::plan::Source;
+    with_tables(|s| {
+        let left = "SELECT b.id FROM buyers b LEFT JOIN orders o ON b.id=o.buyer WHERE o.region=8";
+        check(s, left, &[1, 1]);
+        let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer                    WHERE o.region=9 AND b.region=o.region ORDER BY o.id";
+        check(s, sql, &[5]);
+        let mut config = crate::select::default_optimizer();
+        config.join_search = |_, _, _| None;
+        inspect_with(s, sql, &config, |p| {
+            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
+            assert_eq!(plan.steps[0].conditions.len(), 2);
+            assert_eq!(p.spec.filter.len(), 1);
+        });
+        config.plan_rules.clear();
+        inspect_with(s, sql, &config, |p| {
+            let Source::Join { plan, .. } = p.input else { panic!("expected join") };
+            assert_eq!(plan.steps[0].conditions.len(), 1);
+            assert_eq!(p.spec.filter.len(), 2);
+        });
+        check_extension(s, sql, &config);
+    });
+}
+
+#[test]
 fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
     use executor::plan::PrimaryKeySelection;
     use optimizer::{LogicalPlan, Unsupported, plan::Source, prep::PlanRule};
@@ -717,7 +773,7 @@ fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
     }
     with_tables(|s| {
         let mut config = crate::select::default_optimizer();
-        config.plan_rules.push(&FilterOrders);
+        config.plan_rules.insert(0, &FilterOrders);
         let sql = "SELECT b.id FROM buyers b JOIN orders o ON b.id=o.buyer WHERE o.id=5 AND o.region=9";
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, positions } = p.input else { panic!("expected join") };

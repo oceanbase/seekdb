@@ -16,11 +16,11 @@
 
 use crate::{
     cost, join, path,
-    prep::{ColumnOnLeft, FoldIntegerKeys, Pipeline, PlanRule, Rule},
+    prep::{ColumnOnLeft, FoldIntegerKeys, Pipeline, PlanRule, PredicatePushDown, Rule},
 };
 
 pub struct Optimizer {
-    /// Each structural rewrite gets one full walk in registration order.
+    /// After predicate normalization, run each structural rewrite in registration order.
     pub plan_rules: Vec<&'static dyn PlanRule>,
     pub predicates: Pipeline,
     /// First matching rule supplies the search key for each eligible index.
@@ -37,7 +37,7 @@ pub struct Optimizer {
 impl Optimizer {
     pub fn new(fold: &'static FoldIntegerKeys) -> Self {
         Self {
-            plan_rules: vec![],
+            plan_rules: vec![&PredicatePushDown],
             predicates: Pipeline::new(vec![fold, &ColumnOnLeft]),
             index_rules: vec![path::equality, path::range],
             pushdown: |_, _| true,
