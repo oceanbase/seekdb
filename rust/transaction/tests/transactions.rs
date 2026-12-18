@@ -720,8 +720,8 @@ fn change_stream_recovers_the_catalog_at_the_delivery_boundary() {
 }
 
 #[test]
-fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_view() {
-    for isolation in [Isolation::ReadCommitted, Isolation::RepeatableRead] {
+fn only_read_committed_refreshes_between_statements() {
+    for isolation in [Isolation::ReadCommitted, Isolation::RepeatableRead, Isolation::Serializable] {
         let (_dir, engine) = new_engine();
         let tablet = TabletId(1);
         let update = |value: &[u8]| {
@@ -757,7 +757,7 @@ fn read_committed_refreshes_between_statements_while_repeatable_read_keeps_its_v
         let next = engine.begin_statement(&reader).unwrap();
         let expected: &[u8] = match isolation {
             Isolation::ReadCommitted => b"new",
-            Isolation::RepeatableRead => b"initial",
+            Isolation::RepeatableRead | Isolation::Serializable => b"initial",
         };
         assert_eq!(get(&next), expected);
         engine.end_statement(&reader, &next, false).unwrap();
