@@ -131,7 +131,7 @@ impl ViewMapping {
     fn target(expression: &Expr) -> std::result::Result<u64, &'static str> {
         match expression {
             Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
-                Some(query::CatalogColumnId(TABLE_OID_COLUMN)) => {
+                Some(query::CatalogColumnId(TABLE_OID_COLUMN | CTID_COLUMN | XMIN_COLUMN | XMAX_COLUMN)) => {
                     Err("View columns that refer to system columns are not updatable.")
                 }
                 Some(id) => Ok(id.0),

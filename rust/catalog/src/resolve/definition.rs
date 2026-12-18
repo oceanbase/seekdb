@@ -85,6 +85,8 @@ impl codec::Catalog for Resolver<'_, '_> {
         let ns = self.reader.require::<Namespace>(class.relnamespace)?;
         let mut attributes = BTreeMap::new();
         if stored {
+            attributes.insert(crate::CTID_COLUMN as i16,
+                (CatalogColumnId(crate::CTID_COLUMN), sql_types::postgres::Oid::TID.sql_type()));
             attributes.insert(crate::XMIN_COLUMN as i16,
                 (CatalogColumnId(crate::XMIN_COLUMN), sql_types::postgres::Oid::XID.sql_type()));
             attributes.insert(crate::descriptor::TABLE_OID_ATTRIBUTE,
