@@ -1,0 +1,13 @@
+id	label	missing
+1	yes	f
+2	no	f
+3	NULL	t
+id
+1
+active
+1
+id
+simple_case
+42
+accepted
+2

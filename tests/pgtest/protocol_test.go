@@ -787,3 +787,43 @@ CREATE TRIGGER verify_stmt BEFORE UPDATE OF label ON native_rows FOR EACH STATEM
 	}
 	exec("ROLLBACK")
 }
+
+// An invalid predicate must be rejected during Parse, even with no rows to visit.
+// Check the error position in characters, not UTF-8 bytes.
+func TestPredicateAnalysis(t *testing.T) {
+	ctx, c := connect(t)
+	for _, tc := range []struct {
+		query, operand, construct, typ string
+	}{
+		{"select relname from pg_class where relname", "relname", "WHERE", "name"},
+		{"select '字' where 1 limit 0", "1", "WHERE", "integer"},
+		{"select 1 where false and 12", "12", "AND", "integer"},
+		{"select 1 where true or 23", "23", "OR", "integer"},
+		{"select not 42", "42", "NOT", "integer"},
+		{"select 1 is unknown", "1", "IS UNKNOWN", "integer"},
+		{"select 't'::text is not true", "'t'", "IS NOT TRUE", "text"},
+		{"select case when 123 then 0 end", "123", "CASE/WHEN", "integer"},
+		{"select count(*) filter (where 123)", "123", "FILTER", "integer"},
+		{"select count(*) having 42", "42", "HAVING", "integer"},
+		{"select 1 from pg_class c join pg_type t on 42", "42", "JOIN/ON", "integer"},
+	} {
+		_, err := c.Prepare(ctx, "", tc.query, nil)
+		want := "argument of " + tc.construct + " must be type boolean, not type " + tc.typ
+		pos := 1 + len([]rune(tc.query[:strings.LastIndex(tc.query, tc.operand)]))
+		var e *pgconn.PgError
+		var prepare *pgconn.PrepareError
+		if !errors.As(err, &prepare) || prepare.ParseComplete || !errors.As(err, &e) || e.Code != "42804" || e.Message != want || int(e.Position) != pos {
+			t.Errorf("%s expected 42804 at %d %s, got %+v", tc.query, pos, want, e)
+		}
+	}
+	desc, err := c.Prepare(ctx, "flag", "select 1 where $1", nil)
+	if err != nil || !slices.Equal(desc.ParamOIDs, []uint32{pgtype.BoolOID}) {
+		t.Fatalf("unexpected signature %+v, %v", desc, err)
+	}
+	for _, raw := range []string{"true", "false", "yes", "no"} {
+		r := c.ExecPrepared(ctx, "flag", [][]byte{[]byte(raw)}, nil, nil).Read()
+		if r.Err != nil || (len(r.Rows) == 1) != (raw == "true" || raw == "yes") {
+			t.Fatalf("parameter %q got %+v", raw, r)
+		}
+	}
+}
