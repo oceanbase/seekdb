@@ -229,7 +229,15 @@ impl<'a> NestedSql<'a> {
                 }
                 return Ok((output, rows));
             }
-            let plan = compile_read(access, query, params.0)?;
+            let plan = compile_read(access, query, params.0);
+            // Acquiring a relation lock can outlive a catalog change. Retry
+            // only this inner statement, before evaluating any expression.
+            if self.tx.isolation() == engine::Isolation::ReadCommitted
+                && access.needs_rebind(&plan)?
+            {
+                return Err(error::transaction::Failure::StaleWrite.into());
+            }
+            let plan = plan?;
             let calls = RefCell::default();
             let functions = functions::Calls::new(self.session, access);
             let functions = if pending.is_some() {

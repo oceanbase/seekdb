@@ -140,7 +140,7 @@ impl Access<'_> {
     /// Resolving a relation may wait on a DDL lock. An invalidation during
     /// that wait can also invalidate a negative routine lookup.
     pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
-        if binding.as_ref().is_err_and(|error| !error.is::<sql_error::Diagnostic>())
+        if binding.as_ref().is_err_and(|error| sql_error::Diagnostic::from_error(error).is_none())
             || self.snapshot.catalog_generation().is_some()
         {
             return Ok(false);

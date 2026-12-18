@@ -227,6 +227,15 @@ pub struct LocatedDiagnostic {
 }
 
 impl Diagnostic {
+    /// Inspect a binding error before the parser resolves its byte offset.
+    /// The offset carries no change of outcome. Other error wrappers, such
+    /// as transaction failures, must still take precedence over their cause.
+    pub fn from_error(error: &error::Error) -> Option<&Self> {
+        error.downcast_ref::<Self>().or_else(|| {
+            error.downcast_ref::<LocatedDiagnostic>().map(|located| &located.diagnostic)
+        })
+    }
+
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
         LocatedDiagnostic { diagnostic: self, offset }
     }
