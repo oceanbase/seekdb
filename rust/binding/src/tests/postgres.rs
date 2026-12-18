@@ -407,10 +407,13 @@ fn union_of_collated_literals_retains_the_shared_varchar_length() {
 }
 
 #[test]
-fn record_values_are_unsupported() {
+fn row_constructor_keeps_the_type_of_a_null_field() {
+    let types = declarations("SELECT ROW(1, NULL::int4)").unwrap();
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0].oid(), Oid::RECORD);
     assert_eq!(
-        diagnostic(&declarations("SELECT ROW(1, NULL::int4)").unwrap_err()).state,
-        SqlState::FEATURE_NOT_SUPPORTED
+        types[0].record_fields().unwrap(),
+        &[("f1".to_owned(), Oid::INT4.sql_type()), ("f2".to_owned(), Oid::INT4.sql_type())]
     );
 }
 
