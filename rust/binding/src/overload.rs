@@ -769,11 +769,24 @@ fn bind_comparison(
         align(right, left)?;
     }
     if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
-        if a == b
-            && a.is_composite()
+        if a.is_composite() && b.is_composite()
             && matches!(operator, sql_types::postgres::Comparison::Eq | sql_types::postgres::Comparison::Ne)
         {
-            catalog.composite_fields(a.oid())?;
+            let fields = catalog.composite_fields(a.oid())?;
+            if a != b {
+                let other = catalog.composite_fields(b.oid())?;
+                if fields.len() != other.len() {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        "cannot compare record types with different numbers of columns").into());
+                }
+                for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
+                    if lhs.oid() != rhs.oid() {
+                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            format!("cannot compare dissimilar column types {} and {} at record column {}",
+                                catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());
+                    }
+                }
+            }
             return Ok(query::ComparisonOperator::Native(operator));
         }
     }

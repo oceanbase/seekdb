@@ -348,14 +348,25 @@ impl<C: Catalog> Context<'_, C> {
                         }
                     }
                     ComparisonOperator::Native(Comparison::NullSafeEq) if self.row_expression => {}
-                    ComparisonOperator::Native(Comparison::Eq | Comparison::Ne)
-                        if left.sql_type().is_some_and(|ty| {
-                            let operand = match &*right {
-                                Expr::Quantified { query, .. } => query.as_ref(),
-                                _ => &*right,
-                            };
-                            ty.is_composite() && operand.sql_type().as_ref() == Some(&ty)
-                        }) => {}
+                    ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
+                        let operand = match &*right {
+                            Expr::Quantified { query, .. } => query.as_ref(),
+                            _ => &*right,
+                        };
+                        let (Some(a), Some(b)) = (left.try_return_type(), operand.try_return_type()) else {
+                            return Err(Error::InvalidDefinition);
+                        };
+                        if !a.is_composite() || !b.is_composite() {
+                            return Err(Error::Unsupported);
+                        }
+                        if a != b {
+                            let lhs = self.catalog.record_fields(a.oid()).map_err(Error::Catalog)?;
+                            let rhs = self.catalog.record_fields(b.oid()).map_err(Error::Catalog)?;
+                            if lhs.slots.iter().flatten().map(SqlType::oid).ne(rhs.slots.iter().flatten().map(SqlType::oid)) {
+                                return Err(Error::StaleDefinition);
+                            }
+                        }
+                    }
                     _ => self.comparison(*operator, left, std::slice::from_ref(right))?,
                 }
             }
