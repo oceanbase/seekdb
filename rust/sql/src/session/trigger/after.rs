@@ -195,11 +195,12 @@ impl AfterQueue {
         Ok(())
     }
 
-    pub(in crate::session) fn submit(
+    /// Every producer, including a referential action, must split deferred
+    /// checks from runnable AFTER events before any of them can fire.
+    fn queue_rows(
         &mut self,
         writer: &mut Writer<'_>,
         target: Target<'_>,
-        events: &StatementEvents,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         self.collect(writer, pending);
@@ -226,6 +227,17 @@ impl AfterQueue {
             };
             self.events.push_back(Event::Row(group, row));
         }
+        Ok(())
+    }
+
+    pub(in crate::session) fn submit(
+        &mut self,
+        writer: &mut Writer<'_>,
+        target: Target<'_>,
+        events: &StatementEvents,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        self.queue_rows(writer, target, pending)?;
         for event in events.ordered(false) {
             let index = self
                 .batch(target, event)
@@ -362,14 +374,8 @@ impl AfterQueue {
                 )?;
             }
             action.apply(writer, &mut nested.direct(), catalog, &snapshot, &table)?;
-            self.collect(&mut nested, pending);
+            self.queue_rows(&mut nested, Target::Table(&table), pending)?;
             self.batches[index].transitions = nested.transitions;
-            self.events.extend(
-                nested
-                    .after_rows
-                    .into_iter()
-                    .map(|row| Event::Row(Some(index), row)),
-            );
             self.schedule(index);
             Ok(())
         })
