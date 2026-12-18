@@ -409,12 +409,14 @@ def check_type_metadata(client):
 
     pg = client.pgconn
     query = b"SELECT ROW(j, NULL::numeric(9,2)) AS item FROM type_probe"
-    for result_format in (0, 1):
-        result = pg.exec_params(query, [], result_format=result_format)
-        assert result.status == psycopg.pq.ExecStatus.FATAL_ERROR, result.error_message
-        assert result.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000"
-    # A record-returning routine can have a catalog signature even when
-    # projecting an anonymous ROW is unsupported by the wire encoder.
+    result = pg.exec_params(query, [], result_format=0)
+    assert result.status == ExecStatus.TUPLES_OK, result.error_message
+    assert (result.ftype(0), result.fmod(0), result.fformat(0)) == (2249, -1, 0)
+    assert result.get_value(0, 0) == b"(2,)"
+    # A binary record requires a type OID and length for each field.
+    result = pg.exec_params(query, [], result_format=1)
+    assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+    assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000"
     assert client.execute("SELECT typname,typtype FROM pg_type WHERE oid=2249").fetchone() == ("record", "p")
 
     prepared = pg.prepare(b"type_probe", b"SELECT v FROM type_probe WHERE v=$1")

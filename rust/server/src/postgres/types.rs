@@ -165,7 +165,7 @@ enum TextOutput {
     Interval,
     Snapshot,
     Point,
-    RecordArray,
+    Record,
     Array,
 }
 
@@ -180,7 +180,7 @@ impl ColumnEncoding {
             Oid::INTERVAL => TextOutput::Interval,
             Oid::PG_SNAPSHOT => TextOutput::Snapshot,
             Oid::POINT => TextOutput::Point,
-            _ if base.record_element().is_some() => TextOutput::RecordArray,
+            _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::Record,
             oid if oid.array_element().is_some() => TextOutput::Array,
             _ => TextOutput::Plain,
         };
@@ -307,10 +307,9 @@ fn encode_value(
                     let point = sql_types::postgres::Point::parse(text).map_err(|_| sql_error::invalid_row())?;
                     encoder.encode_field(&super::catalog_value::PointField(point))
                 }
-                // The array is already formatted. Passing it as a
-                // string to an array encoder would quote the entire
-                // value as one element. Keep the real OID on the field.
-                TextOutput::RecordArray => {
+                // Records and record arrays carry formatted text. Preserve the
+                // declared OID, but never label those bytes as a binary record.
+                TextOutput::Record => {
                     if format != FieldFormat::Text {
                         return Err(sql_error::unsupported());
                     }
