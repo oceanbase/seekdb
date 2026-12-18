@@ -144,19 +144,25 @@ fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
 /// Translate output fields of nested views to the final base-row image.
 /// The write already applied the view filters. Reapplying them here would
 /// hide rows that were just updated out of the view.
-fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var) -> Option<query::Expr> {
+fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, views: &[crate::write::WriteView]) -> Option<query::Expr> {
     use query::{ColumnRef, Expr, RangeTableEntry};
     let RangeTableEntry::View { query, .. } = source else {
         return Some(Expr::Column(ColumnRef::Column(var)));
     };
     let [base] = query.relations.as_slice() else { return None };
     let index = usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1)?;
+    let (layer, inner) = views.split_last().map_or((None, views), |(layer, inner)| (Some(layer), inner));
+    if let Some(fields) = layer.and_then(|v| v.trigger_return.as_ref()) {
+        if let Some((_, value)) = fields.iter().rev().find(|(slot, _)| *slot == index) {
+            return Some(value.clone());
+        }
+    }
     let mut field = query.scalar_projection(index)?;
     let mut invalid = false;
     field.substitute_columns(&mut |mut child, level| {
         let result = if level == 0 && child.relation.0 == 0 {
             child.relation = var.relation;
-            returned_field(base, child)
+            returned_field(base, child, inner)
         } else { None };
         invalid |= result.is_none();
         result
@@ -168,7 +174,7 @@ impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
         table: &catalog::Relation, kind: &crate::WriteKind, inputs: &mut Vec<query::TargetEntry<'_>>,
-        missing_source: bool,
+        missing_source: bool, views: &[crate::write::WriteView],
     ) -> error::Result<Self> {
         let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
         let purpose = if matches!(kind, crate::WriteKind::Insert) {
@@ -234,7 +240,9 @@ impl Returning {
                         return None;
                     }
                     let flag = presence(var.relation);
-                    let result = returned_field(source, var);
+                    let original = matches!(kind, crate::WriteKind::Delete)
+                        || (flag.is_some() && source.visible_name() == b"old");
+                    let result = returned_field(source, var, if original { &[] } else { views });
                     invalid |= result.is_none();
                     match flag {
                         Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),
@@ -330,7 +338,7 @@ impl WritePlan {
             let mut plan = Self::compile(access, mutation, types)?;
             if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
             let table = access.resolve(&plan.target.table)?;
-            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new(), false)?);
+            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new(), false, &plan.target.views)?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
@@ -463,7 +471,7 @@ impl WritePlan {
         }
         let returning = if let Some(query) = returning {
             let table = access.resolve(&target.table)?;
-            Some(Returning::bind(access, query, types, &table, &target.kind, output, missing_source)?)
+            Some(Returning::bind(access, query, types, &table, &target.kind, output, missing_source, &target.views)?)
         } else {
             None
         };

@@ -28,6 +28,7 @@ pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
 pub(crate) struct WriteView {
     command: ViewCommand,
     pub rule: Option<catalog::ViewRule>,
+    pub trigger_return: Option<Vec<(usize, Expr)>>,
     pub(crate) also: Option<catalog::Relation>,
     name: String,
     check: Option<catalog::ViewCheckOption>,
@@ -120,6 +121,7 @@ impl WriteView {
             command,
             rule,
             also: None,
+            trigger_return: None,
             name: view.name().table.into(),
             check: view.view_check_option(),
             metadata,
@@ -319,6 +321,20 @@ impl WriteView {
         };
         // An outer check is still expressed in this view's column space.
         // Its replacement must precede adding this layer's own predicate.
+        if let Some(fields) = &self.trigger_return {
+            for (_, conditions) in &mut checks.pending {
+                for expr in conditions {
+                    expr.substitute_columns(&mut |var, level| {
+                        let slot = var.catalog_id()?.0.checked_sub(1)? as usize;
+                        fields.iter().rev().find(|(i, _)| *i == slot && level == 0)
+                            .map(|(_, value)| value.clone())
+                    });
+                }
+            }
+            // The failing tuple belongs to the trigger's view. Never expose
+            // extra attributes of the table written by its function.
+            checks.trigger_columns = Some(self.mapping.columns.iter().filter_map(|c| c.target.ok()).collect());
+        }
         for (_, conditions) in checks.pending.iter_mut()
             .chain(visibility.iter_mut().flat_map(|checks| &mut checks.pending)) {
             for expr in conditions {
@@ -349,7 +365,9 @@ impl WriteView {
             return Err(sql_error::unsupported());
         }
         if self.rule.as_ref().is_some_and(|a| a.instead) {
-            checks.pending.clear();
+            // A rule rewrites the statement. A row trigger instead leaves
+            // the outer view's check on the tuple it returns.
+            if self.trigger_return.is_none() { checks.pending.clear(); }
             checks.cascade = false;
         } else if !matches!(write, BoundWrite::Delete { .. }) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
@@ -410,10 +428,12 @@ impl WriteView {
 #[derive(Default)]
 pub(super) struct ViewChecks {
     cascade: bool,
+    trigger_columns: Option<Vec<u64>>,
     pending: Vec<(String, Vec<Expr>)>,
 }
 
 pub(crate) struct ViewCheck {
+    pub trigger_columns: Option<Vec<u64>>,
     pub name: String,
     conditions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
 }
@@ -446,6 +466,7 @@ impl ViewChecks {
             return Ok(Vec::new());
         }
         let slots: Vec<_> = columns.iter().map(|c| c.id).collect();
+        let trigger_columns = self.trigger_columns;
         // PostgreSQL reports the innermost failing view first.
         self.pending
             .into_iter()
@@ -461,7 +482,7 @@ impl ViewChecks {
                         Ok(codegen::row_expression(&expr, &slots)?)
                     })
                     .collect::<error::Result<_>>()?;
-                Ok(ViewCheck { name, conditions })
+                Ok(ViewCheck { name, conditions, trigger_columns: trigger_columns.clone() })
             })
             .collect()
     }

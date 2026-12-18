@@ -73,6 +73,36 @@ pub fn anonymous_block(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<
     sql::anonymous_block(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
+/// Lower the event branch of a row trigger that delegates to one write.
+/// Preserve assignments after the write as changes to RETURN NEW only.
+pub struct ViewTrigger {
+    pub action: Node,
+    pub fields: Vec<(Vec<u8>, Node)>,
+}
+
+pub fn view_trigger(source: &str, event: &[u8]) -> Option<ViewTrigger> {
+    use BlockStatement::*;
+    let mode = SqlMode { postgres: true, plpgsql: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let budget = Budget::new(crate::StackBounds { low: 0, high: usize::MAX });
+    let diag = Diagnostics::default();
+    let block = sql::anonymous_block(source.as_bytes(), mode, true, &budget, &diag).ok()?;
+    let mut branch = block.as_slice();
+    while let [If { condition, yes, no }] = branch {
+        let test = sql::trigger_event_test(condition, mode, true, &budget, &diag).ok()?;
+        branch = if test.as_text() == event { yes } else { no };
+    }
+    let [Write { query, into }, changes @ .., ReturnRow { old }] = branch else { return None };
+    if !into.is_empty() || *old != (event == b"DELETE") { return None; }
+    let action = sql::trigger_action(query, mode, true, &budget, &diag).ok()?;
+    let mut fields = Vec::new();
+    for change in changes {
+        let AssignField { name, field, query } = change else { return None };
+        if name != "new" || *old { return None; }
+        fields.push((field.as_bytes().to_vec(), sql::trigger_assignment(query, mode, true, &budget, &diag).ok()?));
+    }
+    Some(ViewTrigger { action, fields })
+}
+
 /// A record parameter is bound to the triggering row's type when the
 /// statement is planned. No values are interpolated into SQL text.
 pub fn row_trigger_inserts(text: &str) -> Option<Vec<(String, bool)>> {
@@ -3232,6 +3262,13 @@ peg::parser! {
                 BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
             / value:$(pg_relation_privileges() / ddl()) { BlockStatement::Utility(value.to_vec()) }
+        pub rule trigger_event_test() -> Node
+            = _ kw("select") "(" _ kw("tg_op") "=" _ event:string() ")" _ "::" _ kw("boolean") { event }
+        pub rule trigger_assignment() -> Node
+            = _ kw("select") value:expr(0) { value }
+        pub rule trigger_action() -> Node
+            = _ value:write_statement() { value }
+
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {

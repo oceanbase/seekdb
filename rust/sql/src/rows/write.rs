@@ -402,8 +402,8 @@ impl StatementRows<'_, '_> {
                     sql_error::SqlState::WITH_CHECK_OPTION_VIOLATION,
                     format!(r#"new row violates check option for view "{}""#, check.name),
                 );
-                error.detail = crate::diagnostic::failing_row(
-                    &self.writer.details, self.writer.date_style, leaf, row,
+                error.detail = crate::diagnostic::failing_fields(
+                    &self.writer.details, self.writer.date_style, leaf, row, check.trigger_columns.as_deref(),
                 );
                 return Err(error.into());
             }

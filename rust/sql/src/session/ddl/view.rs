@@ -114,51 +114,8 @@ impl Session {
             resolver, schema.clone(), expr, usage);
         let condition = rule.condition.map(|expr| bind(!matches!(event, Event::Insert),
             expr, ::ddl::ExpressionUse::Check)).transpose()?;
-        let column = |field: &parser::Node| -> error::Result<&catalog_types::Column> {
-            let name = field.column_path().and_then(|p| p.last()).ok_or_else(sql_error::unsupported)?.as_text();
-            columns.columns.iter().find(|col| col.name == name)
-                .ok_or_else(|| sql_error::undefined_column(name))
-        };
-        let mut assignments = Vec::new();
-        let mut assign = |dest: &catalog_types::Column, expr: &parser::Node| -> error::Result<()> {
-            if dest.generated || assignments.iter().any(|(id, _)| *id == dest.id) {
-                return Err(sql_error::unsupported());
-            }
-            let expr = bind(false, expr, ::ddl::ExpressionUse::Assignment(dest.column_type.sql_type.clone()))?;
-            assignments.push((dest.id, expr));
-            Ok(())
-        };
-        let filter = match target.kind {
-            WriteKind::Insert => {
-                let (_, names) = action.plain_values_target().ok_or_else(sql_error::unsupported)?;
-                let mut rows = action.insert_value_rows().ok_or_else(sql_error::unsupported)?;
-                let row = rows.next().ok_or_else(sql_error::unsupported)?;
-                if rows.next().is_some() || (!names.is_empty() && names.len() != row.len()) {
-                    return Err(sql_error::unsupported());
-                }
-                for (i, expr) in row.iter().enumerate() {
-                    let dest = if names.is_empty() { columns.columns.get(i).ok_or_else(sql_error::unsupported)? }
-                        else { column(&names[i])? };
-                    assign(dest, expr)?;
-                }
-                None
-            }
-            WriteKind::Update => {
-                let update = action.as_update().ok_or_else(sql_error::unsupported)?;
-                for (name, expr) in update.assignments() { assign(column(name)?, expr)?; }
-                update.filter()
-            }
-            WriteKind::Delete => action.as_delete().ok_or_else(sql_error::unsupported)?.filter(),
-        };
-        let key = if !matches!(event, Event::Insert) {
-            let Some((parser::BinaryOperator::Equal, left, right)) = filter.and_then(|f| f.as_node().binary_expression())
-                else { return Err(sql_error::unsupported()); };
-            let Some([old, name]) = right.column_path() else { return Err(sql_error::unsupported()) };
-            if old.as_text() != b"old" { return Err(sql_error::unsupported()); }
-            let id = schema.columns.iter().find(|c| c.name == name.as_text())
-                .ok_or_else(|| sql_error::undefined_column(name.as_text()))?.id;
-            Some((column(left)?.id, id))
-        } else { None };
+        let (key, assignments) = crate::rows::bind_view_action(
+            action, event, &schema, &columns, |expr, usage| bind(false, expr, usage))?;
         ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
             event, target: table.oid(), instead: rule.instead, key, assignments, condition, output,
         })

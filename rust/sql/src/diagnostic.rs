@@ -665,8 +665,18 @@ impl RowDetails {
 /// A partition can have a different physical column order. Describe the
 /// tuple in the statement target's order, keeping the leaf in the error.
 pub(crate) fn failing_row(details: &RowDetails, style: sql_types::postgres::DateStyle, table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
+    failing_fields(details, style, table, row, None)
+}
+
+pub(crate) fn failing_fields(
+    details: &RowDetails, style: sql_types::postgres::DateStyle, table: &catalog::Relation,
+    row: &[values::ScalarValue], fields: Option<&[u64]>,
+) -> Option<String> {
     let columns = table.codec().columns();
-    let slots: Vec<_> = (0..columns.len()).collect();
+    let slots: Vec<_> = match fields {
+        Some(ids) => ids.iter().map(|id| columns.iter().position(|c| c.id == *id)).collect::<Option<_>>()?,
+        None => (0..columns.len()).collect(),
+    };
     let order = table.leaf_slots(&slots).ok()?;
     let mut values = Vec::new();
     let mut names = Vec::new();

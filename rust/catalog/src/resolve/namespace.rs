@@ -700,6 +700,23 @@ impl<'n> ResolvedRelation<'_, 'n> {
         })
     }
 
+    /// Resolve the function from the write snapshot so a replacement
+    /// takes effect even for an existing trigger.
+    pub fn view_trigger(&self, event: crate::TriggerEvent) -> Result<(bool, Option<String>)> {
+        if self.class.relhastriggers == 0 { return Ok((false, None)); }
+        let mut any = false;
+        let mut body = None;
+        for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
+            if trigger.tgtype & 64 == 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") { continue; }
+            any = true;
+            if trigger.tgtype & event as i64 == 0 { continue; }
+            let function = self.reader.require::<Proc>(trigger.tgfoid)?;
+            if body.is_some() || function.prosecdef != 0 { return Err(Error::UnsupportedConstraint); }
+            body = Some(function.prosrc);
+        }
+        Ok((any, body))
+    }
+
     pub fn view_rule(&self, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
         let code = match event {
             crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
