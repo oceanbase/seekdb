@@ -25,6 +25,7 @@ use crate::rows::{DeferredChecks, Writer};
 use catalog::{Relation, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 use engine::Transaction;
 use std::borrow::Cow;
+use std::sync::Arc;
 pub(crate) use transition::TransitionTables;
 use values::ScalarValue;
 
@@ -33,7 +34,7 @@ use values::ScalarValue;
 #[derive(Clone, Copy)]
 pub(crate) enum Target<'a> {
     Table(&'a Relation),
-    View(&'a std::sync::Arc<crate::write::TriggerView>),
+    View(&'a Arc<crate::write::TriggerView>),
 }
 
 impl crate::write::ModifyTarget<Relation> {
@@ -352,8 +353,8 @@ pub(crate) struct AfterRow {
     deferred: Option<catalog::Oid>,
     actor: catalog::Oid,
     event: TriggerEvent,
-    old: Option<Vec<ScalarValue>>,
-    new: Option<Vec<ScalarValue>>,
+    old: Option<Arc<[ScalarValue]>>,
+    new: Option<Arc<[ScalarValue]>>,
     trigger: catalog::Oid,
 }
 
@@ -437,6 +438,7 @@ impl Writer<'_> {
             return Ok(());
         }
         let assigned = leaf.leaf_ids(assigned)?;
+        let mut images = None;
         for trigger in leaf.row_triggers(event) {
             if trigger.timing() != TriggerTiming::After
                 || !trigger.mode.enabled(self.session.is_replica())
@@ -452,13 +454,18 @@ impl Writer<'_> {
                     continue;
                 }
             }
+            // Freeze once, only after a trigger qualifies. Each PL call
+            // gets its own mutable records built from these same images.
+            let (old, new) = images.get_or_insert_with(|| {
+                (old.map(Arc::<[ScalarValue]>::from), new.map(Arc::<[ScalarValue]>::from))
+            });
             let row = AfterRow {
                 deferred: self.session.defers_constraint(trigger.constraint, trigger.constraint_timing)
                     .then_some(trigger.constraint),
                 actor: catalog::Oid(self.session.execution_settings().current_role()),
                 event,
-                old: old.map(<[_]>::to_vec),
-                new: new.map(<[_]>::to_vec),
+                old: old.clone(),
+                new: new.clone(),
                 trigger: trigger.oid,
             };
             self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));
