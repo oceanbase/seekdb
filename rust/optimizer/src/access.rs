@@ -14,8 +14,45 @@
 
 //! Derive inclusive storage bounds without discarding residual filters.
 
-use executor::plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use query::{BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, Var};
+
+#[derive(Clone, Copy)]
+pub enum PrimaryKeyOperand {
+    Signed(i64),
+    Parameter(usize),
+}
+
+#[derive(Clone, Copy)]
+pub enum PrimaryKeySelection {
+    Full,
+    Point(PrimaryKeyOperand),
+    Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
+}
+
+/// Only literals with a validated storage representation reach codegen.
+pub enum IndexKey {
+    Signed(i64),
+    Name(std::sync::Arc<[u8]>),
+}
+
+impl IndexKey {
+    pub fn name(ty: &sql_types::SqlType, bytes: &[u8]) -> Option<Self> {
+        (ty.oid() == sql_types::Oid::NAME && ty.accepts_bytes(bytes)).then(|| Self::Name(bytes.into()))
+    }
+}
+
+pub struct TupleSearch {
+    pub comparison: Comparison,
+    pub bound: Vec<IndexKey>,
+    pub bitmap: bool,
+}
+
+pub enum IndexSearch {
+    Tuple(TupleSearch),
+    Point(IndexKey),
+    CoveringPoint { column: u64, value: IndexKey },
+    SignedRange { lower: i64, upper: i64 },
+}
 
 /// Deterministic fallback when cardinality estimates are unavailable.
 /// A primary point read bypasses candidate enumeration entirely.

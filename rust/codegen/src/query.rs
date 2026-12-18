@@ -25,8 +25,8 @@ use optimizer::plan::{
 use query::JoinKind;
 use scalar::InputSlot;
 use LoweringError::Unsupported;
-type ResolveAggregate<'a> =
-    &'a dyn Fn(&query::Aggregate) -> error::Result<sql_types::postgres::routines::AggregateDefinition>;
+type ResolveAggregate<'a, E> =
+    &'a dyn Fn(&query::Aggregate) -> Result<sql_types::postgres::routines::AggregateDefinition, E>;
 type Parameters = std::collections::BTreeMap<usize, sql_types::SqlType>;
 
 type GeneratedQuery<'sql, T, I> = (LoweredQuery<'sql, T, I>, ColumnOrigins);
@@ -46,13 +46,13 @@ fn outer_node<T, I>(source: Inner<T, I>) -> PhysicalNode<T, I> {
     }
 }
 
-fn input<T, I>(
-    resolve: ResolveAggregate<'_>,
+fn input<T, I, E: From<LoweringError>>(
+    resolve: ResolveAggregate<'_, E>,
     node: PlannedInput<'_, T, I>,
     previous: &[Vec<u64>],
     outer_slots: &[Vec<u64>],
     parameters: &mut Parameters,
-) -> error::Result<Input<T, I>> {
+) -> Result<Input<T, I>, E> {
     match node {
         PlannedInput::Table { table, slots, origin } => Ok(Input {
             source: Inner::Table(table),
@@ -107,12 +107,12 @@ fn input<T, I>(
 
 type Joined<T, I> = (PhysicalNode<T, I>, Vec<Vec<u64>>, Vec<ColumnOrigin>);
 
-fn join_inputs<T, I>(
-    resolve: ResolveAggregate<'_>,
+fn join_inputs<T, I, E: From<LoweringError>>(
+    resolve: ResolveAggregate<'_, E>,
     plan: JoinPlan<'_, T, I>,
     outer_slots: &[Vec<u64>],
     parameters: &mut Parameters,
-) -> error::Result<Joined<T, I>> {
+) -> Result<Joined<T, I>, E> {
     let Some(driver) = plan.driver else {
         return Ok((PhysicalNode::OneRow, vec![], vec![]));
     };
@@ -132,7 +132,7 @@ fn join_inputs<T, I>(
         let root = match outer.source {
             Inner::Table(table) => PhysicalNode::Scan {
                 table,
-                access: ScanAccess::Table(PrimaryScan::Serial(plan.selection)),
+                access: ScanAccess::Table(PrimaryScan::Serial(lower::primary_selection(plan.selection))),
             },
             Inner::Query(child) => child.root,
         };
@@ -234,13 +234,13 @@ fn join_inputs<T, I>(
     Ok((root, slots, origins))
 }
 
-fn lower_probes<T, I>(
-    resolve: ResolveAggregate<'_>,
+fn lower_probes<T, I, E: From<LoweringError>>(
+    resolve: ResolveAggregate<'_, E>,
     probes: Vec<Probe<'_, T, I>>,
     outer_slots: &[Vec<u64>],
     outer_skip: usize,
     parameters: &mut Parameters,
-) -> error::Result<Vec<executor::plan::ScalarProbe<T, I>>> {
+) -> Result<Vec<executor::plan::ScalarProbe<T, I>>, E> {
     use executor::plan::{ProbeKind, ScalarProbe};
     let mut plans = Vec::with_capacity(probes.len());
     let width = outer_slots.iter().map(Vec::len).sum();
@@ -306,22 +306,22 @@ fn lower_probes<T, I>(
     Ok(plans)
 }
 
-pub fn generate<'sql, T, I>(
+pub fn generate<'sql, T, I, E: From<LoweringError>>(
     plan: OptimizedPlan<'sql, T, I>,
-    resolve: ResolveAggregate<'_>,
-) -> error::Result<GeneratedQuery<'sql, T, I>> {
+    resolve: ResolveAggregate<'_, E>,
+) -> Result<GeneratedQuery<'sql, T, I>, E> {
     generate_block(resolve, plan, &[])
 }
 
-fn generate_block<'sql, T, I>(
-    resolve: ResolveAggregate<'_>,
+fn generate_block<'sql, T, I, E: From<LoweringError>>(
+    resolve: ResolveAggregate<'_, E>,
     OptimizedPlan {
         input: node,
         spec,
         limit,
     }: OptimizedPlan<'sql, T, I>,
     parent: &[Vec<u64>],
-) -> error::Result<GeneratedQuery<'sql, T, I>> {
+) -> Result<GeneratedQuery<'sql, T, I>, E> {
     match node {
         Source::Correlated(plan) => {
             // The child receives the completed FROM prefix, just like a scalar

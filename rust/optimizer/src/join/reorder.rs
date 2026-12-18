@@ -42,7 +42,7 @@ impl JoinStats {
 
 /// Both directions are needed because early filters use physical order,
 /// while the final projection and column origins retain SQL identities.
-pub struct Layout {
+pub(crate) struct Layout {
     order: Vec<usize>,
     positions: Vec<usize>,
 }

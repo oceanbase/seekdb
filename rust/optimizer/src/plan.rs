@@ -16,7 +16,7 @@
 //! All storage handles are already authorized and access choices are final.
 
 use crate::{path::AccessStrategy, RowLimit, SubqueryTest};
-use executor::plan::PrimaryKeySelection;
+use crate::access::PrimaryKeySelection;
 use query::{Expr, JoinKind, Predicate, SortKey, TargetEntry, Var};
 
 #[derive(Default)]

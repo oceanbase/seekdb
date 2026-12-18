@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use executor::plan::{
-    PrimaryKeySelection,
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
 };
 use query::{AssignmentValue, BoundWrite};
@@ -98,14 +97,14 @@ pub fn generate_write(
 fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[query::Predicate],
-    selection: PrimaryKeySelection,
+    selection: optimizer::access::PrimaryKeySelection,
 ) -> Result<WriteRows, LoweringError> {
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))
         .collect::<Result<_, _>>()?;
     Ok(WriteRows {
-        selection,
+        selection: super::primary_selection(selection),
         condition,
     })
 }

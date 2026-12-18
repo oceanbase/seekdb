@@ -109,7 +109,7 @@ pub(crate) trait ReadCatalog {
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate],
-    ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
+    ) -> error::Result<Option<(Self::Index, optimizer::access::TupleSearch)>> { Ok(None) }
     fn visit_indexes(
         &mut self, table: &Self::Table, visit: impl FnMut(Self::Index, IndexMeta<'_>),
     ) -> error::Result<()>;
@@ -609,13 +609,15 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.require_base_storage(table)
     }
 
-    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
-        self.catalog.fulltext_indexes(table)
+    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<optimizer::catalog::FulltextIndex>> {
+        Ok(self.catalog.fulltext_indexes(table)?.into_iter().map(|index| optimizer::catalog::FulltextIndex {
+            id: index.id, version: index.version, name: index.name, column: index.column,
+        }).collect())
     }
 
     fn tuple_index(
         &mut self, table: &C::Table, filter: &[query::Predicate],
-    ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(C::Index, optimizer::access::TupleSearch)>> {
         self.catalog.tuple_index(table, filter)
     }
 

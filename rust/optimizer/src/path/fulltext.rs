@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_types::FulltextIndex;
+use crate::catalog::FulltextIndex;
 use query::{
     LiteralForm, FulltextMatch, FulltextMode, Predicate, Expr, TargetEntry, RelationIndex,
     ColumnRef,

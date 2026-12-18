@@ -625,7 +625,7 @@ impl ReadCatalog for &Access<'_> {
     }
     fn tuple_index(
         &mut self, table: &BindingId, filters: &[query::Predicate],
-    ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(Oid, optimizer::access::TupleSearch)>> {
         tuple::choose(self, table, filters)
     }
 

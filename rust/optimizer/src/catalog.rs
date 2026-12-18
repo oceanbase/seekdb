@@ -15,8 +15,15 @@
 //! Statement-local metadata and binding ownership. Search only borrows statistics.
 
 use crate::{access::IndexColumn, join::JoinStats, plan::ColumnOrigin, Unsupported};
-use catalog_types::FulltextIndex;
 use query::RelationRef;
+
+/// Metadata needed to select a fulltext access path.
+pub struct FulltextIndex {
+    pub id: sql_types::Oid,
+    pub version: std::num::NonZeroU64,
+    pub name: Vec<u8>,
+    pub column: u64,
+}
 
 pub struct ScanTable<T> {
     pub handle: T,
@@ -47,7 +54,7 @@ pub trait PlanCatalog {
         &mut self,
         table: &Self::Table,
         filter: &[query::Predicate],
-    ) -> Result<Option<(Self::Index, executor::plan::TupleSearch)>, Self::Error>;
+    ) -> Result<Option<(Self::Index, crate::access::TupleSearch)>, Self::Error>;
     fn visit_indexes(
         &mut self,
         table: &Self::Table,

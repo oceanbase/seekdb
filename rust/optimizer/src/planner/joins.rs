@@ -15,7 +15,7 @@
 //! Plan a left-deep join in execution order.
 use super::Planner;
 use crate::{access::read_primary, path, plan::*, prep::pushdown, LogicalPlan, PlanCatalog, Unsupported};
-use executor::plan::PrimaryKeySelection;
+use crate::access::PrimaryKeySelection;
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
 impl<C: PlanCatalog> Planner<'_, C> {

@@ -13,10 +13,8 @@
 // limitations under the License.
 
 //! Derive exact storage keys. All residual predicates stay in the plan.
-use crate::access::{equalities, IndexColumn, Rank};
-use executor::plan::IndexSearch;
+use crate::access::{equalities, IndexColumn, IndexKey, IndexSearch, Rank};
 use query::{Expr, Predicate};
-use values::ScalarValue;
 
 /// Return a point or signed range including every matching row, or decline.
 /// A covering request is subject to the same layout checks as a plain point.
@@ -38,18 +36,13 @@ pub fn range(filter: &[Predicate], column: &IndexColumn) -> Option<(Rank, IndexS
     Some((Rank::IndexRange, IndexSearch::SignedRange { lower, upper }))
 }
 
-fn equality_key(filter: &[Predicate], column_id: u64) -> Option<ScalarValue> {
+fn equality_key(filter: &[Predicate], column_id: u64) -> Option<IndexKey> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. } if column.column_type.sql_type.is_signed_integer() => {
-            let value = ScalarValue::bigint(*value);
-            value.validate_type(&column.column_type.sql_type).ok()?;
-            Some(value)
+            column.column_type.sql_type.base_type().accepts_signed(*value).then_some(IndexKey::Signed(*value))
         }
-        Expr::Literal(literal)
-            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
-                && matches!(literal.form, query::LiteralForm::Text) =>
-        {
-            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
+        Expr::Literal(literal) if matches!(literal.form, query::LiteralForm::Text) => {
+            IndexKey::name(&column.column_type.sql_type, &literal.bytes)
         }
         _ => None,
     })

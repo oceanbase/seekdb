@@ -912,11 +912,9 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
- "executor",
  "query",
  "sql-error",
  "sql-types",
- "values",
 ]
 
 [[package]]

@@ -15,7 +15,7 @@
 //! Column coverage, output layout and ordering guarantees for scans.
 use super::AccessStrategy;
 use crate::{plan::ProjectionSpec, ScanTable, Unsupported};
-use executor::plan::{IndexSearch, PrimaryKeySelection};
+use crate::access::{IndexSearch, PrimaryKeySelection};
 use query::{ColumnRef, Comparison, Expr, Predicate};
 
 fn has_equality(filter: &[Predicate]) -> bool {

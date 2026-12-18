@@ -15,12 +15,10 @@
 //! Choose storage access for bound predicates and join keys.
 
 use super::{best::Best, fulltext::fulltext_search, match_predicate, properties::ScanGoal, AccessStrategy};
-use crate::access::{read_primary, Rank};
+use crate::access::{read_primary, IndexSearch, PrimaryKeyOperand, PrimaryKeySelection, Rank};
 use crate::{cost::ScanEstimate, plan::Source, Optimizer};
 use crate::{plan::ProjectionSpec, PlanCatalog, ScanTable, Unsupported};
 use catalog_types::name_matches;
-use executor::plan::IndexSearch;
-use executor::plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use query::{ColumnRef, Expr, FulltextMatch, Predicate, RelationIndex, RelationRef};
 
 /// A primary-only range needs no secondary metadata. Leave the choice of

@@ -23,8 +23,8 @@ mod properties;
 mod scan;
 
 pub(crate) use best::valid_cost;
-use catalog_types::FulltextIndex;
-use executor::plan::{IndexSearch, PrimaryKeySelection};
+use crate::catalog::FulltextIndex;
+use crate::access::{IndexSearch, PrimaryKeySelection};
 pub(crate) use fulltext::match_predicate;
 pub use index::{equality, range, IndexRule};
 pub(crate) use keys::join_keys;

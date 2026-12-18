@@ -481,7 +481,7 @@ fn with_plan(
 fn check_extension(s: &mut Session, sql: &str, optimizer: &optimizer::Optimizer) {
     let expected = query(s, sql).unwrap();
     with_plan(s, sql, optimizer, |plan, access| {
-        let (physical, _) = codegen::generate(plan, &|_| unreachable!()).unwrap();
+        let (physical, _) = codegen::generate::<_, _, codegen::LoweringError>(plan, &|_| unreachable!()).unwrap();
         let mut rows = Vec::new();
         scalar::with_test_context(|eval| {
             executor::execute(&physical.plan, &[], access, Default::default(), eval, |mut batches| {
@@ -498,7 +498,7 @@ fn check_extension(s: &mut Session, sql: &str, optimizer: &optimizer::Optimizer)
 
 #[test]
 fn scan_and_order_are_decided_before_codegen() {
-    use executor::plan::{IndexSearch, PrimaryKeySelection};
+    use optimizer::access::{IndexSearch, PrimaryKeySelection};
     use optimizer::{path::AccessStrategy, plan::Source};
     with_tables(|s| {
         inspect(
@@ -548,7 +548,7 @@ fn scan_and_order_are_decided_before_codegen() {
 
 #[test]
 fn join_access_and_filter_placement_are_decided_before_codegen() {
-    use executor::plan::PrimaryKeySelection;
+    use optimizer::access::PrimaryKeySelection;
     use optimizer::plan::{JoinMethod, Source};
     with_tables(|s| {
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.id=o.buyer AND b.id=1";
@@ -756,7 +756,7 @@ fn pushdown_preserves_join_boundaries_and_cross_table_filters() {
 
 #[test]
 fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
-    use executor::plan::PrimaryKeySelection;
+    use optimizer::access::PrimaryKeySelection;
     use optimizer::{LogicalPlan, Unsupported, plan::Source, prep::PlanRule};
     struct FilterOrders;
     impl PlanRule for FilterOrders {
@@ -819,7 +819,7 @@ fn join_order_and_method_share_one_probe_estimate() {
 
 #[test]
 fn index_rules_cannot_drop_columns_needed_by_the_query() {
-    use executor::plan::IndexSearch;
+    use optimizer::access::IndexSearch;
     use optimizer::{path::AccessStrategy, plan::Source};
     with_tables(|s| {
         let mut config = crate::select::default_optimizer();
@@ -848,7 +848,7 @@ fn index_rules_cannot_drop_columns_needed_by_the_query() {
 
 #[test]
 fn secondary_ranges_compete_even_with_primary_bounds() {
-    use executor::plan::IndexSearch;
+    use optimizer::access::IndexSearch;
     use optimizer::{access::Rank, path::AccessStrategy, plan::Source};
     with_tables(|s| {
         query(s, "ANALYZE orders").unwrap();
@@ -875,7 +875,7 @@ fn secondary_ranges_compete_even_with_primary_bounds() {
 
 #[test]
 fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
-    use executor::plan::PrimaryKeySelection;
+    use optimizer::access::PrimaryKeySelection;
     use optimizer::{path::ProbeKind, plan::{JoinMethod, Source}};
     with_tables(|s| {
         query(s, "ANALYZE buyers").unwrap();
