@@ -124,6 +124,7 @@ pub(crate) struct CompileSettings {
     pub index_only_scan: bool,
     pub bitmap_scan: bool,
     pub sequential_scan: bool,
+    pub joins: codegen::JoinMethods,
     pub parallel_scan: bool,
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
@@ -138,6 +139,7 @@ impl Default for CompileSettings {
             index_only_scan: true,
             bitmap_scan: true,
             sequential_scan: true,
+            joins: codegen::JoinMethods::default(),
             parallel_scan: true,
             sql_mode: SqlMode::default(),
             connection_collation: TextCollation::DEFAULT,date_order:crate::temporal::DateOrder::Mdy,
@@ -150,6 +152,7 @@ impl CompileSettings {
         self.index_scan == previous.index_scan && self.index_only_scan == previous.index_only_scan
             && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
             && self.parallel_scan == previous.parallel_scan
+            && self.joins == previous.joins
             && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
     }

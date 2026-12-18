@@ -386,13 +386,18 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
             }
             return measured(out);
         }
-        SubqueryFilter { outer, inner, .. } | NestedLoop { outer, inner, .. } => {
+        SubqueryFilter { outer, inner, .. } | Join { outer, inner, .. } => {
             children.push(render(access, metrics, outer)?);
             children.push(match inner {
                 Inner::Table(table) => scan(access, table, "Seq Scan")?,
                 Inner::Query(plan) => render(access, metrics, &plan.root)?,
             });
-            "Nested Loop"
+            use executor::plan::JoinMethod;
+            match node {
+                Join { method: JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, .. } => "Hash Join",
+                Join { method: JoinMethod::Merge { .. }, .. } => "Merge Join",
+                _ => "Nested Loop",
+            }
         }
         IndexNestedLoopJoin(join) => {
             children.push(render(access, metrics, &join.outer)?);

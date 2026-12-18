@@ -77,6 +77,7 @@ where
     }
 }
 
+mod merge_join;
 mod nested_loop;
 
 #[cfg(test)]

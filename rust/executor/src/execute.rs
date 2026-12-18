@@ -546,7 +546,7 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::NestedLoop { outer, inner, condition, .. } if condition.lateral => {
+        PhysicalNode::Join { outer, inner, condition, .. } if condition.lateral => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 crate::nested_loop::join_where(
                     child,
@@ -581,16 +581,28 @@ fn instantiate_node<R: StatementReader>(
                 )
             })
         }
-        PhysicalNode::NestedLoop { outer, inner, probe, condition } => {
+        PhysicalNode::Join { outer, inner, method, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = inner::prepare(inner, params, reader, control, eval, memory)?
                     .reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
-                let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
-                    storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
-                } else if let Some((outer_key, inner_key)) = &condition.record_lookup {
-                    storage.with_record_lookup::<R>(outer_key, *inner_key, control)?
-                } else {
-                    storage
+                use crate::plan::JoinMethod;
+                let (storage, probe) = match method {
+                    JoinMethod::NestedLoop { probe } => (storage, *probe),
+                    JoinMethod::Hash { outer, inner } =>
+                        (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
+                    JoinMethod::RecordHash { outer, inner } =>
+                        (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
+                    JoinMethod::Merge { outer, inner } => {
+                        let layout = storage.layout::<R>();
+                        let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                        return crate::merge_join::execute(
+                            child, || cursor.advance()?.map(|row| {
+                                row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                            }).transpose(),
+                            (*outer, *inner), control, memory, run, condition.output,
+                            |row| qualify(row, condition, params, eval, reader, control, memory),
+                        );
+                    }
                 };
                 let layout = storage.layout::<R>();
                 if let Some(width) = condition.left_nulls {
@@ -612,7 +624,7 @@ fn instantiate_node<R: StatementReader>(
                 }
                 crate::nested_loop::join_where(
                     child,
-                    *probe,
+                    probe,
                     |left, key| {
                         let bounds = match key {
                             None => ScanBounds::Full,
@@ -879,7 +891,7 @@ fn locking_table<T, I>(mut node: &PhysicalNode<T, I>, mut source: crate::plan::L
                 node = outer;
                 continue;
             }
-            PhysicalNode::NestedLoop { outer, inner, .. } => (outer, match inner {
+            PhysicalNode::Join { outer, inner, .. } => (outer, match inner {
                 Inner::Table(table) => Some(table),
                 Inner::Query(_) => None,
             }),
@@ -909,7 +921,7 @@ fn validate_tables<R: StatementReader>(
         node = input;
     }
     let condition = match node {
-        PhysicalNode::NestedLoop { condition, .. } => Some(condition),
+        PhysicalNode::Join { condition, .. } => Some(condition),
         PhysicalNode::IndexNestedLoopJoin(join) => Some(&join.condition),
         _ => None,
     };
@@ -938,7 +950,7 @@ fn validate_tables<R: StatementReader>(
                 validate_tables(&probe.input, reader)?;
             }
         }
-        PhysicalNode::NestedLoop { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+        PhysicalNode::Join { outer, inner, .. } | PhysicalNode::SubqueryFilter { outer, inner, .. } => {
             validate_tables(outer, reader)?;
             match inner {
                 crate::plan::Inner::Table(table) => {

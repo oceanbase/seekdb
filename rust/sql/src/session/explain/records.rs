@@ -104,8 +104,10 @@ impl Records {
                 (2, width)
             }
             Self::Join { cte, fields, width, inner, output, condition } => {
-                let Node::NestedLoop { outer, inner: Inner::Query(child), condition: join, .. } = plan else { return None };
-                if join.record_lookup.is_none() || !values_scan(outer, width, false)
+                let Node::Join {
+                    outer, inner: Inner::Query(child), method: executor::plan::JoinMethod::RecordHash { .. }, ..
+                } = plan else { return None };
+                if !values_scan(outer, width, false)
                     || !values_scan(&child.root, inner, true) { return None; }
                 lines.push("Hash Join".into());
                 lines.push(format!("  Output: {output}"));

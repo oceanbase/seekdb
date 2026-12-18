@@ -405,10 +405,16 @@ fn describe_node<'a, T, I>(
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, false)
         }
-        PhysicalNode::NestedLoop { outer, inner, probe, .. } => {
-            writeln!(description, "Nested loop join")?;
+        PhysicalNode::Join { outer, inner, method, .. } => {
+            use executor::plan::JoinMethod;
+            let (label, probe) = match method {
+                JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
+                JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. } => ("Hash Join", false),
+                JoinMethod::Merge { .. } => ("Merge Join", false),
+            };
+            writeln!(description, "{label}")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
-            inner_plan(description, inner, probe.is_some())
+            inner_plan(description, inner, probe)
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
@@ -440,6 +446,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     tables: Vec<ReadTable<C::Metadata>>,
     parallel: bool,
     index_scan: bool,
+    joins: codegen::JoinMethods,
     timeout_hint_us: Option<u64>,
 }
 
@@ -567,6 +574,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         tables,
         parallel: parallel && settings.parallel_scan,
         index_scan: settings.index_scan,
+        joins: settings.joins,
         timeout_hint_us,
     })
 }
@@ -601,7 +609,7 @@ pub(crate) fn plan_stored<C: ReadCatalog>(
     }
     AnalyzedSelect {
         query, catalog, write_input: None, stored_owner: Some(owner), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: codegen::JoinMethods::default(), timeout_hint_us: None,
     }.plan(resolver)
 }
 
@@ -714,6 +722,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         mut tables,
         parallel,
         index_scan,
+        joins,
         timeout_hint_us,
     } = analyzed;
     let expanded = stored_owner.is_some() || !views.is_empty();
@@ -773,7 +782,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     observe(&bound)?;
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
-    let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan };
+    let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };
     for source in unused_sources {
         storage.take_handle(&source)?;
     }
@@ -790,6 +799,7 @@ struct StorageCatalog<'a, C: ReadCatalog> {
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
+    joins: codegen::JoinMethods,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Metadata>>,
 }
@@ -824,6 +834,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
+    }
+
+    fn join_methods(&self) -> codegen::JoinMethods {
+        self.joins
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {

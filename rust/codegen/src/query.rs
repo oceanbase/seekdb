@@ -55,7 +55,21 @@ pub struct ScanTable<T> {
     pub fulltext: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JoinMethods {
+    pub nested_loop: bool,
+    pub hash: bool,
+    pub merge: bool,
+}
+
+impl Default for JoinMethods {
+    fn default() -> Self {
+        Self { nested_loop: true, hash: true, merge: true }
+    }
+}
+
 pub trait PlanCatalog {
+    fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -280,7 +294,9 @@ fn join_inputs<C: PlanCatalog>(
         // Keep every original predicate as a residual check.
         let keys = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
             .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
-        let mut lookup = None;
+        use executor::plan::JoinMethod;
+        let methods = catalog.join_methods();
+        let mut method = None;
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;
@@ -292,19 +308,30 @@ fn join_inputs<C: PlanCatalog>(
                 }.ok_or(Unsupported)?;
                 Ok(InputSlot(offset + index))
             }).collect::<Result<Vec<_>, Unsupported>>()?;
-            let ty=&outer_keys[0].column_type.sql_type;
-            if let ([slot], Some(primary)) = (outer_slots.as_slice(), inner.origin.primary_key) {
-                if !small && primary == key && ty.is_integer() {
+            let ty = &outer_keys[0].column_type.sql_type;
+            // A disabled nested loop remains legal if neither of the other
+            // methods can evaluate the bound equality.
+            let want_loop = methods.nested_loop || !ty.is_signed_integer()
+                || !(methods.hash || (methods.merge && outer_slots.len() == 1));
+            if let (true, [slot], Some(primary)) =
+                (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
+            {
+                if primary == key && ty.is_integer() {
                     probe = Some(*slot);
                 }
-                if !small {
-                    index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
-                }
+                index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
             }
             if index_probe.is_none() && probe.is_none()
-                && (!small || !filters.is_empty()) && ty.is_signed_integer()
+                && (!want_loop || !small || !filters.is_empty()) && ty.is_signed_integer()
             {
-                lookup = inner.slots.iter().position(|id| *id == key).map(|i| (outer_slots, InputSlot(i)));
+                if let Some(i) = inner.slots.iter().position(|id| *id == key) {
+                    let inner = InputSlot(i);
+                    if methods.hash {
+                        method = Some(JoinMethod::Hash { outer: outer_slots, inner });
+                    } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
+                        method = Some(JoinMethod::Merge { outer: *outer, inner });
+                    }
+                }
             }
         }
         let output = if anti {
@@ -314,10 +341,11 @@ fn join_inputs<C: PlanCatalog>(
         } else {
             executor::plan::JoinOutput::Matches
         };
-        let record_lookup = if matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
-            conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
+        if methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
+            method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
-        } else { None };
+                .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
+        }
         slots.push(inner.slots);
         let mut lowering = Lowering::correlated(parents, &slots);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -333,14 +361,14 @@ fn join_inputs<C: PlanCatalog>(
         };
         let reuse = if empty {
             executor::plan::InnerReuse::Empty
-        } else if small && lookup.is_none() {
+        } else if small && method.is_none() {
             executor::plan::InnerReuse::Materialize
         } else {
             executor::plan::InnerReuse::Scan
         };
         let condition = executor::plan::JoinCondition {
             reuse,
-            exists, predicates, output, left_nulls, lookup, record_lookup, lateral,
+            exists, predicates, output, left_nulls, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -348,7 +376,10 @@ fn join_inputs<C: PlanCatalog>(
                 PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
                     outer: Box::new(root), inner: IndexProbe { table, index }, outer_slot, condition,
                 }),
-            (inner, _) => PhysicalNode::NestedLoop { outer: Box::new(root), inner, probe, condition },
+            (inner, _) => PhysicalNode::Join {
+                outer: Box::new(root), inner, condition,
+                method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
+            },
         };
         if anti {
             slots.pop();

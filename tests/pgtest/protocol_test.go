@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -590,4 +591,57 @@ SAVEPOINT clean;`)
 	_, err = c.Exec(ctx, "INSERT INTO delay_source VALUES(2),(3),(4),(5),(6)").ReadAll()
 	check(err, "statement timeout")
 	exec("ROLLBACK")
+}
+
+// Read the executed plan on both servers. A setting that only changes SHOW
+// must fail even when all three algorithms return the same rows.
+func TestJoinMethods(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, `
+        begin;
+        create table probe_outer(k integer, v integer);
+        create table probe_inner(k integer, v integer);
+        insert into probe_outer values (4,1), (null,2),(1,2),(1,8),(9,9);
+        insert into probe_inner values (4,1),(null,2),(1,0),(1,3),(3,3);
+    `).ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		Kind  string  `json:"Node Type"`
+		Rows  float64 `json:"Actual Rows"`
+		Plans []node
+	}
+	const explain = `explain (analyze, format json)
+        select * from probe_outer a left join probe_inner b on a.k=b.k and a.v>b.v`
+	for _, tc := range []struct{ settings, want string }{
+		{"set local enable_nestloop=off; set local enable_mergejoin=off", "Hash Join"},
+		{"set local enable_hashjoin=off; set local enable_mergejoin=on", "Merge Join"},
+		{"set local enable_nestloop=on; set local enable_mergejoin=off", "Nested Loop"},
+	} {
+		if _, err := c.Exec(ctx, tc.settings).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+		result, err := c.Exec(ctx, explain).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result) != 1 || len(result[0].Rows) != 1 || len(result[0].Rows[0]) != 1 {
+			t.Fatalf("expected one JSON plan for %s", tc.want)
+		}
+		raw := result[0].Rows[0][0]
+		var roots []struct{ Plan node }
+		if err := json.Unmarshal(raw, &roots); err != nil || len(roots) != 1 {
+			t.Fatalf("invalid plan %s (%v)", raw, err)
+		}
+		join := roots[0].Plan
+		for len(join.Plans) == 1 {
+			join = join.Plans[0]
+		}
+		if join.Kind != tc.want || join.Rows != 6 {
+			t.Fatalf("expected %s producing 6 rows, got %s", tc.want, raw)
+		}
+	}
+	if _, err := c.Exec(ctx, "rollback").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
 }

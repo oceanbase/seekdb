@@ -167,8 +167,14 @@ pub struct RecordKey {
     pub ty: sql_types::Oid,
 }
 
+pub enum JoinMethod {
+    NestedLoop { probe: Option<InputSlot> },
+    Hash { outer: Vec<InputSlot>, inner: InputSlot },
+    RecordHash { outer: RecordKey, inner: RecordKey },
+    Merge { outer: InputSlot, inner: InputSlot },
+}
+
 pub struct JoinCondition<T, I> {
-    pub record_lookup: Option<(RecordKey, RecordKey)>,
     pub reuse: InnerReuse,
     /// A true flag negates the correlated existence test.
     pub exists: Vec<(bool, ScalarProbe<T, I>)>,
@@ -176,8 +182,6 @@ pub struct JoinCondition<T, I> {
     pub lateral: bool,
     /// Enclosing query columns precede the two local inputs only in ON predicates.
     pub parent_width: usize,
-    /// Direct signed equality slots for a bounded lookup on an unindexed table.
-    pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
     pub predicates: Vec<Arc<PhysicalExpr>>,
     pub output: JoinOutput,
     /// Number of NULLs to prepend to each unmatched right row.
@@ -463,7 +467,7 @@ pub enum PhysicalNode<T, I> {
         predicates: Vec<Arc<PhysicalExpr>>,
         test: SubqueryTest,
     },
-    NestedLoop { outer: Box<Self>, inner: Inner<T, I>, probe: Option<InputSlot>, condition: JoinCondition<T, I> },
+    Join { outer: Box<Self>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
@@ -491,7 +495,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Values { .. }
             | Self::Scan { .. }
             | Self::IndexNestedLoopJoin(_)
-            | Self::NestedLoop { .. }
+            | Self::Join { .. }
             | Self::SubqueryFilter { .. } => None,
         }
     }

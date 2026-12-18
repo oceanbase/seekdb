@@ -115,8 +115,11 @@ settings! {
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
+    EnableHashjoin => enable_hashjoin: SessionDefault, Bool(true), "enable hash join plans";
     EnableIndexonlyscan => enable_indexonlyscan: SessionDefault, Bool(true), "enable index-only scan plans";
     EnableIndexscan => enable_indexscan: SessionDefault, Bool(true), "enable index scan plans";
+    EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
+    EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;

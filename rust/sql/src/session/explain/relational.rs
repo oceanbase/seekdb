@@ -476,16 +476,20 @@ impl Terms {
                 while let Node::Projection { input, .. } | Node::Filter { input, .. } = node {
                     node = input
                 }
-                let Node::NestedLoop {
+                let Node::Join {
                     outer: lhs,
                     inner: Inner::Table(rhs),
-                    probe: None,
+                    method,
                     condition: join,
                 } = node
                 else {
                     return None;
                 };
-                let hash = join.lookup.is_some();
+                let hash = match method {
+                    executor::plan::JoinMethod::Hash { .. } => true,
+                    executor::plan::JoinMethod::NestedLoop { probe: None } => false,
+                    _ => return None,
+                };
                 let empty = join.reuse == InnerReuse::Empty;
                 let verbose = !output.is_empty();
                 if verbose && !empty || !hash && join.reuse == InnerReuse::Scan {

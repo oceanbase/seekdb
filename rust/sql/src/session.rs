@@ -374,6 +374,11 @@ impl Session {
         settings.index_only_scan = self.settings.boolean(Key::EnableIndexonlyscan);
         settings.bitmap_scan = self.settings.boolean(Key::EnableBitmapscan);
         settings.sequential_scan = self.settings.boolean(Key::EnableSeqscan);
+        settings.joins = codegen::JoinMethods {
+            nested_loop: self.settings.boolean(Key::EnableNestloop),
+            hash: self.settings.boolean(Key::EnableHashjoin),
+            merge: self.settings.boolean(Key::EnableMergejoin),
+        };
         // The only parallel scan implemented today uses two worker ranges.
         settings.parallel_scan = matches!(self.settings.get(Key::MaxParallelWorkersPerGather),
             Some(Setting::Integer(workers)) if *workers >= 2);
