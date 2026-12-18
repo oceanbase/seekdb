@@ -545,6 +545,39 @@ pub(crate) struct TupleIndex<'a> {
     pub parent: Option<Oid>,
 }
 
+impl Constraint {
+    /// Each deferrable index has its own recheck trigger, including on
+    /// partitions. The constraint tree supplies the SET CONSTRAINTS scope.
+    pub(crate) fn index_trigger(&self, oid: Oid) -> Trigger {
+        let prefix = if self.contype == "p" { "PK" } else { "Unique" };
+        Trigger {
+            oid,
+            tgrelid: self.conrelid,
+            tgparentid: Oid::INVALID,
+            tgname: format!("{prefix}_ConstraintTrigger_{oid}"),
+            tgfoid: Trigger::UNIQUE_RECHECK,
+            tgtype: 1 | crate::TriggerEvent::Insert as i64 | crate::TriggerEvent::Update as i64,
+            tgenabled: "O".into(),
+            tgisinternal: 1,
+            tgconstrrelid: Oid::INVALID,
+            tgconstrindid: self.conindid,
+            tgconstraint: self.oid,
+            tgdeferrable: 1,
+            tginitdeferred: self.condeferred,
+            tgnargs: 0,
+            tgattr: String::new(),
+            tgargs: Vec::new(),
+            tgqual: None,
+            tgoldtable: None,
+            tgnewtable: None,
+        }
+    }
+}
+
+impl Trigger {
+    pub(crate) const UNIQUE_RECHECK: Oid = Oid(1250);
+}
+
 impl Writer<'_> {
     pub(crate) fn link_constraint(self, child: &Constraint) -> Result<()> {
         let owner = ObjectAddress::constraint(child.oid);
@@ -596,6 +629,11 @@ impl Writer<'_> {
         }
         let owner = ObjectAddress::constraint(key.oid);
         self.record_dependency(ObjectAddress::relation(index.oid), owner, DependencyKind::Internal)?;
+        if constraint.condeferrable != 0 {
+            let trigger = constraint.index_trigger(self.oid()?);
+            self.insert(&trigger)?;
+            self.record_dependency(ObjectAddress::whole(Trigger::DEF.oid, trigger.oid), owner, DependencyKind::Internal)?;
+        }
         if let Some((_, refs)) = exclusion {
             for dep in DependencyEdge::references(owner, refs, Some(base.oid))? {
                 self.record_dependency(dep.dependent, dep.referenced, dep.kind)?;

@@ -218,6 +218,9 @@ impl CatalogEdit<'_> {
             self.alter_attributes(&class, &table.schema, not_null, edit.inherited)?;
         }
         class.relhasindex = (declared || !table.indexes.is_empty()).into();
+        if table.indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
+            class.relhastriggers = 1;
+        }
         let rewrite = class.relfilenode != before.relfilenode;
         if rewrite || matches!(change, TableChange::Columns { .. }) {
             w.reconcile_toast(&mut class, &table.schema, rewrite)?;

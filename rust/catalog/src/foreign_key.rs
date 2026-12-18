@@ -334,7 +334,7 @@ impl DatabaseCatalog<'_> {
         let reader = self.reader(snapshot);
         let mut events = std::collections::BTreeMap::<Oid, ReferenceEvents>::new();
         for trigger in reader.children::<Trigger>(Oid(2701), oid)? {
-            if trigger.tgisinternal == 0 || !matches!(trigger.tgfoid, Oid(1644..=1655)) { continue; }
+            if trigger.tgisinternal == 0 || trigger.tgfoid == Trigger::UNIQUE_RECHECK { continue; }
             let mode = sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled)
                 .ok_or(Error::InvalidCatalog)?;
             if !mode.enabled(replica) { continue; }

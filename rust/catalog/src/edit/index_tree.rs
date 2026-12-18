@@ -578,6 +578,9 @@ impl CatalogEdit<'_> {
             }
             let mut next = base.clone();
             next.relhasindex = 1;
+            if descendants.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
+                next.relhastriggers = 1;
+            }
             next._revision = base._revision.checked_add(1).ok_or(Error::IdExhausted)?;
             w.change(Some(&base), Some(&next))?;
             if let Some(mut edit) = leaf {

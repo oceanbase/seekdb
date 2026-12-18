@@ -675,7 +675,10 @@ impl Reader<'_> {
             let address = Address::whole(Trigger::DEF.oid, t.oid);
             let table = classes.get(&t.tgrelid).ok_or(Error::InvalidCatalog)?;
             if t.tgisinternal != 0 {
-                ensure(table.relhastriggers == 1 && self.require::<Constraint>(t.tgconstraint)?.contype == "f")?;
+                let key = self.require::<Constraint>(t.tgconstraint)?;
+                ensure(table.relhastriggers == 1 && (key.contype == "f"
+                    || (matches!(key.contype.as_str(), "p" | "u" | "x")
+                        && key.condeferrable != 0 && t.tgfoid == Trigger::UNIQUE_RECHECK)))?;
                 ensure(edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
                 if t.tgparentid != Oid::INVALID && edges.remove(&edge(address,
                     Address::whole(Trigger::DEF.oid, t.tgparentid), DependencyKind::PartitionPrimary)) {
@@ -1025,6 +1028,14 @@ impl Reader<'_> {
                     ensure(edges.remove(&dependency))?;
                 }
                 continue;
+            }
+            if c.condeferrable != 0 && matches!(c.contype.as_str(), "p" | "u" | "x") {
+                let triggers = self.children::<Trigger>(Oid(2699), c.oid)?;
+                let [trigger] = triggers.as_slice() else { return Err(Error::InvalidCatalog); };
+                let mut expected = c.index_trigger(trigger.oid);
+                expected.tgname.clone_from(&trigger.tgname);
+                expected.tgenabled.clone_from(&trigger.tgenabled);
+                ensure(*trigger == expected)?;
             }
             if c.contype == "x" {
                 let index = self.require::<IndexEntry>(c.conindid)?;

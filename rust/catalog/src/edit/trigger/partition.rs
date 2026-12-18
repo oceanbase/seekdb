@@ -134,7 +134,7 @@ impl CatalogEdit<'_> {
         mut visit: impl FnMut(&Class, &Trigger) -> Result<(), Error>,
     ) -> Result<(), Error> {
         visit(class, root)?;
-        if class.relkind != "p" {
+        if class.relkind != "p" || root.tgfoid == Trigger::UNIQUE_RECHECK {
             return Ok(());
         }
         let read = self.writer().read;

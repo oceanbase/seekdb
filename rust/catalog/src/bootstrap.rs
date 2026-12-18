@@ -643,6 +643,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
         (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
+        (Trigger::UNIQUE_RECHECK.0, "unique_key_recheck", "", 2279, 12),
         (1291, "suppress_redundant_updates_trigger", "", 2279, 12),
         (3717, "prsd_start", "2281 23", 2281, 12),
         (3718, "prsd_nexttoken", "2281 2281 2281", 2281, 12),
@@ -655,12 +656,13 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
         (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),
     ].into_iter().map(|(id, name, args, result, language)| Proc {
-        proowner: Oid(10), proparallel: "u".into(), prosecdef: 0, proleakproof: 0, proacl: None,
+        proowner: Oid(10), proparallel: if Oid(id) == Trigger::UNIQUE_RECHECK { "s" } else { "u" }.into(),
+        prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
-        provolatile: if matches!(result, 269 | 325 | 2280) { Volatility::Volatile } else { Volatility::Immutable },
+        provolatile: if matches!(result, 269 | 325 | 2280) || Oid(id) == Trigger::UNIQUE_RECHECK { Volatility::Volatile } else { Volatility::Immutable },
         prokind: ProcedureKind::Function,
     }))
 }
