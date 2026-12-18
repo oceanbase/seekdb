@@ -17,9 +17,9 @@
 //! reject pre-existing NOT VALID rows.
 use catalog::{ForeignKey, Oid};
 use std::collections::{BTreeMap, BTreeSet};
-use values::ScalarValue;
-
-type ReferenceKeys<'a> = BTreeMap<Oid, BTreeMap<&'a [u8], bool>>;
+use super::references::DeferredReference;
+mod foreign;
+use foreign::ReferenceBatch;
 
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
@@ -56,24 +56,8 @@ struct Event {
 
 enum Check {
     Trigger(Box<crate::session::trigger::AfterRow>),
-    Reference { key: Vec<u8>, parent_change: bool },
+    Reference(DeferredReference),
     Index { row: Box<super::IndexRecheck>, conflict: bool },
-}
-
-fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
-    // A partially null MATCH FULL key must also survive until the check.
-    let mut bytes = Vec::new();
-    for value in values {
-        match row_store::equality_key(std::slice::from_ref(value))? {
-            None => bytes.push(0),
-            Some(key) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&key.len().to_be_bytes());
-                bytes.extend(key);
-            }
-        }
-    }
-    Ok(bytes)
 }
 
 impl DeferredChecks {
@@ -82,20 +66,10 @@ impl DeferredChecks {
             && !matches!(event.check, Check::Index { conflict: false, .. }))
     }
 
-    pub(crate) fn record_reference(
-        &mut self,
-        constraint: Oid,
-        relation: Oid,
-        values: &[ScalarValue],
-        parent_change: bool,
-    ) -> error::Result<()> {
+    pub(crate) fn record_reference(&mut self, constraint: Oid, relation: Oid, check: DeferredReference) {
         self.events.push(Event {
-            pending: true,
-            relation,
-            constraint,
-            check: Check::Reference { key: identity(values)?, parent_change },
+            pending: true, relation, constraint, check: Check::Reference(check),
         });
-        Ok(())
     }
 
     pub(crate) fn record_trigger(&mut self, relation: Oid, constraint: Oid, row: crate::session::trigger::AfterRow) {
@@ -212,8 +186,8 @@ impl DeferredChecks {
         let mut generated = self.fire_round(session, store, tx, path, selected, &control)?;
         if selected.is_none() {
             while !generated.events.is_empty() {
-                let mut next = generated.fire_round(session, store, tx, path, None, &control)?;
-                generated.events = std::mem::take(&mut next.events);
+                let next = generated.fire_round(session, store, tx, path, None, &control)?;
+                generated.events.clear();
                 generated.append(next);
             }
         }
@@ -229,7 +203,7 @@ impl DeferredChecks {
         let mut generated = Self::default();
         let mut targets = BTreeMap::new();
         let transitions = crate::session::trigger::TransitionTables::default();
-        let mut references = ReferenceKeys::new();
+        let mut references = ReferenceBatch::default();
         for event in &self.events {
             if !event.pending || selected.is_some_and(|ids| !ids.contains(&event.constraint)) {
                 continue;
@@ -237,13 +211,11 @@ impl DeferredChecks {
             control.check()?;
             // Adjacent FK events can share a scan. Flush before any other
             // trigger can change the referenced keys or raise an error.
-            if let Check::Reference { key, parent_change } = &event.check {
-                references.entry(event.constraint).or_default().entry(key).or_insert(*parent_change);
+            if let Check::Reference(check) = &event.check {
+                references.push(event.constraint, check);
                 continue;
             }
-            if !references.is_empty() {
-                generated.validate_references(session, store, tx, path, std::mem::take(&mut references))?;
-            }
+            references.flush(session, store, tx, path, control, &mut generated)?;
             let Check::Trigger(row) = &event.check else {
                 if let Check::Index { row, .. } = &event.check {
                     row.validate(store, tx)?;
@@ -260,59 +232,7 @@ impl DeferredChecks {
             };
             row.fire(session, tx, &mut generated, table, &transitions)?;
         }
-        if !references.is_empty() {
-            generated.validate_references(session, store, tx, path, references)?;
-        }
+        references.flush(session, store, tx, path, control, &mut generated)?;
         Ok(generated)
-    }
-
-    fn validate_references(
-        &mut self, session: &crate::Session, store: &crate::RowStore,
-        tx: &engine::Transaction, path: catalog::SearchPath<'_>, affected: ReferenceKeys<'_>,
-    ) -> error::Result<()> {
-        let engine = store.engine();
-        let catalog = store.catalog()?;
-        let snapshot = engine.catalog_snapshot(tx)?;
-        let resolver = catalog.resolver(&snapshot).with_search_path(path);
-        for (oid, keys) in affected {
-            let Some(fk) = catalog.foreign_key_by_oid(&snapshot, oid)? else {
-                continue;
-            };
-            let child = catalog.key_relation(&snapshot, fk.child)?;
-            let parent = catalog.key_relation(&snapshot, fk.parent)?;
-            let slots = fk.slots(&child, false)?;
-            if keys.values().any(|parent_change| !parent_change) {
-                catalog.authorize_reference(&snapshot, &fk, None)?;
-            }
-            let probes = catalog.reference_probes(&snapshot, &fk, &parent)?;
-            let lookup = row_store::ReferenceLookup::open(probes,
-                |tablet| Ok(engine.read(tablet, &snapshot, None)?))?;
-            for leaf in child.leaves() {
-                let base = engine.read(leaf.leaf()?.base.tablet, &snapshot, None)?;
-                let mut rows = row_store::scan(leaf.codec(), &base, None, None)?;
-                let physical = leaf.leaf_slots(&slots)?;
-                while let Some(row) = rows.advance()? {
-                    let values = super::references::project(row.values(), &physical);
-                    let Some(&parent_change) = keys.get(identity(&values)?.as_slice()) else {
-                        continue;
-                    };
-                    if !fk.needs_probe(&values, &child.schema_name, &child.name)? { continue; }
-                    if !parent_change && tx.is_read_only() && !parent.is_temporary() {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
-                            "cannot execute SELECT FOR KEY SHARE in a read-only transaction").into());
-                    }
-                    let compared = super::references::probe_values(session, tx, &fk, &values, self)?;
-                    if compared.iter().any(ScalarValue::is_null) || !lookup.contains(&compared)? {
-                        if parent_change {
-                            return Err(super::references::still_referenced(
-                                resolver, &fk, &parent, &child, &values, false,
-                            )?);
-                        }
-                        return Err(super::references::missing_reference(resolver, &fk, &child, &parent, &slots, values)?);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }

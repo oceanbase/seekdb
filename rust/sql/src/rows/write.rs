@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::references::WrittenRow;
 use super::scan::scan;
 use catalog::Relation;
 use executor::{ScanBounds, StatementWriter};
@@ -329,7 +330,8 @@ impl StatementRows<'_, '_> {
         };
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
-        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some((&image, physical_key)))?;
+        let written = WrittenRow { image: &image, key: physical_key, replaces_own: false };
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some(written))?;
         self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
@@ -572,6 +574,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let image = dest.parent_values(after)?;
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
+        let replaces_own = !moved && self.writer.references.replaces_own(self.writer.snapshot, source, before)?;
         let physical_key = if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
             self.writer.rows.insert_returning_key(dest.leaf()?, after)
@@ -580,7 +583,8 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
-        self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some((&image, physical_key)))?;
+        let written = WrittenRow { image: &image, key: physical_key, replaces_own };
+        self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some(written))?;
         self.check_view(dest, after)?;
         self.writer.transitions.capture(catalog::TriggerEvent::Update, Some(old), Some(&image))?;
         if moved {

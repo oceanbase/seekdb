@@ -658,6 +658,13 @@ impl Snapshot {
         self.changed_since(tablet, key, WritePosition { owner: own.tx, sequence: own.sequence })
     }
 
+    /// Is the current tuple a write of this transaction? Call before
+    /// replacing it, when the input tuple is still the live version.
+    pub fn written_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(false) };
+        self.changed_since(tablet, key, WritePosition { owner: own.tx, sequence: 0 })
+    }
+
     /// Capture the current write boundary even when the statement is
     /// reading from an earlier snapshot of the same transaction.
     pub fn current_write_position(&self) -> Result<WritePosition> {

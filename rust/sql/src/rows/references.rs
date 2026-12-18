@@ -47,14 +47,37 @@ struct Check {
     values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
 }
 
-/// A preceding user event can delete the referencing tuple or replace
-/// its key. Recheck that specific row before probing the parent.
+#[derive(Clone, Copy)]
+pub(super) struct WrittenRow<'a> {
+    pub image: &'a [ScalarValue],
+    pub key: [u8; 8],
+    pub replaces_own: bool,
+}
+
+/// A later write to the same physical key supersedes the check even
+/// when it recreates the exact same FK values (SnapshotSelf in PG).
+pub(crate) struct RowVersion {
+    tablet: engine::TabletId,
+    key: [u8; 8],
+    position: engine::WritePosition,
+}
+
+impl RowVersion {
+    pub(super) fn superseded(&self, snapshot: &engine::Snapshot) -> error::Result<bool> {
+        Ok(snapshot.changed_since(self.tablet, &self.key, self.position)?)
+    }
+}
+
+pub(crate) enum DeferredReference {
+    Child { row: RowVersion, values: Vec<ScalarValue> },
+    Parent { key: Vec<u8> },
+}
+
 pub(crate) struct RowCheck {
     pub(crate) name: Arc<str>,
     key: Arc<ForeignKey>,
-    slots: Arc<[usize]>,
     leaf: Relation,
-    locator: i64,
+    row: RowVersion,
     values: Vec<ScalarValue>,
 }
 
@@ -63,14 +86,9 @@ impl RowCheck {
         self, catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
-        let read = writer.engine.read(self.leaf.leaf()?.base.tablet, &snapshot, None)?;
-        let mut rows = row_store::scan(self.leaf.codec(), &read, Some(self.locator), Some(self.locator))?;
-        let Some(row) = rows.advance()? else { return Ok(()) };
-        let current = self.leaf.parent_values(row.values())?;
-        if self.slots.iter().zip(&self.values).any(|(&slot, expected)| current[slot] != *expected) {
-            return Ok(());
-        }
-        if self.key.needs_probe(&self.values, &self.leaf.schema_name, &self.leaf.name)? {
+        if !self.row.superseded(&snapshot)?
+            && self.key.needs_probe(&self.values, &self.leaf.schema_name, &self.leaf.name)?
+        {
             validate_keys(catalog, writer, pending, &self.key, [(self.leaf.oid(), self.values)])?;
         }
         Ok(())
@@ -93,6 +111,18 @@ pub(crate) struct Action {
 
 pub(super) fn project(row: &[ScalarValue], slots: &[usize]) -> Vec<ScalarValue> {
     slots.iter().map(|&i| row[i].clone()).collect()
+}
+
+pub(super) fn coerce_parent_key(parent: &Relation, target: &[usize], compared: &mut [ScalarValue]) {
+    for (field, &slot) in compared.iter_mut().zip(target) {
+        if let Ok(Some(n)) = field.as_i64() {
+            match parent.codec().columns()[slot].column_type.sql_type.base_type().builtin() {
+                Some(sql_types::Oid::FLOAT4) => *field = ScalarValue::float(n as f32),
+                Some(sql_types::Oid::FLOAT8) => *field = ScalarValue::double(n as f64),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(super) fn probe_values<'a>(
@@ -175,6 +205,18 @@ impl References {
         self.queued.drain(..)
     }
 
+    /// A same-key UPDATE of our own insert invalidates the original
+    /// queued event. The new row needs its own place in trigger order.
+    pub(super) fn replaces_own(
+        &self, snapshot: &engine::Snapshot, leaf: &Relation, old: &[ScalarValue],
+    ) -> error::Result<bool> {
+        if !self.plans.get(&leaf.oid()).is_some_and(|plan| !plan.checks.is_empty()) {
+            return Ok(false);
+        }
+        let key = row_store::row_key(leaf.codec(), old)?;
+        Ok(snapshot.written_by_owner(leaf.leaf()?.base.tablet, &key)?)
+    }
+
     pub(super) fn record(
         &mut self,
         resolver: catalog::Resolver<'_, '_>,
@@ -182,9 +224,9 @@ impl References {
         leaf: &Relation,
         moved_root: Option<catalog::Oid>,
         old: Option<&[ScalarValue]>,
-        new: Option<(&[ScalarValue], [u8; 8])>,
+        new: Option<WrittenRow<'_>>,
     ) -> error::Result<()> {
-        if let Some((row, physical_key)) = new {
+        if let Some(WrittenRow { image: row, key: physical_key, replaces_own }) = new {
             // A cross-partition UPDATE checks the INSERT on the destination
             // even when its key is unchanged or the UPDATE trigger is off.
             let prior = old.filter(|_| moved_root.is_none());
@@ -204,23 +246,28 @@ impl References {
                         resolver.require_execute(function)?;
                     }
                 }
-                if prior.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
+                if !replaces_own && prior.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
                     continue;
                 }
                 let values = project(row, &check.slots);
+                let version = || -> error::Result<RowVersion> {
+                    Ok(RowVersion {
+                        tablet: leaf.leaf()?.base.tablet, key: physical_key,
+                        position: snapshot.current_write_position()?,
+                    })
+                };
                 if check.deferred {
                     let nulls = values.iter().filter(|v| v.is_null()).count();
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
                         self.queued.push(RowEvent::DeferredReference {
                             name: name.clone(), constraint: check.key.oid, relation: leaf.oid(),
-                            values, parent_change: false,
+                            check: DeferredReference::Child { row: version()?, values },
                         });
                     }
                 } else if leaf.has_triggers() {
-                    let locator = row_store::LocatorBitmap::locator(&physical_key)?;
                     self.queued.push(RowEvent::Check(Box::new(RowCheck {
-                        name: name.clone(), key: check.key.clone(), slots: check.slots.clone(),
-                        leaf: leaf.clone(), locator, values,
+                        name: name.clone(), key: check.key.clone(),
+                        leaf: leaf.clone(), row: version()?, values,
                     })));
                 } else if check.key.needs_probe(&values, &leaf.schema_name, &leaf.name)? {
                     check.values.push((leaf.oid(), values));
@@ -238,7 +285,7 @@ impl References {
                 let Some(key) = row_store::equality_key(&previous)? else {
                     continue;
                 };
-                let next = new.map(|(row, _)| project(row, &action.slots));
+                let next = new.map(|row| project(row.image, &action.slots));
                 if let Some(values) = &next {
                     // Cascades propagate the stored representation, including
                     // transitions between IEEE negative and positive zero.
@@ -258,7 +305,7 @@ impl References {
                 if rule == ReferenceAction::NoAction && action.deferred {
                     self.queued.push(RowEvent::DeferredReference {
                         name, constraint: action.key.oid, relation: parent,
-                        values: previous, parent_change: true,
+                        check: DeferredReference::Parent { key },
                     });
                 } else {
                     action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
@@ -296,7 +343,7 @@ impl Writer<'_> {
                 let deferred = self.session.defers(&key);
                 if key.delete == ReferenceAction::NoAction && deferred {
                     self.references.queued.push(RowEvent::DeferredReference {
-                        name, constraint: key.oid, relation: id, values, parent_change: true,
+                        name, constraint: key.oid, relation: id, check: DeferredReference::Parent { key: encoded },
                     });
                 } else {
                     let action = self.references.departures.entry(key.oid).or_insert_with(|| ActionPlan {
@@ -513,15 +560,7 @@ impl Action {
                 let projected = leaf.parent_values(row.values())?;
                 let old = projected.as_ref();
                 let mut compared = project(old, &slots);
-                for (field, &slot) in compared.iter_mut().zip(&target) {
-                    if let Ok(Some(n)) = field.as_i64() {
-                        match parent.codec().columns()[slot].column_type.sql_type.base_type().builtin() {
-                            Some(sql_types::Oid::FLOAT4) => *field = ScalarValue::float(n as f32),
-                            Some(sql_types::Oid::FLOAT8) => *field = ScalarValue::double(n as f64),
-                            _ => {}
-                        }
-                    }
-                }
+                coerce_parent_key(&parent, &target, &mut compared);
                 let Some(key) = row_store::equality_key(&compared)? else {
                     continue;
                 };

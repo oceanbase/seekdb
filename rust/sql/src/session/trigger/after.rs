@@ -20,7 +20,7 @@ use super::{
     Writer,
 };
 use crate::rows::{
-    references::{Action, References, RowCheck},
+    references::{Action, DeferredReference, References, RowCheck},
     Access,
 };
 use crate::write::ModifyTarget;
@@ -33,8 +33,7 @@ pub(crate) enum RowEvent {
         name: Arc<str>,
         constraint: catalog::Oid,
         relation: catalog::Oid,
-        values: Vec<values::ScalarValue>,
-        parent_change: bool,
+        check: DeferredReference,
     },
     Check(Box<RowCheck>),
     Recheck(Box<crate::rows::IndexRecheck>),
@@ -221,9 +220,12 @@ impl AfterQueue {
             // internal checks, have been ordered by trigger name.
             let immediate = match row {
                 RowEvent::DeferredReference {
-                    relation, constraint, values, parent_change, ..
+                    relation,
+                    constraint,
+                    check,
+                    ..
                 } => {
-                    pending.record_reference(constraint, relation, &values, parent_change)?;
+                    pending.record_reference(constraint, relation, check);
                     continue;
                 }
                 RowEvent::Trigger(ref table, r) if let Some(constraint) = r.deferred => {
@@ -379,7 +381,9 @@ impl AfterQueue {
             };
             nested.prepare_references(catalog, &table)?;
             nested.transitions.bind(&table, &table, event)?;
-            for mut rule in session.prepare_row_actions(access, &mut nested, &table, event, false)? {
+            for mut rule in
+                session.prepare_row_actions(access, &mut nested, &table, event, false)?
+            {
                 session.run_row_rule(access, writer, pending, &mut rule, |rows| {
                     action.apply(writer, rows, catalog, &snapshot, &table)
                 })?;

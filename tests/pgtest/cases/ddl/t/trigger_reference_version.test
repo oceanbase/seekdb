@@ -1,0 +1,49 @@
+--disable_query_log
+create table rp(i int primary key);
+create table rc(id int primary key, i int constraint rc_ref references rp(i) deferrable initially deferred);
+create table rh(i int);
+--delimiter //
+create function rp_fix() returns trigger language plpgsql as $$
+begin insert into rp values(new.i); return null; end; $$//
+--delimiter ;
+create constraint trigger repair after insert on rh deferrable initially deferred for each row execute function rp_fix();
+begin;
+insert into rc values(1,10);
+delete from rc;
+insert into rh values(10);
+insert into rc values(2,10);
+commit;
+select * from rc;
+begin;
+insert into rc values(3,11);
+insert into rh values(11);
+update rc set id=4 where id=3;
+commit;
+select * from rc order by id;
+begin;
+insert into rc values(5,12);
+update rc set i=i where id=5;
+--error 23503
+commit;
+begin;
+insert into rc values(6,13);
+savepoint a;
+delete from rc where id=6;
+rollback to a;
+--error 23503
+commit;
+begin;
+insert into rc values(7,14);
+delete from rc where id=7;
+insert into rh values(14);
+insert into rc values(7,14);
+set constraints all immediate;
+commit;
+select * from rc order by id;
+begin;
+insert into rc values(8,15);
+update rc set i=14 where id=8;
+commit;
+select * from rc order by id;
+drop table rc,rh,rp;
+drop function rp_fix();
