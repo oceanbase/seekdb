@@ -47,23 +47,61 @@ impl Proc {
         serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)
     }
 
-    pub(super) fn argument_names(&self) -> Result<Vec<String>> {
-        match &self.proargnames {
-            None => Ok(Vec::new()),
-            Some(names) => sql_types::postgres::decode_text_array(names)
-                .filter(|n| n.len() as i64 == self.pronargs)
-                .ok_or(Error::InvalidCatalog),
-        }
+    /// pg_proc stores names in declaration order, but call positions and
+    /// defaults count only IN, INOUT and VARIADIC parameters.
+    pub(crate) fn parameters(&self) -> Result<Vec<(char, String, Oid)>> {
+        use sql_types::postgres::decode_text_array;
+        let inputs = self.proargtypes.split_ascii_whitespace()
+            .map(|id| id.parse().map(Oid).map_err(|_| Error::InvalidCatalog))
+            .collect::<Result<Vec<_>>>()?;
+        if inputs.len() as i64 != self.pronargs { return Err(Error::InvalidCatalog); }
+        let (types, modes) = match (&self.proallargtypes, &self.proargmodes) {
+            (None, None) => (inputs.clone(), vec!['i'; inputs.len()]),
+            (Some(types), Some(modes)) => {
+                let types = decode_text_array(types).ok_or(Error::InvalidCatalog)?
+                    .iter().map(|id| id.parse().map(Oid).map_err(|_| Error::InvalidCatalog))
+                    .collect::<Result<Vec<_>>>()?;
+                let modes = decode_text_array(modes).ok_or(Error::InvalidCatalog)?
+                    .iter().map(|m| match m.as_bytes() {
+                        [mode @ (b'i' | b'o' | b'b' | b'v')] => Ok(char::from(*mode)),
+                        _ => Err(Error::InvalidCatalog),
+                    }).collect::<Result<Vec<_>>>()?;
+                if types.len() != modes.len() || types.iter().zip(&modes)
+                    .filter(|(_, mode)| **mode != 'o').map(|(ty, _)| ty).ne(&inputs) {
+                    return Err(Error::InvalidCatalog);
+                }
+                (types, modes)
+            }
+            _ => return Err(Error::InvalidCatalog),
+        };
+        let names = match &self.proargnames {
+            None => vec![String::new(); types.len()],
+            Some(names) => decode_text_array(names).filter(|n| n.len() == types.len())
+                .ok_or(Error::InvalidCatalog)?,
+        };
+        Ok(modes.into_iter().zip(names).zip(types)
+            .map(|((mode, name), ty)| (mode, name, ty)).collect())
     }
+
+    pub(crate) fn argument_names(&self) -> Result<Vec<String>> {
+        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| *mode != 'o')
+            .map(|(_, name, _)| name).collect())
+    }
+
+    pub(crate) fn outputs(&self) -> Result<Vec<(String, Oid)>> {
+        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| matches!(mode, 'o' | 'b'))
+            .map(|(_, name, ty)| (name, ty)).collect())
+    }
+
 }
 
 impl Resolver<'_, '_> {
-    pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
+    pub fn session_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
-        if !matches!(function.body, query::FunctionBody::Block { .. }) { return Err(Error::InvalidCatalog); }
+        if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
         Ok((proc.prosrc, names, function))
     }
 
@@ -101,7 +139,15 @@ impl Resolver<'_, '_> {
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
-        p.argument_names()?;
+        let names = p.argument_names()?;
+        let mut outputs = p.outputs()?;
+        let single = outputs.len() == 1;
+        for (i, (name, _)) in outputs.iter_mut().enumerate() {
+            if name.is_empty() {
+                *name = if single { p.proname.clone() } else { format!("column{}", i + 1) };
+            }
+        }
+        let variadic = (p.provariadic != Oid::INVALID).then_some(p.provariadic);
         let args = p
             .proargtypes
             .split_ascii_whitespace()
@@ -132,7 +178,7 @@ impl Resolver<'_, '_> {
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
         Ok((Arc::new(SqlFunction {
-            notices, defaults, atomic,
+            notices, defaults, atomic, names, outputs, variadic, name: p.proname.clone(), namespace: p.pronamespace,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,
@@ -311,10 +357,12 @@ impl Resolver<'_, '_> {
                 && path.contains(&p.pronamespace)
         });
         rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));
+        // Resolve calls after mapping names and expanding variadics. Filtering
+        // here would let an inapplicable earlier overload hide a valid one.
+        if arity.is_some() { return Ok(rows); }
         let mut seen = std::collections::BTreeMap::new();
         rows.retain(|p| {
-            let signature = p.proargtypes.split_ascii_whitespace()
-                .take(arity.unwrap_or(usize::MAX)).collect::<Vec<_>>().join(" ");
+            let signature = p.proargtypes.clone();
             *seen.entry(signature).or_insert(p.pronamespace) == p.pronamespace
         });
         Ok(rows)

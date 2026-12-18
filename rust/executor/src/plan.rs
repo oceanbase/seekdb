@@ -177,7 +177,15 @@ impl Projection {
             .zip(columns)
             .map(|(expr, column)| {
                 let result_type = &column.sql_type;
-                if !result_type.supports_value() {
+                // A multi-OUT routine supplies the otherwise missing layout
+                // of an anonymous record. The session constructs one value.
+                let record = result_type.oid() == sql_types::Oid::RECORD
+                    && matches!(expr.kind(), scalar::PhysicalExprKind::SessionCall {
+                        function: sql_types::postgres::routines::SessionFunction::Block {
+                            columns: 2.., returns_set: false, ..
+                        }, ..
+                    });
+                if !record && !result_type.supports_value() {
                     return Err(scalar::Error::TypeMismatch);
                 }
                 Ok(match expr.kind() {

@@ -251,7 +251,8 @@ impl<'a> Lowering<'a> {
         has_output_fields: bool,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let result_type = match expression.try_return_type() {
-            Some(declaration) if has_output_fields && declaration.oid() == Oid::RECORD => declaration.clone(),
+            Some(declaration) if declaration.oid() == Oid::RECORD
+                && (has_output_fields || super::sql_record(expression, declaration)) => declaration.clone(),
             Some(declaration) => {
                 super::check_declaration(declaration)?;
                 declaration.clone()
@@ -334,6 +335,7 @@ impl<'a> Lowering<'a> {
                                 oid: def.oid,
                                 strict: def.strict,
                                 returns_set: def.returns_set,
+                                columns: def.outputs.len(),
                             },
                             arguments,
                         },

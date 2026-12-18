@@ -160,7 +160,9 @@ impl SqlType {
 
     #[inline]
     pub fn text_collation(&self) -> Option<TextCollation> {
-        self.is_text().then_some(TextCollation::C)
+        // Anonymous records use the same text carrier as named composites.
+        // RECORD remains a pseudo-type, never a general string declaration.
+        (self.is_text() || self.oid() == Oid::RECORD).then_some(TextCollation::C)
     }
 
     /// Normalize the SQL spelling DECIMAL(0,0) and retain diagnostic order.

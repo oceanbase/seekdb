@@ -77,11 +77,12 @@ impl<'sql> CallInput<'sql> {
             syntax
                 .arguments
                 .iter()
-                .map(|value| OperandInput::read_operand(value, context, depth + 1))
+                .map(|value| OperandInput::read_operand(value.call_argument().0, context, depth + 1))
                 .collect::<Option<Vec<_>>>()?
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
         let plain = schema.is_none()
+            && !syntax.arguments.iter().any(|arg| arg.kind() == NodeKind::CallArgument)
             && !syntax.quoted
             && !star
             && window.is_none()

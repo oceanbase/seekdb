@@ -144,36 +144,68 @@ impl Session {
         };
         let name = resolver.creation_target(name)?;
         use catalog::Oid;
-        let declared = crate::ddl::declared_type_oid(resolver, body.result)?;
+        let invalid = |message| Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, message);
+        let mut parameters = Vec::new();
         let mut outputs = Vec::new();
-        let mut used = std::collections::BTreeSet::new();
-        for &(name, node) in &body.outputs {
-            if !used.insert(name) || syntax.args.iter().any(|(arg, _)| *arg == Some(name)) {
-                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
-                    format!("parameter name \"{}\" used more than once", std::str::from_utf8(name)?)).into());
-            }
-            let ty = signature_type(resolver, node)?.builtin().ok_or_else(sql_error::unsupported)?;
-            outputs.push((std::str::from_utf8(name)?.to_string(), ty));
-        }
-        let result = match declared {
-            Some(Oid::VOID) if plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
-            Some(Oid::RECORD) if plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
-            _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
-            _ => {
-                let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
-                    .map_err(crate::ddl::column_error)?;
-                crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
-                let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
-                if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
-                    return Err(sql_error::unsupported());
+        let mut variadic = false;
+        let mut inputs = args.iter();
+        for param in &body.parameters {
+            let arg = std::str::from_utf8(param.name)?.to_owned();
+            let ty = if param.mode == 'o' {
+                if param.default.is_some() {
+                    return Err(invalid("only input parameters can have default values").into());
                 }
-                result
+                signature_type(resolver, param.ty)?.oid()
+            } else {
+                if variadic {
+                    return Err(invalid("VARIADIC parameter must be the last input parameter").into());
+                }
+                let ty = inputs.next().ok_or_else(sql_error::invalid_row)?.oid();
+                variadic = param.mode == 'v';
+                if variadic && ty.array_element().is_none() {
+                    return Err(invalid("VARIADIC parameter must be an array").into());
+                }
+                ty
+            };
+            if matches!(param.mode, 'b' | 'o') {
+                if !arg.is_empty() && outputs.iter().any(|(name, _)| *name == arg) {
+                    return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                        format!(r#"parameter name "{arg}" used more than once"#)).into());
+                }
+                outputs.push((arg.clone(), ty.as_builtin().ok_or_else(sql_error::unsupported)?));
             }
+            parameters.push((param.mode, arg, ty));
+        }
+        let omitted = body.result.kind() == parser::NodeKind::Missing;
+        let declared = if omitted { None } else { crate::ddl::declared_type_oid(resolver, body.result)? };
+        let result = if !outputs.is_empty() {
+            let inferred = if outputs.len() == 1 { outputs[0].1 } else { Oid::RECORD };
+            if !omitted && declared != Some(inferred)
+                && (declared.is_some() || signature_type(resolver, body.result)?.oid() != inferred) {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    format!("function result type must be {} because of OUT parameters",
+                        resolver.format_type(inferred, None)?)).into());
+            }
+            inferred.sql_type()
+        } else if omitted {
+            return Err(invalid("function result type must be specified").into());
+        } else if declared == Some(Oid::VOID) && plpgsql && !body.returns_set {
+            Oid::VOID.sql_type()
+        } else {
+            let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
+                .map_err(crate::ddl::column_error)?;
+            crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
+            let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
+            if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
+                return Err(sql_error::unsupported());
+            }
+            result
         };
         // Parameter defaults are analyzed without the routine's argument
         // namespace. Only the body can refer to other input parameters.
         let mut defaults = Vec::new();
-        for (node, ty) in body.defaults.iter().zip(&args) {
+        for (node, ty) in body.parameters.iter().filter(|p| p.mode != 'o')
+            .map(|p| p.default).zip(&args) {
             if let Some(node) = node {
                 let scope = catalog_types::Table {
                     id: Oid::INVALID,
@@ -280,7 +312,12 @@ impl Session {
         } else {
             None
         };
-        let value = if block {
+        let value = if !plpgsql && outputs.len() > 1 {
+            if body.standard { return Err(sql_error::unsupported()); }
+            self.routine_query(&self.read_access()?, body.source, name.table, &names, &args,
+                result.oid(), &outputs)?;
+            query::FunctionBody::Query { result: result.oid() }
+        } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
             let expr = if plpgsql && scalar.is_none() {
@@ -366,7 +403,7 @@ impl Session {
                 strict: body.strict,
                 notices,
                 args,
-                names,
+                parameters,
                 result,
                 returns_set: body.returns_set,
                 volatility,

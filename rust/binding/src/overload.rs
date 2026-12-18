@@ -291,7 +291,7 @@ fn sql_call(
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } => None,
+        query::FunctionBody::Query { .. } | query::FunctionBody::Block { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {
@@ -301,7 +301,7 @@ fn sql_call(
     operands.extend_from_slice(defaults);
     let result = def.result.clone();
     Ok(Expr::Call {
-        function: Function::Sql { oid: def.oid, supplied },
+        function: Function::Sql { oid: def.oid, supplied, skipped: 0 },
         return_type: result,
         operands: operands.into(),
         nullable: true,
@@ -800,32 +800,120 @@ pub(super) enum BoundCall {
 }
 
 #[derive(Clone)]
-struct Signature(Candidate);
+struct Signature {
+    candidate: Candidate,
+    /// Caller order to input position, before defaults and variadic packing.
+    slots: Vec<usize>,
+    expanded: Option<Oid>,
+}
+
+impl Signature {
+    fn new(candidate: Candidate, names: &[Option<&[u8]>], explicit: bool) -> Option<Self> {
+        let Candidate::Sql(def) = &candidate else {
+            return (!explicit && names.iter().all(Option::is_none))
+                .then_some(Self { candidate, slots: Vec::new(), expanded: None });
+        };
+        if explicit && def.variadic.is_none() { return None; }
+        if !explicit && def.variadic.is_some() && names.iter().any(Option::is_some) { return None; }
+        let expanded = def.variadic.filter(|_| !explicit);
+        let mut assigned = vec![false; def.args.len()];
+        let mut slots = Vec::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            let slot = match name {
+                Some(name) => def.names.iter().position(|n| n.as_bytes() == *name)?,
+                None if expanded.is_some() => index.min(def.args.len().checked_sub(1)?),
+                None => index,
+            };
+            let tail = slot + 1 == def.args.len();
+            if explicit && tail != (index + 1 == names.len()) { return None; }
+            if expanded.is_some() && tail {
+                if name.is_some() { return None; }
+            } else if *assigned.get(slot)? {
+                return None;
+            }
+            assigned[slot] = true;
+            slots.push(slot);
+        }
+        if assigned[..def.args.len() - def.defaults.len()].contains(&false) { return None; }
+        Some(Self { candidate, slots, expanded })
+    }
+
+    fn namespace(&self) -> Option<Oid> {
+        match &self.candidate {
+            Candidate::Sql(def) => Some(def.namespace),
+            Candidate::Builtin(_) => None,
+        }
+    }
+
+    fn bind(&self, catalog: &dyn Builtins, def: &std::sync::Arc<query::SqlFunction>, values: Vec<Expr>)
+        -> error::Result<Expr>
+    {
+        let mut ordered = vec![None; def.args.len()];
+        let mut elements = Vec::new();
+        for (&slot, value) in self.slots.iter().zip(values) {
+            if let Some(element) = self.expanded.filter(|_| slot + 1 == def.args.len()) {
+                elements.push(coerce(catalog, value, element.sql_type(), Coercion::Implicit)?);
+            } else {
+                ordered[slot] = Some(value);
+            }
+        }
+        if !elements.is_empty() {
+            let slot = def.args.len() - 1;
+            ordered[slot] = Some(Expr::Call {
+                function: Function::ArrayConstructor, operands: elements.into(),
+                return_type: def.args[slot].clone(), nullable: false, sql: None,
+            });
+        }
+        // Leave the trailing defaults to sql_call and the stored-call codec.
+        while matches!(ordered.last(), Some(None)) { ordered.pop(); }
+        let mut skipped = 0u128;
+        let values = ordered.into_iter().enumerate().map(|(index, value)| {
+            if let Some(value) = value { return Ok(value); }
+            let default = def.omitted_arguments(index).and_then(|d| d.first())
+                .ok_or_else(sql_error::unsupported)?;
+            for oid in default.called_functions() { catalog.require_execute(oid)?; }
+            skipped |= 1u128.checked_shl(index as u32).ok_or_else(sql_error::unsupported)?;
+            Ok(default.clone())
+        }).collect::<error::Result<Vec<_>>>()?;
+        let mut call = sql_call(catalog, def.clone(), values)?;
+        if let Expr::Call { function: Function::Sql { skipped: mask, .. }, .. } = &mut call {
+            *mask = skipped;
+        }
+        Ok(call)
+    }
+}
 
 impl resolve::Signature for Signature {
     fn builtin(&self) -> Option<Routine> {
-        match &self.0 {
+        match &self.candidate {
             Candidate::Builtin(routine) => Some(*routine),
             Candidate::Sql(_) => None,
         }
     }
 
+    fn expands_variadic(&self) -> bool {
+        self.expanded.is_some() || self.builtin().is_some_and(Routine::expands_variadic)
+    }
+
     fn accepts(&self, count: usize) -> bool {
-        match &self.0 {
+        match &self.candidate {
             Candidate::Builtin(routine) => routine.accepts_arity(count),
-            Candidate::Sql(def) => def.omitted_arguments(count).is_some(),
+            Candidate::Sql(_) => self.slots.len() == count,
         }
     }
 
     fn input_type(&self, index: usize) -> Oid {
-        match &self.0 {
+        match &self.candidate {
             Candidate::Builtin(routine) => routine.argument_type(index),
-            Candidate::Sql(def) => def.args[index].oid(),
+            Candidate::Sql(def) => {
+                let slot = self.slots[index];
+                self.expanded.filter(|_| slot + 1 == def.args.len()).unwrap_or(def.args[slot].oid())
+            }
         }
     }
 
     fn category_type(&self, index: usize) -> Oid {
-        self.0.category_type(index)
+        self.input_type(index).as_builtin().unwrap_or(Oid::RECORD)
     }
 }
 
@@ -858,14 +946,47 @@ pub(super) fn bind_function(
     let inputs = values.iter().map(|value| {
         input(value).or_else(|| value.sql_type().filter(|ty| ty.is_composite() || ty.is_named_enum()).map(|ty| ty.oid()))
     }).collect::<Vec<_>>();
-    let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
+    let mut names = Vec::with_capacity(values.len());
+    let mut explicit = false;
+    let mut named = false;
+    for index in 0..values.len() {
+        let (label, variadic) = syntax.source.get(index).map_or((None, false), |arg| {
+            let (_, label, variadic) = arg.call_argument();
+            (label, variadic)
+        });
+        if explicit { return Err(sql_error::syntax()); }
+        explicit = variadic;
+        if let Some(label) = label {
+            named = true;
+            if names.contains(&Some(label)) {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    format!(r#"argument name "{}" used more than once"#, std::str::from_utf8(label)?)).into());
+            }
+        } else if named {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "positional argument cannot follow named argument").into());
+        }
+        names.push(label);
+    }
+    // An exact positional builtin cannot short-circuit a named call.
+    let lookup = if named || explicit { vec![None; inputs.len()] } else { Vec::new() };
+    let mut candidates: Vec<_> = catalog.function_candidates(syntax.schema, name,
+        if lookup.is_empty() { &inputs } else { &lookup })?
         .into_iter().filter(|candidate| {
             let Candidate::Builtin(routine) = candidate else { return true };
             routine.args.iter().zip(&values).all(|(&target, value)| {
                 target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
-        }).map(Signature).collect();
-    if let [Signature(Candidate::Builtin(proc))] = candidates.as_slice() {
+        }).filter_map(|candidate| Signature::new(candidate, &names, explicit)).collect();
+    if candidates.len() > 1 {
+        use resolve::Signature as _;
+        let mut visible = std::collections::BTreeMap::new();
+        candidates.retain(|signature| {
+            let key = (0..inputs.len()).map(|i| signature.input_type(i)).collect::<Vec<_>>();
+            *visible.entry(key).or_insert_with(|| signature.namespace()) == signature.namespace()
+        });
+    }
+    if let [Signature { candidate: Candidate::Builtin(proc), .. }] = candidates.as_slice() {
         if proc.implementation == Implementation::ReferentialTrigger {
             return Err(Diagnostic::error(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
@@ -873,7 +994,7 @@ pub(super) fn bind_function(
             ).into());
         }
     }
-    let allow_type_name = syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
+    let allow_type_name = !named && !explicit && syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
     let resolved = resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates)
         .map_err(|error| resolution_error(error, CallName::Function(name), &inputs))?;
     let selected = match resolved {
@@ -885,9 +1006,11 @@ pub(super) fn bind_function(
         }
         FunctionMatch::Routine(selected) => selected,
     };
-    let routine = match selected.routine.0 {
-        Candidate::Builtin(routine) => routine,
-        Candidate::Sql(def) => return sql_call(catalog, def, values).map(BoundCall::Scalar),
+    let routine = match &selected.routine.candidate {
+        Candidate::Builtin(routine) => *routine,
+        Candidate::Sql(def) => {
+            return selected.routine.bind(catalog, def, values).map(BoundCall::Scalar);
+        }
     };
     if routine.kind == ProcedureKind::Procedure {
         return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());

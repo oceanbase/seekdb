@@ -23,7 +23,7 @@ pub struct FunctionDefinition {
     pub standard: bool,
     pub atomic: bool,
     pub args: Vec<SqlType>,
-    pub names: Vec<String>,
+    pub parameters: Vec<(char, String, Oid)>,
     pub result: sql_types::SqlType,
     pub plpgsql: bool,
     pub strict: bool,
@@ -59,7 +59,8 @@ impl CatalogEdit<'_> {
         }
         if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
                 !def.plpgsql || def.returns_set == outputs.is_empty() || def.volatility != Volatility::Volatile || !def.notices.is_empty()))
-            || def.args.len() != def.names.len()
+            || def.parameters.iter().filter(|(mode, ..)| *mode != 'o')
+                .map(|(_, _, ty)| *ty).ne(def.args.iter().map(SqlType::oid))
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
             || def
@@ -99,6 +100,9 @@ impl CatalogEdit<'_> {
             Some(old) => old.oid,
             None => w.oid()?,
         };
+        let detailed = def.parameters.iter().any(|(mode, ..)| *mode != 'i');
+        let variadic = def.parameters.iter().find(|(mode, ..)| *mode == 'v')
+            .and_then(|(_, _, ty)| ty.array_element()).unwrap_or(Oid::INVALID);
         let mut row = Proc {
             oid,
             proname: name.table.into(),
@@ -107,13 +111,15 @@ impl CatalogEdit<'_> {
             prolang: if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
-            provariadic: Oid::INVALID,
+            provariadic: variadic,
             proargtypes: signature,
-            proargnames: def
-                .names
-                .iter()
-                .any(|s| !s.is_empty())
-                .then(|| sql_types::postgres::encode_text_array(def.names)),
+            proallargtypes: detailed.then(|| sql_types::postgres::encode_text_array(
+                def.parameters.iter().map(|(_, _, ty)| ty.0.to_string()))),
+            proargmodes: detailed.then(|| sql_types::postgres::encode_text_array(
+                def.parameters.iter().map(|(mode, ..)| mode.to_string()))),
+            proargnames: def.parameters.iter().any(|(_, name, _)| !name.is_empty())
+                .then(|| sql_types::postgres::encode_text_array(
+                    def.parameters.iter().map(|(_, name, _)| name.clone()))),
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
@@ -123,7 +129,11 @@ impl CatalogEdit<'_> {
         };
         let mut indexes = RecordIndexes::default();
         if let Some(old) = previous {
-            if old.proargnames.is_some() && old.proargnames != row.proargnames {
+            if old.prorettype == Oid::RECORD && old.outputs()? != row.outputs()? {
+                return Err(Error::InvalidFunctionReplacement("return type"));
+            }
+            if old.argument_names()?.iter().zip(row.argument_names()?)
+                .any(|(old, new)| !old.is_empty() && *old != new) {
                 return Err(Error::InvalidFunctionReplacement("name of input parameter"));
             }
             // Calls stored with omitted arguments load the new defaults.

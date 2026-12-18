@@ -693,7 +693,7 @@ impl Calls<'_> {
         arguments: &[ScalarValue],
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
-            (SessionFunction::Block { oid, returns_set: true, .. }, args) => {
+            (SessionFunction::Block { oid, .. }, args) => {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }

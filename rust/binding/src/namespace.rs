@@ -389,6 +389,10 @@ pub(crate) fn bind_outer_column(
         parent = current.namespace.query.and_then(|frame| frame.parent);
         levels += 1;
     }
+    // SQL function arguments are outside all query namespaces.
+    if let Some(parameter) = catalog.routine_argument(path) {
+        return Ok(Some(Expr::Parameter(parameter)));
+    }
     if qualified {
         return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context), None).into());
     }

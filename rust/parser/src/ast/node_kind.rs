@@ -43,6 +43,7 @@ pub enum NodeKind {
     CallName,
     CallArguments,
     AliasedArgument,
+    CallArgument,
     PercentileCont,
 
     Select,

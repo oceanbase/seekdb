@@ -423,10 +423,21 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
 fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.sql_type {
-        check_declaration(declaration)?;
+        if !sql_record(&item.expression, declaration) {
+            check_declaration(declaration)?;
+        }
         return Ok(ColumnDesc::new(declaration.clone(), item.expression.nullable()));
     }
     item.expression.projection_column().ok_or(LoweringError::Unsupported)
+}
+
+// A scalar, multi-OUT SQL call constructs the anonymous record using its
+// declared fields. Other uses of the record pseudo-type remain unsupported.
+fn sql_record(expr: &Expr, ty: &SqlType) -> bool {
+    ty.oid() == sql_types::Oid::RECORD
+        && matches!(expr, Expr::Call { sql: Some(def), .. }
+            if !def.returns_set && def.outputs.len() > 1
+                && matches!(def.body, query::FunctionBody::Query { .. }))
 }
 
 // A catalog declaration can be valid before its scalar kernel is installed.

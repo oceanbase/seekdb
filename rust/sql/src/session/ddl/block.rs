@@ -253,10 +253,6 @@ impl Session {
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
-        let owner = access.owner.ok_or_else(sql_error::unsupported)?;
-        if owner.is_read_only() {
-            return Err(super::TxFailure::ReadOnly.into());
-        }
         let depth = self.block_depth.get();
         if depth >= 16 {
             return Err(sql_error::Diagnostic::error(
@@ -266,7 +262,19 @@ impl Session {
             .into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let (source, names, def) = resolver.session_function(oid)?;
+        if matches!(def.body, query::FunctionBody::Query { .. }) {
+            let plan = self.routine_query(access, source.as_bytes(), &def.name, &names, &def.args,
+                def.result.oid(), &def.outputs)?;
+            let mut rows = self.execute_routine_query(access, plan, args, false)?;
+            let row = rows.pop().ok_or_else(sql_error::invalid_row)?;
+            let types = def.outputs.iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
+            return Ok(scalar::record::construct(row, &types)?);
+        }
+        let owner = access.owner.ok_or_else(sql_error::unsupported)?;
+        if owner.is_read_only() {
+            return Err(super::TxFailure::ReadOnly.into());
+        }
         let variables = block_parameters(resolver, &names, &def.args, args)?;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(owner)?.with_notice(&notice);
@@ -290,6 +298,31 @@ impl Session {
         Ok(output.bind()?.1)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn routine_query(
+        &self, access: &Access<'_>, source: &[u8], name: &str, names: &[String],
+        types: &[SqlType], result: Oid, outputs: &[(String, Oid)],
+    ) -> error::Result<crate::session::ReadPlan> {
+        let parsed = parse(source, self.compile_settings())?;
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        let plan = compile_read(access, query, Parameters::Routine { name, names, types })
+            .map_err(|err| parsed.locate(err))?;
+        let actual = plan.columns().iter().map(|col| col.descriptor.sql_type.oid());
+        let mismatch = if outputs.is_empty() {
+            actual.ne([result])
+        } else {
+            actual.ne(outputs.iter().map(|(_, ty)| *ty))
+        };
+        if mismatch {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_FUNCTION_DEFINITION,
+                format!("return type mismatch in function declared to return {}",
+                    access.resolver()?.format_type(result, None)?)).into());
+        }
+        Ok(plan)
+    }
+
     pub(in crate::session) fn block_rows(
         &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
@@ -300,7 +333,12 @@ impl Session {
             ).into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let (source, names, def) = resolver.session_function(oid)?;
+        if matches!(def.body, query::FunctionBody::Query { .. }) {
+            let plan = self.routine_query(access, source.as_bytes(), &def.name, &names, &def.args,
+                def.result.oid(), &def.outputs)?;
+            return self.execute_routine_query(access, plan, args, def.returns_set);
+        }
         let query::FunctionBody::Block { outputs, .. } = &def.body else {
             return Err(sql_error::invalid_row());
         };
@@ -321,12 +359,24 @@ impl Session {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
                 "structure of query does not match function result type").into());
         }
+        self.execute_routine_query(access, plan, &parameters, true)
+    }
+
+    fn execute_routine_query(
+        &self, access: &Access<'_>, plan: crate::session::ReadPlan, parameters: &[ScalarValue], set: bool,
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let depth = self.block_depth.get();
         let mut rows = Vec::new();
         self.block_depth.set(depth + 1);
         let result = functions::Calls::new(self, access).evaluate(|eval| {
-            plan.execute(&parameters, access, executor::ExecContext::default(), eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+            plan.execute(parameters, access, executor::ExecContext::default(), eval, |mut batches| {
+                let size = if set { NonZeroUsize::new(64).unwrap() } else { NonZeroUsize::MIN };
+                while let Some(batch) = batches.next_batch(size)? {
                     rows.extend(batch);
+                    if !set && !rows.is_empty() { break; }
+                }
+                if !set && rows.is_empty() {
+                    rows.push(vec![ScalarValue::NULL; plan.columns().len()]);
                 }
                 Ok(())
             })

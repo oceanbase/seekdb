@@ -116,7 +116,7 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    Block { oid: Oid, strict: bool, returns_set: bool },
+    Block { oid: Oid, strict: bool, returns_set: bool, columns: usize },
     ToJson(Option<Oid>),
     TrimBoth,
     TrimLeft,

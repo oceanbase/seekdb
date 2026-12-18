@@ -26,8 +26,9 @@ use ::sql_types::postgres::{
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Function {
     Procedure(ProcedureRef),
-    /// Store the supplied arity even though execution sees all arguments.
-    Sql { oid: Oid, supplied: usize },
+    /// Supplied prefix length before trailing defaults. A named call can
+    /// also omit defaulted arguments inside that prefix.
+    Sql { oid: Oid, supplied: usize, #[serde(default)] skipped: u128 },
     Field(usize),
     ArrayElement,
     ArrayMember,
@@ -64,6 +65,11 @@ pub struct SqlFunction {
     pub notices: Vec<FunctionNotice>,
     pub oid: Oid,
     pub args: Vec<sql_types::SqlType>,
+    pub name: String,
+    pub namespace: Oid,
+    pub names: Vec<String>,
+    pub variadic: Option<Oid>,
+    pub outputs: Vec<(String, Oid)>,
     pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
     pub returns_set: bool,
@@ -74,6 +80,8 @@ pub struct SqlFunction {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
+    /// Quoted SQL queries are analyzed again with the caller's snapshot.
+    Query { result: Oid },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
 }
@@ -82,7 +90,7 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Query { result } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
         }
     }
 }
@@ -162,8 +170,8 @@ impl crate::Expr {
             if let Some(Implementation::Session(f)) = function.implementation() {
                 return f.output_fields().to_vec();
             }
-            if let Some(FunctionBody::Block { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
-                return outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
+            if let Some(def) = sql {
+                return def.outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
             }
         }
         Vec::new()

@@ -207,6 +207,7 @@ macro_rules! field_type {
     (OptionalText) => {
         Some(Oid::TEXT)
     };
+    (OptionalCharArray) => { Some(Oid::CHAR_ARRAY) };
     (OptionalOidArray) => {
         Some(Oid::OID_ARRAY)
     };
@@ -244,6 +245,7 @@ macro_rules! stored {
     (OptionalName) => { Option<String> };
     (OptionalText) => { Option<String> };
     (OptionalBytes) => { Option<Vec<u8>> };
+    (OptionalCharArray) => { Option<String> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
     (OptionalInt2Vector) => { Option<String> };
@@ -843,6 +845,7 @@ relations! {
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, proargnames: OptionalArray, pronargdefaults: INT2,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
+        proallargtypes: OptionalOidArray, proargmodes: OptionalCharArray,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;

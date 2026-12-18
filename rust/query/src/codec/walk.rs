@@ -301,7 +301,7 @@ impl<C: Catalog> Context<'_, C> {
                     self.references.relations.entry(oid).or_default();
                 }
             }
-            Function::Sql { oid, supplied } => {
+            Function::Sql { oid, supplied, skipped } => {
                 // Scalar SQL bodies currently have a closed, builtin-only
                 // call graph. Check before loading to prevent cycles.
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
@@ -337,8 +337,28 @@ impl<C: Catalog> Context<'_, C> {
                     }
                     *operands = args.into();
                 }
+                // Keep a placeholder for each gap so later named arguments
+                // retain their positions when a replacement changes defaults.
+                if skipped != 0 {
+                    if supplied < 128 && skipped >> supplied != 0 { return Err(Error::InvalidDefinition); }
+                    for (index, operand) in operands[..supplied].iter_mut().enumerate() {
+                        if index < 128 && skipped & (1u128 << index) != 0 {
+                            let default = def.omitted_arguments(index).and_then(|d| d.first())
+                                .ok_or(Error::InvalidDefinition)?;
+                            if self.column_map.is_none() {
+                                *operand = match self.direction {
+                                    Direction::Store => Expr::Null,
+                                    Direction::Load => default.clone(),
+                                };
+                            }
+                        } else {
+                            self.expr(operand)?;
+                        }
+                    }
+                }
                 *sql = Some(def);
                 self.references.procedures.insert(oid);
+                if skipped != 0 { return Ok(&mut []); }
                 return Ok(&mut operands[..supplied]);
             }
             Function::Procedure(proc) => {

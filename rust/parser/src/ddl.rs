@@ -2590,7 +2590,7 @@ impl Node {
                 FunctionReference {
                     name: TableNameSyntax::from_relation(&target.children[0]),
                     args: (args.kind != Kind::Missing).then(||
-                        args.children.iter().map(|arg| &arg.children[0]).collect()),
+                        args.children.iter().filter(|arg| arg.value != 1).map(|arg| &arg.children[0]).collect()),
                 }
             }).collect()))
         } else if kind == "functions" {
@@ -2757,11 +2757,17 @@ pub struct FunctionSyntax<'a> {
     pub if_exists: bool,
 }
 
+pub struct FunctionParameter<'a> {
+    pub mode: char,
+    pub name: &'a [u8],
+    pub ty: &'a Node,
+    pub default: Option<&'a Node>,
+}
+
 pub struct SqlBodySyntax<'a> {
-    pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
-    pub outputs: Vec<(&'a [u8], &'a Node)>,
+    pub parameters: Vec<FunctionParameter<'a>>,
     pub replace: bool,
     pub strict: bool,
     pub language: Option<&'a [u8]>,
@@ -2795,16 +2801,18 @@ impl Node {
             alter_strict: (self.kind == Kind::AlterSqlFunction && self.children.len() == 2).then_some(self.value != 0),
             set_schema: (self.kind == Kind::AlterSqlFunction && self.children.len() == 3).then(|| self.children[2].as_text()),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
-                defaults: self.children[1].children.iter().filter(|arg| arg.value == 0)
-                    .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
-                outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
-                    .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
+                parameters: self.children[1].children.iter().map(|arg| FunctionParameter {
+                    mode: ['i', 'o', 'b', 'v'][arg.value as usize],
+                    name: arg.children.get(1).map_or(&[][..], Node::as_text),
+                    ty: &arg.children[0],
+                    default: arg.children.get(2),
+                }).collect(),
                 replace: self.value & 64 != 0,
                 source: self.children[3].as_text(),
                 result: &self.children[2],

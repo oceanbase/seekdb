@@ -733,8 +733,28 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
             Expr::Call { function, operands, return_type: result, .. } => match function {
-                Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
-                    self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::Sql { oid, supplied, skipped } => {
+                    let p = self.resolver.reader.require::<Proc>(*oid)?;
+                    let names = p.argument_names()?;
+                    let mut args = Vec::new();
+                    let mut named = false;
+                    for (index, value) in operands.get(..*supplied).ok_or(Error::InvalidCatalog)?.iter().enumerate() {
+                        if index < 128 && skipped & (1u128 << index) != 0 {
+                            named = true;
+                            continue;
+                        }
+                        let mut arg = self.expr(value)?;
+                        if named {
+                            let name = names.get(index).ok_or(Error::InvalidCatalog)?;
+                            arg = format!("{} => {arg}", super::identifier::quote(name.clone()));
+                        }
+                        if p.provariadic != Oid::INVALID && index + 1 == p.pronargs as usize {
+                            arg.insert_str(0, "VARIADIC ");
+                        }
+                        args.push(arg);
+                    }
+                    format!("{}({})", self.resolver.function_label(*oid)?, args.join(", "))
+                }
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };

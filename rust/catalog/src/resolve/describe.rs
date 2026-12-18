@@ -219,27 +219,32 @@ impl Resolver<'_, '_> {
 
     pub fn function_arguments(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
-        let names = p.argument_names()?;
         let fields = match sql_types::postgres::routines::routine(oid).map(|r| r.implementation) {
             Some(sql_types::postgres::routines::Implementation::Session(f)) => f.output_fields(),
             _ => &[],
         };
         let mut args = Vec::new();
-        for arg in p.proargtypes.split_ascii_whitespace() {
-            let id = arg.parse().map_err(|_| Error::InvalidCatalog)?;
-            let ty = self.format_type(Oid(id), None)?;
-            args.push(match names.get(args.len()).filter(|n| !n.is_empty()) {
-                Some(n) => format!("{} {ty}", identifier::quote(n.clone())),
-                None => ty,
-            });
-        }
-        if p.provariadic != Oid::INVALID {
-            args.last_mut().ok_or(Error::InvalidCatalog)?.insert_str(0, "VARIADIC ");
-        }
         let (defaults, _) = self.parameter_defaults(&p)?;
-        for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
-            arg.push_str(" DEFAULT ");
-            arg.push_str(&self.render_function_expression(value, &[], 0)?);
+        let mut input = 0usize;
+        for (mode, name, oid) in p.parameters()? {
+            let prefix = match mode {
+                'o' => "OUT ",
+                'b' => "INOUT ",
+                'v' => "VARIADIC ",
+                _ if p.proargmodes.is_none() && p.provariadic != Oid::INVALID
+                    && input + 1 == p.pronargs as usize => "VARIADIC ",
+                _ => "",
+            };
+            let name = if name.is_empty() { name } else { format!("{} ", identifier::quote(name)) };
+            let mut arg = format!("{prefix}{name}{}", self.format_type(oid, None)?);
+            if mode != 'o' {
+                if let Some(index) = input.checked_sub(p.pronargs as usize - defaults.len()) {
+                    arg.push_str(" DEFAULT ");
+                    arg.push_str(&self.render_function_expression(&defaults[index], &[], 0)?);
+                }
+                input += 1;
+            }
+            args.push(arg);
         }
         for (name, ty) in fields {
             args.push(format!("OUT {name} {}", ty.display_name()));

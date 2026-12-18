@@ -73,6 +73,7 @@ pub enum ParameterLookup {
 pub use query::BoundParameter;
 
 pub trait ParameterFacts {
+    fn routine_argument(&self, _path: &[Node]) -> Option<query::BoundParameter> { None }
     fn parameter(&self, index: usize) -> ParameterLookup;
     fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate>;
 }

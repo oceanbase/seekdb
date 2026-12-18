@@ -639,6 +639,17 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 
+impl Node {
+    /// The expression, optional argument name and explicit VARIADIC marker.
+    pub fn call_argument(&self) -> (&Node, Option<&[u8]>, bool) {
+        if self.kind != Kind::CallArgument {
+            return (self, None, false);
+        }
+        let name = &self.children[1];
+        (&self.children[0], (name.kind != Kind::Missing).then(|| name.as_text()), self.value != 0)
+    }
+}
+
 /// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
 pub struct FunctionSyntax<'a> {
     pub qualifiers: &'a [Node],

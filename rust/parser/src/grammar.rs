@@ -629,7 +629,15 @@ peg::parser! {
             else { Err(diagnostics.record("invalid function name",crate::Span { start,end:parts[0].end },failure)) }
         }
         rule star() -> Node = start:position!() "*" end:position!() _ {? Node::new(Kind::Star, vec![]).expression(start, end) }
-        rule function_argument(level: usize) -> Node = value:expr(level)
+        rule function_argument(level: usize) -> Node
+            = enabled(mode.postgres) start:position!() variadic:kw("variadic")?
+                name:(name:ident() ("=>" / ":=") _ { Node::name(name) })?
+                enabled(variadic.is_some() || name.is_some()) value:expr(level) {
+                let end = value.end;
+                Node::new(Kind::CallArgument, vec![value, Node::optional(name)])
+                    .value(u64::from(variadic.is_some())).at(start, end)
+            }
+            / value:expr(level)
             alias:(enabled(!value.is_wildcard()) kw("as")? label:(name:ident() { Node::name(name) } / string()) { label })? {
                 match alias {
                     Some(alias) => { let (start,end)=(value.start,alias.end); Node::new(Kind::AliasedArgument,vec![value,alias]).at(start,end) },
@@ -2695,7 +2703,18 @@ peg::parser! {
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::optional(args)]))
             }
 
+        rule parameter_mode() -> u64
+            = kw("inout") { 2 } / kw("in") kw("out") { 2 } / kw("in") { 0 }
+            / kw("out") { 1 } / kw("variadic") { 3 }
+
         rule sql_argument() -> Node
+            = direction:parameter_mode() arg:parameter_type() { arg.value(direction) }
+            / name:ident() direction:parameter_mode() ty:data_type() {
+                Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)]).value(direction)
+            }
+            / parameter_type()
+
+        rule parameter_type() -> Node
             = name:ident() ty:data_type() &("," / ")" / "=" / kw("default")) { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
             / ty:data_type() { Node::new(Kind::FunctionArgument, vec![ty]) }
 
@@ -3040,9 +3059,8 @@ peg::parser! {
                 Ok(Node::new(kind,args).value(behavior))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
-                "(" _ args:((kw("out") name:ident() ty:data_type() {
-                    Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                "(" _ args:(input_parameter() ** ("," _)) ")" _
+                result:(kw("returns") set:kw("setof")? ty:data_type() { (set.is_some(),ty) })?
                 options:sql_function_option()* standard:standard_sql_body()? {?
                 let mut parallel = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
@@ -3061,7 +3079,8 @@ peg::parser! {
                     (None, Some(source)) => source,
                     _ => return Err("function body"),
                 };
-                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let (set,result) = result.unwrap_or_else(|| (false,Node::missing()));
+                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body,Node::optional(language)]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()

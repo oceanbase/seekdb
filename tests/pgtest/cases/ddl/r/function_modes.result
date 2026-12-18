@@ -1,0 +1,39 @@
+mode_in	mode_out	mode_both
+3	3	3
+b
+9
+x	b	y
+2	4	ok
+x	b	y
+3	8	ok
+mode_names	mode_names	mode_names
+7	8	9
+mode_names
+second
+mode_var	mode_var	mode_var
+2	5	7
+mode_var	mode_var
+3	2
+proname	pronargs	proargtypes	proargnames	proargmodes	proallargtypes	provariadic	prorettype	pronargdefaults
+mode_both	1	23	{a}	{b}	{23}	0	23	0
+mode_pair	2	23 23	{a,x,b,y}	{i,o,b,o}	{23,23,23,25}	0	2249	1
+mode_var	1	23	{x}	NULL	NULL	0	23	0
+mode_var	1	1007	{v}	{v}	{1007}	23	23	0
+args
+a integer, OUT x integer, INOUT b integer DEFAULT 4, OUT y text
+x	b	y
+3	7	new
+x	b	y
+6	7	new
+v
+11
+v
+12
+lookup_mode	lookup_mode	mode_pick	mode_pick
+15	2	3	4
+mode_conflict
+4
+x	y
+NULL	NULL
+mode_multi
+(1,"a,b")

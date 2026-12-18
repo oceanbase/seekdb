@@ -56,6 +56,10 @@ pub trait Signature: Clone {
     fn accepts(&self, count: usize) -> bool;
     fn input_type(&self, index: usize) -> Oid;
 
+    fn expands_variadic(&self) -> bool {
+        self.builtin().is_some_and(Routine::expands_variadic)
+    }
+
     fn category_type(&self, index: usize) -> Oid {
         self.input_type(index)
     }
@@ -226,9 +230,9 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
 
 fn hidden_by_fixed_signature<S: Signature>(routine: &S, candidates: &[S], arity: usize) -> bool {
     // A fixed signature hides an identical variadic expansion in the same namespace.
-    routine.builtin().is_some_and(Routine::expands_variadic)
+    routine.expands_variadic()
         && candidates.iter().any(|other| {
-            !other.builtin().is_some_and(Routine::expands_variadic)
+            !other.expands_variadic()
                 && other.accepts(arity)
                 && (0..arity).all(|index| other.input_type(index) == routine.input_type(index))
         })

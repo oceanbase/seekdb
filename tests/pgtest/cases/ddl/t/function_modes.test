@@ -1,0 +1,93 @@
+--disable_query_log
+CREATE FUNCTION mode_in(IN a int) RETURNS int LANGUAGE sql AS $$SELECT a+1$$;
+CREATE FUNCTION mode_out(a int, OUT b int) RETURNS int LANGUAGE sql AS $$SELECT a+1$$;
+CREATE FUNCTION mode_both(INOUT a int) LANGUAGE sql AS $$SELECT $1+1$$;
+SELECT mode_in(2), mode_out(2), mode_both(2);
+SELECT b FROM mode_out(8);
+CREATE FUNCTION mode_pair(IN a int, OUT x int, INOUT b int DEFAULT 4, OUT y text) LANGUAGE sql AS $$SELECT a,b,'ok'::text$$;
+SELECT * FROM mode_pair(a=>2);
+SELECT * FROM mode_pair(b:=8,a:=3);
+CREATE FUNCTION mode_names(a int, b int DEFAULT 2, c int DEFAULT 3) RETURNS int LANGUAGE sql AS $$SELECT a-b+c$$;
+SELECT mode_names(c=>4,a=>5), mode_names(8,c:=2), mode_names(b=>3,a=>9);
+CREATE FUNCTION mode_names(a text, b text) RETURNS text LANGUAGE sql AS $$SELECT b$$;
+SELECT mode_names(b=>'second'::text,a=>'first'::text);
+CREATE FUNCTION mode_var(VARIADIC v int[]) RETURNS int LANGUAGE sql AS $$SELECT v[1]$$;
+SELECT mode_var(2,3), mode_var(VARIADIC ARRAY[5,6]), mode_var(VARIADIC v=>ARRAY[7]);
+CREATE FUNCTION mode_var(x int) RETURNS int LANGUAGE sql AS $$SELECT x+1$$;
+SELECT mode_var(2),mode_var(2,3);
+SELECT proname,pronargs,proargtypes,proargnames,proargmodes,proallargtypes,provariadic,prorettype,pronargdefaults FROM pg_proc WHERE proname IN ('mode_pair','mode_both','mode_var') ORDER BY proname,provariadic;
+SELECT pg_get_function_arguments(oid) AS args FROM pg_proc WHERE proname='mode_pair';
+CREATE OR REPLACE FUNCTION mode_pair(IN a int, OUT x int, INOUT b int DEFAULT 7, OUT y text) LANGUAGE sql AS $$SELECT a+1,b,'new'::text$$;
+SELECT * FROM mode_pair(2);
+--error 42P13
+CREATE OR REPLACE FUNCTION mode_pair(IN a int, OUT z int, INOUT b int DEFAULT 4, OUT y text) LANGUAGE sql AS $$SELECT a,b,'bad'::text$$;
+--error 42P13
+CREATE OR REPLACE FUNCTION mode_pair(IN other int, OUT x int, INOUT b int DEFAULT 4, OUT y text) LANGUAGE sql AS $$SELECT other,b,'bad'::text$$;
+--error 42P13
+CREATE FUNCTION mode_bad(a int,a int) RETURNS int LANGUAGE sql AS $$SELECT a$$;
+--error 42P13
+CREATE FUNCTION mode_bad(OUT a int,OUT a int) LANGUAGE sql AS $$SELECT 1,2$$;
+--error 42P13
+CREATE FUNCTION mode_bad(VARIADIC v int) RETURNS int LANGUAGE sql AS $$SELECT v$$;
+--error 42P13
+CREATE FUNCTION mode_bad(VARIADIC v int[], x int) RETURNS int LANGUAGE sql AS $$SELECT x$$;
+--error 42P13
+CREATE FUNCTION mode_bad(x int DEFAULT 1, y int) RETURNS int LANGUAGE sql AS $$SELECT x$$;
+--error 42P13
+CREATE FUNCTION mode_bad(OUT y int DEFAULT 1) LANGUAGE sql AS $$SELECT 1$$;
+--error 42P13
+CREATE FUNCTION mode_bad(OUT y int) RETURNS text LANGUAGE sql AS $$SELECT 1$$;
+--error 42P13
+CREATE FUNCTION mode_bad(OUT x int,OUT y int) LANGUAGE sql AS $$SELECT 1$$;
+--error 42601
+SELECT mode_names(a=>2,3);
+--error 42601
+SELECT mode_names(a=>2,a=>3);
+--error 42883
+SELECT mode_names(2,a=>3);
+--error 42883
+SELECT mode_var();
+--error 42883
+SELECT mode_var(v=>2);
+--error 42883
+SELECT mode_pair(x=>1);
+--error 42723
+CREATE FUNCTION mode_out(int, OUT z text) LANGUAGE sql AS $$SELECT 'bad'::text$$;
+--kill
+--start
+SELECT * FROM mode_pair(5);
+DROP FUNCTION mode_in(IN int);
+DROP FUNCTION mode_out(int,OUT int);
+DROP FUNCTION mode_both(INOUT int);
+DROP FUNCTION mode_pair(int,int);
+DROP FUNCTION mode_names(int,int,int);
+DROP FUNCTION mode_names(text,text);
+DROP FUNCTION mode_var(int);
+DROP FUNCTION mode_var(VARIADIC int[]);
+CREATE FUNCTION lookup_mode(a int, b int DEFAULT 4, c int DEFAULT 8) RETURNS int LANGUAGE SQL AS 'SELECT a+b+c';
+CREATE VIEW mode_view AS SELECT lookup_mode(1,c=>6) AS v;
+SELECT * FROM mode_view;
+CREATE OR REPLACE FUNCTION lookup_mode(a int, b int DEFAULT 5, c int DEFAULT 8) RETURNS int LANGUAGE SQL AS 'SELECT a+b+c';
+SELECT * FROM mode_view;
+CREATE SCHEMA mode_first;
+CREATE FUNCTION mode_first.lookup_mode(aa int,bb int DEFAULT 2,cc int DEFAULT 3) RETURNS int LANGUAGE SQL AS 'SELECT aa';
+CREATE FUNCTION mode_first.mode_pick(VARIADIC v int[]) RETURNS int LANGUAGE SQL AS 'SELECT v[1]';
+CREATE FUNCTION public.mode_pick(x int) RETURNS int LANGUAGE SQL AS 'SELECT x+1';
+SET search_path=mode_first,public;
+SELECT lookup_mode(a=>2),lookup_mode(aa=>2),mode_pick(3),public.mode_pick(3);
+RESET search_path;
+DROP VIEW mode_view;
+DROP FUNCTION lookup_mode(int,int,int);
+DROP FUNCTION mode_first.lookup_mode(int,int,int);
+DROP FUNCTION mode_first.mode_pick(int[]);
+DROP FUNCTION public.mode_pick(int);
+DROP SCHEMA mode_first;
+CREATE FUNCTION mode_conflict("aA" int, "bb" int) RETURNS int LANGUAGE SQL AS 'SELECT $1-$2';
+SELECT mode_conflict(bb=>5,"aA"=>9);
+--error 42883
+SELECT mode_conflict(bb=>5,aa=>9);
+DROP FUNCTION mode_conflict(int,int);
+CREATE FUNCTION mode_multi(a int, OUT x int, OUT y text) LANGUAGE sql STRICT AS $$SELECT a, 'a,b'::text$$;
+SELECT * FROM mode_multi(NULL);
+SELECT mode_multi(1);
+DROP FUNCTION mode_multi(int);
