@@ -1097,6 +1097,7 @@ pub(crate) fn drop_relations(node: &Node) -> &[Node] {
         list(node, Kind::TableList)
     }
 }
+#[derive(Clone, Copy)]
 pub struct TableNameSyntax<'a> {
     pub table: &'a Node,
     pub schema: Option<&'a Node>,

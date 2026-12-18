@@ -726,6 +726,35 @@ pub enum NodeKind {
     Revoke,
     RevokeAll,
     ShowGrants,
+    // PostgreSQL data control language. The MySQL account rules keep their
+    // own shapes; the two privilege models never share a node.
+    PgCreateRole,
+    PgAlterRole,
+    PgDropRole,
+    PgGrantRole,
+    PgRevokeRole,
+    PgGrant,
+    PgRevoke,
+    PgAlterDefaultPrivileges,
+    /// `SET ROLE name`, `SET ROLE NONE` or `RESET ROLE`.
+    PgSetRole,
+    /// `SET SESSION AUTHORIZATION name`, `... DEFAULT` or `RESET SESSION AUTHORIZATION`.
+    PgSetSessionAuthorization,
+    /// A role reference; the text is the role name.
+    PgRole,
+    /// The `PUBLIC` grantee.
+    PgPublic,
+    /// A `CREATE`/`ALTER ROLE` option; the text names it and the value
+    /// carries boolean options.
+    PgRoleOption,
+    PgRoleList,
+    PgGrantees,
+    /// Object names of a `GRANT`/`REVOKE`; the value is the object kind.
+    PgPrivilegeTarget,
+    PgGrantedBy,
+    PgCascade,
+    PgForRole,
+    PgInSchemas,
     Prepare,
     Execute,
     Deallocate,

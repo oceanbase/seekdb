@@ -33,6 +33,7 @@ mod inspect;
 pub use inspect::embedded_sql_references;
 mod lex;
 mod node;
+pub mod pg_dcl;
 pub mod numeric;
 mod parser;
 pub mod query;
