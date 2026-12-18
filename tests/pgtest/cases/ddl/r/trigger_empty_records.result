@@ -1,0 +1,10 @@
+k	v
+90	NULL
+k	v
+k	v
+90	NULL
+op	image	isempty	fullrow
+INSERT	(90,)	f	f
+DELETE	(,)	t	f
+count
+0

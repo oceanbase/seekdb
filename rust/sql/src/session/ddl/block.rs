@@ -33,6 +33,9 @@ enum Datum {
     Row(Vec<(String, SqlType, Datum)>),
     // A missing transition row is SQL NULL, but its fields remain addressable.
     AbsentRow(Vec<(String, SqlType, Datum)>),
+    // Explicit assignment of SQL NULL discards the record descriptor.
+    // Retain the target layout only to bind a later whole-row assignment.
+    UnassignedRow(Vec<(String, SqlType, Datum)>),
 }
 
 impl Datum {
@@ -138,7 +141,7 @@ impl Datum {
 
     fn fields(&self, resolver: Resolver<'_, '_>) -> error::Result<Vec<(String, &Self)>> {
         match self {
-            Self::Row(fields) => Ok(fields.iter().map(|(n, _, v)| (n.clone(), v)).collect()),
+            Self::Row(fields) | Self::AbsentRow(fields) => Ok(fields.iter().map(|(n, _, v)| (n.clone(), v)).collect()),
             Self::Named(oid, fields) => Ok(resolver
                 .composite_slots(*oid)?
                 .into_iter()
@@ -153,7 +156,7 @@ impl Datum {
 
     fn display(&self, resolver: Resolver<'_, '_>) -> error::Result<String> {
         match self {
-            Self::Null | Self::AbsentRow(_) => Ok("<NULL>".into()),
+            Self::Null | Self::AbsentRow(_) | Self::UnassignedRow(_) => Ok("<NULL>".into()),
             Self::Text(s) => Ok(s.clone()),
             _ => {
                 let mut out = vec![b'('];
@@ -189,6 +192,7 @@ enum SqlSite<'a> {
     Execute(usize, &'a [u8]),
     Perform(usize, &'a [u8]),
     Assignment(parser::Span),
+    Return(usize, &'a [u8]),
 }
 
 #[derive(Default)]
@@ -216,6 +220,7 @@ impl BlockFrame<'_> {
             SqlSite::Statement(pos, sql) => (pos, sql, "SQL statement", "SQL statement"),
             SqlSite::Execute(pos, sql) => (pos, sql, "EXECUTE", "SQL statement"),
             SqlSite::Perform(pos, sql) => (pos, sql, "PERFORM", "SQL statement"),
+            SqlSite::Return(pos, sql) => (pos, sql, "RETURN", "PL/pgSQL expression"),
             SqlSite::Assignment(span) => (span.start, &function.body[span.start..span.end], "assignment", "PL/pgSQL assignment"),
         };
         let sql = String::from_utf8_lossy(sql.trim_ascii_end());
@@ -293,7 +298,7 @@ impl Variable {
     }
 
     fn accepts_row(&self) -> bool {
-        self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_) | Datum::Named(..))
+        self.tableoid.is_some() || self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_) | Datum::Named(..))
     }
 
     // Preserve the physical slots of a named record until a write needs a
@@ -338,7 +343,7 @@ impl Variable {
             }
         }
         let valid = match &value {
-            Datum::Void | Datum::AbsentRow(_) | Datum::ReturnedRow { .. } => false,
+            Datum::Void | Datum::AbsentRow(_) | Datum::UnassignedRow(_) | Datum::ReturnedRow { .. } => false,
             Datum::Null => true,
             Datum::Row(_) => self.ty == Oid::RECORD,
             Datum::Named(oid, _) => self.ty == *oid || self.ty == Oid::RECORD,
@@ -356,12 +361,26 @@ impl Variable {
     }
 }
 
+fn unassigned_record(name: &str) -> error::Error {
+    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+        format!(r#"record "{name}" is not assigned yet"#));
+    report.detail = Some("The tuple structure of a not-yet-assigned record is indeterminate.".into());
+    report.into()
+}
+
 impl BlockFrame<'_> {
     fn assign_field(
         &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, value: Datum,
     ) -> error::Result<()> {
         let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
         variable.prepare_fields(resolver)?;
+        if let Datum::AbsentRow(fields) = &mut variable.value {
+            variable.value = Datum::Row(std::mem::take(fields));
+            variable.tableoid = Some(Oid::INVALID);
+        }
+        if matches!(variable.value, Datum::UnassignedRow(_)) {
+            return Err(unassigned_record(name));
+        }
         let Datum::Row(fields) = &mut variable.value else {
             return Err(sql_error::unsupported());
         };
@@ -387,12 +406,17 @@ impl BlockFrame<'_> {
         if matches!(name, "old" | "new") && self.variables.contains_key("tg_op") {
             // Assign by position. A replacement must supersede any earlier
             // field assignment, including when the query returned no rows.
-            let variable = self.variables.get(name).ok_or_else(sql_error::syntax)?;
-            let names = variable.value.fields(resolver)?.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
-            let fields = match value {
-                Datum::Null => Vec::new(),
-                _ => value.fields(resolver)?,
-            };
+            let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+            let (Datum::Row(target) | Datum::AbsentRow(target) | Datum::UnassignedRow(target))
+                = &mut variable.value else { return Err(sql_error::invalid_row()) };
+            if matches!(value, Datum::Null) {
+                self.changes.remove(name);
+                variable.value = Datum::UnassignedRow(std::mem::take(target));
+                return Ok(());
+            }
+            let names = target.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>();
+            variable.value = Datum::Row(std::mem::take(target));
+            let fields = value.fields(resolver)?;
             let mut fields = fields.into_iter();
             for field in names {
                 let datum = fields.next().map_or(Datum::Null, |(_, v)| v.clone());
@@ -467,11 +491,16 @@ impl Session {
         enum Local<'a> {
             Datum(Oid, &'a Datum),
             TableOid(Option<Oid>),
+            Unassigned(&'a str),
         }
         for (name, var) in variables {
             if let Some(oid) = var.tableoid {
                 names.push(LocalName::System(name, "tableoid"));
-                locals.push(Local::TableOid((!matches!(var.value, Datum::AbsentRow(_))).then_some(oid)));
+                locals.push(match var.value {
+                    Datum::AbsentRow(_) => Local::TableOid(None),
+                    Datum::UnassignedRow(_) => Local::Unassigned(name),
+                    _ => Local::TableOid(Some(oid)),
+                });
             }
             if let Datum::Named(oid, values) = &var.value {
                 names.push(LocalName::Record(name));
@@ -482,14 +511,16 @@ impl Session {
                         locals.push(Local::Datum(ty.oid(), values.get(i).unwrap_or(&Datum::Null)));
                     }
                 }
-            } else if let Datum::Row(fields) | Datum::AbsentRow(fields) = &var.value {
+            } else if let Datum::Row(fields) | Datum::AbsentRow(fields) | Datum::UnassignedRow(fields) = &var.value {
                 if var.ty != Oid::RECORD {
                     names.push(LocalName::Record(name));
                     locals.push(Local::Datum(var.ty, &var.value));
                 }
                 for (field, ty, value) in fields {
                     names.push(LocalName::Field(name, field));
-                    locals.push(Local::Datum(ty.oid(), value));
+                    locals.push(if matches!(var.value, Datum::UnassignedRow(_)) {
+                        Local::Unassigned(name)
+                    } else { Local::Datum(ty.oid(), value) });
                 }
             } else if var.ty.as_builtin().is_some_and(|ty| !ty.pseudo()) {
                 names.push(LocalName::Value(name));
@@ -501,6 +532,7 @@ impl Session {
         for index in parsed.bind_locals(&names)? {
             let (oid, value) = match locals[index] {
                 Local::Datum(ty, value) => (ty, value),
+                Local::Unassigned(name) => return Err(unassigned_record(name)),
                 Local::TableOid(oid) => {
                     types.push(Some(sql_types::Oid::OID.sql_type()));
                     parameters.push(oid.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())));
@@ -508,9 +540,9 @@ impl Session {
                 }
             };
             let (ty, value) = match value {
-                Datum::Named(..) | Datum::Row(_) | Datum::AbsentRow(_) => {
+                Datum::Named(..) | Datum::Row(_) | Datum::AbsentRow(_) | Datum::UnassignedRow(_) => {
                     let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
-                    let raw = if matches!(value, Datum::AbsentRow(_)) {
+                    let raw = if matches!(value, Datum::AbsentRow(_) | Datum::UnassignedRow(_)) {
                         ScalarValue::NULL
                     } else {
                         ScalarValue::from_bytes(&ty, value.display(resolver)?.as_bytes()).map_err(|_| sql_error::invalid_row())?
@@ -788,7 +820,7 @@ impl Session {
             return Err(error.into());
         };
         if !trigger.row_level() {
-            if !matches!(returned, Datum::Null | Datum::ReturnedRow { .. }) {
+            if !matches!(returned, Datum::Null) {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::TRIGGER_PROTOCOL_VIOLATED,
                     "statement trigger's function must return null value").into());
             }
@@ -798,8 +830,10 @@ impl Session {
             Datum::ReturnedRow { .. } if trigger.timing() == TriggerTiming::After => Ok(Returned::Null),
             Datum::ReturnedRow { old: restore, changes } => {
                 if changes.is_empty() { return Ok(if restore { Returned::Old } else { Returned::New }); }
-                let Some(input) = (if restore { old } else { new }) else { return Ok(Returned::Null) };
-                let mut candidate = input.to_vec();
+                let input = if restore { old } else { new };
+                let mut candidate = input.map_or_else(
+                    || vec![ScalarValue::NULL; table.columns().len()], <[_]>::to_vec,
+                );
                 for (name, value) in changes {
                     let slot = table.columns().iter()
                         .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
@@ -1127,7 +1161,8 @@ impl Session {
                 BlockStatement::AssignField { span, name, field, query } => {
                     let value = self.block_query(&access, query, frame, control)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
-                    frame.assign_field(resolver, name, field, value)?;
+                    frame.assign_field(resolver, name, field, value)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
                 }
                 BlockStatement::Read { span, name, query } => {
                     let value = self.block_query(&access, query, frame, control)
@@ -1209,7 +1244,9 @@ impl Session {
                 BlockStatement::ReturnRow { old } => {
                     let name = if *old { "old" } else { "new" };
                     let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
-                    return Ok(Some(if frame.variables.contains_key("tg_op") {
+                    return Ok(Some(if matches!(value.value, Datum::AbsentRow(_) | Datum::UnassignedRow(_)) {
+                        Datum::Null
+                    } else if frame.variables.contains_key("tg_op") {
                         Datum::ReturnedRow {
                             old: *old, changes: frame.changes.remove(name).unwrap_or_default(),
                         }
@@ -1219,7 +1256,9 @@ impl Session {
                 }
                 BlockStatement::ReturnQuery(_) | BlockStatement::ReturnNext(_) => return Err(sql_error::unsupported()),
                 BlockStatement::Return { offset, query } => {
-                    let value = self.block_query(&access, query, frame, control)?;
+                    let value = self.block_query(&access, query, frame, control).map_err(|err| {
+                        frame.sql_error(err, SqlSite::Return(*offset, query.strip_prefix(b"SELECT ").unwrap_or(query)))
+                    })?;
                     if frame.variables.contains_key("tg_op") && matches!(value, Datum::Text(_)) {
                         let mut error = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
                             "cannot return non-composite value from function returning composite type");
