@@ -1,0 +1,92 @@
+src/oblib/lib/allocator/ob_fifo_allocator.h
+  h_a1f5dc757e55fc 20,22
+src/oblib/lib/charset/ob_mysql_global.h
+  h_a1f5dc757e55fc 68-70
+src/oblib/lib/hash/ob_hashmap.h
+  h_a1f5dc757e55fc 24,26
+src/oblib/lib/hash/ob_hashset.h
+  h_a1f5dc757e55fc 23,25
+src/oblib/lib/hash/ob_hashtable.h
+  h_a1f5dc757e55fc 23,25
+src/oblib/lib/hash/ob_hashutils.h
+  h_a1f5dc757e55fc 25,27-31,154-158,166,169,176,237,239,251,263,266-294,326,328-356,367,369-381,392,394,479,606,608,624-642,663,703,711,776-778,780,808-819,830-842,853
+src/oblib/lib/list/ob_list.h
+  h_a1f5dc757e55fc 23,25
+src/oblib/lib/lock/cond.cpp
+  h_a1f5dc757e55fc 24-45,99
+src/oblib/lib/lock/cond.h
+  h_a1f5dc757e55fc 19-22,24,86-88,91,98-113,125
+src/oblib/lib/lock/mutex.cpp
+  h_a1f5dc757e55fc 7-47,51,149
+src/oblib/lib/lock/mutex.h
+  h_a1f5dc757e55fc 20-22,24,58-60,62,67-69,71
+src/oblib/lib/lock/ob_mutex.h
+  h_a1f5dc757e55fc 55-58,108
+src/oblib/lib/lock/ob_rwlock.cpp
+  h_a1f5dc757e55fc 23-73,129-130
+src/oblib/lib/lock/ob_rwlock.h
+  h_a1f5dc757e55fc 20,22,31-35,40-49,81,87,93,99,110
+src/oblib/lib/lock/ob_spin_lock.h
+  h_a1f5dc757e55fc 19,21
+src/oblib/lib/lock/ob_spin_rwlock.h
+  h_a1f5dc757e55fc 22,24
+src/oblib/lib/lock/ob_thread_cond.cpp
+  h_a1f5dc757e55fc 34-43,59,71-76,92,105-114,119,121-133
+src/oblib/lib/lock/ob_thread_cond.h
+  h_a1f5dc757e55fc 20-23,25,57-63,67,78-82,86,102-106,110,121-125,129,135-138,141
+src/oblib/lib/ob_define.h
+  h_a1f5dc757e55fc 120,123-127,2001-2010,2022
+src/oblib/lib/oblog/ob_warning_buffer.h
+  h_a1f5dc757e55fc 24,26
+src/oblib/lib/profile/ob_trace_id.h
+  h_a1f5dc757e55fc 20,22
+src/oblib/lib/task/ob_timer_service.h
+  h_a1f5dc757e55fc 20,22
+src/oblib/lib/thread/ob_dedup_queue.h
+  h_a1f5dc757e55fc 209-213,215,234-236,238
+src/oblib/lib/thread/ob_queue_thread.cpp
+  h_a1f5dc757e55fc 27-29,34,39,42,49-52,56,63-68,78
+src/oblib/lib/thread/ob_queue_thread.h
+  h_a1f5dc757e55fc 19-22,47-50,53
+src/oblib/lib/thread/ob_reentrant_thread.h
+  h_a1f5dc757e55fc 20,22
+src/oblib/lib/thread/ob_thread_hook.cpp
+  h_a1f5dc757e55fc 24-26,131-148,155,174
+src/oblib/lib/thread/thread.cpp
+  h_a1f5dc757e55fc 21,23,51,76-100,140,174-182,184,193,199,209,227,229-231,253,307-317
+src/oblib/lib/thread/thread.h
+  h_a1f5dc757e55fc 21,23,30,108-113,119-123,125
+src/oblib/lib/thread_local/ob_tsi_utils.cpp
+  h_a1f5dc757e55fc 19,31-65,98,101-103,105
+src/oblib/lib/time/ob_clock_generator.h
+  h_a1f5dc757e55fc 21,23
+src/oblib/lib/utility/ob_common_utility.cpp
+  h_a1f5dc757e55fc 21-23,25,166-188,210-226,247
+src/oblib/lib/utility/ob_platform_utils.h
+  h_a1f5dc757e55fc 46,48-51,159-227,459,491
+src/oblib/lib/utility/ob_print_utils.h
+  h_a1f5dc757e55fc 419,441-448
+src/oblib/lib/utility/utility.cpp
+  h_a1f5dc757e55fc 443-449,479,482,497,500
+src/observer/ob_signal_handle.cpp
+  h_a1f5dc757e55fc 57,60
+src/observer/ob_signal_handle.h
+  h_a1f5dc757e55fc 20,22,69,71-73,93-94,96
+src/observer/omt/ob_th_worker.h
+  h_a1f5dc757e55fc 20,22
+src/share/schema/ob_multi_version_schema_service.cpp
+  h_a1f5dc757e55fc 82,85,90,93,141,143-145,150,152-154,172-174,176
+src/share/schema/ob_multi_version_schema_service.h
+  h_a1f5dc757e55fc 20-23,25,91-94,97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec71a517afaef03fb1f386f6771fc833f93ab1cc",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

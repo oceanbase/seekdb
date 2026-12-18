@@ -1,0 +1,185 @@
+tests/mysqltest/cases/fts_index/r/bug2024081200104098182.result
+  s_712d9e8f5b2d61::t_71e4ab244f2f37 1-29
+tests/mysqltest/cases/fts_index/r/bug2024111500105124155.result
+  s_712d9e8f5b2d61::t_a38081bbd1efb9 1-23
+tests/mysqltest/cases/fts_index/r/fts_boolean_mode.result
+  s_712d9e8f5b2d61::t_ecbb90a92162b0 1-826
+tests/mysqltest/cases/fts_index/r/fts_boolean_mode_nobatch.result
+  s_712d9e8f5b2d61::t_e7f0543a4f49eb 1-697
+tests/mysqltest/cases/fts_index/r/fts_es_match.result
+  s_712d9e8f5b2d61::t_f0d6ff80ae7d34 1-763
+tests/mysqltest/cases/fts_index/r/fts_phrase_query.result
+  s_712d9e8f5b2d61::t_68d2916c38ae81 1-373
+tests/mysqltest/cases/fts_index/r/fts_refresh_table.result
+  s_712d9e8f5b2d61::t_15d8456dabd8ac 1-50
+tests/mysqltest/cases/fts_index/r/functional_lookup.result
+  s_712d9e8f5b2d61::t_18760337092a58 1-3016
+tests/mysqltest/cases/fts_index/r/functional_lookup_nobatch.result
+  s_712d9e8f5b2d61::t_c2637aa375eb80 1-1453
+tests/mysqltest/cases/fts_index/r/functional_lookup_with_partition_table.result
+  s_712d9e8f5b2d61::t_7b3ef5ce067e75 1-3616
+tests/mysqltest/cases/fts_index/r/functional_lookup_with_partition_table_nobatch.result
+  s_712d9e8f5b2d61::t_1223ceec284036 1-2256
+tests/mysqltest/cases/fts_index/r/general_query.result
+  s_712d9e8f5b2d61::t_aae7c3128b29fb 1-2997
+tests/mysqltest/cases/fts_index/r/partitioned_simple_query_taat.result
+  s_712d9e8f5b2d61::t_a28f4e6f4ebbe3 1-433
+tests/mysqltest/cases/fts_index/r/sst_endkey_merge_heap.result
+  s_712d9e8f5b2d61::t_e15c574d686821 1-123
+tests/mysqltest/cases/fts_index/t/bug2024081200104098182.test
+  s_712d9e8f5b2d61::t_ad1064e95c1799 1-45
+tests/mysqltest/cases/fts_index/t/bug2024111500105124155.test
+  s_712d9e8f5b2d61::t_210cb6f13eea77 1-43
+tests/mysqltest/cases/fts_index/t/fts_boolean_mode.test
+  s_712d9e8f5b2d61::t_f3cd1e5835613e 1-185
+tests/mysqltest/cases/fts_index/t/fts_boolean_mode_nobatch.test
+  s_712d9e8f5b2d61::t_beb2785ca028ef 1-136
+tests/mysqltest/cases/fts_index/t/fts_es_match.test
+  s_712d9e8f5b2d61::t_f990374e2f3085 1-482
+tests/mysqltest/cases/fts_index/t/fts_phrase_query.test
+  s_712d9e8f5b2d61::t_dd9026e457d79f 1-91
+tests/mysqltest/cases/fts_index/t/fts_refresh_table.test
+  s_712d9e8f5b2d61::t_5d5f374c003435 1-128
+tests/mysqltest/cases/fts_index/t/functional_lookup.test
+  s_712d9e8f5b2d61::t_092e6409c17eb5 1-563
+tests/mysqltest/cases/fts_index/t/functional_lookup_nobatch.test
+  s_712d9e8f5b2d61::t_df0f2f65a3d561 1-266
+tests/mysqltest/cases/fts_index/t/functional_lookup_with_partition_table.test
+  s_712d9e8f5b2d61::t_57f85db49568c3 1-417
+tests/mysqltest/cases/fts_index/t/functional_lookup_with_partition_table_nobatch.test
+  s_712d9e8f5b2d61::t_4c3fe0f37d4752 1-263
+tests/mysqltest/cases/fts_index/t/general_query.test
+  s_712d9e8f5b2d61::t_84c6bff1e5d543 1-334
+tests/mysqltest/cases/fts_index/t/partitioned_simple_query_taat.test
+  s_712d9e8f5b2d61::t_3751528fa9475c 1-233
+tests/mysqltest/cases/fts_index/t/sst_endkey_merge_heap.test
+  s_712d9e8f5b2d61::t_80e5f84428d4ba 1-133
+tests/mysqltest/cases/geometry/r/geometry_srs_cache_mysql.result
+  s_712d9e8f5b2d61::t_807f1daef8bfa4 1-15855
+tests/mysqltest/cases/geometry/r/st_pointonsurface_mysql.result
+  s_712d9e8f5b2d61::t_c6ff536fa6e553 1-365
+tests/mysqltest/cases/geometry/t/geometry_srs_cache_mysql.test
+  s_712d9e8f5b2d61::t_d52d652dc598bf 1-276
+tests/mysqltest/cases/geometry/t/st_pointonsurface_mysql.test
+  s_712d9e8f5b2d61::t_dbe8c7dd2ded0b 1-238
+tests/mysqltest/cases/gis_sqlqa/r/gis_func1_mysql.result
+  s_712d9e8f5b2d61::t_56a2658f8a92eb 1-4627
+tests/mysqltest/cases/gis_sqlqa/r/gis_select_mysql.result
+  s_712d9e8f5b2d61::t_fc3d353a0937ee 1-11894
+tests/mysqltest/cases/gis_sqlqa/t/gis_func1_mysql.test
+  s_712d9e8f5b2d61::t_5588d973137b8d 1-1621
+tests/mysqltest/cases/gis_sqlqa/t/gis_select_mysql.test
+  s_712d9e8f5b2d61::t_6e30cdbdbbb9a0 1-497
+tests/mysqltest/cases/hybrid_search/r/dbms_hybrid_search_get_sql.result
+  s_712d9e8f5b2d61::t_f48117f32f80b9 1-2810
+tests/mysqltest/cases/hybrid_search/r/dbms_hybrid_search_mysql.result
+  s_712d9e8f5b2d61::t_55aa5d285b300e 1-8653
+tests/mysqltest/cases/hybrid_search/r/dbms_hybrid_search_mysql_heap.result
+  s_712d9e8f5b2d61::t_49010780d67a95 1-8476
+tests/mysqltest/cases/hybrid_search/r/dbms_hybrid_search_mysql_pk_heap.result
+  s_712d9e8f5b2d61::t_71dec43059b6cf 1-8480
+tests/mysqltest/cases/hybrid_search/t/dbms_hybrid_search_get_sql.test
+  s_712d9e8f5b2d61::t_a7a1bc73faab8f 1-1878
+tests/mysqltest/cases/hybrid_search/t/dbms_hybrid_search_mysql.test
+  s_712d9e8f5b2d61::t_acb636e35727da 1-3132
+tests/mysqltest/cases/hybrid_search/t/dbms_hybrid_search_mysql_heap.test
+  s_712d9e8f5b2d61::t_f6d0e2b49480f9 1-3148
+tests/mysqltest/cases/hybrid_search/t/dbms_hybrid_search_mysql_pk_heap.test
+  s_712d9e8f5b2d61::t_ff0ccf614caacf 1-3150
+tests/mysqltest/cases/index_merge/r/fts_index.result
+  s_712d9e8f5b2d61::t_575cfee73f3141 1-1886
+tests/mysqltest/cases/index_merge/t/fts_index.test
+  s_712d9e8f5b2d61::t_ea0c330fdd9e15 1-692
+tests/mysqltest/cases/vector_function_mysql_sqlqa/r/avg_vector_mysql.result
+  s_712d9e8f5b2d61::t_b1494e82a6330f 1-1823
+tests/mysqltest/cases/vector_function_mysql_sqlqa/r/cosine_distance_basic_mysql.result
+  s_712d9e8f5b2d61::t_39431cd7476f70 1-1209
+tests/mysqltest/cases/vector_function_mysql_sqlqa/r/inner_product_mysql.result
+  s_712d9e8f5b2d61::t_815571d8733756 1-2074
+tests/mysqltest/cases/vector_function_mysql_sqlqa/r/l2_distance_dml_mysql.result
+  s_712d9e8f5b2d61::t_6f035c0a6ccd27 1-2371
+tests/mysqltest/cases/vector_function_mysql_sqlqa/r/negative_inner_product_mysql.result
+  s_712d9e8f5b2d61::t_bd21f8da687263 1-2033
+tests/mysqltest/cases/vector_function_mysql_sqlqa/t/avg_vector_mysql.test
+  s_712d9e8f5b2d61::t_34e17696c94308 1-1327
+tests/mysqltest/cases/vector_function_mysql_sqlqa/t/cosine_distance_basic_mysql.test
+  s_712d9e8f5b2d61::t_133cc00d9912ec 1-990
+tests/mysqltest/cases/vector_function_mysql_sqlqa/t/inner_product_mysql.test
+  s_712d9e8f5b2d61::t_ffc1f1712e0e12 1-1471
+tests/mysqltest/cases/vector_function_mysql_sqlqa/t/l2_distance_dml_mysql.test
+  s_712d9e8f5b2d61::t_37a6af64f74561 1-1789
+tests/mysqltest/cases/vector_function_mysql_sqlqa/t/negative_inner_product_mysql.test
+  s_712d9e8f5b2d61::t_1068b1e5e8fe29 1-1480
+tests/mysqltest/cases/vector_index/r/create_table_with_vector_index.result
+  s_712d9e8f5b2d61::t_45cfe4bb25e880 332-1241
+tests/mysqltest/cases/vector_index/r/fix_bug_similarity_lost_data.result
+  s_712d9e8f5b2d61::t_7c7005d1d1eaa3 1-48
+tests/mysqltest/cases/vector_index/r/hybrid_vector_index_no_primary_key_post_create.result
+  s_712d9e8f5b2d61::t_134dedeb7d75f0 1-210
+tests/mysqltest/cases/vector_index/r/hybrid_vector_index_post_create.result
+  s_712d9e8f5b2d61::t_1120727ffa394f 1-315
+tests/mysqltest/cases/vector_index/r/vector_index_post_create.result
+  s_712d9e8f5b2d61::t_f48197b242bc6e 404-850
+tests/mysqltest/cases/vector_index/t/create_table_with_vector_index.test
+  s_712d9e8f5b2d61::t_b76d3f45b3e324 233-246
+tests/mysqltest/cases/vector_index/t/fix_bug_similarity_lost_data.test
+  s_712d9e8f5b2d61::t_2a2ca8113a50c3 1-64
+tests/mysqltest/cases/vector_index/t/hybrid_vector_index_no_primary_key_post_create.test
+  s_712d9e8f5b2d61::t_e7f7df37d3a8b7 1-257
+tests/mysqltest/cases/vector_index/t/hybrid_vector_index_post_create.test
+  s_712d9e8f5b2d61::t_e94391905940c7 1-308
+tests/mysqltest/cases/vector_index/t/vector_index_post_create.test
+  s_712d9e8f5b2d61::t_0425840823aff6 411-435
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/ivf_sq8_orthogonal_mysql.result
+  s_712d9e8f5b2d61::t_2920dc0418e317 1-833
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_hnsw_mysql.result
+  s_712d9e8f5b2d61::t_be9eb4101d6ff2 1-1958
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_hnsw_sq_mysql.result
+  s_712d9e8f5b2d61::t_f6a7b21279ef78 1-1958
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_ivf_flat_mysql.result
+  s_712d9e8f5b2d61::t_1fbac56175df0f 1-1956
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_ivf_pq_mysql.result
+  s_712d9e8f5b2d61::t_f5943cef7fbeb5 1-1933
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_ivf_sq8_mysql.result
+  s_712d9e8f5b2d61::t_164c5bffef26c2 1-1956
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/r/vector_index_update_delete_mysql.result
+  s_712d9e8f5b2d61::t_53b7baaba14607 1-606
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/ivf_sq8_orthogonal_mysql.test
+  s_712d9e8f5b2d61::t_13c38169edfd18 1-614
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_hnsw_mysql.test
+  s_712d9e8f5b2d61::t_d8bd1ee43d135b 1-834
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_hnsw_sq_mysql.test
+  s_712d9e8f5b2d61::t_9db427c68aed96 1-834
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_ivf_flat_mysql.test
+  s_712d9e8f5b2d61::t_f587465a137937 1-837
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_ivf_pq_mysql.test
+  s_712d9e8f5b2d61::t_e315cccbc2da94 1-829
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_ivf_sq8_mysql.test
+  s_712d9e8f5b2d61::t_8f64dd9a90f45c 1-837
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_type_hnswsq_mysql.test
+  s_712d9e8f5b2d61::t_d5e64dd5fa57fb 1-503
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_type_ivf_flat_mysql.test
+  s_712d9e8f5b2d61::t_1418db7088e72c 1-501
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_type_ivf_pq_mysql.test
+  s_712d9e8f5b2d61::t_98f387be2e9772 1-506
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_type_ivf_sq8_mysql.test
+  s_712d9e8f5b2d61::t_14fae54a78cf84 1-523
+tests/mysqltest/cases/vector_index_filter_mysql_sqlqa/t/vector_index_update_delete_mysql.test
+  s_712d9e8f5b2d61::t_4facb50377b7bf 1-833
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "52aeaf43a45b3b6273ebc19d8ef1d3b5fac751ae",
+  "prompts": {},
+  "sessions": {
+    "s_712d9e8f5b2d61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ade-7639-73d1-bc78-3211df4ed91c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}

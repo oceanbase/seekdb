@@ -1,0 +1,14 @@
+src/oblib/lib/utility/ob_common_utility.cpp
+  h_a1f5dc757e55fc 173-174,176,178,182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29e1afa9e3ac64682a6528f1aa6d5af35d7ad661",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

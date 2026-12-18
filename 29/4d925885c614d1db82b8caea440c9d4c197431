@@ -1,0 +1,18 @@
+src/oblib/lib/lock/cond.cpp
+  h_a1f5dc757e55fc 47-49,56-60
+src/oblib/lib/lock/cond.h
+  h_a1f5dc757e55fc 60,66-69
+src/oblib/lib/lock/mutex.cpp
+  h_a1f5dc757e55fc 1-16,18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "294d925885c614d1db82b8caea440c9d4c197431",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

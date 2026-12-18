@@ -1,0 +1,85 @@
+tests/mysqltest/cases/expr/r/expr_regexp_instr.result
+  s_712d9e8f5b2d61::t_243977ae616811 1-553
+tests/mysqltest/cases/expr/r/expr_regexp_replace.result
+  s_712d9e8f5b2d61::t_3438f4e6424710 1-716
+tests/mysqltest/cases/expr/r/expr_regexp_substr.result
+  s_712d9e8f5b2d61::t_5fa59f3420b511 1-593
+tests/mysqltest/cases/expr/r/func_regexp.result
+  s_712d9e8f5b2d61::t_a49946ac8ce091 6809-9159
+tests/mysqltest/cases/expr/r/func_regexp_substr.result
+  s_712d9e8f5b2d61::t_d3f137b77deff7 1-21095
+tests/mysqltest/cases/expr/r/func_rlike.result
+  s_712d9e8f5b2d61::t_9f87e43b239bd3 1-136
+tests/mysqltest/cases/expr/t/expr_regexp_instr.test
+  s_712d9e8f5b2d61::t_daa13aa2dfd299 1-182
+tests/mysqltest/cases/expr/t/expr_regexp_replace.test
+  s_712d9e8f5b2d61::t_7f4225b0cfe821 1-221
+tests/mysqltest/cases/expr/t/expr_regexp_substr.test
+  s_712d9e8f5b2d61::t_eed8f534a9d609 1-192
+tests/mysqltest/cases/expr/t/func_regexp.test
+  s_712d9e8f5b2d61::t_485705622e4fa8 580-590
+tests/mysqltest/cases/expr/t/func_regexp_substr.test
+  s_712d9e8f5b2d61::t_151acaf84ab188 1-563
+tests/mysqltest/cases/expr/t/func_rlike.test
+  s_712d9e8f5b2d61::t_e981a19ece4d1a 1-152
+tests/mysqltest/cases/mysql8_t_1/r/func_test.result
+  s_712d9e8f5b2d61::t_ec83b8095f1b22 1-499
+tests/mysqltest/cases/mysql8_t_1/r/strict.result
+  s_712d9e8f5b2d61::t_76fe18a89eca97 1-1543
+tests/mysqltest/cases/mysql8_t_1/t/func_test.test
+  s_712d9e8f5b2d61::t_907abb58f67633 1-514
+tests/mysqltest/cases/mysql8_t_1/t/strict.test
+  s_712d9e8f5b2d61::t_8479032f61855d 1-1711
+tests/mysqltest/cases/mysql8_t_2/r/regular_expressions_func_icu_54.result
+  s_712d9e8f5b2d61::t_f1bc39ea5cb05a 1-55
+tests/mysqltest/cases/mysql8_t_2/r/regular_expressions_utf-8_icu_58.result
+  s_712d9e8f5b2d61::t_17a999c331a45a 1-9
+tests/mysqltest/cases/mysql8_t_2/r/regular_expressions_utf-8_icu_59.result
+  s_712d9e8f5b2d61::t_854e9499b78dfa 1-11
+tests/mysqltest/cases/mysql8_t_2/r/regular_expressions_utf-8_icu_67.result
+  s_712d9e8f5b2d61::t_578371f6c453a0 1-6
+tests/mysqltest/cases/mysql8_t_2/t/regular_expressions_func_icu_54.test
+  s_712d9e8f5b2d61::t_d9bd3147c702b5 1-52
+tests/mysqltest/cases/mysql8_t_2/t/regular_expressions_utf-8_icu_58.test
+  s_712d9e8f5b2d61::t_d769e3715f2139 1-21
+tests/mysqltest/cases/mysql8_t_2/t/regular_expressions_utf-8_icu_59.test
+  s_712d9e8f5b2d61::t_daa6877a44b4a4 1-25
+tests/mysqltest/cases/mysql8_t_2/t/regular_expressions_utf-8_icu_67.test
+  s_712d9e8f5b2d61::t_b99c8115099511 1-42
+tests/mysqltest/cases/regula_expression_sqlqa/r/regular_instr_mysql.result
+  s_712d9e8f5b2d61::t_f7c071ac35fcd8 1-769
+tests/mysqltest/cases/regula_expression_sqlqa/r/regular_like_mysql.result
+  s_712d9e8f5b2d61::t_44ab412a0bfcb6 1-883
+tests/mysqltest/cases/regula_expression_sqlqa/r/regular_replace_mysql.result
+  s_712d9e8f5b2d61::t_aebdd85e061f81 1-865
+tests/mysqltest/cases/regula_expression_sqlqa/r/regular_substr_mysql.result
+  s_712d9e8f5b2d61::t_de9207ee026da4 1-847
+tests/mysqltest/cases/regula_expression_sqlqa/t/regular_instr_mysql.test
+  s_712d9e8f5b2d61::t_21310309a54d14 1-365
+tests/mysqltest/cases/regula_expression_sqlqa/t/regular_like_mysql.test
+  s_712d9e8f5b2d61::t_b750db59b3cd1e 1-458
+tests/mysqltest/cases/regula_expression_sqlqa/t/regular_replace_mysql.test
+  s_712d9e8f5b2d61::t_a4ae61f43490d2 1-431
+tests/mysqltest/cases/regula_expression_sqlqa/t/regular_substr_mysql.test
+  s_712d9e8f5b2d61::t_8c2ea77ffc430f 1-368
+tests/mysqltest/cases/static_engine/r/expr_regexp_func.result
+  s_712d9e8f5b2d61::t_c6532b17ec25e5 1-277
+tests/mysqltest/cases/static_engine/t/expr_regexp_func.test
+  s_712d9e8f5b2d61::t_bf3113428ed4ec 1-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "28c9203b9ccc8b4f6f51ee84b5ba0462de5da7cb",
+  "prompts": {},
+  "sessions": {
+    "s_712d9e8f5b2d61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ade-7639-73d1-bc78-3211df4ed91c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}

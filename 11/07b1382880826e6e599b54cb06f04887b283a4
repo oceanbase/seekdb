@@ -1,0 +1,14 @@
+licenses/zlib/METADATA.json
+  h_a1f5dc757e55fc 5,7,13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1107b1382880826e6e599b54cb06f04887b283a4",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

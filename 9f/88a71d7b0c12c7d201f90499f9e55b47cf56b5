@@ -1,0 +1,32 @@
+tools/windows/seekdbConfigurator/seekdbConfigurator.csproj
+  h_8fd92f285dc470 1-22
+tools/windows/seekdbConfigurator/App.xaml
+  h_8fd92f285dc470 1-17
+tools/windows/seekdbConfigurator/RemoveWindow.xaml
+  h_8fd92f285dc470 1-126
+tools/windows/seekdbConfigurator/MainWindow.xaml
+  h_8fd92f285dc470 1-228
+tools/windows/seekdbConfigurator/ConfiguratorEngine.cs
+  h_8fd92f285dc470 1-587
+tools/windows/seekdbConfigurator/RemoveWindow.xaml.cs
+  h_8fd92f285dc470 1-320
+tools/windows/seekdbConfigurator/WizardConfig.cs
+  h_8fd92f285dc470 1-55
+tools/windows/seekdbConfigurator/MainWindow.xaml.cs
+  h_8fd92f285dc470 1-446
+tools/windows/seekdbConfigurator/App.xaml.cs
+  h_8fd92f285dc470 1-130
+tools/windows/seekdbConfigurator/app.manifest
+  h_8fd92f285dc470 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f88a71d7b0c12c7d201f90499f9e55b47cf56b5",
+  "prompts": {},
+  "humans": {
+    "h_8fd92f285dc470": {
+      "author": "zx534097 <zx534097@oceanbase.com>"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+.github/scripts/check_windows.ps1
+  h_a1f5dc757e55fc 4-8
+.github/scripts/package.py
+  h_a1f5dc757e55fc 58
+package/binary_distribution.py
+  h_a1f5dc757e55fc 351,358,585-586
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aff3b622a7b4073ceff102ee314946fb8ca45ac7",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

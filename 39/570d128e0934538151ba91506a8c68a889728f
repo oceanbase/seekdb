@@ -1,0 +1,16 @@
+src/oblib/lib/lock/ob_thread_cond.cpp
+  h_a1f5dc757e55fc 51-54,56-61,63-64,71-72
+src/oblib/lib/lock/ob_thread_cond.h
+  h_a1f5dc757e55fc 20-21,80,91,97-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "39570d128e0934538151ba91506a8c68a889728f",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

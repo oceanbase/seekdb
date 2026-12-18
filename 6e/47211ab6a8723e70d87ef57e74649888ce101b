@@ -1,0 +1,16 @@
+src/share/schema/ob_multi_version_schema_service.cpp
+  h_a1f5dc757e55fc 146-149,157
+src/share/schema/ob_multi_version_schema_service.h
+  h_a1f5dc757e55fc 20-21,87-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e47211ab6a8723e70d87ef57e74649888ce101b",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

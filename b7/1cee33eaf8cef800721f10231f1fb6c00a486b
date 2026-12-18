@@ -1,0 +1,16 @@
+src/oblib/lib/hash/ob_hashutils.h
+  h_a1f5dc757e55fc 54-60,152-158,252,254-256,275,283,285-288,297-300,309,311,319,321,333,345,351,353,365,377,526,529-530,580-583,585,587,646,657,659,688-689
+src/oblib/lib/lock/cond.h
+  h_a1f5dc757e55fc 26,78-84,165-178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b71cee33eaf8cef800721f10231f1fb6c00a486b",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

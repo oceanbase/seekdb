@@ -1,0 +1,16 @@
+src/oblib/lib/lock/cond.cpp
+  h_a1f5dc757e55fc 22-49
+src/oblib/lib/lock/cond.h
+  h_a1f5dc757e55fc 32-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "00e6f6087f55e687206ca3ed20660317bc653655",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

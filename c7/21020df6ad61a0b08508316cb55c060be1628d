@@ -1,0 +1,79 @@
+.gitattributes
+  s_712d9e8f5b2d61::t_4f97151df5d830 21-23
+.github/workflows/seekdb.yml
+  s_712d9e8f5b2d61::t_70773522a18e89 161
+tests/mysqltest/cases/expr/include/regular_expressions_func.inc
+  s_712d9e8f5b2d61::t_02c6c3c537933d 1-982
+tests/mysqltest/cases/fts_index/include/fts_boolean_mode_fixture.inc
+  s_712d9e8f5b2d61::t_221237ef85097c 1-41
+tests/mysqltest/cases/fts_index/include/functional_lookup_fixture.inc
+  s_712d9e8f5b2d61::t_89c003cf80419d 1-37
+tests/mysqltest/cases/fts_index/include/functional_lookup_with_partition_table_fixture.inc
+  s_712d9e8f5b2d61::t_0248ff2040acd8 1-49
+tests/mysqltest/cases/fts_index/include/wait_daily_merge.inc
+  s_712d9e8f5b2d61::t_f8f5ee264c37af 1-35
+tests/mysqltest/cases/fts_index/include/wait_minor_merge.inc
+  s_712d9e8f5b2d61::t_0c8cc1d82a68ba 1-30
+tests/mysqltest/cases/geometry/include/import_srs_for_regression.inc
+  s_712d9e8f5b2d61::t_f2ab89fc6281b5 1-28
+tests/mysqltest/cases/gis_sqlqa/insert_gis_data.sql
+  s_712d9e8f5b2d61::t_555bb5b87788e6 1-501
+tests/mysqltest/cases/gis_sqlqa/insert_gis_data_4326.sql
+  s_712d9e8f5b2d61::t_9d727e459cfc4c 1-166
+tests/mysqltest/cases/hybrid_search/include/minimum_should_match.inc
+  s_712d9e8f5b2d61::t_db552cf27cd676 1-72
+tests/mysqltest/cases/information_schema/include/dictionary_compatibility.inc
+  s_712d9e8f5b2d61::t_d1b094981781a4 1-72
+tests/mysqltest/cases/r/have_utf8mb4.require
+  s_712d9e8f5b2d61::t_88a722e2d742d2 1-2
+tests/mysqltest/cases/r/not_embedded.require
+  s_712d9e8f5b2d61::t_91b2d7d8747972 1-2
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/include/cleanup.inc
+  s_712d9e8f5b2d61::t_34809552464a75 1-12
+tests/mysqltest/cases/vector_index/data/qwen3_embedding_97b0c614.json
+  s_712d9e8f5b2d61::t_3befa34eb5e2fa 1-50424
+tests/mysqltest/cases/vector_index/include/hnsw_post_create_without_pk.inc
+  s_712d9e8f5b2d61::t_47d8ed7e9051f3 1-470
+tests/mysqltest/cases/vector_index/include/local_embedding_provider.inc
+  s_712d9e8f5b2d61::t_bd9ebef1bb49f1 1-5
+tests/mysqltest/cases/vector_index/include/vector_index_extra_columns.inc
+  s_712d9e8f5b2d61::t_d07cf220b6439b 1-26
+tests/mysqltest/cases/vector_index/include/vector_index_extra_info.inc
+  s_712d9e8f5b2d61::t_bc57c577aafb2d 1-732
+tests/mysqltest/include/ai_mock.inc
+  s_712d9e8f5b2d61::t_899a9b004f5cf7 1-4
+tests/mysqltest/include/check_schema_sync.inc
+  s_712d9e8f5b2d61::t_b089506062d89a 1-25
+tests/mysqltest/include/check_tenant_sync.inc
+  s_712d9e8f5b2d61::t_33f3e6eed67496 1-23
+tests/mysqltest/include/ctype_regex.inc
+  s_712d9e8f5b2d61::t_ac0e779fa7dcda 1-47
+tests/mysqltest/include/have_utf8mb4.inc
+  s_712d9e8f5b2d61::t_8e203f0dc37c1f 1-7
+tests/mysqltest/include/not_embedded.inc
+  s_712d9e8f5b2d61::t_1cdf4e158a4d75 1-5
+tests/mysqltest/include/not_threadpool.inc
+  s_712d9e8f5b2d61::t_9b7e3faae2804e 1-5
+tests/mysqltest/include/testdb_only.inc
+  s_712d9e8f5b2d61::t_9ea04bc618e625 1-24
+tests/mysqltest/include/wait_until_disconnected.inc
+  s_712d9e8f5b2d61::t_30e0a4bffccf9b 1-21
+tests/mysqltest/run.py
+  s_712d9e8f5b2d61::t_154b31f3ab0ac0 1-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c721020df6ad61a0b08508316cb55c060be1628d",
+  "prompts": {},
+  "sessions": {
+    "s_712d9e8f5b2d61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ade-7639-73d1-bc78-3211df4ed91c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}

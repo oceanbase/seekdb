@@ -1,0 +1,26 @@
+tests/mysqltest/disabled/ai_function/t/ai_column_ddl_backfill.test
+  s_77e60e30e9bd45::t_d457d6738d7f7e 1-183
+tests/mysqltest/disabled/ai_function/r/ai_column_ddl_backfill.result
+  s_77e60e30e9bd45::t_d457d6738d7f7e 1-133
+tests/mysqltest/cases/ai_function/t/ai_column_ddl.test
+  s_77e60e30e9bd45::t_d457d6738d7f7e 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f60157f194936d6fe379c4c60adf0fabbd6a0b1c",
+  "prompts": {},
+  "sessions": {
+    "s_77e60e30e9bd45": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a259b4-678c-7592-8ad8-8954f279de3a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "wangzelin.wzl <wangzelin.wzl@oceanbase.com>"
+    }
+  },
+  "trace_turns": {
+    "t_d457d6738d7f7e": 2
+  }
+}

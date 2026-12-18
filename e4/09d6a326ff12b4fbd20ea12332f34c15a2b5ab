@@ -1,0 +1,93 @@
+tests/mysqltest/cases/decimal_int/r/expr_cast_decimalint_type.result
+  s_712d9e8f5b2d61::t_58b0572a76d403 1-4444
+tests/mysqltest/cases/decimal_int/t/expr_cast_decimalint_type.test
+  s_712d9e8f5b2d61::t_2a6dfd48f46613 1-996
+tests/mysqltest/cases/exchange_pt_sqlqa/r/exchange_pt_ddl_mysql.result
+  s_712d9e8f5b2d61::t_bfc339ed0bdef2 1-1310
+tests/mysqltest/cases/exchange_pt_sqlqa/t/exchange_pt_ddl_mysql.test
+  s_712d9e8f5b2d61::t_e2560a87d9a4a6 1-909
+tests/mysqltest/cases/function_uuid_to_bin_sqlqa/r/uuid_to_bin_dml_view_index_mysql.result
+  s_712d9e8f5b2d61::t_c63a80168f8d22 1-1120
+tests/mysqltest/cases/function_uuid_to_bin_sqlqa/t/uuid_to_bin_dml_view_index_mysql.test
+  s_712d9e8f5b2d61::t_d2cc9b18bf9096 1-389
+tests/mysqltest/cases/mysql8_t_1/r/sp.result
+  s_712d9e8f5b2d61::t_fa515bda716daa 1-7084
+tests/mysqltest/cases/mysql8_t_1/t/sp.test
+  s_712d9e8f5b2d61::t_688044fcf0ccfe 1-10173
+tests/mysqltest/cases/naaj_mysql_sqlqa/r/naaj_partition_on5_mysql.result
+  s_712d9e8f5b2d61::t_1b6c8ed6d34e11 1-5269
+tests/mysqltest/cases/naaj_mysql_sqlqa/t/naaj_partition_on5_mysql.test
+  s_712d9e8f5b2d61::t_535ab7eefb98d8 1-592
+tests/mysqltest/cases/optimizer/r/expr_simplify.result
+  s_712d9e8f5b2d61::t_0b2d4b3a4d0a49 1-258
+tests/mysqltest/cases/optimizer/r/optimizer_bug52846953_mysql.result
+  s_712d9e8f5b2d61::t_9e26d114c77446 1-427
+tests/mysqltest/cases/optimizer/r/query_range_bug51908259_mysql.result
+  s_712d9e8f5b2d61::t_1e4d34fb4867ed 1-268
+tests/mysqltest/cases/optimizer/r/query_rowkey_range.result
+  s_712d9e8f5b2d61::t_fef5080c7c5277 1-8979
+tests/mysqltest/cases/optimizer/r/union_sort_opt.result
+  s_712d9e8f5b2d61::t_9fc69a5f1ec5b3 1-2018
+tests/mysqltest/cases/optimizer/t/expr_simplify.test
+  s_712d9e8f5b2d61::t_58108652c6a8a9 1-98
+tests/mysqltest/cases/optimizer/t/optimizer_bug52846953_mysql.test
+  s_712d9e8f5b2d61::t_c5daf6ad8c9322 1-302
+tests/mysqltest/cases/optimizer/t/query_range_bug51908259_mysql.test
+  s_712d9e8f5b2d61::t_6938efb4f15294 1-57
+tests/mysqltest/cases/optimizer/t/query_rowkey_range.test
+  s_712d9e8f5b2d61::t_95612682971835 1-511
+tests/mysqltest/cases/optimizer/t/union_sort_opt.test
+  s_712d9e8f5b2d61::t_337de0dfbfdb16 1-610
+tests/mysqltest/cases/partition_double_mysql_sqlqa/r/partition_double_dml1_mysql.result
+  s_712d9e8f5b2d61::t_16ed4682c1610f 1-7682
+tests/mysqltest/cases/partition_double_mysql_sqlqa/t/partition_double_dml1_mysql.test
+  s_712d9e8f5b2d61::t_42246f670ec4b5 1-1157
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/r/partition_pruning1_range_mysql.result
+  s_712d9e8f5b2d61::t_5db4166ec1c3a7 1-16073
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/r/partition_pruning2_list_mysql.result
+  s_712d9e8f5b2d61::t_d74732f04b66e0 1-15973
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/r/partition_pruning4_hash_mysql.result
+  s_712d9e8f5b2d61::t_a5c0b2ee897891 1-16645
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/t/partition_pruning1_range_mysql.test
+  s_712d9e8f5b2d61::t_6b1074c4d69c0c 1-1859
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/t/partition_pruning2_list_mysql.test
+  s_712d9e8f5b2d61::t_13e0f99a9c1247 1-1801
+tests/mysqltest/cases/partition_pruning_mysql_sqlqa/t/partition_pruning4_hash_mysql.test
+  s_712d9e8f5b2d61::t_cec0ec39d00ca8 1-1703
+tests/mysqltest/cases/pl/r/pl_bug_57878473_mysql.result
+  s_712d9e8f5b2d61::t_1aa5b32788804d 1-16
+tests/mysqltest/cases/pl/t/pl_bug_57878473_mysql.test
+  s_712d9e8f5b2d61::t_c0eb55a41e1d59 1-28
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/r/delete_update_select_mysql.result
+  s_712d9e8f5b2d61::t_eab68a1382e1b1 1-1430
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/r/deterministic_udf_mysql.result
+  s_712d9e8f5b2d61::t_84d67c8c5196af 1-3983
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/r/not_deterministic_udf_mysql.result
+  s_712d9e8f5b2d61::t_aa66eff1738fce 1-4369
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/r/subquery_udf_mysql.result
+  s_712d9e8f5b2d61::t_9739112d2338ab 1-4397
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/t/delete_update_select_mysql.test
+  s_712d9e8f5b2d61::t_7f39c3e14ab6cd 1-592
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/t/deterministic_udf_mysql.test
+  s_712d9e8f5b2d61::t_0502f80d97fca7 1-2035
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/t/not_deterministic_udf_mysql.test
+  s_712d9e8f5b2d61::t_bee2df937f6e8b 1-2041
+tests/mysqltest/cases/udf_nested_mysql_sqlqa/t/subquery_udf_mysql.test
+  s_712d9e8f5b2d61::t_27ecf96e17dd66 1-1840
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e409d6a326ff12b4fbd20ea12332f34c15a2b5ab",
+  "prompts": {},
+  "sessions": {
+    "s_712d9e8f5b2d61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ade-7639-73d1-bc78-3211df4ed91c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}

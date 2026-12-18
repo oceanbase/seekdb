@@ -1,0 +1,22 @@
+bazel/third_party/targets.bzl
+  h_a1f5dc757e55fc 44,87
+deps/init/prepare.py
+  h_a1f5dc757e55fc 24
+src/oblib/lib/allocator/ob_external_ref.h
+  h_a1f5dc757e55fc 22-23,25
+src/oblib/lib/ob_define.h
+  h_a1f5dc757e55fc 56-58
+src/oblib/lib/thread_local/ob_tsi_utils.h
+  h_a1f5dc757e55fc 28,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24d253d5a53f0409167581b15f75f4446fa3970a",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

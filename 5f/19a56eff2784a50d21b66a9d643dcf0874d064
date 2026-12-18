@@ -1,0 +1,14 @@
+src/oblib/lib/hash/ob_hashutils.h
+  h_a1f5dc757e55fc 560,563-564
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5f19a56eff2784a50d21b66a9d643dcf0874d064",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

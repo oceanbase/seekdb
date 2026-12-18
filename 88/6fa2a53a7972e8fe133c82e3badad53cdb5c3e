@@ -1,0 +1,34 @@
+src/sql/privilege_check/ob_privilege_check.cpp
+  s_77e60e30e9bd45::t_13a688b30e2f0e 445-451
+tests/mysqltest/cases/ai_function/t/ai_column_ddl.test
+  s_77e60e30e9bd45::t_13a688b30e2f0e 125,128-139
+  s_77e60e30e9bd45::t_9454966c8b966f 126-127
+src/sql/resolver/ddl/ob_alter_table_stmt.h
+  s_77e60e30e9bd45::t_13a688b30e2f0e 51-55,138
+  s_77e60e30e9bd45::t_9454966c8b966f 21
+src/sql/resolver/ddl/ob_alter_table_resolver.cpp
+  s_77e60e30e9bd45::t_13a688b30e2f0e 2649-2658
+tests/mysqltest/cases/ai_function/r/ai_column_ddl.result
+  s_77e60e30e9bd45::t_13a688b30e2f0e 113,116-121
+  s_77e60e30e9bd45::t_9454966c8b966f 114-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "886fa2a53a7972e8fe133c82e3badad53cdb5c3e",
+  "prompts": {},
+  "sessions": {
+    "s_77e60e30e9bd45": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a259b4-678c-7592-8ad8-8954f279de3a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "wangzelin.wzl <wangzelin.wzl@oceanbase.com>"
+    }
+  },
+  "trace_turns": {
+    "t_13a688b30e2f0e": 10,
+    "t_9454966c8b966f": 10
+  }
+}

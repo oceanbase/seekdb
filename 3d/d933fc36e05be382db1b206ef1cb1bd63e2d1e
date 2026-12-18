@@ -1,0 +1,14 @@
+src/oblib/lib/thread/thread.cpp
+  h_a1f5dc757e55fc 169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3dd933fc36e05be382db1b206ef1cb1bd63e2d1e",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
