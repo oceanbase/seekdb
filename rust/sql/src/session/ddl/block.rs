@@ -17,7 +17,7 @@
 use super::{Ddl, Notices, Session};
 use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::{Oid, Resolver};
-use parser::{BlockStatement, BlockTarget};
+use parser::{BlockStatement, BlockTarget, LocalName};
 use crate::session::trigger::Target;
 use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroUsize};
@@ -40,7 +40,7 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        let text = scalar::postgres_text(&value, ty.builtin().unwrap_or(Oid::TEXT))?;
+        let text = scalar::type_output(&value, ty.builtin().unwrap_or(Oid::TEXT))?;
         Self::decode(resolver, ty, text, 0)
     }
 
@@ -130,7 +130,7 @@ struct BlockFrame {
 impl BlockFrame {
     fn set_found(&mut self, found: bool) {
         self.variables.insert("found".into(), Variable {
-            ty: Oid::BOOL, value: Datum::Text(found.to_string()),
+            tableoid: None, ty: Oid::BOOL, value: Datum::Text(if found { "t" } else { "f" }.into()),
         });
     }
 }
@@ -170,6 +170,7 @@ fn exception_state(name: &str) -> error::Result<sql_error::SqlState> {
 }
 
 struct Variable {
+    tableoid: Option<Oid>,
     ty: Oid,
     value: Datum,
 }
@@ -338,9 +339,9 @@ fn block_parameters(
     for (i, (ty, value)) in types.iter().zip(args).enumerate() {
         let value = Datum::read(resolver, ty.clone(), value.clone())?;
         if let Some(name) = names.get(i).filter(|s| !s.is_empty()) {
-            variables.insert(name.clone(), Variable { ty: ty.oid(), value: value.clone() });
+            variables.insert(name.clone(), Variable { tableoid: None, ty: ty.oid(), value: value.clone() });
         }
-        variables.insert(format!("${}", i + 1), Variable { ty: ty.oid(), value });
+        variables.insert(format!("${}", i + 1), Variable { tableoid: None, ty: ty.oid(), value });
     }
     Ok(variables)
 }
@@ -360,34 +361,52 @@ impl Session {
                 }
             }
         }
+        // The system attribute belongs to the tuple, not its composite type.
+        // Keep it out of whole-row values and visible star expansion.
+        #[derive(Clone, Copy)]
+        enum Local<'a> {
+            Datum(Oid, &'a Datum),
+            TableOid(Option<Oid>),
+        }
         for (name, var) in variables {
+            if let Some(oid) = var.tableoid {
+                names.push(LocalName::System(name, "tableoid"));
+                locals.push(Local::TableOid((!matches!(var.value, Datum::AbsentRow(_))).then_some(oid)));
+            }
             if let Datum::Named(oid, values) = &var.value {
-                names.push((name.as_str(), None));
-                locals.push((*oid, &var.value));
+                names.push(LocalName::Record(name));
+                locals.push(Local::Datum(*oid, &var.value));
                 for (i, slot) in layouts[oid].iter().enumerate() {
                     if let Some((field, ty)) = slot {
-                        names.push((name.as_str(), Some(field.as_str())));
-                        locals.push((ty.oid(), values.get(i).unwrap_or(&Datum::Null)));
+                        names.push(LocalName::Field(name, field));
+                        locals.push(Local::Datum(ty.oid(), values.get(i).unwrap_or(&Datum::Null)));
                     }
                 }
             } else if let Datum::Row(fields) | Datum::AbsentRow(fields) = &var.value {
                 if var.ty != Oid::RECORD {
-                    names.push((name.as_str(), None));
-                    locals.push((var.ty, &var.value));
+                    names.push(LocalName::Record(name));
+                    locals.push(Local::Datum(var.ty, &var.value));
                 }
                 for (field, ty, value) in fields {
-                    names.push((name.as_str(), Some(field.as_str())));
-                    locals.push((ty.oid(), value));
+                    names.push(LocalName::Field(name, field));
+                    locals.push(Local::Datum(ty.oid(), value));
                 }
             } else if var.ty.as_builtin().is_some_and(|ty| !ty.pseudo()) {
-                names.push((name.as_str(), None));
-                locals.push((var.ty, &var.value));
+                names.push(LocalName::Value(name));
+                locals.push(Local::Datum(var.ty, &var.value));
             }
         }
         let mut parameters = Vec::new();
         let mut types = Vec::new();
         for index in parsed.bind_locals(&names)? {
-            let (oid, value) = locals[index];
+            let (oid, value) = match locals[index] {
+                Local::Datum(ty, value) => (ty, value),
+                Local::TableOid(oid) => {
+                    types.push(Some(sql_types::Oid::OID.sql_type()));
+                    parameters.push(oid.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())));
+                    continue;
+                }
+            };
             let (ty, value) = match value {
                 Datum::Named(..) | Datum::Row(_) | Datum::AbsentRow(_) => {
                     let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
@@ -511,7 +530,7 @@ impl Session {
             return Ok(ScalarValue::binary(Default::default()));
         }
         let mut output = Variable {
-            ty: def.result.oid(),
+            tableoid: None, ty: def.result.oid(),
             value: Datum::Null,
         };
         output.assign(result?.ok_or_else(sql_error::unsupported)?)?;
@@ -593,7 +612,7 @@ impl Session {
                 fields.push((std::str::from_utf8(&column.name)?.to_owned(), ty, value));
             }
             let value = if values.is_some() { Datum::Row(fields) } else { Datum::AbsentRow(fields) };
-            variables.insert(name.to_owned(), Variable { ty, value });
+            variables.insert(name.to_owned(), Variable { ty, value, tableoid: Some(table.oid()) });
         }
         Ok(variables)
     }
@@ -708,8 +727,11 @@ impl Session {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
         let mut variables = Self::row_records(resolver, table, old, new)?;
+        if trigger.timing() != TriggerTiming::After {
+            if let Some(row) = variables.get_mut("new") { row.tableoid = Some(Oid::INVALID); }
+        }
         let mut define = |name: &str, text: &str| {
-            variables.insert(name.into(), Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
+            variables.insert(name.into(), Variable { tableoid: None, ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
         };
         define("tg_name", &trigger.name);
         define("tg_op", match event {
@@ -733,12 +755,12 @@ impl Session {
                 elements: trigger.arguments.iter().cloned().map(Some).collect(),
             }.to_string())
         };
-        variables.insert("tg_argv".into(), Variable { ty: Oid::TEXT_ARRAY, value: argv });
+        variables.insert("tg_argv".into(), Variable { tableoid: None, ty: Oid::TEXT_ARRAY, value: argv });
         variables.insert("tg_nargs".into(), Variable {
-            ty: Oid::INT4, value: Datum::Text(trigger.arguments.len().to_string()),
+            tableoid: None, ty: Oid::INT4, value: Datum::Text(trigger.arguments.len().to_string()),
         });
         variables.insert("tg_relid".into(), Variable {
-            ty: Oid::OID, value: Datum::Text(table.oid().0.to_string()),
+            tableoid: None, ty: Oid::OID, value: Datum::Text(table.oid().0.to_string()),
         });
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.within_statement(table.oid()).with_notice(&notice);
@@ -873,7 +895,7 @@ impl Session {
                 Step::Run(statement) | Step::Repeat(statement) => statement,
                 Step::IntegerLoop(name, mut range, body, shadowed, ran) => {
                     if let Some(value) = range.next() {
-                        frame.variables.insert(name.into(), Variable { ty: Oid::INT4, value: Datum::Text(value.to_string()) });
+                        frame.variables.insert(name.into(), Variable { tableoid: None, ty: Oid::INT4, value: Datum::Text(value.to_string()) });
                         stack.push(Step::IntegerLoop(name, range, body, shadowed, true));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
@@ -943,7 +965,7 @@ impl Session {
                             let mut saved = Vec::new();
                             for (name, text) in [("sqlerrm", report.message.as_str()), ("sqlstate", report.state.code())] {
                                 let old = frame.variables.insert(name.into(), Variable {
-                                    ty: Oid::TEXT, value: Datum::Text(text.to_owned()),
+                                    tableoid: None, ty: Oid::TEXT, value: Datum::Text(text.to_owned()),
                                 });
                                 saved.push((name, old));
                             }
@@ -969,7 +991,7 @@ impl Session {
                         Datum::Row(resolver.composite_fields(oid)?.into_iter()
                             .map(|(name, ty)| (name, ty, Datum::Null)).collect())
                     } else { Datum::Null };
-                    let mut variable = Variable { ty: oid, value };
+                    let mut variable = Variable { tableoid: None, ty: oid, value };
                     if let Some(query) = initial {
                         variable.assign(self.block_query(&access, query, frame, control)?)?;
                         if !typed_row { variable.bind()?; }

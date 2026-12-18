@@ -17,6 +17,25 @@ use crate::ast::ParseErrorKind;
 use crate::{budget::Budget, ParseFailure, Span, StackBounds};
 use crate::diagnostic::Diagnostics;
 
+/// A composite's system attributes may be named explicitly but do not
+/// participate in expansion of its visible fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalName<'a> {
+    Value(&'a str),
+    Record(&'a str),
+    Field(&'a str, &'a str),
+    System(&'a str, &'a str),
+}
+
+impl LocalName<'_> {
+    fn matches(self, name: &[u8], field: Option<&[u8]>) -> bool {
+        match self {
+            Self::Value(s) | Self::Record(s) => s.as_bytes() == name && field.is_none(),
+            Self::Field(s, f) | Self::System(s, f) => s.as_bytes() == name && Some(f.as_bytes()) == field,
+        }
+    }
+}
+
 pub struct Parsed {
     root: Node,
     expanded_sql: Vec<u8>,
@@ -72,14 +91,8 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals(&mut self, names: &[(&str, Option<&str>)]) -> Vec<usize> {
-        fn bind(node: &mut Node, names: &[(&str, Option<&str>)], used: &mut Vec<usize>) {
-            let Some(slot) = local_slot(node, names) else {
-                for child in &mut node.children {
-                    bind(child, names, used);
-                }
-                return;
-            };
+    pub fn bind_locals(&mut self, names: &[LocalName<'_>]) -> Vec<usize> {
+        fn parameter(node: &mut Node, slot: usize, used: &mut Vec<usize>) {
             let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
                 used.push(slot);
                 used.len() - 1
@@ -89,27 +102,51 @@ impl Parsed {
             node.value = index as u64;
             node.text = format!("${}", index + 1).into();
         }
-        fn local_slot(node: &Node, names: &[(&str, Option<&str>)]) -> Option<usize> {
-            if node.kind == Kind::Parameter {
-                return names.iter().position(|(name, field)| field.is_none() && name.as_bytes() == node.as_text());
-            }
-            if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
-                return names.iter().position(|(name, field)| {
-                    name.as_bytes() == node.children[0].as_text()
-                        && field.map(str::as_bytes) == Some(node.children[1].as_text())
-                });
-            }
-            if let Some(path) = node.column_path() {
-                let (name, field) = match path {
-                    [name] => (name, None),
-                    [record, field] => (record, Some(field.as_text())),
+        fn local_slot(node: &Node, names: &[LocalName<'_>]) -> Option<usize> {
+            let (name, field) = if node.kind == Kind::Parameter {
+                (node.as_text(), None)
+            } else if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
+                (node.children[0].as_text(), Some(node.children[1].as_text()))
+            } else {
+                match node.column_path().or_else(|| node.wildcard_path())? {
+                    [name] => (name.as_text(), None),
+                    [record, field] => (record.as_text(), Some(field.as_text())),
                     _ => return None,
-                };
-                return names.iter().position(|(local, attr)| {
-                    local.as_bytes() == name.as_text() && attr.map(str::as_bytes) == field
-                });
+                }
+            };
+            names.iter().position(|local| local.matches(name, field))
+        }
+        fn bind(node: &mut Node, names: &[LocalName<'_>], used: &mut Vec<usize>) {
+            if let Some(slot) = local_slot(node, names) {
+                parameter(node, slot, used);
+                return;
             }
-            None
+            // ROW(r.*) is a list of independent fields. In a scalar
+            // expression r.* denotes the whole composite instead.
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
+                && node.children.iter().any(|child| child.wildcard_path().is_some()) {
+                for mut child in std::mem::take(&mut node.children) {
+                    if let Some([row]) = child.wildcard_path() {
+                        let name = row.as_text();
+                        if names.iter().any(|n| matches!(n, LocalName::Record(s) | LocalName::Field(s, _) if s.as_bytes() == name)) {
+                            for (slot, local) in names.iter().enumerate() {
+                                if matches!(local, LocalName::Field(s, _) if s.as_bytes() == name) {
+                                    let mut field = Node::new(Kind::Parameter, vec![]).at(child.start, child.end);
+                                    parameter(&mut field, slot, used);
+                                    node.children.push(field);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    bind(&mut child, names, used);
+                    node.children.push(child);
+                }
+            } else {
+                for child in &mut node.children {
+                    bind(child, names, used);
+                }
+            }
         }
         let mut used = Vec::new();
         bind(&mut self.root, names, &mut used);

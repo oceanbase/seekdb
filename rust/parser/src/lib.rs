@@ -109,7 +109,7 @@ pub use literal_context::{literal_contexts, LiteralContext, LiteralContextError}
 pub use load_data::{load_format_option, LoadFormatOption, LoadHint, LoadSource};
 pub use node::Node;
 pub use numeric::{UnaryOperand, UnaryResolution};
-pub use parser::{parse, Parsed};
+pub use parser::{parse, LocalName, Parsed};
 pub use prefix::{
     classify_statement, explain_body_offset, fast_parameterization_allowed, insert_outline_hint,
     is_single_statement, kill_query_target, normalized_sql_length, split_sql, transaction_command,

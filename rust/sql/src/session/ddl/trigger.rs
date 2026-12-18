@@ -159,7 +159,29 @@ pub(super) fn execute(
             resolver.require_execute(oid)?;
             let arguments = arguments.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
             let columns = columns.iter().map(|node| text(node.as_text())).collect::<error::Result<Vec<_>>>()?;
+            for (index, column) in columns.iter().enumerate() {
+                if columns[..index].contains(column) {
+                    return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN,
+                        format!(r#"column "{column}" specified more than once"#)).into());
+                }
+            }
             if let Some((source, expr)) = condition.filter(|_| event & 1 != 0) {
+                for (mask, image, operation) in [(4, "old", "INSERT"), (8, "new", "DELETE")] {
+                    if event & mask != 0 {
+                        if let Some((row, _)) = expr.find_row_reference(image.as_bytes(), |_| true) {
+                            return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                                format!("{operation} trigger's WHEN condition cannot reference {} values", image.to_uppercase()))
+                                .at_offset(row.span().start).into());
+                        }
+                    }
+                }
+                if event & 2 != 0 {
+                    if let Some((row, Some(_))) = expr.find_row_reference(b"new", catalog::is_system_column) {
+                        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                            "BEFORE trigger's WHEN condition cannot reference NEW system columns")
+                            .at_offset(row.span().start).into());
+                    }
+                }
                 let table = target.open()?;
                 let columns = table.codec().columns();
                 if event & 2 != 0 && columns.iter().any(|column| column.generated) {

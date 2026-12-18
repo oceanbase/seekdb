@@ -128,7 +128,7 @@ impl Session {
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         let slots = if count == 0 {
-            let locals = names.iter().map(|name| (name.as_str(), None)).collect::<Vec<_>>();
+            let locals = names.iter().map(|name| parser::LocalName::Value(name)).collect::<Vec<_>>();
             parsed.bind_locals(&locals)?
         } else if count <= args.len() {
             (0..count).collect()
