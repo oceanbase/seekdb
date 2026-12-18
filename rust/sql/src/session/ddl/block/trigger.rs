@@ -98,15 +98,21 @@ impl Datum {
 }
 
 impl Session {
-    fn row_records(
+    fn trigger_variables(
         resolver: Resolver<'_, '_>,
-        table: Target<'_>,
-        old: Option<&[ScalarValue]>,
-        new: Option<&[ScalarValue]>,
+        call: &Call<'_>,
     ) -> error::Result<BTreeMap<String, Variable>> {
+        let table = call.table;
+        let trigger = call.trigger;
         let mut variables = BTreeMap::new();
         let ty = resolver.relation_type_oid(table.oid())?;
-        for (name, values) in [("old", old), ("new", new)] {
+        let new_oid = if trigger.timing() == TriggerTiming::After {
+            table.oid()
+        } else {
+            Oid::INVALID
+        };
+        for (name, values, tableoid) in [("old", call.old, table.oid()), ("new", call.new, new_oid)]
+        {
             let mut fields = Vec::new();
             for (slot, column) in table.columns().iter().enumerate() {
                 if column.visibility != catalog_types::ColumnVisibility::Visible {
@@ -130,10 +136,70 @@ impl Session {
                 Variable {
                     ty,
                     value,
-                    tableoid: Some(table.oid()),
+                    tableoid: Some(tableoid),
                 },
             );
         }
+        let mut define = |name: &str, ty, value| {
+            variables.insert(
+                name.to_owned(),
+                Variable {
+                    tableoid: None,
+                    ty,
+                    value,
+                },
+            );
+        };
+        for (name, value) in [
+            ("tg_name", trigger.name.as_str()),
+            ("tg_relname", table.name()),
+            ("tg_table_name", table.name()),
+            ("tg_table_schema", table.schema()?),
+        ] {
+            define(name, Oid::NAME, Datum::Text(value.to_owned()));
+        }
+        let operation = match call.event {
+            TriggerEvent::Insert => "INSERT",
+            TriggerEvent::Update => "UPDATE",
+            TriggerEvent::Delete => "DELETE",
+            TriggerEvent::Truncate => "TRUNCATE",
+        };
+        let timing = match trigger.timing() {
+            TriggerTiming::Before => "BEFORE",
+            TriggerTiming::After => "AFTER",
+            TriggerTiming::InsteadOf => "INSTEAD OF",
+        };
+        let level = if trigger.row_level() {
+            "ROW"
+        } else {
+            "STATEMENT"
+        };
+        for (name, value) in [
+            ("tg_op", operation),
+            ("tg_when", timing),
+            ("tg_level", level),
+        ] {
+            define(name, Oid::TEXT, Datum::Text(value.to_owned()));
+        }
+        // PL/pgSQL exposes NULL for no arguments, otherwise a zero-based text[].
+        let argv = if trigger.arguments.is_empty() {
+            Datum::Null
+        } else {
+            Datum::Text(
+                sql_types::postgres::Array {
+                    lower: 0,
+                    elements: trigger.arguments.iter().cloned().map(Some).collect(),
+                }
+                .to_string(),
+            )
+        };
+        define("tg_argv", Oid::TEXT_ARRAY, argv);
+        define(
+            "tg_nargs",
+            Oid::INT4,
+            Datum::Text(trigger.arguments.len().to_string()),
+        );
+        define("tg_relid", Oid::OID, Datum::Text(table.oid().0.to_string()));
         Ok(variables)
     }
 
@@ -144,14 +210,7 @@ impl Session {
         call: Call<'_>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<Returned> {
-        let Call {
-            table,
-            trigger,
-            event,
-            old,
-            new,
-            relations,
-        } = call;
+        let trigger = call.trigger;
         let TriggerProgram::Block(source) = &trigger.program else {
             return Err(sql_error::unsupported());
         };
@@ -169,87 +228,14 @@ impl Session {
             .catalog()?
             .resolver(&snapshot)
             .with_search_path(self.search_path());
-        let mut variables = Self::row_records(resolver, table, old, new)?;
-        if trigger.timing() != TriggerTiming::After {
-            if let Some(row) = variables.get_mut("new") {
-                row.tableoid = Some(Oid::INVALID);
-            }
-        }
-        let mut define = |name: &str, text: &str| {
-            variables.insert(
-                name.into(),
-                Variable {
-                    tableoid: None,
-                    ty: Oid::TEXT,
-                    value: Datum::Text(text.to_owned()),
-                },
-            );
-        };
-        define("tg_name", &trigger.name);
-        define(
-            "tg_op",
-            match event {
-                TriggerEvent::Insert => "INSERT",
-                TriggerEvent::Update => "UPDATE",
-                TriggerEvent::Delete => "DELETE",
-                TriggerEvent::Truncate => "TRUNCATE",
-            },
-        );
-        define("tg_relname", table.name());
-        define("tg_table_name", table.name());
-        define("tg_table_schema", table.schema()?);
-        define(
-            "tg_level",
-            if trigger.row_level() {
-                "ROW"
-            } else {
-                "STATEMENT"
-            },
-        );
-        define(
-            "tg_when",
-            match trigger.timing() {
-                TriggerTiming::Before => "BEFORE",
-                TriggerTiming::After => "AFTER",
-                TriggerTiming::InsteadOf => "INSTEAD OF",
-            },
-        );
-        // PL/pgSQL exposes NULL for no arguments, otherwise a zero-based text[].
-        let argv = if trigger.arguments.is_empty() {
-            Datum::Null
-        } else {
-            Datum::Text(
-                sql_types::postgres::Array {
-                    lower: 0,
-                    elements: trigger.arguments.iter().cloned().map(Some).collect(),
-                }
-                .to_string(),
-            )
-        };
-        variables.insert(
-            "tg_argv".into(),
-            Variable {
-                tableoid: None,
-                ty: Oid::TEXT_ARRAY,
-                value: argv,
-            },
-        );
-        variables.insert(
-            "tg_nargs".into(),
-            Variable {
-                tableoid: None,
-                ty: Oid::INT4,
-                value: Datum::Text(trigger.arguments.len().to_string()),
-            },
-        );
-        variables.insert(
-            "tg_relid".into(),
-            Variable {
-                tableoid: None,
-                ty: Oid::OID,
-                value: Datum::Text(table.oid().0.to_string()),
-            },
-        );
+        let variables = Self::trigger_variables(resolver, &call)?;
+        let Call {
+            table,
+            old,
+            new,
+            relations,
+            ..
+        } = call;
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_context(tx)?.with_notice(&notice);
         let mut notices = Notices::default();
