@@ -1219,13 +1219,13 @@ impl Session {
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
-            let attempt = (|| {
+            let attempt = self.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
                 let mut writer = self.statement_writer(&access, &notice)?;
                 operation(self, &access, &mut writer, control, &mut pending)
-            })();
+            });
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -1246,7 +1246,7 @@ impl Session {
             drop(statement);
             if attempt.is_ok() {
                 successful_settings = changes.into_inner();
-                self.deferred.append(pending);
+                self.deferred.finish_command(pending, &self.constraints);
             }
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
@@ -1301,6 +1301,7 @@ impl Session {
         if implicit && result.is_ok() {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
+            self.constraints = Default::default();
             if let Err(error) = ready.and_then(|drops| self.drop_temporary_tables(&txn, &drops)) {
                 let _ = engine.abort(&txn);
                 return Err(error);
@@ -1332,6 +1333,8 @@ impl Session {
                 }
                 return Err(error.into());
             }
+            self.constraints = Default::default();
+            self.deferred = Default::default();
         } else {
             self.active = Some(txn);
         }

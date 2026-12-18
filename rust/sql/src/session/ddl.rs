@@ -355,11 +355,13 @@ impl Session {
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
         let mut changes = None;
-        let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
+        let reply = self.constraints.attempt(|| {
+            self.instance.engine().with_savepoint(tx, || {
+                self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
+            })
         })?;
         *settings = changes;
-        self.deferred.append(pending);
+        self.deferred.finish_command(pending, &self.constraints);
         Ok(reply)
     }
 

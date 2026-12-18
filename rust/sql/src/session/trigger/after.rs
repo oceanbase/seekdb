@@ -214,7 +214,7 @@ impl AfterQueue {
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         self.collect(writer, pending);
-        let usage = &writer.session.pending_relations;
+        let constraints = &writer.session.constraints;
         let mut snapshot = None;
         for row in writer.after_rows.drain(..) {
             // Choose the queue only after all row events, including
@@ -226,11 +226,11 @@ impl AfterQueue {
                     check,
                     ..
                 } => {
-                    pending.record_reference(usage, constraint, relation, check);
+                    constraints.record_reference(constraint, relation, check);
                     continue;
                 }
                 RowEvent::Trigger(ref table, r) if let Some(constraint) = r.deferred => {
-                    pending.record_trigger(usage, table.oid(), constraint, r);
+                    constraints.record_trigger(table.oid(), constraint, r);
                     continue;
                 }
                 RowEvent::Recheck(check) if check.deferred() => {
@@ -239,7 +239,7 @@ impl AfterQueue {
                         None => snapshot.insert(writer.engine.catalog_snapshot(writer.tx)?),
                     };
                     let conflict = check.conflict(writer.engine, current)?;
-                    pending.record_index(usage, check, conflict);
+                    constraints.record_index(check, conflict);
                     continue;
                 }
                 RowEvent::Trigger(table, row) => {

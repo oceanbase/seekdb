@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! Reentrant SQL borrows the caller's transaction. Only the current inner
-//! statement may be retried. Results and deferred events leave the attempt
-//! together, after the statement boundary has been released.
+//! statement may be retried. Its changes to constraint modes and queued
+//! events are visible to callees and roll back with the failed attempt.
 use super::{Access, Parameters, QueryRows, Session, Transaction, compile_read, functions};
 use crate::rows::DeferredChecks;
 use crate::{QuerySource, WriteSource};
@@ -47,7 +47,7 @@ impl ddl::RelationUse for Session {
     }
 
     fn has_pending(&self, oid: catalog::Oid) -> bool {
-        self.pending_relations.contains(oid)
+        self.constraints.contains(oid)
     }
 }
 
@@ -83,13 +83,13 @@ impl<'a> NestedSql<'a> {
         loop {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
-            let attempt: error::Result<_> = (|| {
+            let attempt: error::Result<_> = self.session.constraints.attempt(|| {
                 let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
                 access.transition_tables = self.relations;
                 let mut checks = DeferredChecks::default();
                 let value = execute(&access, &mut checks)?;
                 Ok((value, checks))
-            })();
+            });
             if let Err(cleanup) = engine.end_statement(self.tx, &statement, attempt.is_err()) {
                 // A deadlock victim or timed out transaction can already be
                 // gone. Preserve the cause through every enclosing command.

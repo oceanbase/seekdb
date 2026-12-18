@@ -865,8 +865,10 @@ impl Session {
                     // deferred checks and transactional settings do not.
                     let outer = frame.checks.as_mut().map(std::mem::take);
                     let previous = settings.clone();
-                    let result = self.instance.engine().with_savepoint(tx, || {
-                        self.run_program(ddl, body, notices, settings, frame, depth + 1, caught)
+                    let result = self.constraints.attempt(|| {
+                        self.instance.engine().with_savepoint(tx, || {
+                            self.run_program(ddl, body, notices, settings, frame, depth + 1, caught)
+                        })
                     });
                     let nested = std::mem::replace(&mut frame.checks, outer);
                     match result {
