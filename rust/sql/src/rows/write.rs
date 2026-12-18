@@ -18,7 +18,7 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
-use crate::session::trigger::{AfterRow, Target};
+use crate::session::trigger::{AfterRow, Modification, Target};
 
 pub(crate) struct Writer<'a> {
     pub(crate) nested_command: u64,
@@ -41,6 +41,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
+    pub(crate) merge: bool,
     pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
@@ -144,7 +145,11 @@ impl Writer<'_> {
         } else {
             RowLockMode::Update
         };
-        self.lock_old(leaf, &leaf.leaf_values(old)?, mode)
+        let values = leaf.leaf_values(old)?;
+        self.lock_old(leaf, &values, mode)?;
+        // An earlier row's trigger may have changed this tuple. Do not
+        // expose its stale OLD to a second user function, even if it skips.
+        self.check_reentry(leaf, &values, Modification::BeforeTrigger)
     }
 
     /// None is a plain insert. An empty slice accepts any unique violation
@@ -168,6 +173,7 @@ impl Writer<'_> {
             row_actions: Vec::new(),
             after_rows: Vec::new(),
             transitions: Default::default(),
+            merge: false,
             returned: None, return_old_xmin: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
@@ -467,7 +473,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         let storage = leaf;
         let values = storage.leaf_values(row)?;
-        self.writer.check_reentry(storage, &values, catalog::TriggerEvent::Delete)?;
+        self.writer.check_reentry(storage, &values, Modification::Delete)?;
         self.writer.reserve_old_key(storage, &values)?;
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
@@ -547,7 +553,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             if self.writer.before_row(storage, source, Some(old), None, &[])?.is_none() {
                 return Ok(false);
             }
-            self.writer.check_reentry(source, before, catalog::TriggerEvent::Delete)?;
+            self.writer.check_reentry(source, before, Modification::Delete)?;
             self.writer.record_departure(storage, source, before)?;
             self.writer.rows.delete(source.leaf()?, before)?;
             self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[])?;
@@ -589,7 +595,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.reserve_old_key(source, before)?;
         }
         if !moved {
-            self.writer.check_reentry(source, before, catalog::TriggerEvent::Update)?;
+            self.writer.check_reentry(source, before, Modification::Update)?;
         }
         let image = dest.parent_values(after)?;
         self.writer.references.record(self.writer.resolver, dest, moved, Some(old), Some(&image))?;

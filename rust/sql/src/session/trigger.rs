@@ -395,19 +395,32 @@ impl AfterRow {
     }
 }
 
+pub(crate) enum Modification {
+    BeforeTrigger,
+    Update,
+    Delete,
+}
+
 impl Writer<'_> {
     /// A nested command may have replaced this exact tuple while we
     /// were evaluating a row expression or a BEFORE trigger. Reusing the
     /// old version would update stale index entries or revive a deleted row.
     pub(crate) fn check_reentry(
-        &self, leaf: &Relation, old: &[ScalarValue], event: TriggerEvent,
+        &self, leaf: &Relation, old: &[ScalarValue], operation: Modification,
     ) -> error::Result<()> {
         if self.nested_command == self.session.nested_command.get() {
             return Ok(());
         }
         let key = row_store::row_key(leaf.codec(), old)?;
         if self.snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
-            let action = if event == TriggerEvent::Delete { "deleted" } else { "updated" };
+            let action = match operation {
+                // PostgreSQL fetches the tuple for update before either
+                // BEFORE UPDATE or BEFORE DELETE can inspect it.
+                Modification::BeforeTrigger => "updated",
+                _ if self.merge => "updated or deleted",
+                Modification::Update => "updated",
+                Modification::Delete => "deleted",
+            };
             let mut error = sql_error::Diagnostic::error(
                 sql_error::SqlState::TRIGGERED_DATA_CHANGE_VIOLATION,
                 format!("tuple to be {action} was already modified by an operation triggered by the current command"),

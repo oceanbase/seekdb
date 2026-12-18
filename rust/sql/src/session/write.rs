@@ -886,6 +886,7 @@ impl Session {
             suppress: Vec::new(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
+            merge: false,
             returned: None,
             return_old_xmin: false,
             return_images: false,
@@ -949,6 +950,7 @@ impl Session {
         events.fire(writer, target, true, pending)?;
         let actions = std::mem::take(&mut plan.actions);
         let mut merge = write.node.merge_actions().map(|_| MergeRows::default());
+        writer.merge = merge.is_some();
         let mut run = |plan: &mut WritePlan| self.execute_action(access, writer, control, pending, plan, relation.as_ref(), &parameters, merge.as_mut());
         let mut result = run(&mut plan)?;
         let mut changed = 0;
