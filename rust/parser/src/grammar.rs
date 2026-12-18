@@ -3193,6 +3193,10 @@ peg::parser! {
             = name:ident() field:("." _ field:ident() { field.text })? {
                 BlockTarget { name: name.text, field }
             }
+        rule block_into() -> (usize, usize, Vec<BlockTarget>)
+            = start:position!() kw("into") names:(block_target() ++ ("," _)) end:position!() {
+                (start, end, names)
+            }
         rule block_statement(level: usize) -> BlockStatement
             = depth(level) kw("begin") body:block_body(level+1) handler:handler(level+1) kw("end") {
                 BlockStatement::Exception { body, condition:handler.0, handler:handler.1 }
@@ -3267,11 +3271,16 @@ peg::parser! {
                 BlockStatement::Raise { offset, level:severity.unwrap_or(RaiseLevel::Exception), sqlstate:message.1,
                     format:message.0, arguments, options:options.unwrap_or_default() }
             }
-            / offset:position!() values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) start:position!() kw("into") names:(block_target() ++ ("," _)) end:position!() tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
-                // Remove the PL destination without moving subsequent SQL tokens.
-                let mut query = values.to_vec();
-                query.resize(query.len() + end - start, b' ');
-                query.extend_from_slice(tail);
+            / offset:position!() with_clause(0)? kw("select")
+              dest:(into:block_into() (item(0) ++ ("," _)) { into }
+                  / (item(0) ++ ("," _)) into:block_into() { into })
+              block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?
+              sql:captured(offset) {
+                // PL accepts INTO on either side of the select list. Keep
+                // SQL token positions relative to the original statement.
+                let (start, end, names) = dest;
+                let mut query = sql.to_vec();
+                query[start - offset..end - offset].fill(b' ');
                 BlockStatement::SelectInto { offset, names, query }
             }
             / start:position!() name:ident() "." _ field:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
