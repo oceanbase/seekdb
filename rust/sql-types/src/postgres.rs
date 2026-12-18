@@ -241,6 +241,7 @@ types! {
     CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
     INET = 869, "inet", -1;
+    BOOL_ARRAY = 1000, "_bool", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
     INT2_ARRAY = 1005, "_int2", -1;
@@ -263,6 +264,7 @@ types! {
     TIMESTAMPTZ = 1184, "timestamptz", 8;
     INTERVAL = 1186, "interval", 16;
     TIME_WITH_TIME_ZONE = 1266, "timetz", 12;
+    NUMERIC_ARRAY = 1231, "_numeric", -1;
     NUMERIC = 1700, "numeric", -1;
     REGPROCEDURE = 2202, "regprocedure", 4;
     REGOPERATOR = 2204, "regoperator", 4;
@@ -452,6 +454,8 @@ impl Oid {
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
             Self::INT2_ARRAY => "smallint[]",
+            Self::BOOL_ARRAY => "boolean[]",
+            Self::NUMERIC_ARRAY => "numeric[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
             Self::REGTYPE_ARRAY => "regtype[]",
@@ -497,7 +501,7 @@ impl Oid {
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
             | Self::INT2_ARRAY
-            | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
+            | Self::BOOL_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::CHAR_ARRAY
             | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

@@ -885,14 +885,30 @@ def check_mixed_formats(sock, reader):
             assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
 
 
-def check_extended_protocol(client):
-    check_named_time_zones(client)
+def check_array_parameters(client):
     matrix = [[1, None, 3], [4, 5, 6]]
     for binary in (False, True):
         row = client.execute("SELECT %s::int2[]", (matrix,), binary=binary).fetchone()
         assert row == (matrix,)
         rows = client.execute("SELECT generate_subscripts(%s::int2[], 2, true)", (matrix,), binary=binary)
         assert rows.fetchall() == [(3,), (2,), (1,)]
+        for sql, values in (
+            ("SELECT %s::numeric[]", [Decimal("1.25"), None, Decimal("-2.50")]),
+            ("SELECT %s::boolean[]", [True, False, None]),
+        ):
+            assert client.execute(sql, (values,), binary=binary).fetchone() == (values,)
+
+        # regtype[] is an array of OIDs on the wire and type names in text.
+        data = struct.pack("!9i", 1, 0, 2206, 2, 1, 4, 23, 4, 25) if binary else b"{integer,text}"
+        result = client.pgconn.exec_params(b"SELECT $1::regtype[]", [data], param_types=[2211],
+                                           param_formats=[int(binary)], result_format=int(binary))
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.ftype(0) == 2211 and result.get_value(0, 0) == data
+
+
+def check_extended_protocol(client):
+    check_named_time_zones(client)
+    check_array_parameters(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:

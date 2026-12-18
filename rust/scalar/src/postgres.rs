@@ -312,7 +312,7 @@ pub(super) fn array_access(
             Some(Oid::FLOAT8) => Ok(ScalarValue::double(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
-            Some(Oid::UUID | Oid::TID) => input(value.clone(), ty.array_element().unwrap(), -1),
+            Some(Oid::BOOL | Oid::NUMERIC | Oid::UUID | Oid::TID) => input(value.clone(), ty.array_element().unwrap(), -1),
             Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE) => Ok(
                 ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?),
             ),

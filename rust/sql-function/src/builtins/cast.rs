@@ -724,6 +724,8 @@ fn convert_representation(
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
         | Oid::REGTYPE_ARRAY
+        | Oid::NUMERIC_ARRAY
+        | Oid::BOOL_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
@@ -732,7 +734,13 @@ fn convert_representation(
             } else {
                 target
             };
-            let array = Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?;
+            let mut array = Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?;
+            if target == Oid::NUMERIC_ARRAY {
+                for item in array.elements.iter_mut().flatten() {
+                    let number = postgres_input(std::mem::take(item), Oid::NUMERIC, -1)?;
+                    *item = postgres_text(&number, Oid::NUMERIC)?;
+                }
+            }
             if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                 Ok(text(
                     array

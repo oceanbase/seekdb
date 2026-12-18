@@ -70,6 +70,12 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
     scratch.clear();
     match element {
         Oid::TEXT | Oid::NAME if !raw.contains(&0) => return std::str::from_utf8(raw).ok(),
+        Oid::BOOL if raw == [0] => return Some("f"),
+        Oid::BOOL if raw == [1] => return Some("t"),
+        Oid::NUMERIC => {
+            *scratch = super::numeric::Numeric::decode(raw)?;
+            return Some(scratch);
+        }
         Oid::CHAR if raw == [0] => return Some(""),
         Oid::CHAR if raw.len() == 1 => return std::str::from_utf8(raw).ok(),
         Oid::UUID => write!(scratch, "{}", Uuid::from_slice(raw).ok()?),
@@ -160,6 +166,17 @@ impl ToSql for ArrayField<'_> {
 
 fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
     match element {
+        Oid::BOOL => {
+            out.put_i32(1);
+            out.put_u8(u8::from(sql_types::postgres::parse_boolean(value)?));
+        }
+        Oid::NUMERIC => {
+            let start = out.len();
+            out.put_i32(0);
+            super::numeric::Numeric(value.to_owned()).to_sql(&Type::NUMERIC, out).ok()?;
+            let len = i32::try_from(out.len() - start - 4).ok()?;
+            out[start..start + 4].copy_from_slice(&len.to_be_bytes());
+        }
         Oid::FLOAT4 => {
             out.put_i32(4);
             out.put_f32(value.parse().ok()?);

@@ -38,3 +38,17 @@ idx
 idx
 1
 2
+bool_value	idx
+t	1
+NULL	2
+f	3
+numeric_value	idx
+1	1
+2.50	2
+flag
+t
+NULL
+f
+n
+1.50
+2.00

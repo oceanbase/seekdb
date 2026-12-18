@@ -29,6 +29,7 @@ oid	typname	typlen
 718	circle	24
 790	money	8
 869	inet	-1
+1000	_bool	-1
 1002	_char	-1
 1003	_name	-1
 1005	_int2	-1
@@ -49,6 +50,7 @@ oid	typname	typlen
 1114	timestamp	8
 1184	timestamptz	8
 1186	interval	16
+1231	_numeric	-1
 1266	timetz	12
 1700	numeric	-1
 2202	regprocedure	4

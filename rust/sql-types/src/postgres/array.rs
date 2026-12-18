@@ -20,6 +20,8 @@ use std::fmt::{self, Write};
 impl Oid {
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
+            Self::BOOL_ARRAY => Self::BOOL,
+            Self::NUMERIC_ARRAY => Self::NUMERIC,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
             Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
@@ -275,6 +277,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::INET | Oid::CIDR => super::Network::parse(s, element == Oid::CIDR)?.to_string(),
         Oid::FLOAT4 => super::FloatText(s.trim().parse::<f32>().ok()?).to_string(),
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),
+        Oid::BOOL => if super::parse_boolean(s)? { "t" } else { "f" }.to_owned(),
         Oid::INT2 => s.trim().parse::<i16>().ok()?.to_string(),
         Oid::INT4 => s.trim().parse::<i32>().ok()?.to_string(),
         Oid::INT8 => s.trim().parse::<i64>().ok()?.to_string(),
