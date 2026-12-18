@@ -52,7 +52,16 @@ impl<T> WriteTable<T> {
     }
 }
 
+/// Preserve the original qualifications separately from the view filters
+/// and internal locator probes which will be combined during lowering.
+#[derive(Default)]
+pub(crate) struct WriteTerms {
+    pub filter: Vec<query::Predicate>,
+    pub values: Vec<(u64, query::Expr)>,
+}
+
 pub(crate) struct CompiledWrite<T> {
+    pub terms: Option<Box<WriteTerms>>,
     pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
@@ -122,6 +131,20 @@ pub(crate) fn prepare_action<T>(
     if let Some(access) = &table.access {
         check_write_columns(access, &bound, input)?;
     }
+    let mut terms = settings.explain_write.then(|| Box::new(WriteTerms::default()));
+    if let Some(terms) = &mut terms {
+        if let query::BoundWrite::Update { filter, .. } | query::BoundWrite::Delete { filter } = &bound {
+            terms.filter = filter.clone();
+            if !table.views.is_empty() {
+                for pred in &mut terms.filter {
+                    pred.substitute_columns(&mut |var, level| {
+                        if level != 0 { return None; }
+                        WriteView::base_field(&table.views, var.catalog_id()?.0)
+                    });
+                }
+            }
+        }
+    }
     let mut checks = view::ViewChecks::default();
     let mut visibility = conflict.then(view::ViewChecks::default);
     let mut also = Vec::new();
@@ -155,10 +178,21 @@ pub(crate) fn prepare_action<T>(
             }
         }
     }
+    if let Some(terms) = &mut terms {
+        let fields = match &bound {
+            query::BoundWrite::Insert { rows, .. } => rows.first().map(Vec::as_slice).unwrap_or_default(),
+            query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
+            query::BoundWrite::Delete { .. } => &[],
+        };
+        for a in fields {
+            if let query::AssignmentValue::Scalar(e) = &a.value { terms.values.push((a.column.0, e.clone())); }
+        }
+    }
     let delete_key = PrimaryKeyLookup::bind(&bound);
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
+        terms,
         also,
         delete_key,
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,

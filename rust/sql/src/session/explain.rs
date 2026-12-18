@@ -17,6 +17,7 @@
 mod json_plan;
 mod relational;
 mod records;
+pub(super) mod mutation;
 pub(super) use json_plan::{Analysis, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};
@@ -33,7 +34,7 @@ pub(super) fn describe(
     types: Parameters<'_>,
     verbose: bool,
 ) -> error::Result<QueryRows> {
-    if query.node.as_delete().is_some() { return describe_delete(access,query,types); }
+    if query.node.as_query().is_none() { return mutation::describe(access, query, types, verbose); }
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(
         resolver,
@@ -58,14 +59,19 @@ pub(super) fn describe(
         _ => None,
     };
     let mut output = None;
+    let mut barrier = None;
     let mut relational = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
+        if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         relational = relational::Terms::capture(resolver, expanded, verbose);
         if verbose && relational.is_none() {
             output = describe_output(resolver, expanded)?;
         }
         Ok(())
     })?;
+    if let Some(lines) = barrier {
+        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
     let heap_scan = plan.tuple_scan().and_then(|(scan, index, key, _)| {
@@ -245,6 +251,34 @@ pub(super) fn describe(
             .map(|s| vec![system_view::text(s)])
             .collect(),
     ))
+}
+
+// A non-leakproof predicate above a security barrier belongs to the
+// subquery scan, even when the physical reader can stream both filters.
+fn barrier_scan(resolver: catalog::Resolver<'_, '_>, q: &query::Query<'_>, top: bool) -> Option<Vec<String>> {
+    if q.limit.is_some() || q.grouping.is_some() || !q.order.is_empty() || !q.subqueries.is_empty()
+        || q.options.distinct || q.set.is_some() { return None; }
+    let [entry] = q.relations.as_slice() else { return None };
+    let name = sql_types::postgres::identifier::quote(std::str::from_utf8(entry.visible_name()).ok()?.into());
+    let (mut lines, child) = match entry {
+        query::RangeTableEntry::View { table, query } if resolver.security_barrier(table.id).ok()? && !q.filter.is_empty() =>
+            (vec![format!("Subquery Scan on {name}")], Some(barrier_scan(resolver, query, false)?)),
+        query::RangeTableEntry::Table(_) if !top => (vec![format!("Seq Scan on {name}")], None),
+        _ => return None,
+    };
+    let terms = q.filter.iter().map(|p| resolver.plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), child.is_some()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    match terms.as_slice() {
+        [] => (),
+        [one] => lines.push(format!("  Filter: {one}")),
+        _ => lines.push(format!("  Filter: ({})", terms.join(" AND "))),
+    }
+    if let Some(child) = child {
+        for (i, line) in child.into_iter().enumerate() {
+            lines.push(format!("{}{line}", if i == 0 { "  ->  " } else { "      " }));
+        }
+    }
+    Some(lines)
 }
 
 struct ScanOutput {

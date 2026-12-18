@@ -32,13 +32,14 @@ use conflict::Conflict;
 /// When a query feeds a write it owns the user parameters. Projected rows
 /// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
-    target: crate::CompiledWrite<crate::rows::BindingId>,
+    pub(super) join: Option<super::explain::mutation::Join>,
+    pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
     source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
     key_width: usize,
     conflict: Option<Conflict>,
     returning: Option<Returning>,
-    children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
+    pub(super) children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
 }
 
 /// All branches share a statement snapshot and a single set of target
@@ -67,6 +68,7 @@ impl MergeRows {
 }
 
 struct Returning {
+    output: Vec<query::Expr>,
     needs_xmin: bool,
     images: bool,
     source_width: usize,
@@ -211,6 +213,8 @@ impl Returning {
         let mut needs_xmin = false;
         let mut captured = Vec::new();
         let mut expressions = Vec::new();
+        let explain = query.settings.explain_write;
+        let mut output = Vec::new();
         let mut needs_query = false;
         let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, crate::select::ScanParameters::Execute(&[]), |query| {
             if query.grouping.is_some() || query.relations.is_empty() {
@@ -294,6 +298,7 @@ impl Returning {
                 if let Some(slot) = whole {
                     expression = guard_image(expression, slot);
                 }
+                if explain { output.push(expression.clone()); }
                 expressions.push(codegen::row_expression(&expression, &slots)?);
             }
             Ok(())
@@ -305,13 +310,21 @@ impl Returning {
         } else {
             ReturningProjection::Row(expressions)
         };
-        Ok(Self { columns, projection, needs_xmin, images: !images.is_empty(), source_width: captured.len() })
+        Ok(Self { output, columns, projection, needs_xmin, images: !images.is_empty(), source_width: captured.len() })
     }
 }
 
 impl WritePlan {
     pub(super) fn columns(&self) -> &[crate::SelectColumn] {
         self.returning.as_ref().map_or(&[], |output| &output.columns)
+    }
+
+    pub(super) fn output(&self) -> &[query::Expr] {
+        self.returning.as_ref().map_or(&[], |r| &r.output)
+    }
+
+    pub(super) fn conflict_terms(&self) -> Option<(&[engine::TabletId], bool, &[query::Predicate])> {
+        self.conflict.as_ref().map(|c| (c.arbiters.as_slice(), c.select_lock.is_some(), c.conditions.as_slice()))
     }
 
     pub(super) fn compile(
@@ -324,6 +337,11 @@ impl WritePlan {
             let compile = |node| Self::compile(access, crate::WriteSource { node, ..write }, types);
             let mut plan = compile(first)?;
             plan.actions = rest.iter().map(compile).collect::<error::Result<_>>()?;
+            if let Some(join) = &mut plan.join {
+                for action in &plan.actions {
+                    if let Some(other) = &action.join { join.include(other); }
+                }
+            }
             return Ok(plan);
         }
         if let Some((mutation, projection)) = write.node.returning_projection() {
@@ -359,7 +377,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { target: root, conflict: None, returning: None, actions: Vec::new(), key_width: 0, source: None, children });
+            return Ok(Self { join: None, target: root, conflict: None, returning: None, actions: Vec::new(), key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None)
     }
@@ -494,8 +512,11 @@ impl WritePlan {
         } else {
             None
         };
+        let join = if input.settings.explain_write {
+            super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
+        } else { None };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {target, conflict: None, returning, actions: Vec::new(), key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {join, target, conflict: None, returning, actions: Vec::new(), key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {

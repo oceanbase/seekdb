@@ -19,13 +19,14 @@ use sql_error::{Diagnostic, SqlState};
 use values::ScalarValue;
 
 pub(super) struct Conflict {
-    arbiters: Vec<engine::TabletId>,
+    pub(super) arbiters: Vec<engine::TabletId>,
+    pub(super) conditions: Vec<query::Predicate>,
     keys: Vec<usize>,
     expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
     projected: Vec<Option<std::sync::Arc<scalar::PhysicalExpr>>>,
     partial: bool,
-    select_lock: Option<bool>,
+    pub(super) select_lock: Option<bool>,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     nulls_not_distinct: bool,
     update: Option<crate::CompiledWrite<BindingId>>,
@@ -80,6 +81,7 @@ impl Conflict {
                         // Only DO NOTHING can use this arbiter. The index
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
+                            conditions: vec![],
                             arbiters: vec![target.tablet], keys, expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), partial: false, select_lock: None,
                             guard: Vec::new(), nulls_not_distinct: false, update: None, parameters: Vec::new(),
                         });
@@ -234,6 +236,7 @@ impl Conflict {
         let mut programs = Vec::new();
         let mut parameters = Vec::new();
         let mut guard = Vec::new();
+        let mut conditions = Vec::new();
         let update = action
             .map(|(node, count, condition)| {
                 // Row blocks run in Writer::update, including UPDATE OF filtering.
@@ -309,6 +312,7 @@ impl Conflict {
                         }
                     }
                     use executor::plan::write::WriteOperation;
+                    if let Some(terms) = plan.terms { conditions = terms.filter; }
                     guard = match plan.operation {
                         WriteOperation::Update { rows, .. } | WriteOperation::Delete(rows) => rows.condition,
                         _ => return Err(sql_error::unsupported()),
@@ -318,6 +322,7 @@ impl Conflict {
             })
             .transpose()?;
         Ok(Self {
+            conditions,
             arbiters,
             keys,
             expressions: programs,

@@ -4776,7 +4776,7 @@ peg::parser! {
                     Node::new(Kind::String,vec![]).bytes(text).at(value.start,value.end)
                 } else { value }
             })?
-            value:(select(0) / insert() / update() / delete()) {
+            value:(select(0) / merge_statement() / write_statement()) {
                 let mut children=vec![];
                 children.extend(format.map(|kind| Node::new(kind,vec![])));
                 children.extend(display.map(|kind| Node::new(kind,vec![])));

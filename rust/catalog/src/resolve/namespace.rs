@@ -168,9 +168,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
         crate::IndexPart::expression(self.reader, relation, value, order)
     }
 
-    pub fn view_predicate(self, view: Oid) -> Result<query::Query<'static>> {
+    pub fn view_source(self, view: Oid) -> Result<query::Query<'static>> {
         let class = self.reader.require::<Class>(view)?;
-        let (mut query, _) = self.reader.view_definition(&class)?;
+        self.reader.view_definition(&class).map(|(query, _)| query)
+    }
+
+    pub fn view_predicate(self, view: Oid) -> Result<query::Query<'static>> {
+        let mut query = self.view_source(view)?;
         crate::view::update::parameterize_filter(&mut query);
         query.relations.clear();
         query.sources.nodes.clear();

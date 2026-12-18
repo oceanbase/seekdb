@@ -345,6 +345,16 @@ impl<'s> Resolver<'s, '_> {
         Definition::new(self, Some(&fields)).expr(expr)
     }
 
+    /// A write expression can reference both the physical target and
+    /// EXCLUDED (bound as parameters in the mutation's input namespace).
+    pub fn write_term(self, range: &str, fields: &BTreeMap<u64, String>, params: &[String], value: &Expr) -> Result<String> {
+        let mut out = Definition::new(self, Some(fields));
+        out.write_range = Some(range);
+        out.write_params = Some(params);
+        out.show_operators = true;
+        out.expr(value)
+    }
+
     pub fn render_expressions(self, relation: Oid, values: &[Expr]) -> Result<Vec<String>> {
         self.render_row(relation, values, false)
     }
@@ -383,6 +393,8 @@ struct Definition<'a, 's, 'p> {
     expand_rows: bool,
     show_operators: bool,
     plan_aliases: Option<bool>,
+    write_range: Option<&'a str>,
+    write_params: Option<&'a [String]>,
     columns: BTreeMap<Oid, BTreeMap<u64, String>>,
 }
 
@@ -408,7 +420,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, plan_aliases: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, plan_aliases: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -840,6 +852,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let label = self.join_names(levels)?.column(index, id.0).ok_or(Error::InvalidCatalog)?;
                 display_name(label.as_bytes(), true)?
             }
+            (RangeTableEntry::View { table, .. }, ColumnIdentity::Catalog(id)) => {
+                let number = i64::try_from(id.0)?;
+                let field = self.resolver.reader.attributes(table.id)?.into_iter()
+                    .find(|a| a.attnum == number && a.attisdropped == 0).ok_or(Error::InvalidCatalog)?;
+                display_name(field.attname.as_bytes(), quote_minimally)?
+            }
             (RangeTableEntry::Table(table), ColumnIdentity::Catalog(id)) => {
                 if let std::collections::btree_map::Entry::Vacant(slot) = self.columns.entry(table.id) {
                     let mut columns = BTreeMap::new();
@@ -1021,6 +1039,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let inner = self.predicate(p)?;
                 format!("NOT {}", inner.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(&inner))
             }
+            Not(e) if self.write_params.is_some() => format!("(NOT {})", self.expr(e)?),
             Not(e) => format!("NOT ({})", self.expr(e)?),
             Compare { left, right, operator, .. } => {
                 let lhs = self.comparison_arg(left, right)?;
@@ -1210,6 +1229,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let keyword = if *with_zone { "CURRENT_TIMESTAMP" } else { "LOCALTIMESTAMP" };
                 if self.pretty && !explicit_precision { keyword.into() } else { format!("{keyword}({})", precision.digits()) }
             }
+            Expr::Parameter(query::BoundParameter::Prepare { index, .. } | query::BoundParameter::Value { index, .. })
+                if self.write_params.is_some() => self.write_params.and_then(|p| p.get(*index)).cloned()
+                    .unwrap_or_else(|| format!("${}", index + 1)),
             Expr::Column(c) => self.column(c, 0)?,
             Expr::OuterColumn { value, levels } => self.column(value, *levels)?,
             Expr::OutputRef { index, .. } => (index.0 + 1).to_string(),
@@ -1294,6 +1316,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let fields = operands.iter().map(|field| self.row_field(field)).collect::<Result<Vec<_>>>()?;
                     format!("ROW({})::{}", fields.join(", "), self.resolver.format_type(result.oid(), None)?)
                 }
+                Function::WholeRow(..) if self.write_range.is_some_and(|s| !s.is_empty()) =>
+                    format!("{}.*", self.write_range.unwrap()),
                 Function::WholeRow(..) if self.expand_rows => format!("ROW({})", self.args(operands)?),
                 Function::WholeRow(relation, levels) if result.record_fields().is_some() => {
                     format!("{}.*::record", self.visible_alias(*levels, relation.0)?)
@@ -1364,6 +1388,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let text = self.expr(input)?;
                     match input {
+                        Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
+                            if self.write_range.is_some() && result.builtin() == Some(sql_types::Oid::FLOAT8) =>
+                            format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),

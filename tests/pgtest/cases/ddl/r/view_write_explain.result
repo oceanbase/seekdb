@@ -1,0 +1,16 @@
+QUERY PLAN
+Update on accounts
+  ->  Index Scan using accounts_pkey on accounts
+        Index Cond: ((k > 0) AND (k = 3))
+QUERY PLAN
+Merge on accounts
+  ->  Index Scan using accounts_pkey on accounts
+        Index Cond: ((k > 0) AND (k = 3))
+QUERY PLAN
+Insert on accounts
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: accounts_pkey
+  Conflict Filter: (excluded.k > 0)
+  ->  Result
+k	v
+3	before

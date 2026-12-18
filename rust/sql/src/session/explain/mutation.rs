@@ -1,0 +1,729 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PostgreSQL text representation of a rewritten modification. Keep the
+//! target, its OLD scan and any rule actions distinct: they may name the
+//! same physical relation with different range aliases.
+mod membership;
+
+use super::{Access, Parameters, QueryRows, system_view};
+use crate::{WriteKind, session::write::WritePlan, write::WriteView};
+use catalog::{Relation, Resolver, TriggerEvent};
+use error::Result;
+use query::{ColumnRef, Comparison, Expr, Predicate};
+use sql_types::postgres::identifier::quote;
+use std::collections::BTreeMap;
+
+fn ident(name: &[u8]) -> Result<String> {
+    Ok(quote(std::str::from_utf8(name)?.to_owned()))
+}
+
+fn relation(table: &Relation, verbose: bool) -> String {
+    let name = quote(table.name.clone());
+    if verbose {
+        format!("{}.{name}", quote(table.schema_name.to_string()))
+    } else {
+        name
+    }
+}
+
+fn qualified(range: &str, field: String) -> String {
+    if range.is_empty() {
+        field
+    } else {
+        format!("{range}.{field}")
+    }
+}
+
+fn fields(table: &Relation, range: &str) -> Result<BTreeMap<u64, String>> {
+    table
+        .codec()
+        .columns()
+        .iter()
+        .map(|c| Ok((c.id, qualified(range, ident(&c.name)?))))
+        .collect()
+}
+
+fn and(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        terms[0].clone()
+    } else {
+        format!("({})", terms.join(" AND "))
+    }
+}
+
+fn view_filters(layers: &[WriteView], skip: usize) -> Vec<Predicate> {
+    let mut filters = Vec::new();
+    for (i, view) in layers.iter().enumerate().skip(skip).rev() {
+        for mut pred in view.filter.clone() {
+            if i > 0 {
+                pred.substitute_columns(&mut |var, _| {
+                    WriteView::base_field(&layers[..i], var.catalog_id()?.0)
+                });
+            }
+            filters.push(pred);
+        }
+    }
+    // Index qualifications follow the rewrite order. Non-indexable
+    // predicates must respect the security level of their defining view.
+    filters.sort_by_key(|p| key_clause(p).is_none());
+    filters
+}
+
+/// One input of a plan, with indents relative to the owning operation.
+#[derive(Default)]
+struct Tree(Vec<String>);
+
+impl Tree {
+    fn node(label: impl Into<String>) -> Self {
+        Self(vec![label.into()])
+    }
+
+    fn detail(&mut self, line: impl AsRef<str>) {
+        self.0.push(format!("  {}", line.as_ref()));
+    }
+
+    fn child(&mut self, child: Tree) {
+        for (i, line) in child.0.into_iter().enumerate() {
+            let lead = if i == 0 { "  ->  " } else { "      " };
+            self.0.push(format!("{lead}{line}"));
+        }
+    }
+
+    fn subplan(&mut self, title: &str, input: &Tree) {
+        self.detail(title);
+        for (i, line) in input.0.iter().enumerate() {
+            let lead = if i == 0 { "    ->  " } else { "        " };
+            self.0.push(format!("{lead}{line}"));
+        }
+    }
+
+    fn rows(self) -> QueryRows {
+        (
+            super::columns(),
+            self.0
+                .into_iter()
+                .map(|s| vec![system_view::text(s)])
+                .collect(),
+        )
+    }
+}
+
+fn key_clause(p: &Predicate) -> Option<(u64, Comparison, &Expr)> {
+    let Predicate::Compare {
+        operator,
+        left: Expr::Column(ColumnRef::Column(var)),
+        right,
+        ..
+    } = p
+    else {
+        return None;
+    };
+    let op = codegen::key_comparison(*operator)?;
+    if right.depends_on_row() || matches!(op, Comparison::Ne | Comparison::NullSafeEq) {
+        return None;
+    }
+    Some((var.catalog_id()?.0, op, right))
+}
+
+// SQL field accessors on whole-row arguments can be reduced to a
+// column after view expansion. Do not inline arbitrary function bodies.
+fn accessor(expr: &Expr) -> Option<Expr> {
+    let Expr::Call {
+        sql: Some(function),
+        operands,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let [
+        Expr::Call {
+            function: query::Function::WholeRow(..),
+            operands: fields,
+            ..
+        },
+    ] = operands.as_ref()
+    else {
+        return None;
+    };
+    let query::FunctionBody::Expression(body) = &function.body else {
+        return None;
+    };
+    let Expr::Call {
+        function: query::Function::Field(index),
+        ..
+    } = body.as_ref()
+    else {
+        return None;
+    };
+    fields.get(*index).cloned()
+}
+
+fn equality(filters: &[Predicate], key: u64) -> Result<Predicate> {
+    filters
+        .iter()
+        .find(|p| matches!(key_clause(p), Some((id, Comparison::Eq, _)) if id == key))
+        .cloned()
+        .ok_or_else(sql_error::unsupported)
+}
+
+fn render(
+    resolver: Resolver<'_, '_>,
+    names: &BTreeMap<u64, String>,
+    params: &[String],
+    p: &Predicate,
+) -> Result<String> {
+    Ok(resolver.write_term("", names, params, &Expr::Predicate(Box::new(p.clone())))?)
+}
+
+struct Scan {
+    label: String,
+    output: Vec<String>,
+    index: Option<String>,
+    equal: bool,
+    keys: Vec<String>,
+    filters: Vec<String>,
+}
+
+impl Scan {
+    fn bind(
+        resolver: Resolver<'_, '_>,
+        table: &Relation,
+        label: String,
+        range: &str,
+        predicates: &[Predicate],
+    ) -> Result<Self> {
+        let names = fields(table, range)?;
+        let index = table.indexes().iter().filter(|i| !i.partial).find(|index| {
+            predicates
+                .iter()
+                .filter_map(key_clause)
+                .any(|(id, _, _)| id == index.column)
+        });
+        let mut scan = Self {
+            label,
+            output: vec![],
+            index: index.map(|i| ident(&i.name)).transpose()?,
+            equal: false,
+            keys: vec![],
+            filters: vec![],
+        };
+        for p in predicates {
+            let term = render(resolver, &names, &[], p)?;
+            if let Some((_, op, _)) =
+                key_clause(p).filter(|(id, _, _)| index.is_some_and(|i| *id == i.column))
+            {
+                scan.keys.push(term);
+                scan.equal |= op == Comparison::Eq;
+            } else {
+                scan.filters.push(term);
+            }
+        }
+        Ok(scan)
+    }
+
+    fn tree(self) -> Tree {
+        let mut scan = Tree::node(match &self.index {
+            Some(index) if self.equal => format!("Index Scan using {index} on {}", self.label),
+            Some(_) => format!("Bitmap Heap Scan on {}", self.label),
+            None => format!("Seq Scan on {}", self.label),
+        });
+        if !self.output.is_empty() {
+            scan.detail(format!("Output: {}", self.output.join(", ")));
+        }
+        if self.index.is_some() {
+            let label = if self.equal {
+                "Index Cond"
+            } else {
+                "Recheck Cond"
+            };
+            scan.detail(format!("{label}: {}", and(&self.keys)));
+        }
+        if !self.filters.is_empty() {
+            scan.detail(format!("Filter: {}", and(&self.filters)));
+        }
+        if let Some(index) = self.index.filter(|_| !self.equal) {
+            let mut input = Tree::node(format!("Bitmap Index Scan on {index}"));
+            input.detail(format!("Index Cond: {}", and(&self.keys)));
+            scan.child(input);
+        }
+        scan
+    }
+}
+
+fn conflict(
+    resolver: Resolver<'_, '_>,
+    plan: &WritePlan,
+    table: &Relation,
+    root: &mut Tree,
+) -> Result<()> {
+    let Some((indexes, select, predicates)) = plan.conflict_terms() else {
+        return Ok(());
+    };
+    root.detail(if select {
+        "Conflict Resolution: SELECT"
+    } else {
+        "Conflict Resolution: UPDATE"
+    });
+    let arbiters = table
+        .indexes()
+        .iter()
+        .filter(|i| {
+            table
+                .index_target(i.oid)
+                .is_ok_and(|index| indexes.contains(&index.tablet))
+        })
+        .map(|i| ident(&i.name))
+        .collect::<Result<Vec<_>>>()?;
+    if !arbiters.is_empty() {
+        root.detail(format!("Conflict Arbiter Indexes: {}", arbiters.join(", ")));
+    }
+    if predicates.is_empty() {
+        return Ok(());
+    }
+    let views = &plan.target.views;
+    let params = if let Some(view) = views.last() {
+        let names = fields(table, "excluded")?;
+        view.metadata
+            .columns
+            .iter()
+            .map(|c| {
+                let expr = WriteView::base_field(views, c.id).ok_or_else(sql_error::unsupported)?;
+                Ok(resolver.write_term("excluded", &names, &[], &expr)?)
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        table
+            .codec()
+            .columns()
+            .iter()
+            .map(|c| Ok(qualified("excluded", ident(&c.name)?)))
+            .collect::<Result<_>>()?
+    };
+    let names = fields(table, &quote(table.name.clone()))?;
+    let filter = predicates
+        .iter()
+        .map(|p| render(resolver, &names, &params, p))
+        .collect::<Result<Vec<_>>>()?;
+    root.detail(format!("Conflict Filter: {}", and(&filter)));
+    Ok(())
+}
+
+pub(super) fn describe(
+    access: &Access<'_>,
+    query: crate::QuerySource<'_>,
+    types: Parameters<'_>,
+    verbose: bool,
+) -> Result<QueryRows> {
+    let mut settings = query.settings;
+    settings.explain_write = true;
+    let source = crate::WriteSource {
+        node: query.node,
+        settings,
+        source: query.source,
+    };
+    let plan = WritePlan::compile(access, source, types)?;
+    let target = &plan.target;
+    let table = access.resolve(&target.table)?;
+    let terms = target.terms.as_deref().ok_or_else(sql_error::invalid_row)?;
+    let resolver = access.resolver()?;
+    let merge = query.node.merge_actions().is_some();
+    let (command, event) = match target.kind {
+        WriteKind::Update => ("Update", TriggerEvent::Update),
+        WriteKind::Delete => ("Delete", TriggerEvent::Delete),
+        WriteKind::Insert => ("Insert", TriggerEvent::Insert),
+    };
+    if !merge
+        && matches!(event, TriggerEvent::Delete)
+        && target.views.is_empty()
+        && target.delete_key.is_some()
+    {
+        return super::describe_delete(access, query, types);
+    }
+    let command = if merge { "Merge" } else { command };
+    let label = relation(&table, verbose);
+    let name = quote(table.name.clone());
+    let range = if verbose { name.as_str() } else { "" };
+    if let Some(tree) = membership::describe(resolver, &plan, &table, command, verbose)? {
+        return Ok(tree.rows());
+    }
+    let mut root = Tree::node(format!("{command} on {label}"));
+    let attrs = fields(&table, range)?;
+    if verbose && !plan.output().is_empty() {
+        let output = plan
+            .output()
+            .iter()
+            .map(|e| resolver.write_term(range, &attrs, &[], e))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        root.detail(format!("Output: {}", output.join(", ")));
+    }
+    if !merge && matches!(event, TriggerEvent::Insert) {
+        if let Some(rule) = resolver.table_update_rule(table.oid(), event)? {
+            let id = rule.key.ok_or_else(sql_error::invalid_row)?.0;
+            let key = terms
+                .values
+                .iter()
+                .find(|(column, _)| *column == id)
+                .ok_or_else(sql_error::unsupported)?;
+            let alias = quote(rule.exists_alias.ok_or_else(sql_error::invalid_row)?);
+            let index = table
+                .indexes()
+                .iter()
+                .find(|i| i.primary && i.column == id)
+                .ok_or_else(sql_error::unsupported)?;
+            let index = ident(&index.name)?;
+            let value = resolver.write_term(range, &attrs, &[], &key.1)?;
+            let field = attrs.get(&id).ok_or_else(sql_error::invalid_row)?;
+            let condition = format!("Index Cond: ({field} = {value})");
+            let mut probe = Tree::node(format!("Index Only Scan using {index} on {label} {alias}"));
+            probe.detail(&condition);
+            let mut update = Tree::node(format!("Update on {label}"));
+            for (action, positive) in [(&mut root, false), (&mut update, true)] {
+                action.subplan("InitPlan exists_1", &probe);
+                let mut gate = Tree::node("Result");
+                if positive {
+                    gate.detail("One-Time Filter: (InitPlan exists_1).col1");
+                    let mut scan = Tree::node(format!("Index Scan using {index} on {label}"));
+                    scan.detail(&condition);
+                    gate.child(scan);
+                } else {
+                    gate.detail("One-Time Filter: ((InitPlan exists_1).col1 IS NOT TRUE)");
+                }
+                action.child(gate);
+            }
+            root.0.push(String::new());
+            root.0.extend(update.0);
+            return Ok(root.rows());
+        }
+        conflict(resolver, &plan, &table, &mut root)?;
+        root.child(Tree::node("Result"));
+        return Ok(root.rows());
+    }
+    let mut filters = view_filters(&target.views, 0);
+    if plan.join.is_none() && !merge {
+        for mut predicate in terms.filter.clone() {
+            if let Predicate::Compare { left, .. } = &mut predicate {
+                if let Some(column) = accessor(left) {
+                    *left = column;
+                }
+            }
+            filters.push(predicate);
+        }
+    }
+    if let Some(rule) = resolver.table_update_rule(table.oid(), event)? {
+        let key = rule.key.ok_or_else(sql_error::invalid_row)?.0;
+        let equal = equality(&filters, key)?;
+        let dest = format!("{label} {name}_1");
+        root = Tree::node(format!("Update on {dest}"));
+        let mut join = Tree::node("Nested Loop");
+        join.child(Scan::bind(resolver, &table, dest, range, &[equal])?.tree());
+        join.child(Scan::bind(resolver, &table, label, range, &filters)?.tree());
+        root.child(join);
+        return Ok(root.rows());
+    }
+    if let Some(view) = target
+        .views
+        .first()
+        .filter(|v| v.rule.as_ref().is_some_and(|r| r.instead))
+    {
+        let trigger = view.trigger_return.is_some();
+        let alias = quote(view.name.clone());
+        let mut outer = view_filters(&target.views, 1);
+        if !merge {
+            outer.extend_from_slice(&terms.filter);
+        }
+        let child = if trigger {
+            label.clone()
+        } else {
+            format!("{label} {name}_1")
+        };
+        let mut sub = Tree::node(format!("Subquery Scan on {alias}"));
+        let names = fields(&table, &alias)?;
+        let where_terms = outer
+            .iter()
+            .map(|p| render(resolver, &names, &[], p))
+            .collect::<Result<Vec<_>>>()?;
+        if !where_terms.is_empty() {
+            sub.detail(format!("Filter: {}", and(&where_terms)));
+        }
+        sub.child(Scan::bind(resolver, &table, child, range, &view.filter)?.tree());
+        if trigger {
+            root = Tree::node(format!("{command} on {alias} {alias}_1"));
+            root.child(joined(&plan, &alias, sub, &filters)?);
+        } else {
+            let id = view
+                .rule
+                .as_ref()
+                .and_then(|r| r.key)
+                .ok_or_else(sql_error::unsupported)?
+                .0;
+            let mut join = Tree::node("Nested Loop");
+            join.child(
+                Scan::bind(resolver, &table, label, range, &[equality(&outer, id)?])?.tree(),
+            );
+            join.child(sub);
+            root.child(join);
+        }
+        return Ok(root.rows());
+    }
+    if let Some(join) = &plan.join {
+        if let Some(value) = &join.value {
+            let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
+            let index = table
+                .indexes()
+                .iter()
+                .find(|idx| !idx.partial && idx.column == join.key);
+            let term = format!("({} = {value})", join.left);
+            if let Some(index) = index {
+                scan.index = Some(ident(&index.name)?);
+                scan.equal = true;
+                scan.keys.push(term);
+            } else {
+                scan.filters.push(term);
+            }
+            root.child(scan.tree());
+            return Ok(root.rows());
+        }
+        if let Some(other) = &join.other {
+            let family = std::iter::once(Ok(table.clone()))
+                .chain(plan.children.iter().map(|c| access.resolve(&c.table)))
+                .collect::<Result<Vec<_>>>()?;
+            for (i, member) in family.iter().enumerate().filter(|_| family.len() > 1) {
+                root.detail(format!(
+                    "{command} on {} {name}_{}",
+                    relation(member, verbose),
+                    i + 1
+                ));
+            }
+            root.child(merge_join(
+                &format!("{name}.{}", join.left),
+                &join.right,
+                append(&family, &name, verbose),
+                append(other.leaves(), &quote(other.name.clone()), verbose),
+            ));
+            return Ok(root.rows());
+        }
+    }
+    let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
+    if verbose {
+        for (_, e) in &terms.values {
+            scan.output
+                .push(resolver.write_term(range, &attrs, &[], e)?);
+        }
+        scan.output.push(format!("{name}.ctid"));
+    }
+    root.child(joined(&plan, &name, scan.tree(), &filters)?);
+    Ok(root.rows())
+}
+
+/// Capture the equijoin before joined writes replace it with a locator
+/// parameter. MERGE uses the union of the match classes of its arms.
+pub(in crate::session) struct Join {
+    key: u64,
+    left: String,
+    right: String,
+    value: Option<String>,
+    scan: String,
+    other: Option<Relation>,
+    values: bool,
+    keep_target: bool,
+    keep_source: bool,
+}
+
+impl Join {
+    pub(in crate::session) fn capture(
+        access: &Access<'_>,
+        resolver: Resolver<'_, '_>,
+        q: &query::Query<'_>,
+        target: &crate::CompiledWrite<crate::rows::BindingId>,
+        missing_source: bool,
+    ) -> Option<Self> {
+        use query::RangeTableEntry as Entry;
+        let insert = matches!(target.kind, WriteKind::Insert);
+        let (target_slot, source_slot) = if insert { (1, 0) } else { (0, 1) };
+        let source = q.relations.get(source_slot)?;
+        let mut predicates = q.filter.iter().collect::<Vec<_>>();
+        for (_, node) in &q.sources.nodes {
+            if let query::Source::Join { conditions, .. } = node {
+                predicates.extend(conditions);
+            }
+        }
+        let (dest, src) = predicates.into_iter().find_map(|p| {
+            let Predicate::Compare {
+                operator,
+                left: Expr::Column(ColumnRef::Column(l)),
+                right: Expr::Column(ColumnRef::Column(r)),
+                ..
+            } = p
+            else {
+                return None;
+            };
+            if codegen::key_comparison(*operator) != Some(Comparison::Eq) {
+                return None;
+            }
+            let pair = if l.relation.0 == target_slot {
+                (l, r)
+            } else {
+                (r, l)
+            };
+            (pair.0.relation.0 == target_slot && pair.1.relation.0 == source_slot).then_some(pair)
+        })?;
+        let key = WriteView::base_id(&target.views, dest.catalog_id()?.0)?;
+        let base = access.resolve(&target.table).ok()?;
+        let field = base.codec().columns().iter().find(|c| c.id == key)?;
+        let mut join = Self {
+            key,
+            left: ident(&field.name).ok()?,
+            right: String::new(),
+            value: None,
+            scan: String::new(),
+            other: None,
+            values: false,
+            keep_target: missing_source,
+            keep_source: insert,
+        };
+        if let Entry::Table(r) = source {
+            let other = resolver.stored_relation(r).ok()?.open_for_scan().ok()?;
+            join.right = fields(&other, &ident(source.visible_name()).ok()?)
+                .ok()?
+                .remove(&src.catalog_id()?.0)?;
+            join.other = Some(other);
+            return Some(join);
+        }
+        let query::ColumnIdentity::Output(col) = src.identity else {
+            return None;
+        };
+        let source = if let Entry::Derived { query, .. } = source {
+            if let Some(query::SetOperation {
+                input: query::SetInput::Values { rows, .. },
+                ..
+            }) = query.set.as_deref()
+            {
+                join.values(resolver, query.projection.len(), rows, col.0);
+                return Some(join);
+            }
+            if query.options.values_list && query.relations.is_empty() {
+                let cells = query
+                    .projection
+                    .iter()
+                    .map(|t| t.expression.clone())
+                    .collect::<Vec<_>>();
+                join.values(resolver, cells.len(), &cells, col.0);
+                return Some(join);
+            }
+            let [entry] = query.relations.as_slice() else {
+                return None;
+            };
+            entry
+        } else {
+            source
+        };
+        match source {
+            Entry::Generator {
+                name,
+                alias,
+                columns,
+                ..
+            } => {
+                let function = ident(name).ok()?;
+                let range = ident(alias).ok()?;
+                let column = ident(columns.first()?).ok()?;
+                join.scan = format!("Function Scan on {function}");
+                if range != function {
+                    join.scan.push_str(&format!(" {range}"));
+                }
+                join.right = format!("{range}.{column}");
+            }
+            Entry::Values {
+                column_types,
+                cells,
+                ..
+            } => {
+                join.values(resolver, column_types.len(), cells, col.0);
+            }
+            _ => return None,
+        }
+        Some(join)
+    }
+
+    fn values(&mut self, resolver: Resolver<'_, '_>, width: usize, cells: &[Expr], slot: usize) {
+        self.values = true;
+        if slot < width && cells.len() == width && !self.keep_source {
+            self.value = resolver
+                .write_term("", &BTreeMap::new(), &[], &cells[slot])
+                .ok();
+        }
+        self.right = format!("\"*VALUES*\".column{}", slot + 1);
+        self.scan = "Values Scan on \"*VALUES*\"".into();
+    }
+
+    pub(in crate::session) fn include(&mut self, other: &Join) {
+        self.keep_target |= other.keep_target;
+        self.keep_source |= other.keep_source;
+    }
+}
+
+fn append(members: &[Relation], name: &str, verbose: bool) -> Tree {
+    if let [table] = members {
+        return Tree::node(format!("Seq Scan on {}", relation(table, verbose)));
+    }
+    let mut append = Tree::node("Append");
+    for (i, member) in members.iter().enumerate() {
+        append.child(Tree::node(format!(
+            "Seq Scan on {} {name}_{}",
+            relation(member, verbose),
+            i + 1
+        )));
+    }
+    append
+}
+
+fn merge_join(left: &str, right: &str, target: Tree, source: Tree) -> Tree {
+    let mut join = Tree::node("Merge Join");
+    join.detail(format!("Merge Cond: ({left} = {right})"));
+    for (key, input) in [(left, target), (right, source)] {
+        let mut sort = Tree::node("Sort");
+        sort.detail(format!("Sort Key: {key}"));
+        sort.child(input);
+        join.child(sort);
+    }
+    join
+}
+
+fn joined(plan: &WritePlan, alias: &str, scan: Tree, filters: &[Predicate]) -> Result<Tree> {
+    let Some(join) = &plan.join else {
+        return Ok(scan);
+    };
+    let kind = match (join.keep_target, join.keep_source) {
+        (false, false) if join.values => "Nested Loop",
+        (false, false) => "Hash Join",
+        (false, true) => "Hash Right Join",
+        (true, false) => "Hash Left Join",
+        (true, true) => "Hash Full Join",
+    };
+    let mut root = Tree::node(kind);
+    let nested = kind == "Nested Loop";
+    let label = if nested { "Join Filter" } else { "Hash Cond" };
+    root.detail(format!("{label}: ({alias}.{} = {})", join.left, join.right));
+    root.child(scan);
+    let mut right = Tree::node(&join.scan);
+    if !nested || filters.len() <= 1 {
+        let mut build = Tree::node(if nested { "Materialize" } else { "Hash" });
+        build.child(right);
+        right = build;
+    }
+    root.child(right);
+    Ok(root)
+}

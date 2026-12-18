@@ -119,6 +119,7 @@ impl SqlMode {
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompileSettings {
+    pub explain_write: bool,
     pub index_scan: bool,
     pub index_only_scan: bool,
     pub bitmap_scan: bool,
@@ -132,6 +133,7 @@ pub(crate) struct CompileSettings {
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
+            explain_write: false,
             index_scan: true,
             index_only_scan: true,
             bitmap_scan: true,
