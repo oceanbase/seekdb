@@ -109,6 +109,30 @@ impl Writer<'_> {
         result.map(|row| Ok(std::borrow::Cow::Owned(leaf.parent_values(&row)?.into_owned()))).transpose()
     }
 
+    /// A child returns its physical image. Project each target image to
+    /// the named parent's shape, preserving the join input and tableoid.
+    pub(crate) fn project_inherited_images(
+        &mut self, root: &Relation, member: &Relation, first: usize,
+    ) -> error::Result<()> {
+        let Some(images) = &mut self.returned else { return Ok(()) };
+        if images.len() == first { return Ok(()); }
+        let slots = member.inherited_slots(root)?;
+        let width = member.codec().columns().len();
+        let count = if self.return_images { 3 } else { 1 };
+        for image in &mut images[first..] {
+            let values = image.row.values();
+            let mut projected = Vec::with_capacity(slots.len() * count);
+            for i in 0..count {
+                for &slot in &slots {
+                    projected.push(values.get(i * width + slot).ok_or_else(sql_error::invalid_row)?.clone());
+                }
+            }
+            projected.extend_from_slice(values.get(count * width..).ok_or_else(sql_error::invalid_row)?);
+            image.row = Row::from_values(projected);
+        }
+        Ok(())
+    }
+
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         self.lock_old(table, row, engine::RowLockMode::Update)
     }

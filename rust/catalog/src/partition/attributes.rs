@@ -289,6 +289,10 @@ impl PartitionEdit {
 impl Relation {
     /// Ordinary children may expose additional local columns. A hidden
     /// locator is not an inherited SQL column and never appears in SELECT *.
+    pub fn inherited_slots(&self, parent: &Relation) -> Result<Vec<usize>> {
+        Ok(AttributeMap::ancestor(parent.codec(), self.codec())?.to_leaf)
+    }
+
     pub(crate) fn under_ancestor(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = Some(Arc::new(AttributeMap::ancestor(parent, self.codec())?));
         Ok(self)

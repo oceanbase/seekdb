@@ -57,17 +57,10 @@ impl TransitionTables {
                 .columns()
                 .iter()
                 .filter(|c| c.visibility == ColumnVisibility::Visible);
-            let slots = visible
-                .clone()
-                .map(|c| {
-                    member
-                        .codec()
-                        .columns()
-                        .iter()
-                        .position(|f| f.visibility == ColumnVisibility::Visible && f.name == c.name)
-                        .ok_or(catalog::Error::InvalidCatalog)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let slots = member.inherited_slots(root)?.into_iter()
+                .zip(root.codec().columns())
+                .filter_map(|(slot, column)| (column.visibility == ColumnVisibility::Visible).then_some(slot))
+                .collect();
             if let Some(image) = self
                 .images
                 .iter_mut()

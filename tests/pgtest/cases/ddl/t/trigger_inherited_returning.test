@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE parent(k int,val text);
+CREATE TABLE child(extra int) INHERITS(parent);
+CREATE TABLE joined_child(val text,extra int,k int);
+ALTER TABLE joined_child INHERIT parent;
+CREATE TABLE events(step serial,kind text,n int);
+--delimiter //
+CREATE FUNCTION modify_family() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_LEVEL='STATEMENT' THEN
+    IF TG_WHEN='BEFORE' THEN
+      INSERT INTO events(kind,n) VALUES(TG_WHEN,0);
+    ELSE
+      INSERT INTO events(kind,n) SELECT TG_WHEN,count(*) FROM previous_rows;
+    END IF;
+    RETURN NULL;
+  END IF;
+  NEW.val := NEW.val||'!';
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER before_stmt BEFORE UPDATE OR DELETE ON parent FOR EACH STATEMENT EXECUTE FUNCTION modify_family();
+CREATE TRIGGER after_update AFTER UPDATE ON parent REFERENCING OLD TABLE AS previous_rows FOR EACH STATEMENT EXECUTE FUNCTION modify_family();
+CREATE TRIGGER after_delete AFTER DELETE ON parent REFERENCING OLD TABLE AS previous_rows FOR EACH STATEMENT EXECUTE FUNCTION modify_family();
+CREATE TRIGGER before_row BEFORE UPDATE ON joined_child FOR EACH ROW EXECUTE FUNCTION modify_family();
+INSERT INTO parent VALUES(1,'a');
+INSERT INTO child VALUES(2,'b',111);
+INSERT INTO joined_child VALUES('c',222,3);
+UPDATE parent SET k=k WHERE false RETURNING k+1 AS v;
+UPDATE parent SET val=val||'x' RETURNING k,OLD.val,NEW.val,tableoid::regclass;
+UPDATE parent SET val=q.txt FROM (VALUES(1,'aa'),(3,'cc')) q(id,txt) WHERE k=q.id RETURNING parent.*,q.id,OLD.val,NEW.val;
+SELECT * FROM joined_child;
+DELETE FROM parent RETURNING *,tableoid::regclass;
+SELECT kind,n FROM events ORDER BY step;
+DROP TABLE joined_child,child,parent,events;
+DROP FUNCTION modify_family();

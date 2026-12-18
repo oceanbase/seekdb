@@ -364,6 +364,27 @@ impl<T> CompiledWrite<T> {
         (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
 
+    /// The last fields of a joined input are source values referenced by
+    /// RETURNING. They belong to the returned image, not the mutation.
+    pub(crate) fn execute_joined(
+        &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation,
+        parameters: &[values::ScalarValue], source_width: usize,
+        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+    ) -> error::Result<(u64, u64)> {
+        if source_width == 0 { return self.execute(writer, storage, parameters, eval, control); }
+        let split = parameters.len().checked_sub(source_width).ok_or_else(sql_error::invalid_row)?;
+        let (mutation, captured) = parameters.split_at(split);
+        let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
+        let result = self.execute(writer, storage, mutation, eval, control)?;
+        let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
+        for image in &mut images[before..] {
+            let mut values = image.row.values().to_vec();
+            values.extend_from_slice(captured);
+            image.row = values::Row::from_values(values);
+        }
+        Ok(result)
+    }
+
     pub fn execute(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,

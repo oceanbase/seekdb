@@ -394,7 +394,6 @@ impl WritePlan {
                 return Self::insert_query(access, mutation, types, Some(query));
             }
             let mut plan = Self::compile(access, mutation, types)?;
-            if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
             plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false)?);
             return Ok(plan);
         }
@@ -504,7 +503,7 @@ impl WritePlan {
         let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct, locator.is_some()).ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
         let inherited = !family.is_empty();
-        if inherited && (locator.is_none() || returning.is_some()) { return Err(sql_error::unsupported()); }
+        if inherited && locator.is_none() { return Err(sql_error::unsupported()); }
         let mut children = Vec::new();
         let mut plan = Self::projected(access, input, types, key.len(), locator.map(|c| (c, inherited)), returning, write.node.missing_merge_source(), |inputs| {
             let source = crate::WriteSource { node: &mutation, ..write };
@@ -672,18 +671,7 @@ impl WritePlan {
                 }
                 return Ok(result);
             }
-            let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
-            let (mutation, captured) = parameters.split_at(split);
-            let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
-            let result = self.target.execute(writer, table, mutation, eval, control)?;
-            let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
-            for image in &mut images[before..] {
-                let row = &mut image.row;
-                let mut values = row.values().to_vec();
-                values.extend_from_slice(captured);
-                *row = values::Row::from_values(values);
-            }
-            Ok(result)
+            self.target.execute_joined(writer, table, parameters, width, eval, control)
         };
         let Some(source) = &self.source else {
             return apply(parameters).map(|counts| self.target.affected(counts));
@@ -1005,6 +993,8 @@ impl Session {
                     child = access.resolve(target.table.stored()?)?;
                     &child
                 };
+                let _active_child = (index != 0).then(|| self.use_relation(relation.oid()));
+                let first = writer.returned.as_ref().map_or(0, Vec::len);
                 writer.row_actions.clear();
                 writer.transitions.bind(table, relation, event)?;
                 if plan.conflict.as_ref().is_some_and(|c| c.update.is_some() && c.select_lock.is_none()) {
@@ -1018,8 +1008,9 @@ impl Session {
                             routed = plan.route_inherited_rows(access, parameters, eval, control, merge.as_deref_mut())?;
                         }
                         let mut count = 0;
+                        let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
                         for row in routed.remove(&relation.oid()).unwrap_or_default() {
-                            count += target.affected(target.execute(writer, relation, &row, eval, control)?);
+                            count += target.affected(target.execute_joined(writer, relation, &row, captured, eval, control)?);
                         }
                         Ok(count)
                     } else if index == 0 {
@@ -1030,6 +1021,9 @@ impl Session {
                     };
                     result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
                 })?;
+                if index != 0 {
+                    writer.project_inherited_images(table, relation, first)?;
+                }
                 self.finish_writes(access, writer, pending)?;
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
