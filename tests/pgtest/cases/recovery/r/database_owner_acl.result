@@ -1,0 +1,6 @@
+owner_name
+db_old
+owner_name	dependency	datacl
+db_new	db_new	{=Tc/db_new,db_new=CTc/db_new,db_guest=C*/db_new}
+can_grant
+t

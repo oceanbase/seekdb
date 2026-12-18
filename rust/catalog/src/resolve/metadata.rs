@@ -271,7 +271,7 @@ impl Resolver<'_, '_> {
                     ScalarValue::bigint(r.rolsuper),
                     ScalarValue::bigint(r.rolinherit),
                     ScalarValue::bigint(r.rolsuper),
-                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolcreatedb),
                     ScalarValue::bigint(r.rolcanlogin),
                     ScalarValue::bigint(0),
                     ScalarValue::bigint(-1),

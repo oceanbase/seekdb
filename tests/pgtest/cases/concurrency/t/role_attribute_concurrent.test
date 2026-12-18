@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE ROLE attr_target;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE attr_target CREATEDB;
+--switch waiter
+--send
+ALTER ROLE attr_target LOGIN;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT rolcreatedb,rolcanlogin FROM pg_roles WHERE rolname='attr_target';
+DROP ROLE attr_target;

@@ -205,6 +205,9 @@ impl Session {
         }
         let directory = self.instance.directory.clone();
         let _dropping = if let DdlStatement::DropDatabase { name, .. } = &command {
+            catalog::ClusterCatalog.check_drop_database(
+                &self.instance.engine().snapshot(None)?, catalog::Oid(self.settings.current_role()), name,
+            )?;
             Some(directory.start_drop(name).ok_or_else(|| {
                 error::Error::from(sql_error::Diagnostic::error(
                     sql_error::SqlState::OBJECT_IN_USE,
@@ -483,11 +486,12 @@ impl Session {
                 }
                 "DROP ROLE"
             }
-            CreateDatabase {
-                name,
-                if_not_exists,
-            } => {
-                conditional(ddl.create_database(name), if_not_exists, |e| {
+            AlterDatabaseOwner { name, owner } => {
+                ddl.alter_database_owner(name, self.role_name(owner))?;
+                "ALTER DATABASE"
+            }
+            CreateDatabase { name, owner, if_not_exists } => {
+                conditional(ddl.create_database(name, owner), if_not_exists, |e| {
                     matches!(e, catalog::Error::DatabaseExists)
                 })?;
                 "CREATE DATABASE"

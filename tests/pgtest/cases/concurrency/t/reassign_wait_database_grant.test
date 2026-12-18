@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE dest;
+CREATE ROLE interim;
+CREATE DATABASE moving OWNER donor;
+CREATE DATABASE separate_db;
+CREATE ROLE separate_member;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DATABASE moving OWNER TO interim;
+--switch waiter
+--send
+REASSIGN OWNED BY donor TO dest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+GRANT CREATE ON DATABASE separate_db TO separate_member;
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='moving';
+DROP DATABASE moving;
+DROP DATABASE separate_db;
+DROP ROLE separate_member;
+DROP ROLE donor, dest, interim;

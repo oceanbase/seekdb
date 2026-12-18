@@ -498,6 +498,9 @@ impl Writer<'_> {
         let mut next = before.clone();
         next.set_acl(acl.encode());
         if &next != before {
+            if T::DEF.oid == Database::DEF.oid {
+                self.lock_database_row(before.key())?;
+            }
             self.sync_acl_roles(before, acl)?;
             self.change(Some(before), Some(&next))?;
         }

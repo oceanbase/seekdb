@@ -158,7 +158,7 @@ fn enum_positions_follow_pg_enum_across_snapshots_and_databases() -> error::Resu
     let changes = engine.catalog_transaction(&tx);
     cluster
         .edit(&changes, &engine.snapshot(None)?)
-        .stage_create_database("peer")?;
+        .stage_create_database(Oid(10), "peer", None)?;
     engine.commit(&tx)?;
     let view = engine.snapshot(None)?;
     let db = cluster

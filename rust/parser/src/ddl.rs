@@ -1604,8 +1604,8 @@ impl Node {
 }
 
 pub enum DatabaseDefinitionSyntax<'a> {
-    Create { name: &'a [u8], if_not_exists: bool, options: &'a [Node] },
-    Alter { name: Option<&'a [u8]>, options: &'a [Node] },
+    Create { name: &'a [u8], if_not_exists: bool, owner: Option<&'a [u8]>, options: &'a [Node] },
+    Alter { name: Option<&'a [u8]>, options: &'a [Node], owner: Option<RoleSpec<'a>> },
 }
 
 pub enum DatabaseOption<'a> {
@@ -1635,10 +1635,12 @@ impl Node {
             Kind::CreateDatabase => Some(DatabaseDefinitionSyntax::Create {
                 name: database_name(self).as_text(),
                 if_not_exists: database_if_not_exists(self),
+                owner: child(self, Kind::PgOwner).map(Node::as_text),
                 options: database_options(self),
             }),
             Kind::AlterDatabase => Some(DatabaseDefinitionSyntax::Alter {
                 name: database_has_name(self).then(|| database_name(self).as_text()),
+                owner: child(self, Kind::PgOwner).and_then(|n| n.children.first()?.role_spec()),
                 options: database_options(self),
             }),
             _ => None,
@@ -2435,6 +2437,7 @@ pub struct RoleDefinition<'a> {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
+    pub createdb: Option<bool>,
     pub admins: Vec<&'a str>,
     pub members: Vec<&'a str>,
     pub parents: Vec<&'a str>,
@@ -2490,6 +2493,7 @@ impl Node {
                         "login" => &mut syntax.login,
                         "inherit" => &mut syntax.inherit,
                         "superuser" => &mut syntax.superuser,
+                        "createdb" => &mut syntax.createdb,
                         _ => return None,
                     };
                     if field.replace(item.value != 0).is_some() { return None; }

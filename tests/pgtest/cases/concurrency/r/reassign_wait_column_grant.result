@@ -1,0 +1,4 @@
+owner_name	kept_grant
+dest	t
+attacl
+{reader_role=r/dest}

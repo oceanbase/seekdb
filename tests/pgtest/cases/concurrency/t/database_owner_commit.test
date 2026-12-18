@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE db_old;
+CREATE ROLE db_new;
+CREATE DATABASE db_change OWNER db_old;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DATABASE db_change OWNER TO db_new;
+--switch observer
+SELECT datdba::regrole AS visible_owner FROM pg_database WHERE datname='db_change';
+--switch waiter
+--send
+DROP ROLE db_new;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 2BP01
+--reap
+--switch default
+SELECT datdba::regrole AS committed_owner FROM pg_database WHERE datname='db_change';
+DROP ROLE db_old;
+DROP DATABASE db_change;
+DROP ROLE db_new;

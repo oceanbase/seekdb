@@ -62,6 +62,6 @@ impl Records<'_> {
             (Some(old), Some(value)) if old != value => Mutation::update(key, value, old),
             _ => return Ok(()),
         };
-        tx.change(self.tablet, change)
+        tx.change(self.tablet, self.snapshot.version(), change)
     }
 }

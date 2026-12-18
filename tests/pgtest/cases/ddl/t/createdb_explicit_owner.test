@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE ROLE db_maker CREATEDB;
+CREATE ROLE db_target;
+CREATE ROLE db_plain;
+CREATE ROLE "DbQuoted";
+GRANT db_target TO db_maker WITH INHERIT TRUE, SET FALSE;
+SET ROLE db_maker;
+--error 42501
+CREATE DATABASE not_allowed OWNER db_target;
+RESET ROLE;
+GRANT db_target TO db_maker WITH INHERIT FALSE, SET TRUE;
+SET ROLE db_maker;
+CREATE DATABASE delegated WITH OWNER = db_target;
+CREATE DATABASE mine OWNER DEFAULT;
+--error 42501
+DROP DATABASE delegated;
+RESET ROLE;
+CREATE DATABASE quoted_db OWNER 'DbQuoted';
+SET ROLE db_plain;
+--error 42704
+CREATE DATABASE bad_name OWNER no_such_owner;
+--error 42501
+CREATE DATABASE no_right OWNER db_plain;
+RESET ROLE;
+--error 42601
+CREATE DATABASE dupe OWNER db_maker OWNER db_target;
+--error 42601
+CREATE DATABASE invalid_owner OWNER CURRENT_USER;
+SELECT datname,datdba::regrole AS owner_name FROM pg_database
+WHERE datname IN ('delegated','mine','quoted_db','bad_name','no_right','not_allowed') ORDER BY datname;
+--error 2BP01
+DROP ROLE db_target;
+SET ROLE db_target;
+DROP DATABASE delegated;
+RESET ROLE;
+DROP DATABASE mine;
+DROP DATABASE quoted_db;
+DROP ROLE db_maker, db_target, db_plain, "DbQuoted";

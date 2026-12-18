@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE dest;
+CREATE ROLE reader_role;
+CREATE TABLE moving(i int);
+ALTER TABLE moving OWNER TO donor;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT SELECT(i) ON moving TO reader_role;
+--switch waiter
+--send
+REASSIGN OWNED BY donor TO dest;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relowner::regrole AS owner_name, has_column_privilege('reader_role','moving','i','SELECT') AS kept_grant
+FROM pg_class WHERE relname='moving';
+SELECT attacl FROM pg_attribute WHERE attrelid='moving'::regclass AND attname='i';
+DROP TABLE moving;
+DROP ROLE donor, dest, reader_role;
