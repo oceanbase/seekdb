@@ -64,6 +64,7 @@ pub enum FunctionError {
     },
     DivisionByZero,
     NegativeSquareRoot,
+    InputOutOfRange,
     NegativeSubstringLength,
     StringTooLong,
     Interrupted(ExecutionInterruption),

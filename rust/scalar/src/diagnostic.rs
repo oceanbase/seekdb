@@ -71,6 +71,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
         }
         Eval::InvalidIntegerText => (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for integer"),
         Eval::NegativeSubstringLength => (SqlState::SUBSTRING_ERROR, "negative substring length not allowed"),
+        Eval::InputOutOfRange => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "input is out of range"),
         Eval::NegativeSquareRoot | Eval::Decimal(DecimalError::NegativeSquareRoot) => (
             SqlState::INVALID_ARGUMENT_FOR_POWER_FUNCTION,
             "cannot take square root of a negative number",

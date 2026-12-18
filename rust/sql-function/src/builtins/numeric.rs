@@ -193,6 +193,22 @@ pub(crate) fn abs(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError>
     }
 }
 
+fn trigonometric(call: &FunctionCall<'_>, function: fn(f64) -> f64) -> Result<ScalarValue, FunctionError> {
+    let ScalarValueView::Float64 { value, .. } = call.view(0)? else {
+        return Err(FunctionError::TypeMismatch);
+    };
+    if value.is_infinite() { return Err(FunctionError::InputOutOfRange); }
+    Ok(ScalarValue::double(function(value)))
+}
+
+pub(crate) fn sine(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trigonometric(call, f64::sin)
+}
+
+pub(crate) fn cosine(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trigonometric(call, f64::cos)
+}
+
 pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match call.view(0)? {
         ScalarValueView::Float64 { value, .. } if value < 0.0 => {

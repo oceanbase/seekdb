@@ -654,6 +654,8 @@ macro_rules! builtin_procedures {
             CHAR_LENGTH_TEXT = 1381: char_length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             ROUND_FLOAT8 = 1342: round(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(round);
             TRUNC_FLOAT8 = 1343: trunc(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(trunc);
+            SIN_FLOAT8 = 1604: sin(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(sine);
+            COS_FLOAT8 = 1605: cos(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cosine);
             SQRT_FLOAT8 = 1344: sqrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(square_root);
             SIGN_NUMERIC = 1706: sign(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(sign);
             ROUND_NUMERIC_INT4 = 1707: round(NUMERIC, INT4) -> NUMERIC, null Strict, Immutable, Propagate, scalar(round_scale);
