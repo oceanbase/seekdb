@@ -12,6 +12,7 @@ thiserror = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
 catalog-types = { workspace = true }
+catalog-storage = { workspace = true }
 codegen = { workspace = true }
 engine = { workspace = true }
 executor = { workspace = true }

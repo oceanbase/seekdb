@@ -34,6 +34,7 @@ use engine::{Isolation, Transaction};
 use crate::system_view;
 
 mod ddl;
+mod dcl;
 mod point_reads;
 pub(crate) mod environment;
 mod functions;
@@ -144,6 +145,9 @@ pub struct Session {
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
+    /// The role the connection authenticated as, which `RESET SESSION
+    /// AUTHORIZATION` restores.
+    authenticated: environment::Identity,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -176,7 +180,25 @@ impl Session {
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
+            authenticated: environment::Identity {
+                oid: environment::ROOT,
+                name: Arc::from("root"),
+            },
         }
+    }
+
+    /// Record the role the connection authenticated as. Until the server
+    /// authenticates other roles, every session is `root`.
+    pub fn authenticate(&mut self, user: &str) -> error::Result<()> {
+        let snapshot = self.instance.engine().snapshot(None)?;
+        let role = catalog::require_role(&snapshot, user)?;
+        let user = environment::Identity {
+            oid: role.oid,
+            name: Arc::from(role.name.as_str()),
+        };
+        self.instance.environment.authenticate(user.clone());
+        self.authenticated = user;
+        Ok(())
     }
 
     pub fn register_backend(&mut self, pid: i32, application: &str) {
@@ -255,7 +277,12 @@ impl Session {
                 let (columns, _) = self.show_variables(scope, like)?;
                 (Vec::new(), columns)
             }
-            Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
+            Statement::Transaction(_)
+            | Statement::Ddl(_)
+            | Statement::Dcl(_)
+            | Statement::Session(_)
+                if count == 0 =>
+            {
                 (Vec::new(), Vec::new())
             }
             Statement::Select { query, explain: None } => {
@@ -432,6 +459,10 @@ impl Session {
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
             Statement::Ddl(command) => self.ddl(command, &parsed).map(|tag| Reply::Command(tag, None)),
+            Statement::Dcl(command) => self.dcl(command).map(|tag| Reply::Command(tag, None)),
+            Statement::Session(SessionCommand::PgRoleActivation(activation)) => {
+                self.set_role(activation).map(|tag| Reply::Command(tag, None))
+            }
             Statement::Select {
                 query,
                 explain: None,

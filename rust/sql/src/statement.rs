@@ -73,6 +73,7 @@ pub(crate) enum Statement<'sql> {
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
     Ddl(DdlStatement<'sql>),
+    Dcl(crate::DclStatement<'sql>),
     Write(WriteSource<'sql>),
 }
 
@@ -168,6 +169,9 @@ impl ParsedStatement<'_> {
         if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
             return Ok(Statement::Ddl(command));
         }
+        if let Some(command) = crate::dcl::prepare_dcl(node)? {
+            return Ok(Statement::Dcl(command));
+        }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
 }
@@ -205,6 +209,8 @@ pub(crate) enum SavepointCommand<'sql> {
 
 pub(crate) enum SessionCommand<'sql> {
     LockRelation(parser::RelationLock<'sql>),
+    /// PostgreSQL `SET ROLE` and `SET SESSION AUTHORIZATION`.
+    PgRoleActivation(parser::pg_dcl::RoleActivationSyntax<'sql>),
     Function {
         procedure: &'static sql_types::postgres::Procedure,
         args: &'sql [Node],
@@ -255,6 +261,8 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
+        NodeKind::PgSetRole | NodeKind::PgSetSessionAuthorization =>
+            return root.pg_role_activation().map(SessionCommand::PgRoleActivation),
         NodeKind::LockRelation => return root.relation_lock().map(SessionCommand::LockRelation),
         NodeKind::SetSearchPath | NodeKind::SetLocalSearchPath =>
             return Some(SessionCommand::SetSearchPath {

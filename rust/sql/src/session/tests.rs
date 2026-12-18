@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
 
+mod dcl;
 mod stored_query;
 
 pub(super) struct Instance {

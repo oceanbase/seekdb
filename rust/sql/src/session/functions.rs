@@ -264,6 +264,12 @@ impl Session {
                     || parameter(node).is_some_and(|i| values.values.get(i).is_some_and(ScalarValue::is_null))
             }) => ScalarValue::NULL,
             (SessionFunction::BackendPid, []) => ScalarValue::bigint(self.client_id as i32 as i64),
+            (SessionFunction::CurrentUser, []) => {
+                system_view::name(self.instance.environment.role())
+            }
+            (SessionFunction::SessionUser, []) => {
+                system_view::name(self.instance.environment.user())
+            }
             (SessionFunction::IsBlocked, [pid, candidates]) => {
                 let client = backend_id(pid, values)?;
                 let owners = backend_ids(&text_value(candidates, values)?)?;

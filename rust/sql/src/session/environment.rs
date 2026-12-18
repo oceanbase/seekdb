@@ -14,7 +14,19 @@
 
 use super::{system_view, QueryRows, SavepointCommand, Session};
 use crate::{rows::table_name, TableReference};
+use catalog_types::Oid;
 use std::sync::Arc;
+
+/// A session identity: the role's OID, which a rename leaves unchanged,
+/// and its name, which `$user` in the search path and the identity
+/// functions report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub oid: Oid,
+    pub name: Arc<str>,
+}
+
+pub(crate) const ROOT: Oid = Oid(10);
 
 #[derive(Clone)]
 struct Setting {
@@ -22,6 +34,14 @@ struct Setting {
     local_application: Option<Arc<str>>,
     session: Arc<[String]>,
     local: Option<Arc<[String]>>,
+    /// `SESSION_USER`: the role the connection authenticated as, unless a
+    /// superuser changed it with `SET SESSION AUTHORIZATION`.
+    user: Identity,
+    /// `SET ROLE`; `None` leaves the current role equal to the user.
+    role: Option<Identity>,
+    /// `SET LOCAL ROLE` until the transaction ends; the inner `None` is
+    /// `SET LOCAL ROLE NONE`.
+    local_role: Option<Option<Identity>>,
 }
 
 impl Default for Setting {
@@ -31,6 +51,12 @@ impl Default for Setting {
             local_application: None,
             session: Arc::new(["$user".into(), "public".into()]),
             local: None,
+            user: Identity {
+                oid: ROOT,
+                name: Arc::from("root"),
+            },
+            role: None,
+            local_role: None,
         }
     }
 }
@@ -47,8 +73,69 @@ impl SessionEnvironment {
         self.value.local.as_ref().unwrap_or(&self.value.session)
     }
 
+    /// The session user: `SESSION_USER`.
+    pub(crate) fn user(&self) -> &str {
+        &self.value.user.name
+    }
+
+    /// The current role: `CURRENT_USER` and `CURRENT_ROLE`.
+    pub(crate) fn role(&self) -> &str {
+        let user = &self.value.user;
+        match self.value.local_role.as_ref() {
+            Some(Some(role)) => &role.name,
+            Some(None) => &user.name,
+            None => self.value.role.as_ref().map_or(&user.name, |role| &role.name),
+        }
+    }
+
+    /// The current role by OID, which survives a rename.
+    pub(crate) fn role_identity(&self) -> Identity {
+        self.value
+            .local_role
+            .as_ref()
+            .unwrap_or(&self.value.role)
+            .as_ref()
+            .unwrap_or(&self.value.user)
+            .clone()
+    }
+
+    /// The session user by OID, which `RESET SESSION AUTHORIZATION` restores.
+    pub(crate) fn user_identity(&self) -> Identity {
+        self.value.user.clone()
+    }
+
     pub(crate) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.names(), "root")
+        catalog::SearchPath::new(self.names(), self.role())
+    }
+
+    /// Apply `SET ROLE`; `None` is `SET ROLE NONE`.
+    pub(crate) fn set_role(&mut self, role: Option<Identity>, local: bool, transaction: bool) {
+        if transaction {
+            self.before.get_or_insert_with(|| self.value.clone());
+        }
+        if local {
+            self.value.local_role = Some(role);
+        } else {
+            self.value.role = role;
+            self.value.local_role = None;
+        }
+    }
+
+    /// Record the role the connection authenticated as.
+    pub(super) fn authenticate(&mut self, user: Identity) {
+        self.value.user = user;
+        self.value.role = None;
+        self.value.local_role = None;
+    }
+
+    /// Apply `SET SESSION AUTHORIZATION`: the role follows the new user.
+    pub(crate) fn set_user(&mut self, user: Identity, transaction: bool) {
+        if transaction {
+            self.before.get_or_insert_with(|| self.value.clone());
+        }
+        self.value.user = user;
+        self.value.role = None;
+        self.value.local_role = None;
     }
 
     pub(super) fn path_setting(&self) -> String {
@@ -156,6 +243,7 @@ impl SessionEnvironment {
         }
         self.value.local = None;
         self.value.local_application = None;
+        self.value.local_role = None;
         self.savepoints.clear();
     }
 }

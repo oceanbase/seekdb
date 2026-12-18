@@ -103,6 +103,12 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> ScalarValue {
         .expect("system strings are UTF-8")
 }
 
+/// A `name` value, the type of `pg_authid.rolname` and `current_user()`.
+pub(crate) fn name(value: &str) -> ScalarValue {
+    ScalarValue::from_bytes(&Oid::NAME.sql_type(), value.as_bytes())
+        .expect("role names are stored as NAME")
+}
+
 pub(crate) fn column(name: &[u8], ty: Oid) -> SelectColumn {
     SelectColumn {
         display_length: None,

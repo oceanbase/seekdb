@@ -170,7 +170,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::Storage(_)
-            | Catalog::Transaction(_) => None,
+            | Catalog::Transaction(_)
+            | Catalog::PasswordHash => None,
         };
         if let Some(state) = state {
             return Ok(Diagnostic::error(state, catalog.to_string()));

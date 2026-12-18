@@ -15,6 +15,7 @@
 //! SQL sessions, planning and execution over the storage engine.
 
 mod catalog;
+mod dcl;
 mod ddl;
 mod diagnostic;
 mod point_read;
@@ -59,6 +60,7 @@ pub use diagnostic::{into_diagnostic, OutputError};
 pub use session::{PreparedMetadata, Reply, Session};
 
 use ddl::{ColumnChange, DdlStatement};
+pub(crate) use dcl::DclStatement;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
 use row_store::Error as RowStoreError;

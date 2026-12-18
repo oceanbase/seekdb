@@ -265,6 +265,8 @@ pub enum SessionFunction {
     CurrentSetting,
     SetConfig,
     IsBlocked,
+    CurrentUser,
+    SessionUser,
 }
 
 pub struct Procedure {
@@ -276,6 +278,14 @@ pub struct Procedure {
 }
 
 pub const SESSION_PROCEDURES: &[Procedure] = &[
+    Procedure {
+        function: SessionFunction::CurrentUser,
+        oid: Oid(745), name: "current_user", args: &[], result: Oid::NAME,
+    },
+    Procedure {
+        function: SessionFunction::SessionUser,
+        oid: Oid(746), name: "session_user", args: &[], result: Oid::NAME,
+    },
     Procedure {
         function: SessionFunction::BackendPid,
         oid: Oid(2026), name: "pg_backend_pid", args: &[], result: Oid::INT4,
