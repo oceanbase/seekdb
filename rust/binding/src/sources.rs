@@ -307,12 +307,18 @@ impl JoinRows {
         prefix
     }
 
-    fn finish(mut self, roots: &[SourceId], names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
+    fn finish(mut self, roots: &[SourceId], independent: bool, names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
         let mut root_rows = Vec::with_capacity(roots.len());
         let mut overrides = HashMap::new();
         let mut unicode_keys = false;
         for root in roots {
             let mut row = self.rows[root.0].take().expect("root output");
+            if independent {
+                // Each PostgreSQL FROM item contributes its own merged keys.
+                // Equal USING names in a sibling join are unrelated.
+                root_rows.push(row);
+                continue;
+            }
             unicode_keys |= row.star_merges.keys().any(|name| !name.is_ascii())
                 || row.columns.iter().any(|column| !column.name.is_ascii());
             for (name, value) in row.star_merges.drain() {
@@ -703,7 +709,7 @@ impl<'sql> SourceInput<'sql> {
             };
             nodes.push((id, source));
         }
-        let row = rows.map(|rows| rows.finish(&self.roots, |left, right| {
+        let row = rows.map(|rows| rows.finish(&self.roots, context.catalog_types, |left, right| {
             catalog.identifier_names_equal(left, right)
         }));
         Ok(Some(BoundFrom {
