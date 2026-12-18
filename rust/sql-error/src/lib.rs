@@ -15,27 +15,29 @@
 //! SQL diagnostics. Only public fields are eligible for the client response.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SqlState(&'static str);
+pub struct SqlState([u8; 5]);
 
 // Generate both the typed codes used by SQL and the names used in server
 // logs, including errors supplied directly by the PostgreSQL protocol library.
 macro_rules! sql_states {
     ($($name:ident => $code:literal;)+) => {
         impl SqlState {
-            $(pub const $name: Self = Self($code);)+
+            $(pub const $name: Self = Self(*$code.as_bytes().first_chunk::<5>().unwrap());)+
 
-            pub const fn code(self) -> &'static str {
-                self.0
+            pub fn code(&self) -> &str {
+                std::str::from_utf8(&self.0).expect("SQLSTATE is ASCII")
             }
 
             /// Resolve registered PostgreSQL condition names and SQLSTATE literals.
             pub fn from_condition(value: &str) -> Option<Self> {
-                match value {
-                    $($code => Some(Self::$name),)+
-                    _ => match value.to_ascii_uppercase().as_str() {
-                        $(stringify!($name) => Some(Self::$name),)+
-                        _ => None,
-                    },
+                // PL functions can raise application-defined codes. Keep
+                // them inline so user input never needs to be interned.
+                if valid_code(value) {
+                    return Some(Self(value.as_bytes().try_into().ok()?));
+                }
+                match value.to_ascii_uppercase().as_str() {
+                    $(stringify!($name) => Some(Self::$name),)+
+                    _ => None,
                 }
             }
 

@@ -796,6 +796,11 @@ impl Session {
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
+            // Publish prior notices before another command can invoke a
+            // nested function, including one that exits through a handler.
+            if !notices.0.is_empty() {
+                self.notices.borrow_mut().append(&mut notices.0);
+            }
             let control = self.nested_control(tx, started)?;
             let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations);
             let access = self.access_for(Some(tx), None)?;
@@ -1047,7 +1052,8 @@ impl Session {
                         .clone();
                     frame.assign_variable(resolver, name, value)?;
                 }
-                BlockStatement::Raise { offset, info, exception, format, arguments, options } => {
+                BlockStatement::Raise { offset, level, sqlstate, format, arguments, options } => {
+                    use parser::RaiseLevel;
                     let mut chars = std::str::from_utf8(format)?.chars().peekable();
                     let mut args = arguments.into_iter();
                     let mut text = String::new();
@@ -1070,7 +1076,7 @@ impl Session {
                     if args.next().is_some() {
                         return Err(sql_error::syntax());
                     }
-                    let mut state = None;
+                    let mut state = sqlstate.as_deref().map(exception_state).transpose()?;
                     let mut constraint = None;
                     for (key, expr) in options {
                         let Datum::Text(value) = self.block_query(&access, expr, frame, control)? else {
@@ -1083,7 +1089,7 @@ impl Session {
                             _ => return Err(sql_error::syntax()),
                         }
                     }
-                    if *exception {
+                    if *level == RaiseLevel::Exception {
                         let mut report = sql_error::Diagnostic::error(
                             state.unwrap_or(sql_error::SqlState::RAISE_EXCEPTION), text);
                         report.constraint = constraint;
@@ -1093,11 +1099,12 @@ impl Session {
                         }
                         return Err(report.into());
                     }
-                    let state = state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION);
-                    if *info {
-                        notices.0.push(super::super::Notice::new("INFO", state, text));
+                    if *level == RaiseLevel::Warning {
+                        notices.warning(state.unwrap_or(sql_error::SqlState::WARNING), text);
                     } else {
-                        notices.push((state, text));
+                        let severity = if *level == RaiseLevel::Info { "INFO" } else { "NOTICE" };
+                        let state = state.unwrap_or(sql_error::SqlState::SUCCESSFUL_COMPLETION);
+                        notices.0.push(super::super::Notice::new(severity, state, text));
                     }
                 }
                 BlockStatement::ReturnVoid => return Ok(Some(Datum::Void)),

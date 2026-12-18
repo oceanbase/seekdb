@@ -378,3 +378,67 @@ CREATE TRIGGER end_load AFTER INSERT ON notice_input FOR EACH STATEMENT EXECUTE 
 	copyRows("4\n", true)
 	exec("ROLLBACK")
 }
+
+// Nested statements must preserve notice order across subtransaction rollback
+// and must expose the original five-character SQLSTATE at the protocol edge.
+func TestNestedTriggerErrors(t *testing.T) {
+	var notices []string
+	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		notices = append(notices, n.Severity+" "+n.Code+" "+n.Message)
+	})
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec(`BEGIN;
+CREATE TABLE sender(k int);
+CREATE TABLE receiver(k int);
+CREATE FUNCTION receive_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE WARNING 'receive %', pg_trigger_depth();
+  RAISE EXCEPTION SQLSTATE 'U9999';
+END;
+$$;
+CREATE TRIGGER receive BEFORE INSERT ON receiver FOR EACH ROW EXECUTE FUNCTION receive_packet();
+CREATE FUNCTION send_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'send %', pg_trigger_depth();
+  BEGIN
+    INSERT INTO receiver VALUES (NEW.k);
+  EXCEPTION WHEN SQLSTATE 'U9999' THEN
+    RAISE NOTICE 'caught % %', SQLSTATE,pg_trigger_depth();
+  END;
+  IF NEW.k=2 THEN
+    INSERT INTO receiver VALUES (NEW.k);
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER send BEFORE INSERT ON sender FOR EACH ROW EXECUTE FUNCTION send_packet();
+INSERT INTO sender VALUES (1);
+SAVEPOINT safe;`)
+	want := []string{"NOTICE 00000 send 1", "WARNING 01000 receive 2", "NOTICE 00000 caught U9999 1"}
+	if !slices.Equal(notices, want) {
+		t.Fatalf("caught notices %q, want %q", notices, want)
+	}
+	notices = nil
+	_, err := c.Exec(ctx, "INSERT INTO sender VALUES (2)").ReadAll()
+	report, ok := err.(*pgconn.PgError)
+	if !ok || report.Code != "U9999" || report.Message != "U9999" {
+		t.Fatalf("unhandled trigger error %#v", err)
+	}
+	want = append(want, "WARNING 01000 receive 2")
+	if !slices.Equal(notices, want) {
+		t.Fatalf("uncaught notices %q, want %q", notices, want)
+	}
+	results := exec("ROLLBACK TO safe; SELECT pg_trigger_depth(),(SELECT count(*) FROM sender),(SELECT count(*) FROM receiver)")
+	row := results[1].Rows[0]
+	if string(row[0]) != "0" || string(row[1]) != "1" || string(row[2]) != "0" {
+		t.Fatalf("after recovery %q", row)
+	}
+	exec("ROLLBACK")
+}

@@ -372,7 +372,7 @@ impl Session {
                             .is_some_and(|q| q.projections().any(|item| item.node().contains_subquery())));
                 }
                 matches!(program.last(), Some(parser::BlockStatement::Return(_) | parser::BlockStatement::Exception { .. }
-                    | parser::BlockStatement::Raise { exception: true, .. }))
+                    | parser::BlockStatement::Raise { level: parser::RaiseLevel::Exception, .. }))
                     && program.iter().any(|s| {
                         matches!(
                             s,
@@ -388,7 +388,7 @@ impl Session {
                                 | parser::BlockStatement::IntegerLoop { .. }
                                 | parser::BlockStatement::ForQuery { .. }
                                 | parser::BlockStatement::While { .. }
-                                | parser::BlockStatement::Raise { exception: true, .. }
+                                | parser::BlockStatement::Raise { level: parser::RaiseLevel::Exception, .. }
                                 | parser::BlockStatement::ExecuteInto { .. }
                                 | parser::BlockStatement::Write { .. }
                                 | parser::BlockStatement::Utility(_)

@@ -21,6 +21,9 @@ fn identifier(text: &str, mode: SqlMode) -> String {
     if mode.postgres { text.to_ascii_lowercase() } else { text.to_owned() }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RaiseLevel { Notice, Exception, Info, Warning }
+
 pub struct BlockTarget {
     pub name: String,
     pub field: Option<String>,
@@ -47,7 +50,7 @@ pub enum BlockStatement {
     IntegerLoop { name: String, first: Vec<u8>, last: Vec<u8>, body: Vec<BlockStatement> },
     ForQuery { names: Vec<BlockTarget>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
-    Raise { offset: usize, info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
+    Raise { offset: usize, level: RaiseLevel, sqlstate: Option<String>, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility(Vec<u8>),
     Execute { offset: usize, query: Vec<u8> },
     ExecuteInto { query: Vec<u8>, into: Vec<BlockTarget> },
@@ -3142,8 +3145,18 @@ peg::parser! {
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))? / kw("where") expr(0)
         rule block_body(level: usize) -> Vec<BlockStatement>
             = body:(value:block_statement(level) ";" _ { value })* { body }
+        rule block_sqlstate() -> String
+            = kw("sqlstate") value:string() {?
+                let bytes = value.as_text();
+                if bytes.len() == 5 && bytes.iter().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()) {
+                    Ok(String::from_utf8_lossy(bytes).into_owned())
+                } else {
+                    Err("SQLSTATE")
+                }
+            }
         rule handler(level: usize) -> (Option<String>, Vec<BlockStatement>)
-            = kw("exception") kw("when") condition:(kw("others") { None } / name:ident() { Some(name.text) })
+            = kw("exception") kw("when") condition:(kw("others") { None }
+                / code:block_sqlstate() { Some(code) } / name:ident() { Some(name.text) })
               kw("then") body:block_body(level+1) { (condition, body) }
         rule block_target() -> BlockTarget
             = name:ident() field:("." _ field:ident() { field.text })? {
@@ -3210,11 +3223,16 @@ peg::parser! {
             / kw("return") kw("next") name:ident() { BlockStatement::ReturnNext(name.text) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
-            / offset:position!() kw("raise") severity:(kw("notice") { 0 } / kw("exception") { 1 } / kw("info") { 2 })
-              message:string() arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })*
+            / offset:position!() kw("raise") severity:(kw("notice") { RaiseLevel::Notice }
+                / kw("exception") { RaiseLevel::Exception } / kw("info") { RaiseLevel::Info }
+                / kw("warning") { RaiseLevel::Warning })?
+              message:(code:block_sqlstate() { (code.as_bytes().to_vec(), Some(code)) }
+                / value:string() { (value.as_text().to_vec(), None) })
+              arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })*
               options:(kw("using") pairs:((name:(kw("errcode") { "errcode" } / kw("constraint") { "constraint" })
                   ("=" / ":=") _ value:$(expr(level+1)) { (name.to_owned(), [b"SELECT ".as_slice(),value].concat()) }) ++ ("," _)) { pairs })? {
-                BlockStatement::Raise { offset, info: severity == 2, exception: severity == 1, format:message.as_text().to_vec(), arguments, options:options.unwrap_or_default() }
+                BlockStatement::Raise { offset, level:severity.unwrap_or(RaiseLevel::Exception), sqlstate:message.1,
+                    format:message.0, arguments, options:options.unwrap_or_default() }
             }
             / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(block_target() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
                 BlockStatement::SelectInto {
