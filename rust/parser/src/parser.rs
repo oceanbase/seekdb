@@ -44,6 +44,16 @@ impl Parsed {
                     quoted: true, start: node.start, end: node.end,
                 };
                 *node = Node::column(vec![name], false, node.start, node.end).ok()?;
+            } else if node.kind == Kind::Column && node.children.len() == 2
+                && names.iter().any(|name| name.as_bytes() == node.children[0].as_text())
+            {
+                // There is no FROM namespace in a scalar SQL body. A
+                // qualified argument reference selects a composite field.
+                let field = node.children.pop()?;
+                let value = Node::new(Kind::Column, std::mem::take(&mut node.children))
+                    .expression(node.start, field.start).ok()?;
+                *node = Node::new(Kind::FieldSelect, vec![value, field])
+                    .expression(node.start, node.end).ok()?;
             } else {
                 for child in &mut node.children {
                     rewrite(child, names)?;
