@@ -1157,17 +1157,17 @@ def run_c_ordering(binary, work):
             client.execute("CREATE TABLE samples(id BIGINT PRIMARY KEY, s VARCHAR(32))")
             values = ",".join(f"({i},'{s}')" for i, s in enumerate(ordered[::-1] * 2))
             client.execute("INSERT INTO samples VALUES " + values + ",(16,NULL)")
-            expect_error(client, "CREATE INDEX invalid_key ON samples(s)", "0A000")
-            expected = [(None,)] + [(s,) for s in ordered for _ in range(2)]
+            client.execute("CREATE INDEX samples_s_idx ON samples(s)")
+            expected = [(s,) for s in ordered for _ in range(2)] + [(None,)]
             for suffix in ("", " COLLATE C", ' COLLATE "C"'):
                 assert client.execute("SELECT s FROM samples ORDER BY s" + suffix).fetchall() == expected
             assert client.execute("SELECT DISTINCT s FROM samples ORDER BY s").fetchall() == expected[::2]
             assert client.execute("SELECT s, count(*) FROM samples GROUP BY s ORDER BY s").fetchall() == (
-                [(None, 1)] + [(s, 2) for s in ordered]
+                [(s, 2) for s in ordered] + [(None, 1)]
             )
             assert client.execute("SELECT s, ROW_NUMBER() OVER (PARTITION BY s ORDER BY id) "
                                   "FROM samples ORDER BY s,id").fetchall() == (
-                [(None, 1)] + [(s, n) for s in ordered for n in (1, 2)]
+                [(s, n) for s in ordered for n in (1, 2)] + [(None, 1)]
             )
             assert client.execute("SELECT s FROM samples WHERE s IN ('a', 'A') ORDER BY s").fetchall() == [
                 ("A",), ("A",), ("a",), ("a",)
@@ -1178,10 +1178,10 @@ def run_c_ordering(binary, work):
             for s in ordered + [None]:
                 result = client.execute("SELECT s FROM samples WHERE s=%s", (s,), prepare=True)
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])
-            client.execute("CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) BINARY)")
+            client.execute('CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) COLLATE "C")')
             client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
             assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
-                (1, 0, "C"), (0, 1, "C"), (0, 1, "C"),
+                (True, True, "C"), (False, True, "C"), (False, True, "C"),
             ]
 
 

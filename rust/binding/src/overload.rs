@@ -672,7 +672,7 @@ pub(crate) fn membership(
     let source = Some(column.sql_type.oid());
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
     let apply = |index, value: &mut Expr| -> error::Result<()> {
-        if !value.comparison_relabel(source, selected.routine.argument_type(index), false) {
+        if !value.comparison_relabel(source, selected.routine.argument_type(index)) {
             *value = apply_conversion(catalog, selected.conversions[index], std::mem::replace(value, Expr::Null))?;
         }
         Ok(())
@@ -723,15 +723,9 @@ fn comparison_operands(
             };
         }
     }
-    // The catalog represents VARCHAR BINARY as VARCHAR. Keep the original
-    // bytes of direct column operands when comparing them with CHAR.
-    let stored = |value: &Expr| matches!(value,
-        Expr::Column(query::ColumnRef::Column(var)) if var.catalog_id().is_some()
-    );
-    let stored_pair = stored(left) && stored(right);
     for (index, value) in [left, right].into_iter().enumerate() {
         let target = selected.routine.argument_type(index);
-        if predicate && value.comparison_relabel(signature[index], target, stored_pair) {
+        if predicate && value.comparison_relabel(signature[index], target) {
             selected.conversions[index] = ArgumentConversion::Exact;
         }
     }

@@ -104,11 +104,10 @@ fn matches_type(actual: Oid, expected: Oid) -> bool {
         }
 }
 
-/// The predicate binder has already checked literal ranges, byte lengths and
-/// column provenance. These are only the payload representations it may keep.
+/// The predicate binder has already checked literal ranges and byte lengths.
 fn comparison_layout(source: &SqlType, target: Oid) -> bool {
     match (source.oid(), target) {
-        (Oid::VARCHAR, Oid::TEXT | Oid::BPCHAR)
+        (Oid::VARCHAR, Oid::TEXT)
         | (
             Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::INT4,
             Oid::OID,
