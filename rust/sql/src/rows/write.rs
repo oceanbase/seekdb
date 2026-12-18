@@ -82,11 +82,43 @@ impl Writer<'_> {
     }
 
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        let leaf = table.leaf()?;
-        let key = row[leaf.codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
-            .ok_or_else(sql_error::invalid_row)?;
-        self.engine.lock_row(self.tx, self.statement, leaf.base, &row_store::key(key), engine::RowLockMode::Update, true)?;
+        self.lock_old(table, row, engine::RowLockMode::Update)
+    }
+
+    fn lock_old(&self, table: &Relation, row: &[ScalarValue], mode: engine::RowLockMode) -> error::Result<()> {
+        let key = row_store::row_key(table.codec(), row)?;
+        self.engine.lock_row(self.tx, self.statement, table.leaf()?.base, &key, mode, true)?;
         Ok(())
+    }
+
+    /// BEFORE may run SQL or suppress the change. Protect the input tuple
+    /// before calling it, even if there will be no physical write.
+    fn lock_before_trigger(
+        &self, table: &Relation, old: &[ScalarValue], updated: Option<&[u64]>,
+    ) -> error::Result<()> {
+        use catalog::{TriggerEvent, TriggerTiming};
+        use engine::RowLockMode;
+        let event = if updated.is_some() { TriggerEvent::Update } else { TriggerEvent::Delete };
+        if !table.row_triggers(event).any(|t| t.timing() == TriggerTiming::Before) {
+            return Ok(());
+        }
+        let leaf = table.route(old)?;
+        let mode = if let Some(assigned) = updated {
+            let ids = leaf.leaf_ids(assigned)?;
+            let writes = |slot: usize| ids.contains(&leaf.codec().columns()[slot].id);
+            if writes(leaf.codec().primary_slot()) || leaf.leaf()?.indexes.iter()
+                .filter(|i| i.unique && i.predicate.is_none())
+                .filter_map(|i| leaf.unique_key(i.tablet)?.1)
+                .any(|slots| slots.iter().copied().any(writes))
+            {
+                RowLockMode::Update
+            } else {
+                RowLockMode::NoKeyUpdate
+            }
+        } else {
+            RowLockMode::Update
+        };
+        self.lock_old(leaf, &leaf.leaf_values(old)?, mode)
     }
 
     /// None is a plain insert. An empty slice accepts any unique violation
@@ -399,6 +431,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.update_by_rule(storage, row, row)?;
             return Ok(false);
         }
+        self.writer.lock_before_trigger(storage, row, None)?;
         if self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
         }
@@ -456,6 +489,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
+        self.writer.lock_before_trigger(storage, before, Some(assigned))?;
         let Some(candidate) = self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
             return Ok(false);
         };
