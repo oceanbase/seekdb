@@ -48,6 +48,7 @@ pub trait Catalog {
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
     fn domain_type(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
+    fn grouping_constraint(&self, table: Oid, keys: &[i16]) -> Result<Option<Oid>, Self::Error>;
     fn relation_exists(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn relation_by_oid(&self, oid: Oid) -> Result<Relation, Self::Error>;
     fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
@@ -85,11 +86,13 @@ const FORMAT: &[u8] = b"Q8\n";
 pub struct References {
     pub relations: BTreeMap<Oid, BTreeSet<i16>>,
     pub procedures: BTreeSet<Oid>,
+    pub constraints: BTreeSet<Oid>,
     pub row_types: BTreeSet<Oid>,
 }
 
 impl References {
     pub fn merge(&mut self, extra: Self) {
+        self.constraints.extend(extra.constraints);
         self.row_types.extend(extra.row_types);
         self.procedures.extend(extra.procedures);
         for (rel, columns) in extra.relations {

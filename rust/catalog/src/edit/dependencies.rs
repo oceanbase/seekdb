@@ -31,13 +31,17 @@ fn drop_dependents(
     if root.class_id == TypeDefinition::DEF.oid {
         return read.resolver().with_search_path(path).type_dependents_except(root.object_id, dropping);
     }
-    if root.class_id != Class::DEF.oid || root.sub_id != 0 {
+    if (root.class_id != Class::DEF.oid && root.class_id != Constraint::DEF.oid) || root.sub_id != 0 {
         return Ok(Vec::new());
     }
     let resolver = read.resolver().with_search_path(path);
     let name = |oid| resolver.relation_label(oid)?.ok_or(Error::InvalidCatalog);
     let mut objects = Vec::new();
-    let ty = read.require::<Class>(root.object_id)?.reltype;
+    let ty = if root.class_id == Class::DEF.oid {
+        read.require::<Class>(root.object_id)?.reltype
+    } else {
+        Oid::INVALID
+    };
     if ty != Oid::INVALID {
         for dep in read.incoming(ObjectAddress::row_type(ty))? {
             if dep.classid == Constraint::DEF.oid && dep.deptype == "n" {
@@ -334,6 +338,19 @@ impl CatalogEdit<'_> {
             rows.iter().map(Dependency::edge).collect()
         }).or_else(|error| {
             if matches!(error, Error::DependentObjects) {
+                for (&root, &mode) in &roots {
+                    if root.class_id != Constraint::DEF.oid || mode != DropBehavior::Restrict {
+                        continue;
+                    }
+                    let blockers = drop_dependents(writer.read, root, self.path, |id| roots.contains_key(&id))?;
+                    if !blockers.is_empty() {
+                        let key = writer.read.require::<Constraint>(root.object_id)?;
+                        let table = writer.read.resolver().with_search_path(self.path)
+                            .relation_label(key.conrelid)?.ok_or(Error::InvalidCatalog)?;
+                        let label = format!("constraint {} on table {table}", quote(key.conname));
+                        return Err(Error::ObjectInUse(label, blockers));
+                    }
+                }
                 for root in roots.keys().filter(|r| r.class_id == Class::DEF.oid && r.sub_id > 0) {
                     if roots[root] != DropBehavior::Restrict { continue; }
                     if let Some(blocked) = self.column_blockers(*root, &roots)? {

@@ -32,6 +32,10 @@ impl<C: Catalog> Context<'_, C> {
         if !valid_sources(&q.sources) {
             return Err(Error::InvalidDefinition);
         }
+        // Inspect the stored attribute numbers before resolving live IDs.
+        if self.direction == Direction::Load {
+            self.grouping_dependencies(q)?;
+        }
         self.levels.push(Scope {
             slots: Vec::with_capacity(q.relations.len()),
             targets: q.projection.len(),
@@ -143,7 +147,52 @@ impl<C: Catalog> Context<'_, C> {
                 SetInput::Recursive(_) => return Err(Error::Unsupported),
             }
         }
+        if self.direction == Direction::Store {
+            self.grouping_dependencies(q)?;
+        }
         self.levels.pop();
+        Ok(())
+    }
+
+    // A primary key permits ungrouped columns of the same range table
+    // entry outside aggregates. Only keys common to all grouping sets count.
+    fn grouping_dependencies(&mut self, q: &Query<'_>) -> Result<(), Error<C::Error>> {
+        let Some(group) = &q.grouping else { return Ok(()) };
+        if group.rollup {
+            return Ok(());
+        }
+        for (index, entry) in q.relations.iter().enumerate() {
+            let RangeTableEntry::Table(table) = entry else { continue };
+            let keys: Vec<_> = group.keys.iter().enumerate().filter_map(|(i, key)| {
+                let Expr::Column(ColumnRef::Column(var)) = &key.expression else { return None };
+                if var.relation.0 != index || !group.sets.iter().all(|set| set.contains(&i)) {
+                    return None;
+                }
+                match var.identity {
+                    ColumnIdentity::Attribute(num) => Some(num),
+                    _ => None,
+                }
+            }).collect();
+            if keys.is_empty() {
+                continue;
+            }
+            fn ungrouped(expr: &Expr, index: usize, group: &Grouping) -> bool {
+                if matches!(expr, Expr::Aggregate(_)) || group.keys.iter().any(|k| k.expression == *expr) {
+                    return false;
+                }
+                matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == index)
+                    || expr.any_child(|child| ungrouped(child, index, group))
+            }
+            let uses = |expr: &Expr| ungrouped(expr, index, group);
+            if q.projection.iter().any(|t| uses(&t.expression))
+                || q.having.iter().any(|p| p.any_child(uses))
+                || q.order.iter().any(|k| uses(&k.expression))
+            {
+                self.references.constraints.extend(
+                    self.catalog.grouping_constraint(table.id, &keys).map_err(Error::Catalog)?
+                );
+            }
+        }
         Ok(())
     }
 

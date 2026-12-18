@@ -197,6 +197,13 @@ impl DependencyEdge {
         auto_owner: Option<Oid>,
     ) -> crate::Result<Vec<Self>> {
         let mut edges = Vec::new();
+        for &oid in &references.constraints {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::constraint(oid),
+                kind: DependencyKind::Normal,
+            });
+        }
         for &oid in &references.row_types {
             edges.push(DependencyEdge {
                 dependent,

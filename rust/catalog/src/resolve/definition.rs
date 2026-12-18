@@ -59,6 +59,18 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(codec::RecordFields { relation: ty.typrelid, slots })
     }
 
+    fn grouping_constraint(&self, table: Oid, keys: &[i16]) -> Result<Option<Oid>> {
+        for constraint in self.reader.constraints(table)? {
+            if constraint.contype == "p" && constraint.condeferrable == 0
+                && crate::foreign_key::numbers(&constraint.conkey)?.iter()
+                    .all(|&column| keys.iter().any(|&key| i64::from(key) == column))
+            {
+                return Ok(Some(constraint.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn relation_exists(&self, oid: Oid) -> Result<bool> {
         Ok(self.reader.get::<Class>(oid)?.is_some())
     }
