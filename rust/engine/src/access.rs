@@ -178,6 +178,10 @@ impl Snapshot {
         self.view.catalog_generation()
     }
 
+    pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool, TransactionError> {
+        self.view.changed_by_owner(tablet, key).map_err(TransactionError::classify)
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.view.has_transaction_writes()
     }

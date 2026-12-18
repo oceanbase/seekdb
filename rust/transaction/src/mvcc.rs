@@ -427,6 +427,24 @@ fn committed_at(row: &Version) -> Option<u64> {
 pub struct TabletMemory(Arc<RwLock<BTreeMap<TabletId, Tablet<VersionChain>>>>);
 
 impl TabletMemory {
+    /// A command can reenter SQL while holding its own transaction's
+    /// row lock. Check both live and frozen chains, including tombstones,
+    /// but ignore versions undone by an inner subtransaction.
+    pub(crate) fn changed_by_owner(&self, tablet: TabletId, key: &[u8], owner: TxId, after: u64) -> bool {
+        let tables = self.0.read().unwrap();
+        let Some(table) = tables.get(&tablet) else { return false };
+        let rows = table.read();
+        for chain in rows.lookup(key) {
+            if chain.lock().unwrap().iter().rev().any(|version| {
+                version.sequence > after && version.visibility.id() == owner
+                    && !version.visibility.is_undone(version.sequence)
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn frozen_count(&self, tablet: TabletId) -> usize {
         self.0.read().unwrap().get(&tablet).map_or(0, |t| t.frozen().len())
     }

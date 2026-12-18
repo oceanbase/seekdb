@@ -377,6 +377,28 @@ impl AfterRow {
 }
 
 impl Writer<'_> {
+    /// A nested command may have replaced this exact tuple while we
+    /// were evaluating a row expression or a BEFORE trigger. Reusing the
+    /// old version would update stale index entries or revive a deleted row.
+    pub(crate) fn check_reentry(
+        &self, leaf: &Relation, old: &[ScalarValue], event: TriggerEvent,
+    ) -> error::Result<()> {
+        if self.nested_command == self.session.nested_command.get() {
+            return Ok(());
+        }
+        let key = row_store::row_key(leaf.codec(), old)?;
+        if self.snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
+            let action = if event == TriggerEvent::Delete { "deleted" } else { "updated" };
+            let mut error = sql_error::Diagnostic::error(
+                sql_error::SqlState::TRIGGERED_DATA_CHANGE_VIOLATION,
+                format!("tuple to be {action} was already modified by an operation triggered by the current command"),
+            );
+            error.hint = Some("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.".into());
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     /// Evaluate WHEN against the final row before queueing. A subsequent
     /// change to the database cannot retroactively change the decision.
     pub(crate) fn queue_after_row(

@@ -860,6 +860,13 @@ impl Session {
                         }
                         Err(error) => {
                             *settings = previous;
+                            // A failed transaction cannot run an exception handler.
+                            // Retain the typed cause for the outer statement cleanup.
+                            use error::transaction::Failure::{Deadlock, TimedOut, RollbackRequired, StaleWrite, StaleSchema};
+                            if matches!(engine::transaction_failure(&error),
+                                Some(Deadlock | TimedOut | RollbackRequired | StaleWrite | StaleSchema)) {
+                                return Err(error);
+                            }
                             let report = crate::diagnostic::into_diagnostic(error)?;
                             use sql_error::SqlState;
                             if expected.is_some_and(|state| state != report.state)

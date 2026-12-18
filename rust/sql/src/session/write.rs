@@ -862,6 +862,7 @@ impl Session {
         let statement = access.statement.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         Ok(Writer {
+            nested_command: self.nested_command.get(),
             details: Default::default(),
             session: self,
             trigger_checks: Default::default(),

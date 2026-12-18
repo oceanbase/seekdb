@@ -643,6 +643,19 @@ impl Snapshot {
         (version <= self.version()).then_some(version)
     }
 
+    /// Has this transaction replaced the key since the input image was
+    /// read? Other transactions are handled by the normal conflict path.
+    pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(false) };
+        let memory = {
+            let reader = self.reader();
+            let state = reader.state.read().unwrap();
+            reader.validate_snapshot(&state, self)?;
+            state.rows.tablets.clone()
+        };
+        Ok(memory.changed_by_owner(tablet, key, own.tx, own.sequence))
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.branch.is_some() || self.view.transaction.is_some_and(|own| own.sequence != 0)
     }

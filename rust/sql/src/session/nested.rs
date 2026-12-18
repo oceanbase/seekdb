@@ -51,7 +51,8 @@ impl<'a> NestedSql<'a> {
         mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
     ) -> error::Result<(T, DeferredChecks)> {
         let engine = self.session.instance.engine();
-        let started = Instant::now();
+        self.session.nested_command.set(self.session.nested_command.get().wrapping_add(1));
+        let mut waiting = None;
         loop {
             self.control.check()?;
             let statement = engine.begin_statement(self.tx)?;
@@ -62,11 +63,20 @@ impl<'a> NestedSql<'a> {
                 let value = execute(&access, &mut checks)?;
                 Ok((value, checks))
             })();
-            engine.end_statement(self.tx, &statement, attempt.is_err())?;
+            if let Err(cleanup) = engine.end_statement(self.tx, &statement, attempt.is_err()) {
+                // A deadlock victim or timed out transaction can already be
+                // gone. Preserve the cause through every enclosing command.
+                use error::transaction::Failure::{Deadlock, TimedOut};
+                return match &attempt {
+                    Err(e) if matches!(engine::transaction_failure(e), Some(Deadlock | TimedOut)) => attempt,
+                    _ => Err(cleanup.into()),
+                };
+            }
             drop(statement);
             match attempt {
                 Err(ref err) if err.is::<engine::RowConflict>() => {
                     if let Some(engine::RowConflict(Some(watch))) = err.downcast_ref() {
+                        let started = *waiting.get_or_insert_with(Instant::now);
                         let (limit, expired) = self.tx.wait_limit(started);
                         let remaining = limit.saturating_sub(started.elapsed());
                         if !self

@@ -223,6 +223,7 @@ pub struct Session {
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     trigger_depth: std::cell::Cell<i32>,
+    nested_command: std::cell::Cell<u64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -279,6 +280,7 @@ impl Session {
             notices: Default::default(),
             block_depth: Default::default(),
             trigger_depth: Default::default(),
+            nested_command: Default::default(),
         }
     }
 

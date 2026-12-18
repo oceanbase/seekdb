@@ -21,6 +21,7 @@ use values::{Row, ScalarValue};
 use crate::session::trigger::{AfterRow, Target};
 
 pub(crate) struct Writer<'a> {
+    pub(crate) nested_command: u64,
     pub details: crate::diagnostic::RowDetails,
     pub(crate) session: &'a crate::Session,
     pub(crate) trigger_checks: super::DeferredChecks,
@@ -92,6 +93,7 @@ impl Writer<'_> {
     /// for untargeted DO NOTHING, otherwise only inferred indexes arbitrate.
     pub(crate) fn nested(&self) -> Self {
         Self {
+            nested_command: self.nested_command,
             session: self.session,
             trigger_checks: Default::default(),
             notice: self.notice,
@@ -406,6 +408,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let target = storage;
         let storage = storage.route(row)?;
         let values = storage.leaf_values(row)?;
+        self.writer.check_reentry(storage, &values, catalog::TriggerEvent::Delete)?;
         self.writer.reserve_old_key(storage, &values)?;
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
@@ -508,6 +511,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         if source.oid() != dest.oid() {
             self.writer.record_departure(storage, source, before)?;
         }
+        self.writer.check_reentry(source, before, catalog::TriggerEvent::Update)?;
         let image = dest.parent_values(after)?;
         self.writer.references.record(self.writer.resolver, dest, source.oid() != dest.oid(), Some(old), Some(&image))?;
         // The destination key is final only after stored columns have been
