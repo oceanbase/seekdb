@@ -14,3 +14,4 @@ create index vr_e on vr ((vr = row(1,3)));
 select * from vr;
 alter table vr alter column b set expression as (a*4);
 select * from vr;
+drop table vr;

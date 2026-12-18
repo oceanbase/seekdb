@@ -9,3 +9,4 @@ create table big_values(a int, b int generated always as (a*2) virtual not null,
 set constraint_exclusion=on;
 explain(costs off) select * from big_values where b<10;
 explain(costs off) select * from big_values where b is null;
+drop table big_values,nullable_values,control;

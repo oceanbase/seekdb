@@ -3,3 +3,4 @@ create table imgs (a int primary key, b int generated always as (a*2) stored, c 
 insert into imgs values (2) returning old.*, new.*;
 update imgs set a=3 where b=4 returning old.*,new.*,a,new.b-old.b as delta;
 delete from imgs returning old.*,new.*;
+drop table imgs;

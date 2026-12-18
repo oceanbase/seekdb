@@ -18,3 +18,4 @@ delete from orders where id = 2;
 alter table products detach partition others;
 select count(*) from products;
 select * from orders;
+drop table orders,products,first_product,others;

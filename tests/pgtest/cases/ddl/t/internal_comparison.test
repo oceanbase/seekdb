@@ -43,3 +43,10 @@ set search_path = ri_cast,pg_catalog;
 insert into ri_fk_arr values('{3}');
 select ri_i4a_lt('{1}','{2}'),ri_i4a_cmp('{3}','{1}');
 select * from ri_fk_arr;
+reset search_path;
+--disable_warnings
+drop schema ri_cast cascade;
+--enable_warnings
+drop operator === (int4,int4);
+drop function myeq(int4,int4);
+drop role limited;

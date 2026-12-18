@@ -19,3 +19,4 @@ alter table items detach partition batch;
 delete from entities;
 alter table items attach partition batch for values in (1);
 select conname,convalidated,conislocal from pg_constraint where conrelid='batch'::regclass;
+drop table items,entities;

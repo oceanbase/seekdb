@@ -6,3 +6,4 @@ select * from dest order by a;
 --error 21000
 merge into dest t using (values(2),(2)) s(x) on t.a=s.x when matched then delete returning *;
 select * from dest order by a;
+drop table dest;

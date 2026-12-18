@@ -33,3 +33,5 @@ select tableoid::regclass,i from shelf;
 drop trigger guard on shelf;
 update shelf set i=2;
 select tableoid::regclass,i from shelf;
+drop table shelf;
+drop function no_move();

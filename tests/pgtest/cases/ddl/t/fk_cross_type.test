@@ -11,3 +11,5 @@ select * from cart;
 create table nets(a inet[]);
 insert into nets values('{10.0.0.1}'::inet[]);
 select a from nets;
+drop table nets,cart,prices;
+drop domain item;

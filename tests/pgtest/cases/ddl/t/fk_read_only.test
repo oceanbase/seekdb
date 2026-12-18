@@ -16,3 +16,4 @@ insert into tmp_fk values(1);
 set transaction read only;
 commit;
 select count(*) from tmp_fk;
+drop table tmp_fk,tmp_pk,fk,pk;

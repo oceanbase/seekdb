@@ -25,3 +25,7 @@ insert into allowed values(9);
 commit;
 select * from audit_log;
 select * from issued;
+drop table issued,audit_log,allowed;
+drop cast (ticket as int);
+drop function ticket_id(ticket);
+drop type ticket;

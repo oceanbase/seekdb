@@ -28,3 +28,4 @@ EXPLAIN (COSTS OFF) SELECT * FROM projected WHERE a = 1 AND b > 0;
 SELECT * FROM projected WHERE a = 1 AND b > 0;
 RESET enable_seqscan;
 RESET enable_bitmapscan;
+drop table projected;

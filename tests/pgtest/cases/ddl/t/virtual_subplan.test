@@ -10,3 +10,4 @@ select n from candidates where n not in (select v from choices);
 select n from candidates where n in (select v from choices);
 select n from candidates c where exists (select 1 from choices s where s.v = 2 and s.n < c.n);
 select n,v from choices group by grouping sets(n,v) order by n nulls first,v nulls first;
+drop table choices,candidates;

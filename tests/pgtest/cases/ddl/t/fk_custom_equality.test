@@ -26,3 +26,8 @@ alter operator family key_family using btree drop operator 3(int,bigint);
 insert into child values(2);
 select * from child;
 select btint4cmp(-10,20),btint48cmp(1,1::bigint),btint84cmp(3::bigint,-9);
+drop table child,parent,visible;
+drop operator class key_ops using btree;
+drop operator family key_family using btree;
+drop operator === (int,int);
+drop function matches_key(int,int);

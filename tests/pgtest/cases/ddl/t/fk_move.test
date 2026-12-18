@@ -17,3 +17,4 @@ alter table orders add foreign key(sku) references crates on delete cascade;
 update inventory set sku = sku-1 where sku=2 returning tableoid::regclass,*;
 select count(*) from orders;
 select * from inventory;
+drop table orders,inventory;

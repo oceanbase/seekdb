@@ -13,3 +13,4 @@ commit;
 select * from item order by id;
 --error 34000
 fetch 1 from items;
+drop table item;

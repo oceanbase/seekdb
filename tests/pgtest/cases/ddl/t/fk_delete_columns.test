@@ -11,3 +11,4 @@ select * from charges order by tenant;
 --error 23503
 delete from accounts where tenant=1;
 select * from charges order by tenant;
+drop table charges,accounts;

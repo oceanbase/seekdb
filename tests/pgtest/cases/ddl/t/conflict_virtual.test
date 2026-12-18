@@ -7,3 +7,4 @@ insert into totals values(1,7),(11,8) on conflict(id) do update set a=excluded.c
 insert into totals values(11,2) on conflict(id) do update set a=totals.c+excluded.c returning *;
 insert into totals values(1,3) on conflict(id) do update set a=999 where excluded.c>20 returning *;
 select * from totals order by id;
+drop table totals;

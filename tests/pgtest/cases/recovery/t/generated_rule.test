@@ -21,3 +21,4 @@ update src set k=99;
 select * from src;
 update src set k=3;
 select * from src;
+drop table src;
