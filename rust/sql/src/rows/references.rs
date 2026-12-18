@@ -27,11 +27,16 @@ use values::ScalarValue;
 #[derive(Default)]
 pub(crate) struct References {
     deferred: DeferredChecks,
-    checks: Vec<Check>,
-    actions: Vec<ActionPlan>,
+    plans: BTreeMap<catalog::Oid, Plans>,
     queued: Vec<RowEvent>,
     // Physical leaf slots must never be applied to subsequent root rows.
     departures: BTreeMap<catalog::Oid, ActionPlan>,
+}
+
+#[derive(Default)]
+struct Plans {
+    checks: Vec<Check>,
+    actions: Vec<ActionPlan>,
 }
 
 struct Check {
@@ -174,20 +179,23 @@ impl References {
         &mut self,
         resolver: catalog::Resolver<'_, '_>,
         leaf: &Relation,
-        moved: bool,
+        moved_root: Option<catalog::Oid>,
         old: Option<&[ScalarValue]>,
         new: Option<(&[ScalarValue], [u8; 8])>,
     ) -> error::Result<()> {
         if let Some((row, physical_key)) = new {
-            for check in &mut self.checks {
-                let name = if old.is_some() { &check.events.check_update } else { &check.events.check_insert };
+            // A cross-partition UPDATE checks the INSERT on the destination
+            // even when its key is unchanged or the UPDATE trigger is off.
+            let prior = old.filter(|_| moved_root.is_none());
+            for check in self.plans.get_mut(&leaf.oid()).into_iter().flat_map(|p| &mut p.checks) {
+                let name = if prior.is_some() { &check.events.check_update } else { &check.events.check_insert };
                 let Some(name) = name else { continue };
-                if old.is_some() {
+                if prior.is_some() {
                     for &(_, function) in &check.key.casts {
                         resolver.require_execute(function)?;
                     }
                 }
-                if old.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
+                if prior.is_some_and(|old| check.slots.iter().all(|&i| old[i] == row[i])) {
                     continue;
                 }
                 let values = project(row, &check.slots);
@@ -208,7 +216,10 @@ impl References {
             }
         }
         if let Some(old) = old {
-            for action in &mut self.actions {
+            // Referenced-side actions on a move are UPDATE events at the
+            // named target. A leaf-local DELETE is queued on departure.
+            let id = moved_root.unwrap_or_else(|| leaf.oid());
+            for action in self.plans.get_mut(&id).into_iter().flat_map(|p| &mut p.actions) {
                 let name = if new.is_some() { &action.events.on_update } else { &action.events.on_delete };
                 let Some(name) = name.clone() else { continue };
                 let previous = project(old, &action.slots);
@@ -232,9 +243,9 @@ impl References {
                 // references this key. Its final-state probe runs at commit.
                 let rule = if next.is_some() { action.key.update } else { action.key.delete };
                 if rule == ReferenceAction::NoAction && action.deferred {
-                    self.deferred.record(&action.key, if moved { action.key.parent } else { leaf.oid() }, &previous, true)?;
+                    self.deferred.record(&action.key, if moved_root.is_some() { action.key.parent } else { leaf.oid() }, &previous, true)?;
                 } else {
-                    let parent = if moved { action.key.parent } else { leaf.oid() };
+                    let parent = if moved_root.is_some() { action.key.parent } else { leaf.oid() };
                     action.schedule(name, key, parent, next, leaf.has_triggers(), &mut self.queued);
                 }
             }
@@ -290,28 +301,31 @@ impl Writer<'_> {
         let snapshot = self.engine.catalog_snapshot(tx)?;
         let mut refs = References::default();
         let oid = relation.oid();
-        let path = catalog.resolver(&snapshot).ancestors(oid)?;
-        for id in std::iter::once(oid).chain(path.into_iter().skip(1)) {
-            let slots = |key: &ForeignKey, referenced| -> error::Result<Vec<usize>> {
-                if id == oid {
-                    return Ok(key.slots(relation, referenced)?);
-                }
-                let root = catalog.key_relation(&snapshot, id)?;
-                key.slots(&root, referenced)?.into_iter().map(|slot| {
-                    let name = &root.codec().columns()[slot].name;
-                    relation.codec().columns().iter().position(|c| c.name == *name)
-                        .ok_or_else(|| catalog::Error::InvalidCatalog.into())
-                }).collect()
-            };
+        // Bind slots in the named target's row order but select the
+        // trigger by the physical row's relation. A leaf may also have
+        // its own independent constraint.
+        let slots = |key: &ForeignKey, referenced| -> error::Result<Vec<usize>> {
+            let owner = if referenced { key.parent } else { key.child };
+            if owner == oid {
+                return Ok(key.slots(relation, referenced)?);
+            }
+            let root = catalog.key_relation(&snapshot, owner)?;
+            key.slots(&root, referenced)?.into_iter().map(|slot| {
+                let name = &root.codec().columns()[slot].name;
+                relation.codec().columns().iter().position(|c| c.name == *name)
+                    .ok_or_else(|| catalog::Error::InvalidCatalog.into())
+            }).collect()
+        };
+        let leaves = relation.leaves().iter().filter(|_| relation.is_partitioned());
+        for target in std::iter::once(relation).chain(leaves) {
+            let id = target.oid();
             for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())? {
                 let deferred = self.session.defers(&key);
-                if key.child == id && (events.check_insert.is_some() || events.check_update.is_some()) {
-                    // Immediate checks take the parent lock only for keys that
-                    // need a lookup. Deferred checks bypass validate's probe loop.
+                if !target.is_partitioned() && (events.check_insert.is_some() || events.check_update.is_some()) {
                     if deferred {
                         catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
                     }
-                    refs.checks.push(Check {
+                    refs.plans.entry(id).or_default().checks.push(Check {
                         deferred,
                         events: events.clone(),
                         slots: slots(&key, false)?.into(),
@@ -319,9 +333,9 @@ impl Writer<'_> {
                         values: Vec::new(),
                     });
                 }
-                if key.parent == id && (events.on_update.is_some() || events.on_delete.is_some()) {
+                if events.on_update.is_some() || events.on_delete.is_some() {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
-                    refs.actions.push(ActionPlan {
+                    refs.plans.entry(id).or_default().actions.push(ActionPlan {
                         deferred,
                         events,
                         slots: slots(&key, true)?,
@@ -337,7 +351,9 @@ impl Writer<'_> {
 
     pub(crate) fn take_references(&mut self) -> References {
         let mut all = std::mem::take(&mut self.references);
-        all.actions.extend(std::mem::take(&mut all.departures).into_values());
+        for action in std::mem::take(&mut all.departures).into_values() {
+            all.plans.entry(action.key.parent).or_default().actions.push(action);
+        }
         for action in &mut self.row_actions {
             all.append(action.writer.take_references());
         }
@@ -348,24 +364,27 @@ impl Writer<'_> {
 impl References {
     pub(crate) fn append(&mut self, other: Self) {
         self.deferred.append(other.deferred);
-        self.checks.extend(other.checks);
-        self.actions.extend(other.actions);
+        for (id, other) in other.plans {
+            let plans = self.plans.entry(id).or_default();
+            plans.checks.extend(other.checks);
+            plans.actions.extend(other.actions);
+        }
     }
 
     pub(crate) fn validate(
-        self,
+        mut self,
         catalog: DatabaseCatalog<'_>,
         writer: &Writer<'_>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         pending.append(self.deferred);
         debug_assert!(self.queued.is_empty());
-        for action in self.actions.into_iter().filter_map(|plan| plan.validation) {
+        for action in self.plans.values_mut().flat_map(|p| &mut p.actions).filter_map(|plan| plan.validation.take()) {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let child = catalog.key_relation(&snapshot, action.child())?;
             action.apply(&mut writer.nested(), catalog, &snapshot, &child)?;
         }
-        for check in self.checks {
+        for check in self.plans.into_values().flat_map(|p| p.checks) {
             if check.values.is_empty() {
                 continue;
             }

@@ -311,8 +311,7 @@ impl DatabaseCatalog<'_> {
     pub fn foreign_keys(&self, snapshot: &dyn catalog_storage::View, oid: Oid) -> Result<Vec<ForeignKey>> {
         let r = self.reader(snapshot);
         let mut result = Vec::new();
-        // The action and check triggers of a partition share their root's
-        // logical operation. The writer already walks the table ancestors.
+        // DDL and constraint selection work on the logical root keys.
         for c in r.children::<Constraint>(Oid(2665), oid)? {
             if c.contype == "f" && c.conparentid == Oid::INVALID && c.conenforced != 0 {
                 result.push(r.foreign_key(&c)?);
@@ -326,14 +325,16 @@ impl DatabaseCatalog<'_> {
         Ok(result)
     }
 
+    /// A partition's own trigger determines the firing mode and order.
+    /// Keep the logical root key for SET CONSTRAINTS and for identifying
+    /// the referenced rows across all branches of the partition tree.
     pub fn foreign_key_events(
         &self, snapshot: &dyn catalog_storage::View, oid: Oid, replica: bool,
     ) -> Result<Vec<(ForeignKey, ReferenceEvents)>> {
-        let keys = self.foreign_keys(snapshot, oid)?;
-        if keys.is_empty() { return Ok(Vec::new()); }
+        let reader = self.reader(snapshot);
         let mut events = std::collections::BTreeMap::<Oid, ReferenceEvents>::new();
-        for trigger in self.reader(snapshot).children::<Trigger>(Oid(2701), oid)? {
-            if trigger.tgisinternal == 0 { continue; }
+        for trigger in reader.children::<Trigger>(Oid(2701), oid)? {
+            if trigger.tgisinternal == 0 || !matches!(trigger.tgfoid, Oid(1644..=1655)) { continue; }
             let mode = sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled)
                 .ok_or(Error::InvalidCatalog)?;
             if !mode.enabled(replica) { continue; }
@@ -343,12 +344,16 @@ impl DatabaseCatalog<'_> {
                 CHECK_UPDATE => enabled.check_update = Some(trigger.tgname.into()),
                 _ if trigger.tgtype & crate::TriggerEvent::Delete as i64 != 0 => enabled.on_delete = Some(trigger.tgname.into()),
                 _ if trigger.tgtype & crate::TriggerEvent::Update as i64 != 0 => enabled.on_update = Some(trigger.tgname.into()),
-                _ => {}
+                _ => return Err(Error::InvalidCatalog),
             }
         }
-        Ok(keys.into_iter().filter_map(|key| {
-            events.remove(&key.oid).map(|enabled| (key, enabled))
-        }).collect())
+        events.into_iter().map(|(oid, enabled)| {
+            let mut key = reader.require::<Constraint>(oid)?;
+            while key.conparentid != Oid::INVALID {
+                key = reader.require::<Constraint>(key.conparentid)?;
+            }
+            Ok((reader.foreign_key(&key)?, enabled))
+        }).collect()
     }
 
     /// Include clustered indexes, whose storage is the table's base tablet
