@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE db_old;
+CREATE ROLE db_left;
+CREATE ROLE db_right;
+CREATE DATABASE first_db OWNER db_old;
+CREATE DATABASE second_db OWNER db_old;
+--connect other
+SET lock_timeout='1s';
+--switch default
+BEGIN;
+ALTER DATABASE first_db OWNER TO db_left;
+--switch other
+ALTER DATABASE second_db OWNER TO db_right;
+--error 55P03
+ALTER DATABASE first_db OWNER TO db_right;
+--switch default
+ROLLBACK;
+SELECT datname,datdba::regrole AS owner_name FROM pg_database
+WHERE datname IN ('first_db','second_db') ORDER BY datname;
+DROP DATABASE first_db;
+DROP DATABASE second_db;
+DROP ROLE db_old, db_left, db_right;

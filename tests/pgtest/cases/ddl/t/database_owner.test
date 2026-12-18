@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE ROLE db_maker CREATEDB;
+CREATE ROLE db_next;
+CREATE ROLE db_peer CREATEDB;
+CREATE DATABASE owned OWNER db_maker;
+SET ROLE db_peer;
+ALTER DATABASE owned OWNER TO db_maker;
+--error 42501
+ALTER DATABASE owned OWNER TO db_peer;
+RESET ROLE;
+SET ROLE db_maker;
+--error 42501
+ALTER DATABASE owned OWNER TO db_next;
+RESET ROLE;
+GRANT db_next TO db_maker WITH INHERIT FALSE, SET TRUE;
+ALTER ROLE db_maker NOCREATEDB;
+SET ROLE db_maker;
+--error 42501
+ALTER DATABASE owned OWNER TO db_next;
+RESET ROLE;
+ALTER ROLE db_maker CREATEDB;
+GRANT CREATE ON DATABASE owned TO db_next;
+GRANT CONNECT ON DATABASE owned TO db_peer;
+SET ROLE db_maker;
+ALTER DATABASE owned OWNER TO db_next;
+--error 42501
+DROP DATABASE owned;
+RESET ROLE;
+SELECT datdba::regrole AS owner_name,datacl FROM pg_database WHERE datname='owned';
+--error 42704
+ALTER DATABASE owned OWNER TO no_such_owner;
+--error 3D000
+ALTER DATABASE no_such_db OWNER TO db_maker;
+DROP ROLE db_maker;
+ALTER DATABASE owned OWNER TO CURRENT_ROLE;
+ALTER DATABASE owned OWNER TO db_next;
+ALTER DATABASE owned OWNER TO SESSION_USER;
+DROP ROLE db_next;
+DROP DATABASE owned;
+DROP ROLE db_peer;

@@ -331,6 +331,10 @@ pub enum Error {
     ConstraintIndex { index: String, constraint: String, table: String },
     #[error("database already exists")]
     DatabaseExists,
+    #[error("tuple concurrently updated")]
+    DatabaseUpdated,
+    #[error("tuple concurrently deleted")]
+    DatabaseDeleted,
     #[error("database does not exist")]
     DatabaseNotFound,
     #[error("role does not exist")]

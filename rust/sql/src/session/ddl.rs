@@ -486,11 +486,12 @@ impl Session {
                 }
                 "DROP ROLE"
             }
-            CreateDatabase {
-                name,
-                if_not_exists,
-            } => {
-                conditional(ddl.create_database(name), if_not_exists, |e| {
+            AlterDatabaseOwner { name, owner } => {
+                ddl.alter_database_owner(name, self.role_name(owner))?;
+                "ALTER DATABASE"
+            }
+            CreateDatabase { name, owner, if_not_exists } => {
+                conditional(ddl.create_database(name, owner), if_not_exists, |e| {
                     matches!(e, catalog::Error::DatabaseExists)
                 })?;
                 "CREATE DATABASE"

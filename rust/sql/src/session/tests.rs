@@ -129,7 +129,7 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
     // SQL disallows CREATE DATABASE in a transaction block. Hold its DDL
     // transaction open here to test the interval before the commit.
     let waiter = run_ddl(&engine, |ddl| {
-        ddl.as_role(owner).create_database("building")?;
+        ddl.as_role(owner).create_database("building", None)?;
         query(&mut admin, "DROP ROLE unrelated").unwrap();
         let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
         assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
@@ -191,6 +191,127 @@ fn drop_database_requires_ownership_even_with_createdb() {
     run("GRANT db_owner TO builder WITH INHERIT TRUE, SET FALSE").unwrap();
     run("SET ROLE builder").unwrap();
     run("DROP DATABASE protected_db").unwrap();
+}
+
+#[test]
+fn createdb_explicit_owner_uses_set_not_inherit() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE maker CREATEDB").unwrap();
+    run("CREATE ROLE beneficiary NOCREATEDB").unwrap();
+    run("GRANT beneficiary TO maker WITH INHERIT TRUE, SET FALSE").unwrap();
+    run("SET ROLE maker").unwrap();
+    let err = run("CREATE DATABASE delegated OWNER beneficiary").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    run("RESET ROLE").unwrap();
+    run("GRANT beneficiary TO maker WITH INHERIT FALSE, SET TRUE").unwrap();
+    run("SET ROLE maker").unwrap();
+    run("CREATE DATABASE delegated WITH OWNER = beneficiary").unwrap();
+    run("RESET ROLE").unwrap();
+    run("DROP ROLE maker").unwrap();
+    let err = run("DROP ROLE beneficiary").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+    run("SET ROLE beneficiary").unwrap();
+    run("DROP DATABASE delegated").unwrap();
+}
+
+#[test]
+fn database_owner_transfer_updates_acl_and_dependency_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE donor").unwrap();
+    run("CREATE ROLE recipient").unwrap();
+    run("CREATE ROLE guest").unwrap();
+    run("CREATE DATABASE gift OWNER donor").unwrap();
+    run("GRANT ALL ON DATABASE gift TO recipient").unwrap();
+    run("GRANT CREATE ON DATABASE gift TO guest WITH GRANT OPTION").unwrap();
+    let state = "SELECT datdba,datacl,s.refobjid FROM pg_database d JOIN pg_shdepend s ON s.objid=d.oid
+                 WHERE d.datname='gift' AND s.classid=1262 AND s.deptype='o'";
+    let before = run(state).unwrap();
+    assert_eq!(before.len(), 1);
+    run("BEGIN").unwrap();
+    run("ALTER DATABASE gift OWNER TO recipient").unwrap();
+    let changed = run(state).unwrap();
+    assert_ne!(changed, before);
+    run("ROLLBACK").unwrap();
+    assert_eq!(run(state).unwrap(), before);
+    run("REASSIGN OWNED BY donor TO recipient").unwrap();
+    assert_eq!(run(state).unwrap(), changed);
+    run("DROP ROLE donor").unwrap();
+    run("SET ROLE recipient").unwrap();
+    run("REVOKE CREATE ON DATABASE gift FROM guest").unwrap();
+    run("RESET ROLE").unwrap();
+    run("DROP ROLE guest").unwrap();
+}
+
+#[test]
+fn reassign_database_requires_createdb_before_transferring_local_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut run = |sql: &str| query(&mut session, sql);
+    run("CREATE ROLE donor CREATEDB").unwrap();
+    run("CREATE ROLE recipient").unwrap();
+    run("GRANT recipient TO donor WITH SET TRUE").unwrap();
+    run("GRANT CREATE ON SCHEMA public TO donor").unwrap();
+    run("SET ROLE donor").unwrap();
+    run("CREATE TABLE donor_table(i int)").unwrap();
+    run("CREATE DATABASE donor_db").unwrap();
+    run("RESET ROLE").unwrap();
+    run("ALTER ROLE donor NOCREATEDB").unwrap();
+    run("SET ROLE donor").unwrap();
+    let err = run("REASSIGN OWNED BY donor TO recipient").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    let table = run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap();
+    let db = run("SELECT datdba FROM pg_database WHERE datname='donor_db'").unwrap();
+    assert_eq!(table, run("SELECT oid FROM pg_roles WHERE rolname='donor'").unwrap());
+    assert_eq!(db, table);
+    // Without a shared database to transfer, CREATEDB is not required.
+    run("DROP DATABASE donor_db").unwrap();
+    run("REASSIGN OWNED BY donor TO recipient").unwrap();
+    assert_eq!(run("SELECT relowner FROM pg_class WHERE relname='donor_table'").unwrap(),
+        run("SELECT oid FROM pg_roles WHERE rolname='recipient'").unwrap());
+}
+
+#[test]
+fn database_owner_commit_rejects_a_waiting_acl_writer() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    query(&mut admin, "CREATE ROLE next_owner").unwrap();
+    query(&mut admin, "CREATE ROLE visitor").unwrap();
+    query(&mut admin, "CREATE DATABASE changing").unwrap();
+    query(&mut admin, "BEGIN").unwrap();
+    query(&mut admin, "ALTER DATABASE changing OWNER TO next_owner").unwrap();
+
+    let waiter = std::thread::spawn(move || {
+        let mut session = Session::new(instance.main, config, || false, 2);
+        query(&mut session, "SET lock_timeout='10s'").unwrap();
+        let err = query(&mut session, "GRANT CREATE ON DATABASE changing TO visitor").unwrap_err();
+        crate::into_diagnostic(err).unwrap().state
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.client_is_blocked_by(2, &[1]) {
+        assert!(Instant::now() < deadline, "GRANT did not wait for ALTER DATABASE");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    query(&mut admin, "COMMIT").unwrap();
+    assert_eq!(waiter.join().unwrap(), sql_error::SqlState::INTERNAL_ERROR);
+    // The failed GRANT must not restore the old owner or leave an ACL edge.
+    query(&mut admin, "DROP ROLE visitor").unwrap();
+    query(&mut admin, "SET ROLE next_owner").unwrap();
+    query(&mut admin, "DROP DATABASE changing").unwrap();
 }
 
 #[test]

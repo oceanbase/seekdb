@@ -165,7 +165,7 @@ fn late_negative_lookup_cannot_displace_a_published_database() {
         .load(&before, index, key, || {
             let missing = catalog.shared(&before).database_by_name(name)?;
             let tx = engine.begin(engine::Isolation::ReadCommitted, false).map_err(error::Error::from)?;
-            catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(Oid(10), name)?;
+            catalog.edit(&engine.catalog_transaction(&tx), &before).stage_create_database(Oid(10), name, None)?;
             engine.commit(&tx).map_err(error::Error::from)?;
             let current = engine.snapshot(None).map_err(error::Error::from)?;
             let found = cache.load(&current, index, key, || {

@@ -200,8 +200,10 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    AlterDatabaseOwner { name: &'sql str, owner: parser::RoleSpec<'sql> },
     CreateDatabase {
         name: &'sql str,
+        owner: Option<&'sql str>,
         if_not_exists: bool,
     },
     DropDatabase {
@@ -677,9 +679,21 @@ pub(crate) fn prepare_ddl<'a>(
                 behavior: drop_behavior(node),
             }
         }
+        NodeKind::AlterDatabase => {
+            let Some(DatabaseDefinitionSyntax::Alter { name: Some(name), owner: Some(owner), .. }) =
+                node.database_definition()
+            else {
+                return Err(sql_error::unsupported());
+            };
+            DdlStatement::AlterDatabaseOwner {
+                name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
+                owner,
+            }
+        }
         NodeKind::CreateDatabase => {
             let Some(definition @ DatabaseDefinitionSyntax::Create {
                 name,
+                owner,
                 if_not_exists,
                 ..
             }) = node.database_definition()
@@ -691,6 +705,7 @@ pub(crate) fn prepare_ddl<'a>(
             binding::ddl::default_text_collation(definition.options())
                 .map_err(|_| sql_error::unsupported())?;
             DdlStatement::CreateDatabase {
+                owner: owner.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?,
                 name: std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
                 if_not_exists,
             }

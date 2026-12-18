@@ -130,8 +130,23 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
+        // Resolve before waiting for other catalog writers. A drop/recreate
+        // under the same name must never substitute a different role.
+        let snapshot = self.storage.view()?;
+        let before = self.catalog.resolver(snapshot.as_ref());
+        let ids = roles.iter().copied().chain([to])
+            .map(|name| before.role_id(name))
+            .collect::<Result<Vec<_>, _>>()?;
         self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
+        self.execute(|catalog| {
+            let current = catalog.resolver();
+            for (name, id) in roles.iter().copied().chain([to]).zip(ids) {
+                if current.role_id(name)? != id {
+                    return Err(catalog::Error::MissingMember("role", name.into()).into());
+                }
+            }
+            Ok(catalog.reassign_owned(roles, to)?)
+        })
     }
 
     pub fn drop_owned(
@@ -215,10 +230,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
-    pub fn create_database(&self, name: &str) -> error::Result<()> {
+    pub fn alter_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        // The pg_database row serializes concurrent owner changes. Pin the
+        // target by OID when publishing its shared dependency.
+        self.execute_cluster(|catalog| Ok(catalog.alter_database_owner(self.actor, name, owner)?))
+    }
+
+    pub fn create_database(&self, name: &str, owner: Option<&str>) -> error::Result<()> {
         self.execute_cluster(|catalog| {
             catalog
-                .stage_create_database(self.actor, name)
+                .stage_create_database(self.actor, name, owner)
                 .map_err(error::Error::from)
         })
     }

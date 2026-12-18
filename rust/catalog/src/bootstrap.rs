@@ -287,7 +287,11 @@ impl Writer<'_> {
     }
 
     pub fn create_database(self, id: DatabaseId, name: &str, owner: Oid) -> Result<()> {
+        // Reserve the name in pg_database before waiting for the owner, just
+        // as createdb() does before recordDependencyOnOwner(). Failure rolls
+        // back the unique index entry with the rest of the statement.
         self.insert(&Database::new(Oid(id.0), name.into(), owner))?;
+        self.pin_database_owner(owner)?;
         self.insert(&SharedDependency {
             _key: id.0.into(),
             dbid: Oid::INVALID,

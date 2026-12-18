@@ -1,0 +1,4 @@
+datname	owner_name
+delegated	db_target
+mine	db_maker
+quoted_db	"DbQuoted"

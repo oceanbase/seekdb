@@ -443,8 +443,8 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (base, retired_index, neighbor_tablet) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        run_ddl(&instance, |ddl| ddl.create_database("app")).unwrap();
-        run_ddl(&instance, |ddl| ddl.create_database("app_next")).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_database("app", None)).unwrap();
+        run_ddl(&instance, |ddl| ddl.create_database("app_next", None)).unwrap();
         let cluster = ClusterCatalog;
         let view = instance.snapshot(None).unwrap();
         let app = cluster.database(&view, "app").unwrap();

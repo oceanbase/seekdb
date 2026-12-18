@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE ROLE db_old;
+CREATE ROLE db_new;
+CREATE DATABASE db_change OWNER db_old;
+--source include/ddl_sessions.inc
+BEGIN;
+REASSIGN OWNED BY db_old TO db_new;
+SELECT datdba::regrole AS local_owner FROM pg_database WHERE datname='db_change';
+--switch waiter
+--send
+DROP ROLE db_new;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT d.datdba::regrole AS owner_name,s.refobjid::regrole AS dependency
+FROM pg_database d JOIN pg_shdepend s ON s.objid=d.oid
+WHERE s.dbid=0 AND s.classid=1262 AND s.refclassid=1260 AND s.deptype='o' AND d.datname='db_change';
+DROP DATABASE db_change;
+DROP ROLE db_old;

@@ -130,7 +130,7 @@ fn paused_cache_fills_across_two_databases() -> error::Result<()> {
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
     catalog
         .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
-        .stage_create_database(Oid(10), "peer")?;
+        .stage_create_database(Oid(10), "peer", None)?;
     engine.commit(&tx)?;
     let view = engine.snapshot(None)?;
     let other_db = catalog.database(&view, "peer")?;
@@ -254,7 +254,7 @@ fn descriptor_fill_cannot_overwrite_new_revision() -> Result<()> {
     let tx = engine.begin(Isolation::ReadCommitted, false).map_err(error::Error::from)?;
     catalog
         .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None).map_err(error::Error::from)?)
-        .stage_create_database(Oid(10), "peer")?;
+        .stage_create_database(Oid(10), "peer", None)?;
     engine.commit(&tx).map_err(error::Error::from)?;
     let view = engine.snapshot(None).map_err(error::Error::from)?;
     let other_db = catalog.database(&view, "peer")?;
@@ -320,7 +320,7 @@ fn composite_oid_fills_across_two_databases() -> error::Result<()> {
     let tx = engine.begin(Isolation::ReadCommitted, false)?;
     catalog
         .edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
-        .stage_create_database(Oid(10), "peer")?;
+        .stage_create_database(Oid(10), "peer", None)?;
     engine.commit(&tx)?;
     let view = engine.snapshot(None)?;
     let other_db = catalog.database(&view, "peer")?;

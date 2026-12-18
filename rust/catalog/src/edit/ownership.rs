@@ -152,10 +152,8 @@ impl CatalogEdit<'_> {
         let mut roots = BTreeSet::new();
         let mut grants = BTreeSet::new();
         for edge in read.all::<SharedDependency>()? {
-            let shared_acl = edge.dbid == Oid::INVALID
-                && edge.classid == Database::DEF.oid
-                && edge.deptype == "a";
-            if (edge.dbid != Oid(read.db.0) && !shared_acl)
+            let database = edge.dbid == Oid::INVALID && edge.classid == Database::DEF.oid;
+            if (edge.dbid != Oid(read.db.0) && !database)
                 || edge.refclassid != Role::DEF.oid
                 || !sources.contains(&edge.refobjid)
                 || target == Some(edge.refobjid)
@@ -163,6 +161,14 @@ impl CatalogEdit<'_> {
                 continue;
             }
             match edge.deptype.as_str() {
+                // Database ownership is shared. DROP OWNED revokes grants
+                // but never drops a database. Keep transfers in the same
+                // statement savepoint as the local ownership changes.
+                "o" if database => {
+                    if let Some(owner) = target {
+                        writer.transfer_database(self.actor, read.require::<Database>(edge.objid)?, owner)?;
+                    }
+                }
                 "o" => {
                     roots.insert(ObjectAddress::whole(edge.classid, edge.objid));
                 }

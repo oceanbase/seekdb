@@ -1,0 +1,12 @@
+table_owner
+db_old
+datname	db_owner
+db_one	db_old
+db_two	db_old
+table_owner
+db_dest
+datname	db_owner	dependency
+db_one	db_dest	db_dest
+db_two	db_dest	db_dest
+remaining
+2
