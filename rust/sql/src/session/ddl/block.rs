@@ -585,7 +585,7 @@ impl Session {
         Ok(matches)
     }
 
-    pub(crate) fn after_row_condition(
+    pub(in crate::session) fn trigger_condition(
         &self, tx: &engine::Transaction, table: &catalog::Relation,
         old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>, condition: &str,
     ) -> error::Result<bool> {
@@ -623,141 +623,103 @@ impl Session {
         self.row_condition(tx, condition, &records, false)
     }
 
-    /// BEFORE may rewrite or cancel the operation. AFTER runs against
-    /// captured images at statement end and ignores the returned value.
-    pub(crate) fn row_blocks<'a>(
-        &self, tx: &engine::Transaction, table: &catalog::Relation, queued: Option<&[usize]>,
-        old: Option<&'a [ScalarValue]>, new: Option<&'a [ScalarValue]>, assigned: &[u64],
+    /// Adapt trigger arguments and the returned value at the PL boundary.
+    pub(in crate::session) fn invoke_trigger(
+        &self, tx: &engine::Transaction, call: crate::session::trigger::Call<'_>,
         pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        use catalog::{TriggerEvent, TriggerProgram};
-        use std::borrow::Cow;
-        let (event, op, input) = match (old, new) {
-            (Some(_), Some(row)) => (TriggerEvent::Update, "UPDATE", row),
-            (Some(row), None) => (TriggerEvent::Delete, "DELETE", row),
-            (None, Some(row)) => (TriggerEvent::Insert, "INSERT", row),
-            (None, None) => return Err(sql_error::invalid_row()),
+    ) -> error::Result<crate::session::trigger::Returned> {
+        use crate::session::trigger::{Call, Returned};
+        use catalog::{TriggerEvent, TriggerProgram, TriggerTiming};
+        let Call { table, trigger, event, old, new } = call;
+        let TriggerProgram::Block(source) = &trigger.program else {
+            return Err(sql_error::unsupported());
         };
-        let mut candidate = Cow::Borrowed(input);
-        let before = queued.is_none();
-        if before && new.is_some() && table.row_triggers(event).any(|trigger| trigger.before()) {
-            for (slot, column) in table.codec().columns().iter().enumerate() {
-                if column.generated {
-                    candidate.to_mut()[slot] = ScalarValue::NULL;
-                }
-            }
+        let depth = self.block_depth.get();
+        if depth >= 16 {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "stack depth limit exceeded").into());
         }
-        for (index, trigger) in table.row_triggers(event).enumerate() {
-            if let Some(queued) = queued {
-                if queued.binary_search(&index).is_err() { continue; }
-            } else if !trigger.before() { continue; }
-            if before && old.is_some() && new.is_some() && !trigger.columns.is_empty() && !trigger.columns.iter().any(|id| assigned.contains(id)) {
-                continue;
-            }
-            if matches!(trigger.program, TriggerProgram::SuppressRedundantUpdates) {
-                if old == Some(candidate.as_ref()) { return Ok(None); }
-                continue;
-            }
-            let TriggerProgram::Block(source) = &trigger.program else {
-                if before && new.is_none() { return Ok(None); }
-                continue;
-            };
-            let depth = self.block_depth.get();
-            if depth >= 16 {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
-                    "stack depth limit exceeded").into());
-            }
-            let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-            if let Some(condition) = trigger.condition.as_ref().filter(|_| before) {
-                if !self.test_row_condition(tx, resolver, table, condition, old, new.map(|_| candidate.as_ref()))? {
-                    continue;
-                }
-            }
-            let mut variables = Self::row_records(resolver, table, old, new.map(|_| candidate.as_ref()))?;
-            let mut define = |name: String, text: &str| {
-                variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
-            };
-            define("tg_name".into(), &trigger.name);
-            define("tg_op".into(), op);
-            define("tg_relname".into(), &table.name);
-            define("tg_table_name".into(), &table.name);
-            define("tg_table_schema".into(), &table.schema_name);
-            define("tg_level".into(), "ROW");
-            define("tg_when".into(), if before { "BEFORE" } else { "AFTER" });
-            for (i, arg) in trigger.arguments.iter().enumerate() {
-                define(format!("tg_argv[{i}]"), arg);
-            }
-            let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-            let mut notices = Notices::default();
-            self.block_depth.set(depth + 1);
-            let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, Some(pending), None);
-            self.block_depth.set(depth);
-            self.notices.borrow_mut().extend(notices.0);
-            let returned = result?;
-            if !before { continue; }
-            match returned {
-                Some(Datum::ReturnedRow { old: false, .. }) if new.is_none() => return Ok(None),
-                Some(Datum::ReturnedRow { old: restore, changes }) => {
-                    if restore {
-                        let Some(original) = old else { return Ok(None) };
-                        candidate = Cow::Borrowed(original);
-                    }
-                    for (name, value) in changes {
-                        let slot = table.codec().columns().iter()
-                            .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
-                            .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
-                        if !table.codec().is_virtual(slot) && !(old.is_some() && table.codec().columns()[slot].generated) {
-                            candidate.to_mut()[slot] = value;
-                        }
-                    }
-                }
-                Some(Datum::Named(oid, values)) if oid == resolver.relation_type_oid(table.oid())? => {
-                    let slots = resolver.composite_slots(oid)?;
-                    let mut fields = values.into_iter().zip(slots).filter_map(|(v, slot)| slot.map(|_| v));
-                    for (i, column) in table.codec().columns().iter().enumerate() {
-                        if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
-                        let value = fields.next().ok_or_else(sql_error::invalid_row)?;
-                        let ty = &column.column_type.sql_type;
-                        candidate.to_mut()[i] = match value {
-                            Datum::Null => ScalarValue::NULL,
-                            Datum::Text(text) => scalar::postgres_input(text,
-                                ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod())?,
-                            _ => return Err(sql_error::unsupported()),
-                        };
-                    }
-                    if fields.next().is_some() { return Err(sql_error::invalid_row()); }
-                }
-                Some(Datum::Null) => return Ok(None),
-                _ => return Err(sql_error::unsupported()),
-            }
-        }
-        Ok(Some(candidate))
-    }
-
-    pub(super) fn run_truncate_block(
-        &self, tx: &engine::Transaction, table: &catalog::Relation, source: &str,
-        before: bool, args: &[String], pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let mut variables = BTreeMap::new();
-        let mut define = |name: String, value: &str| {
-            variables.insert(name, Variable { ty: Oid::TEXT, value: Datum::Text(value.into()) });
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+        let mut variables = Self::row_records(resolver, table, old, new)?;
+        let mut define = |name: &str, text: &str| {
+            variables.insert(name.into(), Variable { ty: Oid::TEXT, value: Datum::Text(text.to_owned()) });
         };
-        define("tg_table_name".into(), &table.name);
-        define("tg_table_schema".into(), &table.schema_name);
-        define("tg_op".into(), "TRUNCATE");
-        define("tg_level".into(), "STATEMENT");
-        define("tg_when".into(), if before { "BEFORE" } else { "AFTER" });
-        for (i, arg) in args.iter().enumerate() {
-            define(format!("tg_argv[{i}]"), arg);
+        define("tg_name", &trigger.name);
+        define("tg_op", match event {
+            TriggerEvent::Insert => "INSERT", TriggerEvent::Update => "UPDATE",
+            TriggerEvent::Delete => "DELETE", TriggerEvent::Truncate => "TRUNCATE",
+        });
+        define("tg_relname", &table.name);
+        define("tg_table_name", &table.name);
+        define("tg_table_schema", &table.schema_name);
+        define("tg_level", if trigger.row_level() { "ROW" } else { "STATEMENT" });
+        define("tg_when", match trigger.timing() {
+            TriggerTiming::Before => "BEFORE", TriggerTiming::After => "AFTER",
+            TriggerTiming::InsteadOf => "INSTEAD OF",
+        });
+        for (i, arg) in trigger.arguments.iter().enumerate() {
+            define(&format!("tg_argv[{i}]"), arg);
         }
-        let ddl = self.ddl_context(tx)?.within_statement(table.oid());
+        variables.insert("tg_nargs".into(), Variable {
+            ty: Oid::INT4, value: Datum::Text(trigger.arguments.len().to_string()),
+        });
+        variables.insert("tg_relid".into(), Variable {
+            ty: Oid::OID, value: Datum::Text(table.oid().0.to_string()),
+        });
+        let notice = |message| self.function_notice(message);
+        let ddl = self.ddl_context(tx)?.within_statement(table.oid()).with_notice(&notice);
         let mut notices = Notices::default();
+        self.block_depth.set(depth + 1);
         let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
-            variables, Some(pending), None);
+            variables, Some(pending), Some(trigger.function));
+        self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
-        match result? {
-            Some(Datum::Null) => Ok(()),
+        let returned = result?;
+        if !trigger.row_level() {
+            if !matches!(returned, Some(Datum::Null | Datum::ReturnedRow { .. })) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::TRIGGER_PROTOCOL_VIOLATED,
+                    "statement trigger's function must return null value").into());
+            }
+            return Ok(Returned::Null);
+        }
+        if trigger.timing() == TriggerTiming::After {
+            return Ok(Returned::Null);
+        }
+        match returned {
+            Some(Datum::ReturnedRow { old: restore, changes }) => {
+                if changes.is_empty() { return Ok(if restore { Returned::Old } else { Returned::New }); }
+                let Some(input) = (if restore { old } else { new }) else { return Ok(Returned::Null) };
+                let mut candidate = input.to_vec();
+                for (name, value) in changes {
+                    let slot = table.codec().columns().iter()
+                        .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
+                        .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
+                    if !table.codec().is_virtual(slot) && !(old.is_some() && table.codec().columns()[slot].generated) {
+                        candidate[slot] = value;
+                    }
+                }
+                Ok(Returned::Tuple(candidate))
+            }
+            Some(Datum::Named(oid, values)) if oid == resolver.relation_type_oid(table.oid())? => {
+                let mut candidate = new.or(old).ok_or_else(sql_error::invalid_row)?.to_vec();
+                let slots = resolver.composite_slots(oid)?;
+                let mut fields = values.into_iter().zip(slots).filter_map(|(v, slot)| slot.map(|_| v));
+                for (i, column) in table.codec().columns().iter().enumerate() {
+                    if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
+                    let value = fields.next().ok_or_else(sql_error::invalid_row)?;
+                    let ty = &column.column_type.sql_type;
+                    candidate[i] = match value {
+                        Datum::Null => ScalarValue::NULL,
+                        Datum::Text(text) => scalar::postgres_input(text,
+                            ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod())?,
+                        _ => return Err(sql_error::unsupported()),
+                    };
+                }
+                if fields.next().is_some() { return Err(sql_error::invalid_row()); }
+                Ok(Returned::Tuple(candidate))
+            }
+            Some(Datum::Null) => Ok(Returned::Null),
             _ => Err(sql_error::unsupported()),
         }
     }
@@ -1148,11 +1110,11 @@ impl Session {
                 BlockStatement::Return(sql) => {
                     return self.block_query(&access, sql, frame, control).map(Some);
                 }
-                command @ (BlockStatement::Utility(_) | BlockStatement::Execute(_)) => {
+                command @ (BlockStatement::Utility(_) | BlockStatement::Execute { .. }) => {
                     let dynamic;
                     let sql = match command {
                         BlockStatement::Utility(sql) => sql.as_slice(),
-                        BlockStatement::Execute(expr) => {
+                        BlockStatement::Execute { query: expr, .. } => {
                             dynamic = self.block_query(&access, expr, frame, control)?;
                             match &dynamic {
                                 Datum::Text(sql) => sql.as_bytes(),
@@ -1167,24 +1129,43 @@ impl Session {
                     };
                     // Only the command expression sees PL variables. Compile
                     // its result independently, against the same transaction.
-                    let parsed = parse(sql, self.compile_settings())?;
-                    frame.row_count = match parsed.classify()? {
-                        crate::Statement::Ddl(command) => {
-                            let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                            nested.utility(ddl, command, notices, settings, pending)?;
-                            0
-                        }
-                        crate::Statement::Select { query, explain: None } => {
-                            let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())?;
-                            rows.len() as u64
-                        }
-                        crate::Statement::Write(write) => {
-                            let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                            let (count, _) = nested.write(pending, write, (Parameters::Simple, &[]))?;
-                            count
-                        }
-                        _ => return Err(sql_error::unsupported()),
+                    let mut execute = || -> error::Result<u64> {
+                        let parsed = parse(sql, self.compile_settings())?;
+                        Ok(match parsed.classify()? {
+                            crate::Statement::Ddl(command) => {
+                                let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                                nested.utility(ddl, command, notices, settings, pending)?;
+                                0
+                            }
+                            crate::Statement::Select { query, explain: None } => {
+                                let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())?;
+                                rows.len() as u64
+                            }
+                            crate::Statement::Write(write) => {
+                                let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                                let (count, _) = nested.write(pending, write, (Parameters::Simple, &[]))?;
+                                count
+                            }
+                            _ => return Err(sql_error::unsupported()),
+                        })
                     };
+                    frame.row_count = execute().map_err(|err| {
+                        let (BlockStatement::Execute { offset, .. }, Some((function, lines))) = (command, &frame.function)
+                            else { return err };
+                        if engine::transaction_failure(&err).is_some() { return err; }
+                        let mut diagnostic = match crate::diagnostic::into_diagnostic(err) {
+                            Ok(report) => report,
+                            Err(error) => return error.into(),
+                        };
+                        let line = 1 + lines.partition_point(|n| n < offset);
+                        let sql = String::from_utf8_lossy(sql);
+                        let context = format!("SQL statement \"{sql}\"\nPL/pgSQL function {function} line {line} at EXECUTE");
+                        diagnostic.context = Some(match diagnostic.context {
+                            Some(inner) => format!("{inner}\n{context}"),
+                            None => context,
+                        });
+                        diagnostic.into()
+                    })?;
                 }
             }
         }

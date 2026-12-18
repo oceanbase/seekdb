@@ -42,6 +42,7 @@ pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
 mod nested;
+pub(crate) mod trigger;
 mod explain;
 mod write;
 mod copy;

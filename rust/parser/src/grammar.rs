@@ -44,7 +44,7 @@ pub enum BlockStatement {
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { offset: usize, info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility(Vec<u8>),
-    Execute(Vec<u8>),
+    Execute { offset: usize, query: Vec<u8> },
     ExecuteInto { query: Vec<u8>, name: String },
     Write { query: Vec<u8>, into: Vec<String> },
     ReturnRow { old: bool },
@@ -135,21 +135,6 @@ pub fn scalar_body(source: &[u8], bounds: crate::StackBounds) -> Option<ScalarBo
 pub fn record_body(source: &[u8], bounds: crate::StackBounds) -> Option<RecordBody> {
     let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
     sql::record_body(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
-}
-
-pub fn trigger_program(text: &str) -> Option<Vec<(usize, String)>> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
-    let commands = sql::trigger_program(text.as_bytes(), mode, true,
-        &Budget::lexical_scan(), &Diagnostics::default()).ok()?;
-    let mut line = 1;
-    let mut previous = 0;
-    let mut program = Vec::with_capacity(commands.len());
-    for (offset, command) in commands {
-        line += text.as_bytes()[previous..offset].iter().filter(|b| **b == b'\n').count();
-        previous = offset;
-        program.push((line, String::from_utf8(command.as_text().to_vec()).ok()?));
-    }
-    Some(program)
 }
 
 pub fn postgres_object_name(text: &str) -> Option<(Option<String>, String)> {
@@ -3220,8 +3205,8 @@ peg::parser! {
               body:block_body(level+1) kw("end") kw("loop") {
                 BlockStatement::While { condition:[b"SELECT (".as_slice(),condition,b")::boolean"].concat(), body }
             }
-            / kw("execute") value:$(expr(0)) &";" {
-                BlockStatement::Execute([b"SELECT ".as_slice(),value].concat())
+            / offset:position!() kw("execute") value:$(expr(0)) &";" {
+                BlockStatement::Execute { offset, query: [b"SELECT ".as_slice(),value].concat() }
             }
             / kw("execute") value:$(expr(0)) kw("into") name:ident() {
                 BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), name:name.text }
@@ -3325,10 +3310,6 @@ peg::parser! {
                     fields: fields.into_iter().map(|(_, field)| field).collect(), info,
                 })
             }
-
-        pub rule trigger_program() -> Vec<(usize, Node)>
-            = _ kw("begin") commands:(offset:position!() kw("execute") value:sql_body() ";" _ { (offset,value) })*
-              kw("return") kw("null") ";" _ kw("end") (";" _)? { commands }
 
         rule text_search_kind() -> String
             = kw("text") kw("search") name:(kw("parser") { "parser" }

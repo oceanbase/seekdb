@@ -18,21 +18,7 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
-pub(crate) struct AfterRow {
-    table: Relation,
-    old: Option<Vec<ScalarValue>>,
-    new: Option<Vec<ScalarValue>>,
-    // Position in this statement's immutable row trigger descriptor.
-    trigger: usize,
-}
-
-impl AfterRow {
-    pub(super) fn fire(&self, session: &crate::Session, tx: &engine::Transaction, checks: &mut super::DeferredChecks) -> error::Result<()> {
-        session.row_blocks(tx, &self.table, Some(&[self.trigger]), self.old.as_deref(),
-            self.new.as_deref(), &[], checks)?;
-        Ok(())
-    }
-}
+use crate::session::trigger::AfterRow;
 
 pub(crate) struct Writer<'a> {
     pub details: crate::diagnostic::RowDetails,
@@ -93,49 +79,12 @@ pub(crate) struct TransitionReport {
 }
 
 impl Writer<'_> {
-    // PostgreSQL evaluates WHEN on the final row image immediately,
-    // but invokes matching AFTER functions only at statement end.
-    fn queue_after_row(
-        &mut self, table: &Relation, leaf: &Relation, event: catalog::TriggerEvent,
-        old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>, assigned: &[u64],
-    ) -> error::Result<()> {
-        for (index, trigger) in table.row_triggers(event).enumerate() {
-            if trigger.before() || !matches!(trigger.program, catalog::TriggerProgram::Block(_)) {
-                continue;
-            }
-            if old.is_some() && new.is_some() && !trigger.columns.is_empty()
-                && !trigger.columns.iter().any(|id| assigned.contains(id)) {
-                continue;
-            }
-            if let Some(condition) = &trigger.condition {
-                if !self.session.after_row_condition(self.tx, leaf, old, new, condition)? { continue; }
-            }
-            let row = AfterRow {
-                table: table.trigger_target(leaf), old: old.map(<[_]>::to_vec),
-                new: new.map(<[_]>::to_vec), trigger: index,
-            };
-            if self.session.defers_constraint(trigger.constraint, trigger.timing) {
-                self.trigger_checks.record_trigger(leaf.oid(), trigger.constraint, row);
-            } else {
-                self.after_rows.push(row);
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
-        for row in self.after_rows.drain(..) {
-            row.fire(self.session, self.tx, &mut self.trigger_checks)?;
-        }
-        Ok(())
-    }
-
     // BEFORE INSERT runs before conflict arbitration. Its result is also
     // the EXCLUDED image for DO UPDATE.
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        self.session.row_blocks(self.tx, table, None, None, Some(row), &[], &mut self.trigger_checks)
+        self.session.trigger_row(self.tx, table, catalog::TriggerTiming::Before, None, Some(row), &[], &mut self.trigger_checks)
     }
 
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -491,7 +440,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.update_by_rule(storage, row, row)?;
             return Ok(false);
         }
-        if self.writer.session.row_blocks(self.writer.tx, storage, None, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
+        if self.writer.session.trigger_row(self.writer.tx, storage, catalog::TriggerTiming::Before, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
         }
         if !self.writer.row_actions.is_empty() {
@@ -547,7 +496,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.writer.session.row_blocks(self.writer.tx, storage, None, Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
+        let Some(candidate) = self.writer.session.trigger_row(self.writer.tx, storage, catalog::TriggerTiming::Before, Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and

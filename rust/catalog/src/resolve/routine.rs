@@ -51,16 +51,6 @@ impl Proc {
         serde_json::from_slice(&self._body).map_err(|_| Error::InvalidCatalog)
     }
 
-    pub(crate) fn trigger_program_for(&self, event: i64) -> Result<crate::TriggerProgram> {
-        let program = self.trigger_program()?;
-        // A bare RETURN NULL also matches the statement trigger grammar
-        // with no EXECUTEs. In a BEFORE row trigger it cancels the write.
-        if event & 1 != 0 && matches!(&program, crate::TriggerProgram::Statement(commands) if commands.is_empty()) {
-            return Ok(crate::TriggerProgram::Block(self.prosrc.clone()));
-        }
-        Ok(program)
-    }
-
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {
         match &self.proargnames {
             None => Ok(Vec::new()),

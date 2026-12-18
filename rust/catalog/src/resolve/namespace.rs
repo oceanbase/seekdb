@@ -900,9 +900,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
                         }
                     }
                 }
-                triggers.push(crate::StatementTrigger {
+                triggers.push(crate::TriggerDescriptor {
                     constraint: trigger.tgconstraint,
-                    timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
+                    constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
                         else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
                         else { crate::ConstraintTiming::Immediate },
                     name: trigger.tgname.clone(),
@@ -912,10 +912,11 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     arguments: std::str::from_utf8(&trigger.tgargs)
                         .map_err(|_| Error::InvalidCatalog)?
                         .split_terminator('\0').map(str::to_owned).collect(),
-                    function: resolver.function_label(trigger.tgfoid)?,
-                    program: function.trigger_program_for(trigger.tgtype)?,
+                    function: trigger.tgfoid,
+                    program: function.trigger_program()?,
                 });
             }
+            triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             table.triggers = Some(triggers.into());
         }
         Ok(table)

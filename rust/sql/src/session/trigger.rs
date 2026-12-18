@@ -1,0 +1,261 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Statement scheduling and row chaining share one invocation contract.
+//! The PL adapter owns its variables and never sees an event queue.
+use super::{Notice, Session};
+use crate::rows::{DeferredChecks, Writer};
+use catalog::{Relation, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+use engine::Transaction;
+use std::borrow::Cow;
+use values::ScalarValue;
+
+pub(super) struct Call<'a> {
+    pub table: &'a Relation,
+    pub trigger: &'a TriggerDescriptor,
+    pub event: TriggerEvent,
+    pub old: Option<&'a [ScalarValue]>,
+    pub new: Option<&'a [ScalarValue]>,
+}
+
+pub(super) enum Returned {
+    Null,
+    Old,
+    New,
+    Tuple(Vec<ScalarValue>),
+}
+
+impl Session {
+    /// A BEFORE or INSTEAD OF chain passes each resulting NEW to its
+    /// successor. OLD is always the unmodified input to the command.
+    pub(crate) fn trigger_row<'a>(
+        &self,
+        tx: &Transaction,
+        table: &Relation,
+        timing: TriggerTiming,
+        old: Option<&'a [ScalarValue]>,
+        new: Option<&'a [ScalarValue]>,
+        assigned: &[u64],
+        pending: &mut DeferredChecks,
+    ) -> error::Result<Option<Cow<'a, [ScalarValue]>>> {
+        let (event, input) = match (old, new) {
+            (Some(_), Some(row)) => (TriggerEvent::Update, row),
+            (Some(row), None) => (TriggerEvent::Delete, row),
+            (None, Some(row)) => (TriggerEvent::Insert, row),
+            (None, None) => return Err(sql_error::invalid_row()),
+        };
+        let mut candidate = Cow::Borrowed(input);
+        let mut triggers = table
+            .row_triggers(event)
+            .filter(|t| t.timing() == timing && t.matches_columns(event, assigned))
+            .peekable();
+        if triggers.peek().is_none() {
+            return Ok(Some(candidate));
+        }
+        if new.is_some() && timing == TriggerTiming::Before {
+            for (slot, column) in table.codec().columns().iter().enumerate() {
+                if column.generated {
+                    candidate.to_mut()[slot] = ScalarValue::NULL;
+                }
+            }
+        }
+        for trigger in triggers {
+            let current = new.map(|_| candidate.as_ref());
+            if let Some(condition) = &trigger.condition {
+                if !self.trigger_condition(tx, table, old, current, condition)? {
+                    continue;
+                }
+            }
+            if matches!(trigger.program, TriggerProgram::SuppressRedundantUpdates) {
+                if old == current {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let call = Call {
+                table,
+                trigger,
+                event,
+                old,
+                new: current,
+            };
+            match self.invoke_trigger(tx, call, pending)? {
+                Returned::Null => return Ok(None),
+                Returned::New if new.is_none() => return Ok(None),
+                Returned::New => {}
+                Returned::Old => {
+                    let Some(original) = old else { return Ok(None) };
+                    candidate = Cow::Borrowed(original);
+                }
+                Returned::Tuple(row) => candidate = Cow::Owned(row),
+            }
+        }
+        Ok(Some(candidate))
+    }
+
+    pub(super) fn fire_triggers(
+        &self,
+        writer: &Writer<'_>,
+        table: &Relation,
+        event: TriggerEvent,
+        before: bool,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        let mut reports = writer.transitions.iter();
+        for trigger in table.statement_triggers(event, before) {
+            if let TriggerProgram::TransitionLoop { info, .. } = &trigger.program {
+                let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
+                let severity = if *info { "INFO" } else { "NOTICE" };
+                for message in &report.messages {
+                    self.notices.borrow_mut().push(Notice::new(
+                        severity,
+                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        message.clone(),
+                    ));
+                }
+                continue;
+            }
+            self.invoke_trigger(
+                writer.tx,
+                Call {
+                    table,
+                    trigger,
+                    event,
+                    old: None,
+                    new: None,
+                },
+                pending,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn fire_truncate(
+        &self,
+        tx: &Transaction,
+        oid: catalog::Oid,
+        before: bool,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let table = self
+            .instance
+            .catalog()?
+            .resolver(&snapshot)
+            .with_search_path(self.search_path())
+            .cascade_target(oid)?;
+        let event = TriggerEvent::Truncate;
+        for trigger in table.statement_triggers(event, before) {
+            self.invoke_trigger(
+                tx,
+                Call {
+                    table: &table,
+                    trigger,
+                    event,
+                    old: None,
+                    new: None,
+                },
+                pending,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Keep the routed tuple descriptor alive until the event fires. Its
+/// trigger index refers to this statement's immutable descriptor list.
+pub(crate) struct AfterRow {
+    table: Relation,
+    event: TriggerEvent,
+    old: Option<Vec<ScalarValue>>,
+    new: Option<Vec<ScalarValue>>,
+    trigger: usize,
+}
+
+impl AfterRow {
+    pub(crate) fn fire(
+        &self,
+        session: &Session,
+        tx: &Transaction,
+        checks: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        let trigger = self
+            .table
+            .row_triggers(self.event)
+            .nth(self.trigger)
+            .ok_or(catalog::Error::InvalidCatalog)?;
+        let call = Call {
+            table: &self.table,
+            trigger,
+            event: self.event,
+            old: self.old.as_deref(),
+            new: self.new.as_deref(),
+        };
+        session.invoke_trigger(tx, call, checks)?;
+        Ok(())
+    }
+}
+
+impl Writer<'_> {
+    /// Evaluate WHEN against the final row before queueing. A subsequent
+    /// change to the database cannot retroactively change the decision.
+    pub(crate) fn queue_after_row(
+        &mut self,
+        table: &Relation,
+        leaf: &Relation,
+        event: TriggerEvent,
+        old: Option<&[ScalarValue]>,
+        new: Option<&[ScalarValue]>,
+        assigned: &[u64],
+    ) -> error::Result<()> {
+        for (index, trigger) in table.row_triggers(event).enumerate() {
+            if trigger.timing() != TriggerTiming::After || !trigger.matches_columns(event, assigned)
+            {
+                continue;
+            }
+            if let Some(condition) = &trigger.condition {
+                if !self
+                    .session
+                    .trigger_condition(self.tx, leaf, old, new, condition)?
+                {
+                    continue;
+                }
+            }
+            let row = AfterRow {
+                table: table.trigger_target(leaf),
+                event,
+                old: old.map(<[_]>::to_vec),
+                new: new.map(<[_]>::to_vec),
+                trigger: index,
+            };
+            if self
+                .session
+                .defers_constraint(trigger.constraint, trigger.constraint_timing)
+            {
+                self.trigger_checks
+                    .record_trigger(leaf.oid(), trigger.constraint, row);
+            } else {
+                self.after_rows.push(row);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fire_after_rows(&mut self) -> error::Result<()> {
+        for row in self.after_rows.drain(..) {
+            row.fire(self.session, self.tx, &mut self.trigger_checks)?;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,15 @@
+i
+7
+11
+who	timing	lvl	op	rel	argc	marker	value_seen
+start_stmt	BEFORE	STATEMENT	INSERT	meter	1	start	NULL
+a	BEFORE	ROW	INSERT	meter	2	first	1
+z	BEFORE	ROW	INSERT	meter	1	later	3
+a	BEFORE	ROW	INSERT	meter	2	first	-1
+a	BEFORE	ROW	INSERT	meter	2	first	2
+z	BEFORE	ROW	INSERT	meter	1	later	5
+end_row	AFTER	ROW	INSERT	meter	1	done	7
+end_row	AFTER	ROW	INSERT	meter	1	done	11
+end_stmt	AFTER	STATEMENT	INSERT	meter	1	end	NULL
+start_stmt	BEFORE	STATEMENT	UPDATE	meter	1	start	NULL
+end_stmt	AFTER	STATEMENT	UPDATE	meter	1	end	NULL

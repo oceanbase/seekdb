@@ -680,7 +680,7 @@ impl Reader<'_> {
                     && constraint.condeferrable == t.tgdeferrable && constraint.condeferred == t.tginitdeferred
                     && edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
             }
-            self.require::<Proc>(t.tgfoid)?.trigger_program_for(t.tgtype)?;
+            self.require::<Proc>(t.tgfoid)?.trigger_program()?;
             ensure(edges.remove(&edge(address, Address::relation(t.tgrelid), DependencyKind::Auto)))?;
             ensure(edges.remove(&edge(address, Address::procedure(t.tgfoid), Normal)))?;
             for column in t.update_attributes(self)? {

@@ -96,7 +96,7 @@ pub use embedded_sql::{
 };
 pub use grammar::{
     anonymous_block, view_trigger, ViewTrigger, block_row_query, postgres_object_name, record_body, scalar_body, transition_loop,
-    trigger_program, BlockStatement, RecordBody, ScalarBody, TransitionLoop,
+    BlockStatement, RecordBody, ScalarBody, TransitionLoop,
 };
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,

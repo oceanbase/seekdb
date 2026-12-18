@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Statement triggers execute once around the DML statement, even if it
-//! affects zero rows. Dynamic utility commands share its transaction.
-use super::{Ddl, DdlStatement, Notices, Session};
+//! Trigger DDL and binding of stored rule actions.
+use super::{Ddl, Notices, Session};
 use crate::rows::table_name;
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
@@ -53,16 +52,12 @@ pub(super) fn execute(
                     fields: body.fields, table: body.table, info: body.info,
                 }
             } else {
-                parser::trigger_program(source).map(catalog::TriggerProgram::Statement)
-                .or_else(|| parser::anonymous_block(source.as_bytes(), parser::StackBounds {
+                parser::anonymous_block(source.as_bytes(), parser::StackBounds {
                     low: 0, high: usize::MAX,
-                }).map(|_| catalog::TriggerProgram::Block(source.into())))
-                .ok_or_else(|| {
-                Diagnostic::error(
-                    SqlState::FEATURE_NOT_SUPPORTED,
-                    "unsupported PL/pgSQL trigger body",
-                )
-            })?
+                }).ok_or_else(|| Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED, "unsupported PL/pgSQL trigger body",
+                ))?;
+                catalog::TriggerProgram::Block(source.into())
             };
             ddl.create_trigger_function(target, source.into(), &commands, replace)?;
             Ok("CREATE FUNCTION")
@@ -243,96 +238,6 @@ impl Session {
             let mut nested = writer.nested();
             nested.prepare_references(self.instance.catalog()?, &target)?;
             writer.row_actions.push(RowAction { input, target, writer: nested });
-        }
-        Ok(())
-    }
-
-    pub(in crate::session) fn fire_triggers(
-        &self,
-        writer: &crate::rows::Writer<'_>,
-        table: &catalog::Relation,
-        event: catalog::TriggerEvent,
-        before: bool,
-        pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let tx = writer.tx;
-        let mut reports = writer.transitions.iter();
-        for action in table.statement_triggers(event, before) {
-            if let catalog::TriggerProgram::TransitionLoop { info, .. } = &action.program {
-                let report = reports.next().ok_or(catalog::Error::InvalidCatalog)?;
-                let severity = if *info { "INFO" } else { "NOTICE" };
-                for message in &report.messages {
-                    self.notices.borrow_mut().push(super::super::Notice::new(
-                        severity, SqlState::SUCCESSFUL_COMPLETION, message.clone(),
-                    ));
-                }
-                continue;
-            }
-            self.fire_utility_trigger(tx, table, action, pending)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn fire_truncate(
-        &self,
-        tx: &engine::Transaction,
-        oid: catalog::Oid,
-        before: bool,
-        pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let table = self.instance.catalog()?.resolver(&snapshot)
-            .with_search_path(self.search_path()).cascade_target(oid)?;
-        for action in table.statement_triggers(catalog::TriggerEvent::Truncate, before) {
-            if let catalog::TriggerProgram::Block(source) = &action.program {
-                self.run_truncate_block(tx, &table, source, before, &action.arguments, pending)?;
-            } else {
-                self.fire_utility_trigger(tx, &table, action, pending)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn fire_utility_trigger(
-        &self,
-        tx: &engine::Transaction,
-        table: &catalog::Relation,
-        action: &catalog::StatementTrigger,
-        pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<()> {
-        let label = &action.function;
-        let catalog::TriggerProgram::Statement(commands) = &action.program else {
-            return Err(sql_error::unsupported());
-        };
-        for (line, sql) in commands {
-            let result = (|| -> error::Result<()> {
-                let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
-                let crate::Statement::Ddl(command) = parsed.classify()? else {
-                    return Err(sql_error::unsupported());
-                };
-                if !matches!(
-                    command,
-                    DdlStatement::CreateTable(_)
-                        | DdlStatement::CreatePartition { .. }
-                        | DdlStatement::Comment(..)
-                        | DdlStatement::CommentDomainConstraint(..)
-                        | DdlStatement::CreateDomain(..)
-                ) && !matches!(&command, DdlStatement::AlterTable { actions, .. } if actions.partition_membership()) {
-                    return Err(sql_error::unsupported());
-                }
-                let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-                self.stage_utility(&ddl, command, &mut super::Notices::default(), &mut None,
-                    pending)?;
-                Ok(())
-            })();
-            if let Err(err) = result {
-                if engine::transaction_failure(&err).is_some() {
-                    return Err(err);
-                }
-                let mut diagnostic = crate::diagnostic::into_diagnostic(err)?;
-                diagnostic.context = Some(format!("SQL statement \"{sql}\"\nPL/pgSQL function {label}() line {line} at EXECUTE"));
-                return Err(diagnostic.into());
-            }
         }
         Ok(())
     }

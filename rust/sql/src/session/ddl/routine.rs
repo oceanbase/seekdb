@@ -378,7 +378,7 @@ impl Session {
                                 | parser::BlockStatement::Exception { .. }
                                 | parser::BlockStatement::Perform(_)
                                 | parser::BlockStatement::RowCount(_)
-                                | parser::BlockStatement::Execute(_)
+                                | parser::BlockStatement::Execute { .. }
                                 | parser::BlockStatement::Read { .. }
                                 | parser::BlockStatement::AssignField { .. }
                                 | parser::BlockStatement::SelectInto { .. }

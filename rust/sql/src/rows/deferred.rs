@@ -53,7 +53,7 @@ struct Event {
 }
 
 enum Check {
-    Trigger(Box<super::write::AfterRow>),
+    Trigger(Box<crate::session::trigger::AfterRow>),
     Reference { key: Vec<u8>, parent_change: bool },
     Index {
         index: Oid,
@@ -102,7 +102,7 @@ impl DeferredChecks {
         Ok(())
     }
 
-    pub(super) fn record_trigger(&mut self, relation: Oid, constraint: Oid, row: super::write::AfterRow) {
+    pub(crate) fn record_trigger(&mut self, relation: Oid, constraint: Oid, row: crate::session::trigger::AfterRow) {
         self.events.push(Event { pending: true, relation, constraint, check: Check::Trigger(Box::new(row)) });
     }
 

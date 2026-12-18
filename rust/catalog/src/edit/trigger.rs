@@ -141,16 +141,14 @@ impl CatalogEdit<'_> {
         if old_table.is_some() && !matches!(event, 8 | 16) {
             return Err(Error::UnsupportedConstraint);
         }
-        let program = proc.trigger_program_for(event)?;
+        let program = proc.trigger_program()?;
         if condition.is_some() && (event & 1 == 0 || !matches!(program, crate::TriggerProgram::Block(_))) {
             return Err(Error::UnsupportedConstraint);
         }
         match program {
             crate::TriggerProgram::SuppressRedundantUpdates if event == (16 | 2 | 1) => {}
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
-            crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
-            crate::TriggerProgram::Block(_) if event & 1 != 0 && event & !(3 | 4 | 8 | 16 | 64) == 0 => {}
-            crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
+            crate::TriggerProgram::Block(_) if old_table.is_none() => {}
             _ => return Err(Error::UnsupportedConstraint),
         }
         if !columns.is_empty() && (event & 17 != 17 || old_table.is_some()) {

@@ -51,7 +51,7 @@ pub struct Relation {
     pub has_rules: bool,
     // None bypasses RLS. An empty policy list is default-deny.
     pub(crate) policies: Option<Arc<[RowPolicy]>>,
-    pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
+    pub(crate) triggers: Option<Arc<[TriggerDescriptor]>>,
     pub(crate) family: Option<Arc<[Relation]>>,
     pub(crate) mapping: Option<Arc<crate::partition::AttributeMap>>,
     pub(crate) ancestors: Option<Arc<[(Oid, crate::partition::PartitionMap)]>>,
@@ -316,7 +316,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i64)]
 pub enum TriggerEvent {
     Insert = 4,
@@ -328,26 +328,50 @@ pub enum TriggerEvent {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
-    Statement(Vec<(usize, String)>),
     Block(String),
     TransitionLoop { table: String, parts: Vec<String>, fields: Vec<String>, info: bool },
 }
 
-pub struct StatementTrigger {
+pub struct TriggerDescriptor {
     pub constraint: Oid,
-    pub timing: crate::ConstraintTiming,
+    pub constraint_timing: crate::ConstraintTiming,
     pub name: String,
     pub condition: Option<String>,
     /// Storage IDs of UPDATE OF columns. Other events ignore this list.
     pub columns: Vec<u64>,
     pub(crate) kind: i64,
-    pub function: String,
+    pub function: Oid,
     pub program: TriggerProgram,
     pub arguments: Vec<String>,
 }
 
-impl StatementTrigger {
-    pub fn before(&self) -> bool { self.kind & 2 != 0 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TriggerTiming {
+    Before,
+    After,
+    InsteadOf,
+}
+
+impl TriggerDescriptor {
+    pub fn timing(&self) -> TriggerTiming {
+        if self.kind & 64 != 0 {
+            TriggerTiming::InsteadOf
+        } else if self.kind & 2 != 0 {
+            TriggerTiming::Before
+        } else {
+            TriggerTiming::After
+        }
+    }
+
+    pub fn row_level(&self) -> bool { self.kind & 1 != 0 }
+
+    pub fn fires_on(&self, event: TriggerEvent) -> bool { self.kind & event as i64 != 0 }
+
+    /// UPDATE OF depends on the SET list, even if the values do not change.
+    pub fn matches_columns(&self, event: TriggerEvent, assigned: &[u64]) -> bool {
+        event != TriggerEvent::Update || self.columns.is_empty()
+            || self.columns.iter().any(|id| assigned.contains(id))
+    }
 }
 
 impl Relation {
@@ -379,18 +403,18 @@ impl Relation {
         Ok(false)
     }
 
-    pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
+    pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &TriggerDescriptor> {
         self.triggers.as_deref().unwrap_or_default().iter()
-            .filter(move |t| t.kind & 1 != 0 && t.kind & (event as i64) != 0)
+            .filter(move |t| t.row_level() && t.fires_on(event))
     }
 
     pub fn has_triggers(&self) -> bool {
         self.triggers.as_ref().is_some_and(|t| !t.is_empty())
     }
 
-    pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &StatementTrigger> {
+    pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &TriggerDescriptor> {
         self.triggers.as_deref().unwrap_or_default().iter()
-            .filter(move |t| t.kind & 1 == 0 && t.before() == before && t.kind & (event as i64) != 0)
+            .filter(move |t| !t.row_level() && (t.timing() == TriggerTiming::Before) == before && t.fires_on(event))
     }
 
     pub fn in_schema(mut self, schema: &str) -> Self {

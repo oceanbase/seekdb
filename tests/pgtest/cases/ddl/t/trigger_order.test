@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE meter(i int);
+CREATE TABLE log_book(seq serial, who text, timing text, lvl text, op text, rel oid, argc int, marker text, value_seen int);
+--delimiter //
+CREATE FUNCTION log_reading() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO log_book(who,timing,lvl,op,rel,argc,marker,value_seen)
+    VALUES(TG_NAME,TG_WHEN,TG_LEVEL,TG_OP,TG_RELID,TG_NARGS,TG_ARGV[0],NEW.i);
+  IF TG_LEVEL = 'STATEMENT' THEN RETURN NULL; END IF;
+  IF NEW.i < 0 THEN RETURN NULL; END IF;
+  NEW.i := NEW.i * 2 + 1;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER z BEFORE INSERT ON meter FOR EACH ROW EXECUTE FUNCTION log_reading('later');
+CREATE TRIGGER a BEFORE INSERT ON meter FOR EACH ROW EXECUTE FUNCTION log_reading('first','extra');
+CREATE TRIGGER end_row AFTER INSERT ON meter FOR EACH ROW EXECUTE FUNCTION log_reading('done');
+CREATE TRIGGER start_stmt BEFORE INSERT OR UPDATE ON meter FOR EACH STATEMENT EXECUTE FUNCTION log_reading('start');
+CREATE TRIGGER end_stmt AFTER INSERT OR UPDATE ON meter FOR EACH STATEMENT EXECUTE FUNCTION log_reading('end');
+--kill
+--start
+INSERT INTO meter VALUES (1),(-1),(2) RETURNING i;
+UPDATE meter SET i=0 WHERE i<0;
+SELECT who,timing,lvl,op,rel::regclass,argc,marker,value_seen FROM log_book ORDER BY seq;
+DROP TABLE meter,log_book;
+DROP FUNCTION log_reading();
