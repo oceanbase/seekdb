@@ -1187,7 +1187,8 @@ impl Writer<'_> {
         for dep in self.read.outgoing(object)? {
             self.remove(&dep)?;
         }
-        if classid == Class::DEF.oid || classid == Constraint::DEF.oid || classid == Statistics::DEF.oid {
+        if classid == Class::DEF.oid || classid == Constraint::DEF.oid
+            || classid == Statistics::DEF.oid || classid == Trigger::DEF.oid {
             self.remove_comments(object)?;
         }
         if object.sub_id != 0 {

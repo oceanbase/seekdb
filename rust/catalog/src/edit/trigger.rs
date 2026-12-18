@@ -91,7 +91,7 @@ impl CatalogEdit<'_> {
         )
     }
 
-    fn find_trigger(&self, class: &Class, name: &str) -> Result<Option<Trigger>, Error> {
+    pub(super) fn find_trigger(&self, class: &Class, name: &str) -> Result<Option<Trigger>, Error> {
         let trigger = self
             .writer()
             .read

@@ -244,6 +244,9 @@ impl Reader<'_> {
             let address = if row.classoid == Constraint::DEF.oid {
                 ensure(row.objsubid == 0 && self.get::<Constraint>(row.objoid)?.is_some())?;
                 Address::constraint(row.objoid)
+            } else if row.classoid == Trigger::DEF.oid && row.objsubid == 0 {
+                let trigger = self.require::<Trigger>(row.objoid)?;
+                Address::whole(Trigger::DEF.oid, trigger.oid)
             } else if row.classoid == Statistics::DEF.oid && row.objsubid == 0 {
                 self.require::<Statistics>(row.objoid)?.address()
             } else {

@@ -368,6 +368,7 @@ pub(crate) fn prepare_ddl<'a>(
                 parser::CommentTarget::View => catalog::CommentTarget::View,
                 parser::CommentTarget::Sequence => catalog::CommentTarget::Sequence,
                 parser::CommentTarget::Index => catalog::CommentTarget::Index,
+                parser::CommentTarget::Trigger(name) => catalog::CommentTarget::Trigger(name),
                 parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
                 parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
             };

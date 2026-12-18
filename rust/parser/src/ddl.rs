@@ -2758,6 +2758,7 @@ pub enum CommentTarget<'a> {
     Sequence,
     Column(&'a str),
     Index,
+    Trigger(&'a str),
     Constraint(&'a str),
     DomainConstraint(&'a str),
 }
@@ -2770,6 +2771,7 @@ impl Node {
         let target = match self.value {
             0 => CommentTarget::Table,
             6 => CommentTarget::View,
+            7 => CommentTarget::Trigger(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,

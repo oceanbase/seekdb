@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE records(i int);
+CREATE VIEW projected AS SELECT * FROM records;
+--delimiter //
+CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$//
+--delimiter ;
+--error 42704
+COMMENT ON TRIGGER missing ON records IS 'no';
+CREATE TRIGGER local_trigger BEFORE INSERT ON records FOR EACH ROW EXECUTE FUNCTION keep_row();
+CREATE TRIGGER local_trigger INSTEAD OF INSERT ON projected FOR EACH ROW EXECUTE FUNCTION keep_row();
+COMMENT ON TRIGGER local_trigger ON records IS 'relation';
+COMMENT ON TRIGGER local_trigger ON projected IS 'logical';
+ALTER TRIGGER local_trigger ON projected RENAME TO routed;
+BEGIN;
+COMMENT ON TRIGGER routed ON projected IS NULL;
+SELECT obj_description(oid,'pg_trigger') AS note FROM pg_trigger WHERE tgname='routed';
+ROLLBACK;
+--kill
+--start
+SELECT tgname,obj_description(oid,'pg_trigger') AS note FROM pg_trigger WHERE tgname IN ('local_trigger','routed') ORDER BY 1;
+COMMENT ON TRIGGER local_trigger ON records IS NULL;
+DROP TRIGGER routed ON projected;
+--kill
+--start
+SELECT count(*) FROM pg_description WHERE classoid='pg_trigger'::regclass AND description IN ('relation','logical');
+DROP VIEW projected;
+DROP TABLE records;
+DROP FUNCTION keep_row();

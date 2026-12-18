@@ -22,6 +22,7 @@ pub enum CommentTarget<'a> {
     Sequence,
     Column(&'a str),
     Index,
+    Trigger(&'a str),
     Constraint(&'a str),
 }
 
@@ -55,7 +56,7 @@ impl CatalogEdit<'_> {
             CommentTarget::Sequence => &["S"],
             CommentTarget::View => &["v"],
             CommentTarget::Index => &["i", "I"],
-            CommentTarget::Column(_) => &["r", "p", "f", "v"],
+            CommentTarget::Trigger(_) | CommentTarget::Column(_) => &["r", "p", "f", "v"],
             CommentTarget::Table | CommentTarget::Constraint(_) => &["r", "p", "f"],
         };
         let class = self.lock_definition(name, kinds, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
@@ -76,6 +77,11 @@ impl CatalogEdit<'_> {
                     .filter(|a| a.attisdropped == 0 && a.attnum > 0)
                     .ok_or_else(|| Error::UnknownAttribute(column.into(), class.relname.clone()))?;
                 ObjectAddress::column(class.oid, attr.attnum)?
+            }
+            CommentTarget::Trigger(name) => {
+                let trigger = self.find_trigger(&class, name)?
+                    .ok_or_else(|| Error::MissingTrigger(name.into(), class.relname.clone()))?;
+                ObjectAddress::whole(Trigger::DEF.oid, trigger.oid)
             }
             CommentTarget::Constraint(name) => {
                 let row = w
