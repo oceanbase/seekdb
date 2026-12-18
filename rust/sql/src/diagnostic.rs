@@ -326,6 +326,15 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
                 return Ok(report);
             }
+            Catalog::TransitionTriggerOnChild { partition, .. } => {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                report.detail = Some(if *partition {
+                    "ROW triggers with transition tables are not supported on partitions."
+                } else {
+                    "ROW triggers with transition tables are not supported in inheritance hierarchies."
+                }.into());
+                return Ok(report);
+            }
             Catalog::RenameChildTrigger(_, _, parent) => {
                 let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
                 report.hint = Some(format!(r#"Rename the trigger on the partitioned table "{parent}" instead."#));

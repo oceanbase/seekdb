@@ -395,6 +395,7 @@ impl CatalogEdit<'_> {
                     column: String::from_utf8_lossy(&column.definition.name).into_owned(),
                 });
             }
+            self.check_child_triggers(before, true)?;
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
             parent.map.validate(bound)?;
             for key in w.read.children::<Constraint>(Oid(2665), parent.parent.oid)? {

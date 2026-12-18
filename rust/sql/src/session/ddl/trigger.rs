@@ -80,6 +80,9 @@ fn validate_target<'a>(
     if row && !target.parent_oids()?.is_empty() {
         return Err(unsupported("ROW triggers with transition tables are not supported on partitions").into());
     }
+    if row && target.is_ordinary_child()? {
+        return Err(unsupported("ROW triggers with transition tables are not supported on inheritance children").into());
+    }
     if event & 2 != 0 { return Err(invalid("transition table name can only be specified for an AFTER trigger").into()); }
     if event & 32 != 0 { return Err(unsupported("TRUNCATE triggers with transition tables are not supported").into()); }
     if (event & 28).count_ones() > 1 {

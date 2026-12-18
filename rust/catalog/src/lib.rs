@@ -111,6 +111,9 @@ pub enum Error {
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
+    #[error(r#"trigger "{trigger}" prevents table "{table}" from becoming {kind}"#,
+        kind = if *.partition { "a partition" } else { "an inheritance child" })]
+    TransitionTriggerOnChild { trigger: String, table: String, partition: bool },
     #[error(r#"trigger "{0}" for table "{1}" does not exist"#)]
     MissingTrigger(String, String),
     #[error(r#"trigger "{0}" for relation "{1}" is an internal or a child trigger"#)]

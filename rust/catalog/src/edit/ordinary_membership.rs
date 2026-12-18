@@ -73,6 +73,7 @@ impl CatalogEdit<'_> {
             if existing.is_some() {
                 return Err(Error::RepeatedParent(parent.relname));
             }
+            self.check_child_triggers(&child, false)?;
             if parent.relpersistence == "t" && child.relpersistence != "t" {
                 return Err(Error::InvalidColumnDefinition);
             }

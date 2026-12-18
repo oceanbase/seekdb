@@ -18,6 +18,24 @@ use super::*;
 use std::collections::BTreeMap;
 
 impl CatalogEdit<'_> {
+    /// Check the reverse DDL order too: a standalone table can already
+    /// have row triggers that use a transition relation when attached.
+    pub(in crate::edit) fn check_child_triggers(
+        &self, child: &Class, partition: bool,
+    ) -> Result<(), Error> {
+        if child.relhastriggers == 0 {
+            return Ok(());
+        }
+        for trigger in self.writer().read.children::<Trigger>(Oid(2701), child.oid)? {
+            if trigger.tgtype & 1 != 0 && (trigger.tgoldtable.is_some() || trigger.tgnewtable.is_some()) {
+                return Err(Error::TransitionTriggerOnChild {
+                    trigger: trigger.tgname, table: child.relname.clone(), partition,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The original row is already visible in this catalog snapshot.
     pub fn propagate_trigger(&self, oid: Oid, replace: bool) -> Result<(), Error> {
         let read = self.writer().read;

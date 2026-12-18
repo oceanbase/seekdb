@@ -926,6 +926,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(triggers)
     }
 
+    pub fn is_ordinary_child(&self) -> Result<bool> {
+        Ok(self.class.relispartition == 0 && !self.reader.inheritance_links(self.class.oid)?.is_empty())
+    }
+
     pub fn has_ordinary_children(&self) -> Result<bool> {
         // relhassubclass may remain set after the last child goes away.
         // Binding and opening the scan must agree on the hidden key layout.
