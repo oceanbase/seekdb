@@ -29,7 +29,7 @@ pub(crate) enum ViewCommand { Ordinary, Joined, Merge, Conflict, Copy }
 pub(crate) struct WriteView {
     command: ViewCommand,
     pub rule: Option<catalog::ViewRule>,
-    pub(crate) also: Option<catalog::Relation>,
+    pub(crate) also: Option<Box<AlsoRule>>,
     pub(crate) oid: catalog::Oid,
     pub(crate) name: String,
     check: Option<catalog::ViewCheckOption>,
@@ -264,9 +264,7 @@ impl WriteView {
                 let id = item.column.0;
                 let value = match &item.value {
                     AssignmentValue::Scalar(expr) => expr.clone(),
-                    AssignmentValue::Default => self.defaults.iter()
-                        .find(|(slot, _)| self.metadata.columns[*slot].id == id)
-                        .map_or(Expr::Null, |(_, default)| default.clone()),
+                    AssignmentValue::Default => self.default_value(id),
                     _ => return Err(sql_error::unsupported()),
                 };
                 image.assignments.push((id, value));
@@ -276,8 +274,8 @@ impl WriteView {
     }
 
     fn rule_assignments(
-        &self, action: &catalog::ViewRule, destination: &Table, row: &[Assignment],
-        insert: bool, calls: &mut BTreeSet<catalog::Oid>,
+        action: &catalog::ViewRule, destination: &Table, row: &[Assignment],
+        insert: bool, calls: &mut BTreeSet<catalog::Oid>, missing: impl Fn(u64) -> Option<Expr>,
     ) -> error::Result<Vec<Assignment>> {
         // NEW contains the submitted value, the view default, or NULL
         // on INSERT. An unchanged UPDATE field comes from the OLD image.
@@ -292,11 +290,8 @@ impl WriteView {
                 if level != 0 || var.relation.0 != 0 { invalid = true; return None; }
                 match row.iter().find(|a| a.column.0 == id).map(|a| &a.value) {
                     Some(AssignmentValue::Scalar(expr)) => Some(expr.clone()),
-                    Some(AssignmentValue::Default) | None if insert => Some(self.defaults.iter()
-                        .find(|(slot, _)| self.metadata.columns[*slot].id == id)
-                        .map_or(Expr::Null, |(_, default)| default.clone())),
-                    Some(AssignmentValue::Default) => Some(Expr::Null),
-                    None => Some(self.columns.get(id as usize - 1)?.expression.clone()),
+                    Some(AssignmentValue::Default) if !insert => Some(Expr::Null),
+                    Some(AssignmentValue::Default) | None => missing(id),
                     _ => { invalid = true; None }
                 }
             });
@@ -311,19 +306,12 @@ impl WriteView {
     pub(super) fn compile_also(
         &self, resolver: catalog::Resolver<'_, '_>, write: &BoundWrite,
     ) -> error::Result<Option<(catalog::Relation, super::WriteOperation)>> {
-        let Some(table) = &self.also else { return Ok(None) };
-        let action = self.rule.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let BoundWrite::Insert { rows, .. } = write else { return Err(sql_error::unsupported()) };
-        let metadata = table.metadata();
-        let mut calls = BTreeSet::new();
-        let rows = rows.iter().map(|row| self.rule_assignments(action, &metadata, row, true, &mut calls))
-            .collect::<error::Result<Vec<_>>>()?;
-        for oid in calls { resolver.require_execute(oid)?; }
-        let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
-        let columns = crate::rows::write_columns(table);
-        let plan = codegen::plan_write(write, &columns)?;
-        super::check_default_privileges(resolver, &columns)?;
-        Ok(Some((table.clone(), plan.operation)))
+        self.also.as_ref().map(|rule| rule.compile(resolver, write, |id| Some(self.default_value(id)))).transpose()
+    }
+
+    fn default_value(&self, id: u64) -> Expr {
+        self.defaults.iter().find(|(slot, _)| self.metadata.columns[*slot].id == id)
+            .map_or(Expr::Null, |(_, default)| default.clone())
     }
 
     fn assignments(
@@ -350,7 +338,10 @@ impl WriteView {
         }
 
         if let Some(action) = self.rule.as_ref().filter(|a| a.instead) {
-            *row = self.rule_assignments(action, destination, row, insert, calls)?;
+            *row = Self::rule_assignments(action, destination, row, insert, calls, |id| {
+                if insert { Some(self.default_value(id)) }
+                else { Some(self.columns.get(id as usize - 1)?.expression.clone()) }
+            })?;
             return Ok(());
         }
         let mut assigned = BTreeSet::new();
@@ -554,5 +545,33 @@ impl ViewChecks {
                 Ok(ViewCheck { name, conditions })
             })
             .collect()
+    }
+}
+
+/// A DO ALSO INSERT consumes its own copy of the submitted view tuple.
+/// This applies to both automatically writable and trigger-backed views.
+#[derive(Clone)]
+pub(crate) struct AlsoRule {
+    pub target: catalog::Relation,
+    pub action: catalog::ViewRule,
+}
+
+impl AlsoRule {
+    pub(super) fn compile(
+        &self, resolver: catalog::Resolver<'_, '_>, write: &BoundWrite,
+        default: impl Fn(u64) -> Option<Expr>,
+    ) -> error::Result<(catalog::Relation, super::WriteOperation)> {
+        let table = &self.target;
+        let BoundWrite::Insert { rows, .. } = write else { return Err(sql_error::unsupported()) };
+        let metadata = table.metadata();
+        let mut calls = BTreeSet::new();
+        let rows = rows.iter().map(|row| WriteView::rule_assignments(&self.action, &metadata, row, true, &mut calls, &default))
+            .collect::<error::Result<Vec<_>>>()?;
+        for oid in calls { resolver.require_execute(oid)?; }
+        let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
+        let columns = crate::rows::write_columns(table);
+        let plan = codegen::plan_write(write, &columns)?;
+        super::check_default_privileges(resolver, &columns)?;
+        Ok((table.clone(), plan.operation))
     }
 }

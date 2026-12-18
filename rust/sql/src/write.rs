@@ -21,7 +21,7 @@ use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::{ViewCommand, WriteView, ViewCheck, WriteInput};
+pub(crate) use view::{AlsoRule, ViewCommand, WriteView, ViewCheck, WriteInput};
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
@@ -34,6 +34,7 @@ pub(crate) enum ModifyTarget<T> {
 }
 
 pub(crate) struct TriggerView {
+    pub also: Option<Box<AlsoRule>>,
     pub metadata: Table,
     pub name: String,
     pub layout: sql_types::RowLayout,
@@ -189,6 +190,14 @@ pub(crate) fn prepare_action<T>(
             rule_image = view.rule_image(&bound)?;
         }
         view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
+    }
+    if let ModifyTarget::View(target) = &table.handle {
+        if let Some(rule) = &target.also {
+            also.push(rule.compile(resolver, &bound, |id| {
+                let slot = target.metadata.columns.iter().position(|c| c.id == id)?;
+                Some(target.defaults.get(slot)?.as_deref().cloned().unwrap_or(query::Expr::Null))
+            })?);
+        }
     }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| {

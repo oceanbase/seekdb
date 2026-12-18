@@ -84,16 +84,25 @@ impl Access<'_> {
         // COPY bypasses the rewrite system. Only an INSTEAD OF
         // trigger on the named view can consume an input tuple.
         let rule = if command == ViewCommand::Copy { None } else { view.view_rule(event)? };
+        let (rule, also) = match rule {
+            Some(action) if !action.instead => {
+                if action.condition.is_some() || action.output != catalog::RuleOutput::None {
+                    return Err(sql_error::unsupported());
+                }
+                let target = self.rule_target(&view.view_rule_target(&action)?, false)?;
+                (None, Some(Box::new(crate::write::AlsoRule { target, action })))
+            }
+            other => (other, None),
+        };
         let mut partial_trigger_set = false;
-        if !rule.as_ref().is_some_and(|rule| rule.instead) {
+        if rule.is_none() {
             let metadata = super::view_metadata(&view)?;
             let triggers = view.trigger_descriptors(self.path, &metadata.columns)?;
             let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
             if triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
-                if rule.is_some() { return Err(sql_error::unsupported()); }
                 let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
                 let target = TriggerView {
-                    metadata, layout, triggers, name: view.name().table.into(),
+                    metadata, layout, triggers, also, name: view.name().table.into(),
                     defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
                 };
                 return Ok(ViewWrite {
@@ -208,12 +217,6 @@ impl Access<'_> {
             })?
             .ok_or(catalog::Error::TableNotFound)?;
 
-        let also = rule.as_ref().filter(|rule| !rule.instead).map(|rule| {
-            if rule.condition.is_some() || rule.output != catalog::RuleOutput::None {
-                return Err(sql_error::unsupported());
-            }
-            self.rule_target(&view.view_rule_target(rule)?, false)
-        }).transpose()?;
         let mut layer = WriteView::new(&view, kind, command, mapping, access, rule)?;
         layer.also = also;
         route.views.push(layer);
