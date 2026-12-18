@@ -160,6 +160,17 @@ impl Datum {
         }
     }
 
+    /// Assignment to a character variable crosses a type boundary. Resolve
+    /// object names now, while an assignment to another OID stays numeric.
+    fn for_assignment(self, resolver: Resolver<'_, '_>, source: Oid, target: Oid) -> error::Result<Self> {
+        if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME)
+            && source != target && matches!(self, Self::Text(_)) {
+            Ok(Self::Text(self.format(resolver, Some(source))?))
+        } else {
+            Ok(self)
+        }
+    }
+
     fn display(&self, resolver: Resolver<'_, '_>) -> error::Result<String> {
         self.format(resolver, None)
     }
@@ -398,7 +409,7 @@ fn unassigned_record(name: &str) -> error::Error {
 
 impl BlockFrame<'_> {
     fn assign_field(
-        &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, value: Datum,
+        &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, source: Oid, value: Datum,
     ) -> error::Result<()> {
         let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
         variable.prepare_fields(resolver)?;
@@ -414,7 +425,7 @@ impl BlockFrame<'_> {
         };
         let (_, ty, target) = fields.iter_mut().find(|(n, _, _)| n == field)
             .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-        let scalar = match value {
+        let scalar = match value.for_assignment(resolver, source, ty.oid())? {
             Datum::Null => ScalarValue::NULL,
             Datum::Text(text) => scalar::postgres_input(
                 text, ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod(),
@@ -429,7 +440,7 @@ impl BlockFrame<'_> {
     }
 
     fn assign_variable(
-        &mut self, resolver: Resolver<'_, '_>, name: &str, value: Datum,
+        &mut self, resolver: Resolver<'_, '_>, name: &str, source: Oid, value: Datum,
     ) -> error::Result<()> {
         if matches!(name, "old" | "new") && self.variables.contains_key("tg_op") {
             // Assign by position. A replacement must supersede any earlier
@@ -447,12 +458,13 @@ impl BlockFrame<'_> {
             let fields = value.fields(resolver)?;
             let mut fields = fields.into_iter();
             for field in names {
-                let datum = fields.next().map_or(Datum::Null, |(_, _, v)| v.clone());
-                self.assign_field(resolver, name, &field, datum)?;
+                let (ty, datum) = fields.next().map_or((Oid::INVALID, Datum::Null), |(_, ty, v)| (ty, v.clone()));
+                self.assign_field(resolver, name, &field, ty, datum)?;
             }
             Ok(())
         } else {
-            self.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)
+            let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
+            variable.assign(value.for_assignment(resolver, source, variable.ty)?)
         }
     }
 
@@ -463,18 +475,18 @@ impl BlockFrame<'_> {
             let target = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
             if target.accepts_row() {
                 target.prepare_fields(resolver)?;
-                return self.assign_variable(resolver, name, value);
+                return self.assign_variable(resolver, name, Oid::RECORD, value);
             }
         }
         let Datum::Row(fields) = value else { return Err(sql_error::invalid_row()) };
         let mut fields = fields.into_iter();
         // Non-STRICT SELECT INTO pads missing columns with NULL.
         for BlockTarget { name, field } in names {
-            let value = fields.next().map_or(Datum::Null, |(_, _, value)| value);
+            let (ty, value) = fields.next().map_or((Oid::INVALID, Datum::Null), |(_, ty, value)| (ty.oid(), value));
             if let Some(field) = field {
-                self.assign_field(resolver, name, field, value)?;
+                self.assign_field(resolver, name, field, ty, value)?;
             } else {
-                self.variables.get_mut(name).ok_or_else(sql_error::syntax)?.assign(value)?;
+                self.assign_variable(resolver, name, ty, value)?;
             }
         }
         Ok(())
@@ -1059,7 +1071,8 @@ impl Session {
                     } else { Datum::Null };
                     let mut variable = Variable { tableoid: None, ty: oid, value };
                     if let Some(query) = initial {
-                        variable.assign(self.block_query(&access, query, frame, control)?)?;
+                        let (source, value) = self.block_scalar(&access, query, frame, control)?;
+                        variable.assign(value.for_assignment(resolver, source, oid)?)?;
                         if !typed_row { variable.bind()?; }
                     }
                     if frame.variables.insert(name.clone(), variable).is_some() {
@@ -1187,32 +1200,30 @@ impl Session {
                     frame.assign_into(resolver, names, value)?;
                 }
                 BlockStatement::AssignField { span, name, field, query } => {
-                    let value = self.block_query(&access, query, frame, control)
+                    let (ty, value) = self.block_scalar(&access, query, frame, control)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
-                    frame.assign_field(resolver, name, field, value)
+                    frame.assign_field(resolver, name, field, ty, value)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
                 }
                 BlockStatement::Read { span, name, query } => {
-                    let value = self.block_query(&access, query, frame, control)
+                    let (ty, value) = self.block_scalar(&access, query, frame, control)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
-                    frame.assign_variable(resolver, name, value)?;
+                    frame.assign_variable(resolver, name, ty, value)?;
                 }
                 BlockStatement::Field {
                     name,
                     source,
                     field,
                 } => {
-                    let value = frame.variables
+                    let (_, ty, value) = frame.variables
                         .get(source)
                         .ok_or_else(sql_error::syntax)?
                         .value
                         .fields(resolver)?
                         .into_iter()
                         .find(|(n, _, _)| n == field)
-                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?
-                        .2
-                        .clone();
-                    frame.assign_variable(resolver, name, value)?;
+                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                    frame.assign_variable(resolver, name, ty, value.clone())?;
                 }
                 BlockStatement::Raise { offset, level, sqlstate, format, arguments, options } => {
                     use parser::RaiseLevel;
