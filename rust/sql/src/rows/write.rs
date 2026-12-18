@@ -50,6 +50,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<AfterRow>,
+    pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) row_actions: Vec<RowAction<'a>>,
     pub(crate) transitions: Vec<TransitionReport>,
@@ -65,6 +66,11 @@ pub(crate) struct ReturnedRow {
     pub event: catalog::TriggerEvent,
     pub old_xmin: Option<u32>,
     pub table: catalog::Oid,
+}
+
+pub(crate) struct KeyUpdate {
+    pub key: usize,
+    pub fields: Vec<(usize, std::sync::Arc<scalar::PhysicalExpr>)>,
 }
 
 pub(crate) struct RowAction<'a> {
@@ -158,6 +164,7 @@ impl Writer<'_> {
             tx: self.tx,
             statement: self.statement,
             references: Default::default(),
+            update_rule: None,
             suppress: Vec::new(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
@@ -303,7 +310,7 @@ impl Writer<'_> {
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) probing_conflict: bool,
-    pub(crate) delete_key: Option<crate::write::DeleteKey>,
+    pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
     pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -335,9 +342,41 @@ impl StatementRows<'_, '_> {
         Ok((inserted, normalized))
     }
 
+    // Rule actions see the original statement snapshot. Route a matching
+    // pair through UPDATE so constraints, indexes and references see both
+    // row images even when the original statement was a DELETE.
+    fn update_by_rule(
+        &mut self, table: &Relation, before: &[ScalarValue], image: &[ScalarValue],
+    ) -> error::Result<bool> {
+        let rule = self.writer.update_rule.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let mut after = before.to_vec();
+        let mut assigned = Vec::new();
+        for (slot, expr) in &rule.fields {
+            after[*slot] = self.writer.session.evaluate_rule(self.writer.tx, expr, image)?;
+            assigned.push(table.codec().columns()[*slot].id);
+        }
+        self.writer.direct().update(table, before, &after, &assigned)
+    }
+
     fn insert_normalized(
         &mut self, target: &Relation, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<bool> {
+        if let Some(rule) = &self.writer.update_rule {
+            if arbiters.is_some() { return Err(sql_error::unsupported()); }
+            let slot = rule.key;
+            if let Some(value) = row[slot].as_i64().map_err(scalar::Error::from)? {
+                let key = crate::write::PrimaryKeyLookup { column: storage.codec().columns()[slot].id, value };
+                if key.index(storage).is_none() { return Err(sql_error::unsupported()); }
+                let mut scan = self.writer.direct();
+                scan.delete_key = Some(key);
+                let mut found = None;
+                scan.visit(storage, ScanBounds::Full, |prior| { found = Some(prior); Ok(()) })?;
+                if let Some(prior) = found {
+                    self.update_by_rule(storage, prior.values(), row)?;
+                    return Ok(false);
+                }
+            }
+        }
         storage.check_row(row, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
@@ -475,6 +514,10 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        if self.writer.update_rule.is_some() {
+            self.update_by_rule(storage, row, row)?;
+            return Ok(false);
+        }
         if self.writer.session.row_blocks(self.writer.tx, storage, None, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
         }

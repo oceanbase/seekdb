@@ -703,7 +703,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub fn recursive_insert_rule(&self) -> Result<bool> {
         if self.class.relhasrules != 0 && !self.is_view() {
             for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-                if rule.ev_type == "3" && rule.is_instead != 0 && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
+                if rule.ev_type == "3" && rule.is_instead != 0 && rule.ev_action.starts_with("INSERT ") && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
                     return Ok(true);
                 }
             }
@@ -979,6 +979,20 @@ impl Relation {
 }
 
 impl Resolver<'_, '_> {
+    pub fn table_update_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
+        let code = match event {
+            crate::TriggerEvent::Delete => "4", crate::TriggerEvent::Insert => "3",
+            _ => return Ok(None),
+        };
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
+                let (action, _) = crate::rule::StoredViewRule::load(self.reader, &rule)?;
+                if action.target == oid { return Ok(Some(action)); }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
         let mut actions = Vec::new();
         let code = match event {

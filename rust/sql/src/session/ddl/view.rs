@@ -89,12 +89,14 @@ impl Session {
             schema: rule.view.schema.map(parser::Node::as_text), name: rule.view.table.as_text(),
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
-        let schema = crate::rows::view_metadata(&owner)?;
+        if owner.is_view() == rule.table_update { return Err(sql_error::unsupported()); }
         let action = rule.action;
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;
         let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
-        let columns = table.open()?.metadata();
+        let relation = table.open()?;
+        let columns = relation.metadata();
+        let schema = if rule.table_update { columns.clone() } else { crate::rows::view_metadata(&owner)? };
         let event = match target.kind {
             WriteKind::Insert => Event::Insert,
             WriteKind::Update => Event::Update,
@@ -112,12 +114,48 @@ impl Session {
         let bind = |old: bool, expr: &parser::Node, usage| self.bind_row_expression(
             catalog::TableName { schema: view.schema, table: if old { "old" } else { "new" } },
             resolver, schema.clone(), expr, usage);
+        let insert = rule.table_update && rule.condition.is_some();
+        let (key, assignments) = crate::rows::bind_view_action(
+            action, event, if insert { b"new" } else { b"old" }, &schema, &columns,
+            |expr, usage| bind(rule.table_update && !insert, expr, usage))?;
+        if rule.table_update {
+            // The EXISTS test and the UPDATE must identify the very same
+            // row. Otherwise a single primary-key lookup is not equivalent.
+            let (id, source) = key.ok_or_else(sql_error::unsupported)?;
+            let field = columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::unsupported)?;
+            if id != source || owner.oid() != table.oid() || assignments.iter().any(|(dest, _)| *dest == id)
+                || !field.column_type.sql_type.is_signed_integer() || relation.has_descendants()
+                || (crate::write::PrimaryKeyLookup { column: id, value: 0 }).index(&relation).is_none() {
+                return Err(sql_error::unsupported());
+            }
+            let exists_alias = if let Some(condition) = rule.condition {
+                let query = condition.exists_query().and_then(|q| q.as_query())
+                    .filter(|q| q.has_only_projection_source_filter()).ok_or_else(sql_error::unsupported)?;
+                let [src] = query.sources() else { return Err(sql_error::unsupported()) };
+                let src = src.as_named_query_table().ok_or_else(sql_error::unsupported)?;
+                let name = self.lookup_name(tx, TableReference {
+                    schema: src.schema.map(parser::Node::as_text), name: src.name.as_text(),
+                })?;
+                let alias = src.alias.unwrap_or(src.name).as_text();
+                let Some((parser::BinaryOperator::Equal, l, r)) = query.filter().and_then(|f| f.as_node().binary_expression())
+                    else { return Err(sql_error::unsupported()) };
+                let same = |node: &parser::Node, image: &[u8]| matches!(node.column_path(),
+                    Some([row, col]) if row.as_text() == image && col.as_text() == field.name);
+                if resolver.relation(name)?.is_none_or(|s| s.oid() != table.oid()) || alias == b"new"
+                    || !same(l, alias) || !same(r, b"new") || src.sampling.is_some() || src.snapshot.is_some() {
+                    return Err(sql_error::unsupported());
+                }
+                Some(std::str::from_utf8(alias)?.to_owned())
+            } else { None };
+            return ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
+                event: if insert { Event::Insert } else { Event::Delete }, target: table.oid(),
+                instead: true, key, assignments, condition: None, output, exists_alias,
+            });
+        }
         let condition = rule.condition.map(|expr| bind(!matches!(event, Event::Insert),
             expr, ::ddl::ExpressionUse::Check)).transpose()?;
-        let (key, assignments) = crate::rows::bind_view_action(
-            action, event, &schema, &columns, |expr, usage| bind(false, expr, usage))?;
         ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
-            event, target: table.oid(), instead: rule.instead, key, assignments, condition, output,
+            event, target: table.oid(), instead: rule.instead, key, assignments, condition, output, exists_alias: None,
         })
     }
 }

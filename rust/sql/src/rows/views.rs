@@ -294,6 +294,7 @@ impl UpdateAction {
 pub(crate) fn bind_view_action(
     action: &parser::Node,
     event: catalog::TriggerEvent,
+    key_image: &[u8],
     schema: &catalog_types::Table,
     columns: &catalog_types::Table,
     bind: impl Fn(&parser::Node, ::ddl::ExpressionUse) -> error::Result<query::Expr>,
@@ -340,7 +341,7 @@ pub(crate) fn bind_view_action(
         let Some((parser::BinaryOperator::Equal, left, right)) = filter.and_then(|f| f.as_node().binary_expression())
             else { return Err(sql_error::unsupported()); };
         let Some([old, name]) = right.column_path() else { return Err(sql_error::unsupported()) };
-        if old.as_text() != b"old" { return Err(sql_error::unsupported()); }
+        if old.as_text() != key_image { return Err(sql_error::unsupported()); }
         let id = schema.columns.iter().find(|c| c.name == name.as_text())
             .ok_or_else(|| sql_error::undefined_column(name.as_text()))?.id;
         Some((column(left)?.id, id))
@@ -407,7 +408,7 @@ impl Access<'_> {
         let bind = |expr: &parser::Node, usage| {
             binding::bind_row_expression(expr, schema.clone(), b"new", context, &lookup, usage)
         };
-        let (key, assignments) = bind_view_action(&trigger.action, event, &schema, &columns, bind)?;
+        let (key, assignments) = bind_view_action(&trigger.action, event, b"old", &schema, &columns, bind)?;
         let mut changes = Vec::new();
         for (name, expression) in trigger.fields {
             let slot = schema.columns.iter().position(|col| col.name == name)
@@ -418,6 +419,7 @@ impl Access<'_> {
             changes.push((slot, value));
         }
         Ok((catalog::ViewRule {
+            exists_alias: None,
             event, target: table.oid(), instead: true, key, assignments, condition: None, output: catalog::RuleOutput::Row,
         }, changes))
     }

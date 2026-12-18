@@ -189,9 +189,22 @@ impl Session {
     ) -> error::Result<()> {
         use crate::rows::{RowInput, RowAction};
         let mut actions = Vec::new();
+        writer.update_rule = None;
         writer.suppress.clear();
         if source.has_rules {
             let ids = source.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+            if let Some(rule) = access.resolver()?.table_update_rule(source.oid(), event)? {
+                if writer.returned.is_some() || source.has_descendants() { return Err(sql_error::unsupported()); }
+                let slot = |id| ids.iter().position(|&column| column == id).ok_or(catalog::Error::InvalidCatalog);
+                let key = slot(rule.key.ok_or(catalog::Error::InvalidCatalog)?.0)?;
+                let mut fields = Vec::new();
+                for (id, mut expr) in rule.assignments {
+                    source.virtual_columns().expand_row(&mut expr);
+                    for oid in expr.called_functions() { access.resolver()?.require_execute(oid)?; }
+                    fields.push((slot(id)?, codegen::row_expression(&expr, &ids)?));
+                }
+                writer.update_rule = Some(crate::rows::KeyUpdate { key, fields });
+            }
             let delete = matches!(event, catalog::TriggerEvent::Delete);
             for rule in access.resolver()?.row_rules(source.oid(), event)? {
                 let mut fields = Vec::new();

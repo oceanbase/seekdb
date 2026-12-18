@@ -3400,7 +3400,10 @@ peg::parser! {
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
               action:(update() / insert_rule_select() / insert() / delete())
               output:(kw("returning") value:(star() / expr(0)) {value})? {?
-                if action.kind != event || (!instead && (event != Kind::Insert || action.simple_insert_target()
+                let rewrite = instead && output.is_none() && action.kind == Kind::Update
+                    && ((event == Kind::Delete && condition.is_none())
+                        || (event == Kind::Insert && condition.as_ref().is_some_and(|c| c.exists_query().is_some())));
+                if (action.kind != event && !rewrite) || (!instead && (event != Kind::Insert || action.simple_insert_target()
                     .is_none_or(|(_, columns)| columns.is_empty()))) {
                     return Err("rule action");
                 }
@@ -3413,7 +3416,7 @@ peg::parser! {
                     }
                 }
                 Ok(Node::new(Kind::PgViewRule, vec![Node::relation(view)?, action,
-                    Node::optional(condition), Node::optional(output)]).text(name.text).value(instead.into()))
+                    Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?

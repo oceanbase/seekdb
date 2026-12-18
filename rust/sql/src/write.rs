@@ -58,7 +58,7 @@ pub(crate) struct CompiledWrite<T> {
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
     pub(crate) also: Vec<(catalog::Relation, WriteOperation)>,
-    pub(crate) delete_key: Option<DeleteKey>,
+    pub(crate) delete_key: Option<PrimaryKeyLookup>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
     pub(crate) views: Vec<WriteView>,
@@ -67,12 +67,12 @@ pub(crate) struct CompiledWrite<T> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DeleteKey {
+pub(crate) struct PrimaryKeyLookup {
     pub column: u64,
     pub value: i64,
 }
 
-impl DeleteKey {
+impl PrimaryKeyLookup {
     fn bind(write: &query::BoundWrite) -> Option<Self> {
         let query::BoundWrite::Delete { filter } = write else { return None };
         let [query::Predicate::Compare {
@@ -155,7 +155,7 @@ pub(crate) fn prepare_action<T>(
             }
         }
     }
-    let delete_key = DeleteKey::bind(&bound);
+    let delete_key = PrimaryKeyLookup::bind(&bound);
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {

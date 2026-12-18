@@ -33,7 +33,7 @@ pub(crate) use views::bind_view_action;
 mod references;
 mod deferred;
 pub(crate) use deferred::DeferredChecks;
-pub(crate) use write::{Writer, RowAction, RowInput};
+pub(crate) use write::{Writer, RowAction, RowInput, KeyUpdate};
 
 /// A relation version identifies a catalog object. Its separate scan
 /// bindings may have different ONLY clauses and partition restrictions.

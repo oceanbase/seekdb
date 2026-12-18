@@ -580,8 +580,8 @@ impl Reader<'_> {
             ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.rulename)))?;
             let owner = self.require::<Class>(rule.ev_class)?;
             if rule.ev_action.starts_with("VIEW ") {
-                ensure(owner.relkind == "v" && owner.relhasrules != 0)?;
-                let (_, deps) = crate::rule::StoredViewRule::load(self, rule)?;
+                let (action, deps) = crate::rule::StoredViewRule::load(self, rule)?;
+                ensure(owner.relkind == (if action.target == owner.oid { "r" } else { "v" }) && owner.relhasrules != 0)?;
                 for dep in deps { ensure(edges.remove(&dep))?; }
                 continue;
             }

@@ -63,7 +63,7 @@ impl<'s> Resolver<'s, '_> {
                 .map(|f| quote(f.attname.clone())).ok_or(Error::InvalidCatalog);
             let render = |expr: &Expr, image: &str| {
                 let names = source.iter().map(|field| {
-                    (field.attnum as u64, format!("{image}.{}", quote(field.attname.clone())))
+                    (if action.target == owner.oid { field._id as u64 } else { field.attnum as u64 }, format!("{image}.{}", quote(field.attname.clone())))
                 }).collect();
                 let mut definition = Definition::new(self, Some(&names));
                 definition.show_operators = true;
@@ -78,14 +78,21 @@ impl<'s> Resolver<'s, '_> {
                 let image = if matches!(action.event, TriggerEvent::Insert) { "new" } else { "old" };
                 sql.push_str(&format!("\n   WHERE {}", render(expr, image)?));
             }
+            let rewrite = action.target == owner.oid;
+            let image = if rewrite && matches!(action.event, TriggerEvent::Delete) { "old" } else { "new" };
+            if let Some(alias) = &action.exists_alias {
+                let field = dest(action.key.ok_or(Error::InvalidCatalog)?.0)?;
+                let alias = quote(alias.clone());
+                sql.push_str(&format!("\n   WHERE EXISTS (SELECT 1 FROM {relation} {alias} WHERE {alias}.{field} = new.{field})"));
+            }
             sql.push_str(if action.instead { " DO INSTEAD  " } else { " DO  " });
             let mut names = Vec::new();
             let mut values = Vec::new();
             for (id, expr) in &action.assignments {
                 names.push(dest(*id)?);
-                values.push(render(expr, "new")?);
+                values.push(render(expr, image)?);
             }
-            match action.event {
+            match if rewrite { TriggerEvent::Update } else { action.event } {
                 TriggerEvent::Insert => sql.push_str(&format!("INSERT INTO {relation} ({})\n  VALUES ({})",
                     names.join(", "), values.join(", "))),
                 TriggerEvent::Update => {
@@ -98,7 +105,7 @@ impl<'s> Resolver<'s, '_> {
             }
             if let Some((id, old)) = action.key {
                 let attr = source.iter().find(|a| a.attnum as u64 == old).ok_or(Error::InvalidCatalog)?;
-                sql.push_str(&format!("\n  WHERE {relation}.{} = old.{}", dest(id)?, quote(attr.attname.clone())));
+                sql.push_str(&format!("\n  WHERE {relation}.{} = {}.{}", dest(id)?, if rewrite { image } else { "old" }, quote(attr.attname.clone())));
             }
             if action.output != RuleOutput::None {
                 let image = match action.output {

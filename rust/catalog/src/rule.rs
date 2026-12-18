@@ -74,6 +74,7 @@ pub struct ViewRule {
     pub assignments: Vec<(u64, query::Expr)>,
     pub condition: Option<query::Expr>,
     pub output: RuleOutput,
+    pub exists_alias: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -83,6 +84,7 @@ pub(crate) struct StoredViewRule {
     pub attributes: Vec<i64>,
     pub values: Option<String>,
     pub output: RuleOutput,
+    pub exists_alias: Option<String>,
 }
 
 impl StoredViewRule {
@@ -107,9 +109,16 @@ impl StoredViewRule {
             fields.pop()
         };
         let fields = stored.values.as_deref().map(read).transpose()?.unwrap_or_default();
-        if fields.len() != stored.attributes.len()
-            || matches!(event, TriggerEvent::Delete) != fields.is_empty()
-            || matches!(event, TriggerEvent::Insert) != stored.key.is_none()
+        let table_update = stored.target == rule.ev_class;
+        if fields.len() != stored.attributes.len() { return Err(Error::InvalidCatalog); }
+        if table_update {
+            if fields.is_empty() || stored.key.is_none_or(|(dest, src)| dest != src)
+                || condition.is_some() || rule.is_instead == 0 || stored.output != RuleOutput::None
+                || !matches!((event, &stored.exists_alias),
+                    (TriggerEvent::Insert, Some(_)) | (TriggerEvent::Delete, None))
+            { return Err(Error::InvalidCatalog); }
+        } else if matches!(event, TriggerEvent::Delete) != fields.is_empty()
+            || matches!(event, TriggerEvent::Insert) != stored.key.is_none() || stored.exists_alias.is_some()
         { return Err(Error::InvalidCatalog); }
         let field = |number: i64| -> Result<u64> {
             let attr = reader.require::<Attribute>((i64::from(stored.target) << 16) | number)?;
@@ -135,7 +144,7 @@ impl StoredViewRule {
             if !deps.contains(&edge) { deps.push(edge); }
         }
         Ok((ViewRule { event, target: stored.target, instead: rule.is_instead != 0,
-            key, assignments, condition, output: stored.output }, deps))
+            key, assignments, condition, output: stored.output, exists_alias: stored.exists_alias }, deps))
     }
 }
 
