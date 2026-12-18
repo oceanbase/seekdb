@@ -645,6 +645,13 @@ fn authorize_row_locks(
 /// A direct call on simple attributes can be cheaper than one operator.
 /// Never move an untrusted expression ahead of a security barrier.
 pub(crate) fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
+    // A direct built-in integer comparison can be used as an index
+    // qualification even across a security barrier.
+    if let query::Predicate::Compare { operator,
+        left: Expr::Column(ColumnRef::Column(var)), right: Expr::SignedInteger { .. }, ..
+    } = predicate {
+        return var.column_type.sql_type.is_signed_integer() && codegen::key_comparison(*operator).is_some();
+    }
     let (query::Predicate::Truth(expr) | query::Predicate::Not(expr)) = predicate else { return false };
     let Expr::Call { sql: Some(def), operands, .. } = expr else { return false };
     def.cost < 1.0 && (!barrier || def.leakproof)
