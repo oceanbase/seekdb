@@ -451,7 +451,7 @@ impl BlockFrame<'_> {
             return Err(sql_error::unsupported());
         };
         let (_, ty, target) = fields.iter_mut().find(|(n, _, _)| n == field)
-            .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+            .ok_or_else(|| sql_error::missing_record_field(name, field))?;
         let scalar = match value.for_assignment(resolver, source, ty.oid())? {
             Datum::Null => ScalarValue::NULL,
             Datum::Text(text) => scalar::postgres_input(
@@ -1253,7 +1253,7 @@ impl Session {
                         .fields(resolver)?
                         .into_iter()
                         .find(|(n, _, _)| n == field)
-                        .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+                        .ok_or_else(|| sql_error::missing_record_field(source, field))?;
                     frame.assign_variable(resolver, name, ty, value.clone())?;
                 }
                 BlockStatement::Raise { offset, level, sqlstate, format, arguments, options } => {

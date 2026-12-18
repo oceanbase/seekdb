@@ -290,6 +290,14 @@ pub fn generated_column(column: &[u8], insert: bool) -> Diagnostic {
     report
 }
 
+pub fn missing_record_field(record: &str, field: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_COLUMN,
+        format!(r#"record "{record}" has no field "{field}""#),
+    )
+    .into()
+}
+
 pub fn undefined_column(name: &[u8]) -> error::Error {
     Diagnostic::error(
         SqlState::UNDEFINED_COLUMN,

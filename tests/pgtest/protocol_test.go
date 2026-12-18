@@ -491,6 +491,8 @@ PL/pgSQL function wrap_query() line 3 at SQL statement`
 		{"SELECT x INTO NEW.i FROM dest", "SQL statement", "42703", "SELECT x            FROM dest", 8},
 		{"PERFORM does_not_exist(NEW.i)", "PERFORM", "42883", "SELECT does_not_exist(NEW.i)", 8},
 		{"EXECUTE 'SELECT 1/0'", "EXECUTE", "22012", "SELECT 1/0", 0},
+		{"INSERT INTO dest VALUES (NEW.bad)", "SQL statement", "42703", "INSERT INTO dest VALUES (NEW.bad)", 0},
+		{"INSERT INTO dest SELECT new.bad FROM dest new", "SQL statement", "42703", "INSERT INTO dest SELECT new.bad FROM dest new", 0},
 	} {
 		exec("SAVEPOINT p")
 		exec("CREATE OR REPLACE FUNCTION inner_query() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  " + tc.statement + ";\n  RETURN NEW;\nEND;\n$$;")
@@ -498,6 +500,9 @@ PL/pgSQL function wrap_query() line 3 at SQL statement`
 		report, ok := err.(*pgconn.PgError)
 		if !ok || report.Code != tc.state {
 			t.Fatalf("%s: expected %s, got %#v", tc.statement, tc.state, err)
+		}
+		if tc.position == 0 && tc.state == "42703" && report.Message != `record "new" has no field "bad"` {
+			t.Fatalf("unexpected record error %q", report.Message)
 		}
 		where := "PL/pgSQL function inner_query() line 3 at " + tc.operation + caller
 		query := tc.query

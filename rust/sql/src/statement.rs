@@ -203,7 +203,7 @@ impl ParsedStatement<'_> {
         }) {
             return Err(sql_error::unsupported());
         }
-        Ok(parsed.bind_locals(names))
+        parsed.bind_locals(names).map_err(|err| sql_error::missing_record_field(&err.record, &err.field))
     }
 
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {

@@ -36,6 +36,14 @@ impl LocalName<'_> {
     }
 }
 
+/// A qualified name resolved to a local record, but its layout has
+/// no such field. It must not fall through to a SQL relation alias.
+#[derive(Debug)]
+pub struct MissingRecordField {
+    pub record: String,
+    pub field: String,
+}
+
 pub struct Parsed {
     root: Node,
     expanded_sql: Vec<u8>,
@@ -91,7 +99,7 @@ impl Parsed {
 
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
-    pub fn bind_locals(&mut self, names: &[LocalName<'_>]) -> Vec<usize> {
+    pub fn bind_locals(&mut self, names: &[LocalName<'_>]) -> Result<Vec<usize>, MissingRecordField> {
         fn parameter(node: &mut Node, slot: usize, used: &mut Vec<usize>) {
             let index = used.iter().position(|&i| i == slot).unwrap_or_else(|| {
                 used.push(slot);
@@ -102,7 +110,7 @@ impl Parsed {
             node.value = index as u64;
             node.text = format!("${}", index + 1).into();
         }
-        fn local_slot(node: &Node, names: &[LocalName<'_>]) -> Option<usize> {
+        fn reference(node: &Node) -> Option<(&[u8], Option<&[u8]>)> {
             let (name, field) = if node.kind == Kind::Parameter {
                 (node.as_text(), None)
             } else if node.kind == Kind::FieldSelect && node.children[0].kind == Kind::Parameter {
@@ -114,12 +122,24 @@ impl Parsed {
                     _ => return None,
                 }
             };
-            names.iter().position(|local| local.matches(name, field))
+            Some((name, field))
         }
-        fn bind(node: &mut Node, names: &[LocalName<'_>], used: &mut Vec<usize>) {
-            if let Some(slot) = local_slot(node, names) {
-                parameter(node, slot, used);
-                return;
+        fn bind(node: &mut Node, names: &[LocalName<'_>], used: &mut Vec<usize>) -> Result<(), MissingRecordField> {
+            if let Some((name, field)) = reference(node) {
+                if let Some(slot) = names.iter().position(|local| local.matches(name, field)) {
+                    parameter(node, slot, used);
+                    return Ok(());
+                }
+                if let Some(field) = field {
+                    if names.iter().any(|local| matches!(local,
+                        LocalName::Record(record) | LocalName::Field(record, _) if record.as_bytes() == name))
+                    {
+                        return Err(MissingRecordField {
+                            record: String::from_utf8_lossy(name).into_owned(),
+                            field: String::from_utf8_lossy(field).into_owned(),
+                        });
+                    }
+                }
             }
             // ROW(r.*) is a list of independent fields. In a scalar
             // expression r.* denotes the whole composite instead.
@@ -139,20 +159,21 @@ impl Parsed {
                             continue;
                         }
                     }
-                    bind(&mut child, names, used);
+                    bind(&mut child, names, used)?;
                     node.children.push(child);
                 }
             } else {
                 for child in &mut node.children {
-                    bind(child, names, used);
+                    bind(child, names, used)?;
                 }
             }
+            Ok(())
         }
         let mut used = Vec::new();
-        bind(&mut self.root, names, &mut used);
+        bind(&mut self.root, names, &mut used)?;
         self.parameters.count = used.len();
         self.parameters.ordinal = !used.is_empty();
-        used
+        Ok(used)
     }
 
     pub fn root(&self) -> &Node { &self.root }
