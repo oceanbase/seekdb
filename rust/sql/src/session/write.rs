@@ -774,55 +774,54 @@ impl Session {
         }.with_sort_target(self.sort_target()))
     }
 
-    pub(super) fn block_write(
+    pub(super) fn nested_write(
         &self,
         access: &Access<'_>,
+        writer: &mut Writer<'_>,
         control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
-        self.with_block_writer(access, |writer| {
-            let result = self.execute_write(access, writer, control, pending, write, params)?;
-            let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
-                return Err(sql_error::unsupported());
-            };
-            Ok((changed, returned))
-        })
+        let result = self.execute_write(access, writer, control, pending, write, params)?;
+        let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
+            return Err(sql_error::unsupported());
+        };
+        Ok((changed, returned))
     }
 
-    pub(super) fn with_block_writer<T>(
-        &self,
-        access: &Access<'_>,
-        action: impl FnOnce(&mut Writer<'_>) -> error::Result<T>,
-    ) -> error::Result<T> {
-        let txn = access.owner.ok_or_else(sql_error::invalid_row)?;
+    pub(super) fn statement_writer<'a>(
+        &'a self,
+        access: &'a Access<'_>,
+        notice: &'a dyn Fn(String),
+    ) -> error::Result<Writer<'a>> {
+        let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
+        let statement = access.statement.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
-        let statement = engine.begin_statement(txn)?;
-        let notice = |message| self.function_notice(message);
-        let mut writer = Writer {
+        Ok(Writer {
             details: Default::default(),
-            session: self, trigger_checks: Default::default(),
+            session: self,
+            trigger_checks: Default::default(),
             date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
             sequences: &self.sequences,
-            notice: &notice,
+            notice,
             references: Default::default(),
             update_rule: None,
             suppress: Vec::new(),
             row_actions: Vec::new(),
             after_rows: Vec::new(),
-            returned: None, return_old_xmin: false, return_images: false, transitions: Vec::new(),
-            statement: &statement,
-            rows: row_store::RowWriter::new(engine.statement_writes(txn, &statement)),
+            returned: None,
+            return_old_xmin: false,
+            return_images: false,
+            transitions: Vec::new(),
+            statement,
+            rows: row_store::RowWriter::new(engine.statement_writes(tx, statement)),
             engine,
-            tx: txn,
+            tx,
             snapshot: &access.snapshot,
             resolver: access.resolver()?,
             authorized_functions: Default::default(),
-        };
-        let result = action(&mut writer);
-        engine.end_statement(txn, &statement, result.is_err())?;
-        result
+        })
     }
 
     fn execute_write(
@@ -1103,41 +1102,10 @@ impl Session {
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
             let attempt = (|| {
-                let snapshot = engine.statement_snapshot(&statement)?;
-                let access = Access {
-                    statement: Some(&statement),
-                    prepared: Some(&self.statements),
-                    settings: Some((self.config.as_ref(), &self.settings)),
-                    path: self.search_path(),
-                    statement_settings: Some(&changes),
-                    bindings: Default::default(),
-                    common: &[],
-                    reads: None,
-                    owner: Some(&txn),
-                    instance: &instance,
-                    snapshot,
-                };
+                let mut access = self.access_for(Some(&txn), Some(&statement))?;
+                access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
-                let mut writer = Writer {
-                    details: Default::default(),
-                    session: self, trigger_checks: Default::default(),
-                    date_style: sql_types::postgres::DateStyle::parse(self.date_style()),
-                    sequences: &self.sequences,
-                    notice: &notice,
-                    references: Default::default(),
-                    update_rule: None,
-                    suppress: Vec::new(),
-                    row_actions: Vec::new(),
-                    after_rows: Vec::new(),
-                    returned: None, return_old_xmin: false, return_images: false, transitions: Vec::new(),
-                    statement: &statement,
-                    rows: row_store::RowWriter::new(engine.statement_writes(&txn, &statement)),
-                    engine,
-                    tx: &txn,
-                    snapshot: &access.snapshot,
-                    resolver: access.resolver()?,
-                    authorized_functions: Default::default(),
-                };
+                let mut writer = self.statement_writer(&access, &notice)?;
                 operation(self, &access, &mut writer, control, &mut pending)
             })();
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {

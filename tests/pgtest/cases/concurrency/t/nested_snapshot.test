@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE TABLE reading(k int PRIMARY KEY, n int);
+CREATE TABLE sample(k int PRIMARY KEY, measured int);
+INSERT INTO reading VALUES(1,10);
+--delimiter //
+CREATE FUNCTION measure() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v int;
+BEGIN
+  SELECT n INTO v FROM reading WHERE k=NEW.k;
+  NEW.measured := v;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER take_sample BEFORE INSERT ON sample FOR EACH ROW EXECUTE FUNCTION measure();
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT n FROM reading;
+--connect publisher
+UPDATE reading SET n=20;
+--switch default
+INSERT INTO sample(k) VALUES(1) RETURNING measured;
+INSERT INTO reading VALUES (2,40);
+INSERT INTO sample(k) VALUES(2) RETURNING measured;
+ROLLBACK;
+INSERT INTO sample(k) VALUES(1) RETURNING measured;
+--disconnect publisher
+DROP TABLE sample,reading;
+DROP FUNCTION measure();

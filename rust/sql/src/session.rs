@@ -41,6 +41,7 @@ pub(crate) mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+mod nested;
 mod explain;
 mod write;
 mod copy;
@@ -562,11 +563,22 @@ impl Session {
         Ok(Some(PreparedMetadata::new(parameters, columns)))
     }
 
-    fn read_access<'s>(
-        &'s self,
-    ) -> error::Result<Access<'s>> {
+    fn read_access(&self) -> error::Result<Access<'_>> {
+        self.access_for(self.active.as_ref(), None)
+    }
+
+    fn access_for<'a>(
+        &'a self,
+        owner: Option<&'a Transaction>,
+        statement: Option<&'a engine::Statement>,
+    ) -> error::Result<Access<'a>> {
+        let engine = self.instance.engine();
+        let snapshot = match statement {
+            Some(statement) => engine.statement_snapshot(statement)?,
+            None => engine.snapshot(owner)?,
+        };
         Ok(Access {
-            statement: None,
+            statement,
             prepared: Some(&self.statements),
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
@@ -574,9 +586,9 @@ impl Session {
             bindings: Default::default(),
             common: &[],
             instance: &self.instance,
-            owner: self.active.as_ref(),
+            owner,
             reads: None,
-            snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
+            snapshot,
         })
     }
 

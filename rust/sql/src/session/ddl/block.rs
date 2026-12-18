@@ -15,7 +15,7 @@
 //! PL/pgSQL anonymous blocks share the enclosing statement transaction.
 //! SQL is bound on demand because an earlier utility can change the layout.
 use super::{Ddl, Notices, Session};
-use crate::session::{compile_read, functions, parse, Access, Parameters};
+use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::{Oid, Resolver};
 use parser::BlockStatement;
 use sql_types::SqlType;
@@ -352,88 +352,18 @@ impl Session {
         frame: &BlockFrame,
     ) -> error::Result<BlockRows> {
         let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, source, &frame.variables)?;
-        let mode = if types.is_empty() {
-            Parameters::Simple
-        } else {
-            Parameters::Prepared(&types)
-        };
-        let crate::Statement::Select {
-            query,
-            explain: None,
-        } = parsed.classify()?
-        else {
+        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
-        if access.statement.is_none() && query.node.contains_query_lock() {
-            return self.locking_block_rows(access, source, first_only, control, frame);
-        }
-        if query.node.requires_cte_materialization() {
-            let checks = frame.checks.as_ref().ok_or_else(sql_error::unsupported)?;
-            let (output, mut rows) = self.with_block_writer(access, |writer| {
-                self.execute_writable_query(access, writer, control, &mut checks.borrow_mut(), query, (mode, &parameters))
-            }).map_err(|err| parsed.locate(err))?;
-            let columns = output.into_iter().map(|column| {
-                Ok((String::from_utf8(column.name).map_err(|_| sql_error::invalid_row())?, column.descriptor.sql_type))
-            }).collect::<error::Result<Vec<_>>>()?;
-            if first_only { rows.truncate(1); }
-            return Ok(BlockRows { columns, rows: rows.into_iter() });
-        }
-        let plan = compile_read(access, query, mode).map_err(|err| parsed.locate(err))?;
-        let columns = plan.columns().iter().map(|column| {
-            Ok((std::str::from_utf8(&column.name)?.to_owned(), column.descriptor.sql_type.clone()))
-        }).collect::<error::Result<Vec<_>>>()?;
-        let functions = functions::Calls::new(self, access);
-        let functions = match &frame.checks {
-            Some(checks) => functions.with_checks(checks),
-            None => functions,
-        };
-        let mut rows = Vec::new();
-        let size = if first_only { NonZeroUsize::MIN } else { NonZeroUsize::new(64).unwrap() };
-        functions.evaluate(|eval| {
-            plan.execute(&parameters, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(size)? {
-                    rows.extend(batch);
-                    if first_only { break; }
-                }
-                Ok(())
-            })
-        })?;
-        Ok(BlockRows { columns, rows: rows.into_iter() })
-    }
-
-    /// A PL statement owns its retry boundary. A conflict must not replay
-    /// writes performed by earlier statements in the same function.
-    fn locking_block_rows(
-        &self, access: &Access<'_>, source: &[u8], first_only: bool,
-        control: executor::ExecContext<'_>, frame: &BlockFrame,
-    ) -> error::Result<BlockRows> {
+        let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-        let engine = access.instance.engine();
-        let started = std::time::Instant::now();
-        loop {
-            control.check()?;
-            let statement = engine.begin_statement(tx)?;
-            let attempt = (|| {
-                let mut nested = access.with_common(access.common);
-                nested.statement = Some(&statement);
-                nested.snapshot = engine.statement_snapshot(&statement)?;
-                self.read_block_rows(&nested, source, first_only, control, frame)
-            })();
-            engine.end_statement(tx, &statement, attempt.is_err())?;
-            match attempt {
-                Err(ref err) if err.is::<engine::RowConflict>() => {
-                    if let Some(engine::RowConflict(Some(watch))) = err.downcast_ref() {
-                        let (remaining, expired) = tx.wait_limit(started);
-                        if !tx.wait_interruptible(remaining, |timeout| watch.wait(timeout))? {
-                            return Err(expired.into());
-                        }
-                    }
-                }
-                Err(ref err) if tx.isolation() == engine::Isolation::ReadCommitted
-                    && engine::transaction_failure(err) == Some(error::transaction::Failure::StaleWrite) => {}
-                other => return other,
-            }
-        }
+        let (output, rows) = NestedSql::new(self, tx, control)
+            .query(query, (mode, &parameters), first_only, frame.checks.as_ref())
+            .map_err(|err| parsed.locate(err))?;
+        let columns = output.into_iter().map(|column| {
+            Ok((String::from_utf8(column.name).map_err(|_| sql_error::invalid_row())?, column.descriptor.sql_type))
+        }).collect::<error::Result<Vec<_>>>()?;
+        Ok(BlockRows { columns, rows: rows.into_iter() })
     }
 
     fn block_query(
@@ -900,19 +830,8 @@ impl Session {
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
             let control = self.block_control(tx, started)?;
-            let access = Access {
-                statement: None,
-                path: self.search_path(),
-                prepared: Some(&self.statements),
-                settings: Some((self.config.as_ref(), &self.settings)),
-                statement_settings: None,
-                bindings: Default::default(),
-                common: &[],
-                owner: Some(tx),
-                reads: None,
-                instance: &self.instance,
-                snapshot: self.instance.engine().catalog_snapshot(tx)?,
-            };
+            let nested = NestedSql::new(self, tx, control);
+            let access = self.access_for(Some(tx), None)?;
             let resolver = access.resolver()?;
             let statement = match step {
                 Step::Run(statement) | Step::Repeat(statement) => statement,
@@ -1033,7 +952,7 @@ impl Session {
                         return Err(sql_error::unsupported());
                     };
                     let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
-                    let (count, returned) = self.block_write(&access, control, pending, write, (mode, &parameters))?;
+                    let (count, returned) = nested.write(pending, write, (mode, &parameters))?;
                     frame.row_count = count;
                     frame.set_found(count > 0);
                     if let Some((columns, rows)) = returned {
@@ -1276,7 +1195,7 @@ impl Session {
                         }
                         crate::Statement::Write(write) => {
                             let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                            let (count, _) = self.block_write(&access, control, pending, write, (Parameters::Simple, &[]))?;
+                            let (count, _) = nested.write(pending, write, (Parameters::Simple, &[]))?;
                             count
                         }
                         _ => return Err(sql_error::unsupported()),

@@ -1,0 +1,159 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Reentrant SQL borrows the caller's transaction. Only the current inner
+//! statement may be retried. Results and deferred events leave the attempt
+//! together, after the statement boundary has been released.
+use super::{Access, Parameters, QueryRows, Session, Transaction, compile_read, functions};
+use crate::rows::DeferredChecks;
+use crate::{QuerySource, WriteSource};
+use executor::ExecContext;
+use std::cell::RefCell;
+use std::num::NonZeroUsize;
+use std::time::Instant;
+use values::ScalarValue;
+
+pub(super) struct NestedSql<'a> {
+    session: &'a Session,
+    tx: &'a Transaction,
+    control: ExecContext<'a>,
+}
+
+impl<'a> NestedSql<'a> {
+    pub(super) fn new(session: &'a Session, tx: &'a Transaction, control: ExecContext<'a>) -> Self {
+        Self {
+            session,
+            tx,
+            control,
+        }
+    }
+
+    fn statement<T>(
+        &self,
+        mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
+    ) -> error::Result<(T, DeferredChecks)> {
+        let engine = self.session.instance.engine();
+        let started = Instant::now();
+        loop {
+            self.control.check()?;
+            let statement = engine.begin_statement(self.tx)?;
+            let attempt: error::Result<_> = (|| {
+                let access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                let mut checks = DeferredChecks::default();
+                let value = execute(&access, &mut checks)?;
+                Ok((value, checks))
+            })();
+            engine.end_statement(self.tx, &statement, attempt.is_err())?;
+            drop(statement);
+            match attempt {
+                Err(ref err) if err.is::<engine::RowConflict>() => {
+                    if let Some(engine::RowConflict(Some(watch))) = err.downcast_ref() {
+                        let (limit, expired) = self.tx.wait_limit(started);
+                        let remaining = limit.saturating_sub(started.elapsed());
+                        if !self
+                            .tx
+                            .wait_interruptible(remaining, |timeout| watch.wait(timeout))?
+                        {
+                            return Err(expired.into());
+                        }
+                    }
+                }
+                Err(ref err)
+                    if self.tx.isolation() == engine::Isolation::ReadCommitted
+                        && engine::transaction_failure(err)
+                            == Some(error::transaction::Failure::StaleWrite) => {}
+                other => return other,
+            }
+        }
+    }
+
+    pub(super) fn write(
+        &self,
+        pending: &mut DeferredChecks,
+        write: WriteSource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<(u64, Option<QueryRows>)> {
+        let (result, checks) = self.statement(|access, checks| {
+            let notice = |message| self.session.function_notice(message);
+            let mut writer = self.session.statement_writer(access, &notice)?;
+            self.session
+                .nested_write(access, &mut writer, self.control, checks, write, params)
+        })?;
+        pending.append(checks);
+        Ok(result)
+    }
+
+    pub(super) fn query(
+        &self,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+        first_only: bool,
+        pending: Option<&RefCell<DeferredChecks>>,
+    ) -> error::Result<QueryRows> {
+        let (result, checks) = self.statement(|access, checks| {
+            if query.node.requires_cte_materialization() {
+                if pending.is_none() {
+                    return Err(sql_error::unsupported());
+                }
+                let notice = |message| self.session.function_notice(message);
+                let mut writer = self.session.statement_writer(access, &notice)?;
+                let (output, mut rows) = self.session.execute_writable_query(
+                    access,
+                    &mut writer,
+                    self.control,
+                    checks,
+                    query,
+                    params,
+                )?;
+                if first_only {
+                    rows.truncate(1);
+                }
+                return Ok((output, rows));
+            }
+            let plan = compile_read(access, query, params.0)?;
+            let calls = RefCell::default();
+            let functions = functions::Calls::new(self.session, access);
+            let functions = if pending.is_some() {
+                functions.with_checks(&calls)
+            } else {
+                functions
+            };
+            let mut rows = Vec::new();
+            let size = if first_only {
+                NonZeroUsize::MIN
+            } else {
+                NonZeroUsize::new(64).unwrap()
+            };
+            let mut retained = 0;
+            functions.evaluate(|eval| {
+                plan.execute(params.1, access, self.control, eval, |mut batches| {
+                    while let Some(batch) = batches.next_batch(size)? {
+                        self.control.account_rows(&mut retained, &batch)?;
+                        rows.extend(batch);
+                        if first_only {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })
+            })?;
+            checks.append(calls.into_inner());
+            Ok((plan.columns().to_vec(), rows))
+        })?;
+        if let Some(pending) = pending {
+            pending.borrow_mut().append(checks);
+        }
+        Ok(result)
+    }
+}
