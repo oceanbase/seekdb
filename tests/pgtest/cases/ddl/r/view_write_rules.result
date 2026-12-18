@@ -27,3 +27,10 @@ t	1	NULL
 t	2	hi
 a	b
 2	hi
+n	note	tag
+1	base	via view
+1	NULL	via view
+2	base	copy
+2	base	via view
+3	base	copy
+3	base	via view

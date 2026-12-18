@@ -766,7 +766,12 @@ impl Session {
                             .collect::<Option<Vec<_>>>().ok_or_else(sql_error::unsupported)?;
                         ddl.change_insert_rule(owner, name, target, true, vec![], images)?;
                     } else if row_rule {
-                        let source = self.read_access()?.table(view)?;
+                        let relation = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?;
+                        let source = if relation.is_view() {
+                            crate::rows::view_metadata(&relation)?
+                        } else {
+                            self.read_access()?.table(view)?.metadata()
+                        };
                         let dest = target.map(|t| self.read_access()?.table(t)).transpose()?;
                         let columns = dest.as_ref().map(|relation| relation.metadata());
                         let mut fields = Vec::new();
@@ -786,11 +791,23 @@ impl Session {
                             } else {
                                 ::ddl::ExpressionUse::Check
                             };
-                            let value = self.bind_row_expression(image, resolver, source.metadata(), expr, usage)?;
+                            let value = self.bind_row_expression(image, resolver, source.clone(), expr, usage)?;
                             fields.push((old, value));
                         }
                         let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
-                        ddl.create_row_rule(owner, name, dest, update, delete_column, fields)?;
+                        if relation.is_view() && !update && delete_column.is_none() {
+                            let table = dest.ok_or_else(sql_error::unsupported)?;
+                            let columns = columns.ok_or_else(sql_error::unsupported)?;
+                            let assignments = columns.columns.iter().zip(fields)
+                                .map(|(column, (_, value))| (column.id, value)).collect();
+                            ddl.create_view_rule(owner, name, table, catalog::ViewRule {
+                                event: catalog::TriggerEvent::Insert, instead: false,
+                                target: resolver.relation(table)?.ok_or(catalog::Error::TableNotFound)?.oid(),
+                                key: None, assignments, condition: None, output: catalog::RuleOutput::None,
+                            })?;
+                        } else {
+                            ddl.create_row_rule(owner, name, dest, update, delete_column, fields)?;
+                        }
                     } else {
                         let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
                         let mut expressions = Vec::new();

@@ -1981,6 +1981,16 @@ peg::parser! {
                 if let Some(items) = output { write.children.push(Node::new(Kind::Returning, items)); }
                 write
             }
+        // A SELECT without a range table contributes one tuple per NEW
+        // image, just like the corresponding VALUES action.
+        rule insert_rule_select() -> Node
+            = kw("insert") kw("into") table:relation_name()
+              columns:("(" _ names:(insert_column() ++ ("," _)) ")" _ { names })?
+              kw("select") fields:expr_list(0) &(";" / ![_]) {?
+                let source = Node::new(Kind::Table, vec![Node::relation(table)?]);
+                let values = Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, fields)]);
+                Node::insert(false, false, source, None, columns.unwrap_or_default(), values, None, vec![], vec![])
+            }
         rule insert() -> Node = with:(enabled(mode.postgres) cte:with_clause(0) { cte })? replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
             (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
             target_alias:(enabled(mode.postgres && !replace) kw("as") alias:ident() { alias })?
@@ -3386,7 +3396,7 @@ peg::parser! {
               kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
               kw("to") view:relation_name() condition:(kw("where") expr:expr(0) {expr})?
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
-              action:(update() / insert() / delete())
+              action:(update() / insert_rule_select() / insert() / delete())
               output:(kw("returning") value:(star() / expr(0)) {value})? {?
                 if action.kind != event || (!instead && (event != Kind::Insert || action.simple_insert_target()
                     .is_none_or(|(_, columns)| columns.is_empty()))) {
