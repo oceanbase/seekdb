@@ -756,7 +756,12 @@ impl Session {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
-                    if row_rule {
+                    if row_rule && update && target.is_some() && resolver.relation(owner)?.is_some_and(|r| r.is_view()) {
+                        let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
+                        let images = values.iter().map(|node| trigger::image_expression(node))
+                            .collect::<Option<Vec<_>>>().ok_or_else(sql_error::unsupported)?;
+                        ddl.change_insert_rule(owner, name, target, true, vec![], images)?;
+                    } else if row_rule {
                         let source = self.read_access()?.table(view)?;
                         let dest = target.map(|t| self.read_access()?.table(t)).transpose()?;
                         let columns = dest.as_ref().map(|relation| relation.metadata());
@@ -797,7 +802,7 @@ impl Session {
                                 )?);
                             }
                         }
-                        if let Err(error) = ddl.change_insert_rule(owner, name, target, update, expressions) {
+                        if let Err(error) = ddl.change_insert_rule(owner, name, target, update, expressions, vec![]) {
                             if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
                                 notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
                             } else {

@@ -588,7 +588,7 @@ impl Reader<'_> {
             let action = crate::rule::InsertAction::decode(rule)?;
             let mut refs = query::codec::References::default();
             if owner.relkind == "v" {
-                ensure(action.values.is_none())?;
+                ensure(action.values.is_none() || rule.ev_type == "2")?;
                 action.project(self, rule.ev_class)?;
             } else {
                 ensure(matches!(owner.relkind.as_str(), "r" | "p")

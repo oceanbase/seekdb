@@ -16,7 +16,38 @@
 //! Table and column renames do not change the assignment targets.
 use super::*;
 
+/// UPDATE rule values that refer to the complete named composite.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum ImageExpression {
+    Row { old: bool },
+    Compare { op: sql_types::postgres::Comparison, pairs: Vec<(bool, bool)> },
+}
+
+impl ImageExpression {
+    pub(crate) fn result(&self, row: Oid) -> Result<Oid> {
+        match self {
+            Self::Row { .. } => Ok(row),
+            Self::Compare { op, pairs } if !pairs.is_empty()
+                && sql_types::postgres::Comparison::STANDARD.contains(op) => Ok(Oid::BOOL),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+
+    pub(crate) fn sql(&self, name: &str) -> String {
+        let image = |old| format!("{}.*::{name}", if old { "old" } else { "new" });
+        match self {
+            Self::Row { old } => image(*old),
+            Self::Compare { op, pairs } => {
+                let left = pairs.iter().map(|p| image(p.0)).collect::<Vec<_>>().join(", ");
+                let right = pairs.iter().map(|p| image(p.1)).collect::<Vec<_>>().join(", ");
+                format!("(ROW({left}) {} ROW({right}))", op.symbol())
+            }
+        }
+    }
+}
+
 pub struct InsertProjection {
+    pub images: Vec<ImageExpression>,
     pub target: Oid,
     pub schema: String,
     pub name: String,
@@ -103,30 +134,46 @@ impl InsertAction {
         Ok(deps)
     }
 
+    pub(crate) fn images(&self) -> Result<Vec<ImageExpression>> {
+        let Some(values) = &self.values else { return Ok(vec![]) };
+        let images: Vec<ImageExpression> = serde_json::from_str(values).map_err(|_| Error::InvalidCatalog)?;
+        if images.is_empty() || images.len() != self.attributes.len() {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(images)
+    }
+
     pub(crate) fn project(&self, read: Reader<'_>, view: Oid) -> Result<InsertProjection> {
         let target = read.require::<Class>(self.target)?;
         let schema = read.require::<Namespace>(target.relnamespace)?.nspname;
         let source = read.attributes(view)?;
-        if source.len() < self.attributes.len() || !matches!(target.relkind.as_str(), "r" | "p") {
+        let images = self.images()?;
+        let row = read.require::<Class>(view)?.reltype;
+        if (images.is_empty() && source.len() < self.attributes.len()) || !matches!(target.relkind.as_str(), "r" | "p") {
             return Err(Error::InvalidCatalog);
         }
         let mut columns = Vec::with_capacity(self.attributes.len());
-        for (field, &number) in source.iter().zip(&self.attributes) {
+        for (index, &number) in self.attributes.iter().enumerate() {
             let dest = read.require::<Attribute>((i64::from(self.target) << 16) | number)?;
-            if dest.attisdropped != 0
-                || dest.atttypid != field.atttypid
-                || dest.atttypmod != field.atttypmod
-            {
-                return Err(Error::InvalidCatalog);
-            }
-            let default = read.view_default(field)?;
+            if dest.attisdropped != 0 { return Err(Error::InvalidCatalog); }
+            let default = if let Some(expr) = images.get(index) {
+                if dest.atttypid != expr.result(row)? { return Err(Error::InvalidCatalog); }
+                None
+            } else {
+                let field = &source[index];
+                if dest.atttypid != field.atttypid || dest.atttypmod != field.atttypmod {
+                    return Err(Error::InvalidCatalog);
+                }
+                read.view_default(field)?
+            };
             columns.push(InsertField {
-                name: field.attname.clone(),
+                name: source.get(index).filter(|_| images.is_empty()).unwrap_or(&dest).attname.clone(),
                 target_id: dest._id.try_into()?,
                 default,
             });
         }
         Ok(InsertProjection {
+            images,
             target: self.target,
             schema,
             name: target.relname,

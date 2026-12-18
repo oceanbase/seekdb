@@ -30,6 +30,8 @@ pub(super) struct ViewWrite {
 pub(crate) struct UpdateAction {
     pub target: Relation,
     pub slots: Vec<(usize, usize)>,
+    pub images: Vec<catalog::ImageExpression>,
+    pub source: Vec<(usize, sql_types::SqlType)>,
 }
 
 pub(super) fn privilege(kind: &WriteKind) -> Privileges {
@@ -130,16 +132,23 @@ impl Access<'_> {
                 || target.is_system()
                 || target.oid() == route.base.oid()
                 || rule.columns.len() != visible.count()
-                || rule.columns.len() > view.view_columns()?.len()
+                || (rule.images.is_empty() && rule.columns.len() > view.view_columns()?.len())
             {
                 return Err(sql_error::unsupported());
             }
             let mut slots = Vec::new();
-            for (index, dest) in rule.columns.into_iter().enumerate() {
+            let mut source = Vec::new();
+            for (index, (_, ty)) in view.view_columns()?.into_iter().enumerate() {
+                if rule.images.is_empty() && index >= rule.columns.len() { break; }
                 let mut id = index as u64 + 1;
                 for layer in route.views.iter().rev() {
                     id = layer.target(id, false)?;
                 }
+                let slot = route.base.codec().columns().iter().position(|c| c.id == id)
+                    .ok_or(catalog::Error::InvalidCatalog)?;
+                source.push((slot, ty));
+            }
+            for (index, dest) in rule.columns.into_iter().enumerate() {
                 let slot = |r: &Relation, id| {
                     r.codec()
                         .columns()
@@ -147,10 +156,42 @@ impl Access<'_> {
                         .position(|c| c.id == id)
                         .ok_or(catalog::Error::InvalidCatalog)
                 };
-                slots.push((slot(&route.base, id)?, slot(&target, dest.target_id)?));
+                slots.push((index, slot(&target, dest.target_id)?));
             }
-            route.actions.push(UpdateAction { target, slots });
+            route.actions.push(UpdateAction { target, slots, source, images: rule.images });
         }
         Ok(route)
+    }
+}
+
+impl UpdateAction {
+    pub(super) fn apply(&self, old: &[values::ScalarValue], new: &[values::ScalarValue],
+        output: &mut [values::ScalarValue]) -> error::Result<()> {
+        use catalog::ImageExpression;
+        use values::ScalarValue;
+        let image = |prior| if prior { old } else { new };
+        let types = self.source.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
+        for &(index, dest) in &self.slots {
+            output[dest] = match self.images.get(index) {
+                None => new[self.source[index].0].clone(),
+                Some(ImageExpression::Row { old }) => {
+                    let fields = self.source.iter().map(|(i, _)| image(*old)[*i].clone()).collect();
+                    scalar::record::construct(fields, &types)?
+                }
+                Some(ImageExpression::Compare { op, pairs }) => {
+                    let mut order = std::cmp::Ordering::Equal;
+                    'pairs: for &(a,b) in pairs {
+                        for (i, ty) in &self.source {
+                            let left = image(a)[*i].view(ty).map_err(scalar::Error::from)?;
+                            let right = image(b)[*i].view(ty).map_err(scalar::Error::from)?;
+                            order = scalar::compare_for_ordering(left, right, values::NullOrder::Last)?;
+                            if !order.is_eq() { break 'pairs; }
+                        }
+                    }
+                    ScalarValue::boolean(op.test(order))
+                }
+            };
+        }
+        Ok(())
     }
 }

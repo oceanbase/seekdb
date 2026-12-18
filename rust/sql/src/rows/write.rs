@@ -78,7 +78,7 @@ pub(crate) struct RowAction<'a> {
 pub(crate) enum RowInput {
     Delete { slot: usize, key: std::sync::Arc<scalar::PhysicalExpr>, seen: std::collections::HashSet<i64> },
     Record { old: bool, plan: crate::CompiledWrite<super::BindingId> },
-    Projection(Vec<(usize, usize)>),
+    Projection(super::views::UpdateAction),
     Rule(Vec<(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)>),
 }
 
@@ -243,11 +243,9 @@ impl Writer<'_> {
                     action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
                 }
-                RowInput::Projection(slots) => {
+                RowInput::Projection(projection) => {
                     let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    for &(src, dest) in slots.iter() {
-                        row[dest] = new[src].clone();
-                    }
+                    projection.apply(old, new, &mut row)?;
                     action.writer.direct().insert(&action.target, &row, false)?;
                     continue;
                 }

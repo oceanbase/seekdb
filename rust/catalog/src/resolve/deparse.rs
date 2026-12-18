@@ -91,7 +91,10 @@ impl<'s> Resolver<'s, '_> {
                         .ok_or(Error::InvalidCatalog)?;
                     Ok(quote(field.attname.clone()))
                 }).collect::<Result<Vec<_>>>()?;
-                if let Some(data) = &insert.values {
+                if rule.ev_type == "2" && insert.values.is_some() {
+                    let values = insert.images()?.iter().map(|expr| expr.sql(&target)).collect::<Vec<_>>();
+                    ("UPDATE", format!(" INSERT INTO {relation} ({})\n  VALUES ({});", columns.join(", "), values.join(", ")))
+                } else if let Some(data) = &insert.values {
                     let (values, _) = crate::expression::load_expressions(&self, owner.oid, data)?;
                     let mut names = BTreeMap::new();
                     for field in self.reader.attributes(owner.oid)? {

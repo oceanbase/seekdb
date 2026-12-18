@@ -143,6 +143,30 @@ pub(super) fn execute(
     }
 }
 
+pub(super) fn image_expression(node: &parser::Node) -> Option<catalog::ImageExpression> {
+    use parser::BinaryOperator::*;
+    use sql_types::postgres::Comparison;
+    let image = |value: &parser::Node| match value.column_path()? {
+        [name] if name.as_text() == b"old" => Some(true),
+        [name] if name.as_text() == b"new" => Some(false),
+        _ => None,
+    };
+    if let Some(old) = image(node) {
+        return Some(catalog::ImageExpression::Row { old });
+    }
+    let (op, left, right) = node.binary_expression()?;
+    let op = match op {
+        Equal => Comparison::Eq, NotEqual => Comparison::Ne,
+        Less => Comparison::Lt, LessEqual => Comparison::Le,
+        Greater => Comparison::Gt, GreaterEqual => Comparison::Ge,
+        _ => return None,
+    };
+    let (a, b) = (left.row_expression()?, right.row_expression()?);
+    if a.len() != b.len() || a.is_empty() { return None; }
+    let pairs = a.iter().zip(b).map(|(x,y)| Some((image(x)?, image(y)?))).collect::<Option<_>>()?;
+    Some(catalog::ImageExpression::Compare { op, pairs })
+}
+
 impl Session {
     pub(crate) fn evaluate_rule(
         &self, tx: &engine::Transaction, expression: &scalar::PhysicalExpr, row: &[values::ScalarValue],
@@ -227,7 +251,7 @@ impl Session {
         }
         if let Some(binding) = binding {
             for action in &access.binding(binding)?.update_actions {
-                actions.push((false, Vec::new(), action.target.clone(), RowInput::Projection(action.slots.clone())));
+                actions.push((false, Vec::new(), action.target.clone(), RowInput::Projection(action.clone())));
             }
         }
         for (before, columns, target, input) in actions {

@@ -67,6 +67,7 @@ impl CatalogEdit<'_> {
         target: TableName<'_>,
         update: bool,
         expressions: Vec<query::Expr>,
+        images: Vec<crate::ImageExpression>,
     ) -> Result<(), Error> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["v", "r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -99,7 +100,7 @@ impl CatalogEdit<'_> {
         }
         let mut refs = query::codec::References::default();
         let count = expressions.len();
-        let values = crate::expression::store_expressions(
+        let mut values = crate::expression::store_expressions(
             &w.read.resolver(), owner.oid, expressions, &mut refs,
         )?;
         self.lock_references(&refs)?;
@@ -107,7 +108,20 @@ impl CatalogEdit<'_> {
         let target = w.read.attributes(table.oid)?;
         let mut columns = target.iter().filter(|a| a.attisdropped == 0);
         let mut attributes = Vec::new();
-        for field in source.iter().filter(|a| a.attisdropped == 0) {
+        if !images.is_empty() {
+            if !update || owner.relkind != "v" || count != 0 { return Err(Error::UnsupportedView); }
+            for expr in &images {
+                let dest = columns.next().ok_or(Error::UnsupportedView)?;
+                if dest.atttypid != expr.result(owner.reltype)?
+                    || !dest.attgenerated.is_empty() || !dest.attidentity.is_empty() {
+                    return Err(Error::UnsupportedView);
+                }
+                attributes.push(dest.attnum);
+            }
+            if columns.next().is_some() { return Err(Error::UnsupportedView); }
+            values = Some(serde_json::to_string(&images).map_err(|_| Error::InvalidCatalog)?);
+        }
+        for field in source.iter().filter(|a| images.is_empty() && a.attisdropped == 0) {
             if count != 0 && attributes.len() == count {
                 break;
             }
