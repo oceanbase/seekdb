@@ -15,7 +15,7 @@
 //! Bind the matched join once for all its WHEN arms. Each arm has its
 //! own target types and RETURNING captures. Project just its inputs after
 //! the guard has selected it, without reevaluating the join or the guard.
-use super::{Access, WritePlan};
+use super::{Access, ScalarValue, WritePlan};
 use crate::session::ReadPlan;
 use crate::write::{ModifyTarget, WriteInput};
 use crate::{QuerySource, WriteSource};
@@ -27,6 +27,7 @@ type Projection = Vec<Arc<scalar::PhysicalExpr>>;
 pub(in crate::session::write) struct MatchedJoin {
     pub(super) read: ReadPlan,
     pub(super) arms: Vec<Option<Projection>>,
+    old_width: Option<usize>,
 }
 
 impl WritePlan {
@@ -44,13 +45,15 @@ impl WritePlan {
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
             ) && !node.missing_merge_source();
-            inputs.push((selection.is_some() && matched).then(Vec::new));
-            Self::compile_action(
+            let mut capture = (selection.is_some() && matched).then(Vec::new);
+            let action = Self::compile_action(
                 access,
                 WriteSource { node, ..write },
                 types,
-                inputs.last_mut().unwrap().as_mut(),
-            )
+                capture.as_mut(),
+            )?;
+            inputs.push(capture);
+            Ok::<_, error::Error>(action)
         };
         // Bind and authorize every action before choosing any candidates.
         let mut plan = compile(first)?;
@@ -62,22 +65,33 @@ impl WritePlan {
                 }
             }
         }
-        if let (Some(node), ModifyTarget::Table(id)) = (selection, &plan.target.table) {
-            let table = access.resolve(id)?;
-            if plan.children.is_empty() && !table.is_partitioned() {
-                if let Some(column) = crate::rows::heap_locator(&table) {
-                    plan.matched = MatchedJoin::bind(
-                        access,
-                        QuerySource {
-                            node,
-                            ..write.into()
-                        },
-                        types,
+        if let Some(node) = selection {
+            let target = match &plan.target.table {
+                ModifyTarget::View(view) => WriteInput::View(view.metadata.clone()),
+                ModifyTarget::Table(id) => {
+                    let table = access.resolve(id)?;
+                    if !plan.children.is_empty() || table.is_partitioned() {
+                        return Ok(plan);
+                    }
+                    let Some(column) = crate::rows::heap_locator(&table) else {
+                        return Ok(plan);
+                    };
+                    WriteInput::Heap {
                         column,
-                        inputs,
-                    )?;
+                        inherited: false,
+                    }
                 }
-            }
+            };
+            plan.matched = MatchedJoin::bind(
+                access,
+                QuerySource {
+                    node,
+                    ..write.into()
+                },
+                types,
+                target,
+                inputs,
+            )?;
         }
         Ok(plan)
     }
@@ -88,7 +102,7 @@ impl MatchedJoin {
         access: &Access<'_>,
         source: QuerySource<'_>,
         types: Parameters<'_>,
-        column: catalog_types::Column,
+        target: WriteInput,
         inputs: Vec<Option<Vec<query::Expr>>>,
     ) -> error::Result<Option<Box<Self>>> {
         fn uses_query(expr: &query::Expr) -> bool {
@@ -108,11 +122,14 @@ impl MatchedJoin {
             || Ok(access),
         )?;
         let output = &mut analyzed.query.projection;
-        output[0].sql_type = Some(column.column_type.sql_type.clone());
-        analyzed.write_input = Some(WriteInput::Heap {
-            column,
-            inherited: false,
-        });
+        let old_width = match &target {
+            WriteInput::Heap { column, .. } => {
+                output[0].sql_type = Some(column.column_type.sql_type.clone());
+                None
+            }
+            WriteInput::View(view) => Some(view.columns.len()),
+        };
+        analyzed.write_input = Some(target);
         let mut captured = Vec::new();
         let mut arms = Vec::with_capacity(inputs.len());
         for fields in inputs {
@@ -152,6 +169,48 @@ impl MatchedJoin {
             arms.push(Some(projection));
         }
         let read = analyzed.plan(resolver)?;
-        Ok(Some(Box::new(Self { read, arms })))
+        Ok(Some(Box::new(Self {
+            read,
+            arms,
+            old_width,
+        })))
+    }
+
+    pub(super) fn project(
+        &self,
+        row: &[ScalarValue],
+        parameters: &[ScalarValue],
+        eval: scalar::EvalContext<'_>,
+    ) -> error::Result<Option<(usize, Vec<ScalarValue>)>> {
+        let choice = row
+            .get(1)
+            .ok_or_else(sql_error::invalid_row)?
+            .as_i64()
+            .map_err(scalar::Error::from)?
+            .ok_or_else(sql_error::invalid_row)?;
+        if choice == 0 {
+            return Ok(None);
+        }
+        let action = choice as usize - 1;
+        let exprs = self
+            .arms
+            .get(action)
+            .and_then(Option::as_ref)
+            .ok_or_else(sql_error::invalid_row)?;
+        let mut fields = Vec::with_capacity(exprs.len() + self.old_width.unwrap_or(1));
+        if self.old_width.is_none() {
+            fields.push(row[0].clone());
+        }
+        for expr in exprs {
+            fields.push(expr.evaluate_with_values(row, parameters, eval)?);
+        }
+        if let Some(width) = self.old_width {
+            let split = row
+                .len()
+                .checked_sub(width)
+                .ok_or_else(sql_error::invalid_row)?;
+            fields.extend_from_slice(&row[split..]);
+        }
+        Ok(Some((action, fields)))
     }
 }

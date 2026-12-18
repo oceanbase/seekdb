@@ -553,8 +553,8 @@ impl WritePlan {
             None
         };
         if let Some(capture) = capture {
-            // Slot zero is the hidden target locator, filled by WriteInput.
-            capture.extend(output.iter().skip(1).map(|entry| entry.expression.clone()));
+            // Heap locators and logical OLD images come from WriteInput.
+            capture.extend(output.iter().skip(key_width).map(|entry| entry.expression.clone()));
         }
         let join = if input.settings.explain_write {
             super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
@@ -1003,15 +1003,18 @@ impl Session {
         };
         let mut changed = 0;
         if let ActionRows::Matched(rows, modified) = rows {
-            let Target::Table(table) = destination else { return Err(sql_error::invalid_row()) };
-            let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
             changed = functions.evaluate(|eval| {
                 rows.iter().try_fold(0, |count, row| {
                     control.check()?;
-                    let changed = MergeRows::apply(Some(modified), table.oid(), &row.fields[..plan.key_width], || {
-                        let counts = plan.target.execute_joined(writer, table, &row.fields, captured, eval, control)
-                            .map_err(|error| crate::diagnostic::with_assignment_target(error, table))?;
-                        Ok(plan.target.affected(counts))
+                    let key = &row.fields[..plan.key_width];
+                    let changed = MergeRows::apply(Some(modified), destination.oid(), key, || {
+                        let input = MutationInput { source: Some(&row.fields), ..input };
+                        plan.execute(access, writer, destination, input, eval, control, None).map_err(|err| {
+                            match destination {
+                                Target::Table(table) => crate::diagnostic::with_assignment_target(err, table),
+                                Target::View(_) => err,
+                            }
+                        })
                     })?;
                     Ok(count + changed)
                 })

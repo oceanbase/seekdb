@@ -59,7 +59,6 @@ pub(super) enum ActionRows<'a> {
 
 pub(super) struct Candidate {
     action: usize,
-    position: [u8; 8],
     pub(super) fields: Vec<ScalarValue>,
 }
 
@@ -91,13 +90,14 @@ impl Session {
         access: &Access<'_>,
         control: ExecContext<'_>,
         pending: &mut DeferredChecks,
-        table: &catalog::Relation,
+        table: Option<&catalog::Relation>,
         actions: &[&mut WritePlan],
         matched: Option<&MatchedJoin>,
         parameters: &[ScalarValue],
     ) -> error::Result<Vec<Candidate>> {
         let mut retained = 0;
         let mut candidates = Vec::new();
+        let mut positions = Vec::new();
         for (branch, plan) in actions.iter().enumerate() {
             let shared = matched.filter(|join| join.arms[branch].is_some());
             let source = if let Some(join) = shared {
@@ -116,40 +116,24 @@ impl Session {
             functions.evaluate(|eval| {
                 for row in rows {
                     control.check()?;
-                    let locator = row
-                        .first()
-                        .ok_or_else(sql_error::invalid_row)?
-                        .as_i64()
-                        .map_err(scalar::Error::from)?
-                        .ok_or_else(sql_error::invalid_row)?;
                     let (action, fields) = if let Some(join) = shared {
-                        let choice = row[1]
-                            .as_i64()
-                            .map_err(scalar::Error::from)?
-                            .ok_or_else(sql_error::invalid_row)?;
-                        if choice == 0 {
+                        let Some(projected) = join.project(&row, parameters, eval)? else {
                             continue;
-                        }
-                        let action = choice as usize - 1;
-                        let exprs = join
-                            .arms
-                            .get(action)
-                            .and_then(Option::as_ref)
-                            .ok_or_else(sql_error::invalid_row)?;
-                        let mut fields = Vec::with_capacity(exprs.len() + 1);
-                        fields.push(row[0].clone());
-                        for expr in exprs {
-                            fields.push(expr.evaluate_with_values(&row, parameters, eval)?);
-                        }
-                        (action, fields)
+                        };
+                        projected
                     } else {
                         (branch, row)
                     };
-                    candidates.push(Candidate {
-                        action,
-                        position: row_store::key(locator),
-                        fields,
-                    });
+                    if table.is_some() {
+                        let locator = fields
+                            .first()
+                            .ok_or_else(sql_error::invalid_row)?
+                            .as_i64()
+                            .map_err(scalar::Error::from)?
+                            .ok_or_else(sql_error::invalid_row)?;
+                        positions.push(row_store::key(locator));
+                    }
+                    candidates.push(Candidate { action, fields });
                 }
                 Ok(())
             })?;
@@ -157,17 +141,22 @@ impl Session {
         }
         // An update that preserves the index keys can have a fresh physical
         // locator but retain its original heap scan position.
-        if !candidates.is_empty() && !table.indexes().is_empty() {
-            let mut keys: Vec<_> = candidates.iter().map(|row| row.position).collect();
-            access
-                .instance
-                .engine()
-                .heap_scan_positions(table.leaf()?.base.tablet, &mut keys);
-            for (row, position) in candidates.iter_mut().zip(keys) {
-                row.position = position;
+        if let Some(table) = table {
+            if !candidates.is_empty() && !table.indexes().is_empty() {
+                access
+                    .instance
+                    .engine()
+                    .heap_scan_positions(table.leaf()?.base.tablet, &mut positions);
+            }
+            if !positions.is_sorted() {
+                let mut ordered: Vec<_> = positions.into_iter().zip(candidates).collect();
+                ordered.sort_by_key(|(position, _)| *position);
+                candidates = ordered
+                    .into_iter()
+                    .map(|(_, candidate)| candidate)
+                    .collect();
             }
         }
-        candidates.sort_by_key(|row| row.position);
         Ok(candidates)
     }
 
@@ -196,25 +185,31 @@ impl Session {
         let mut actions: Vec<_> = std::iter::once(plan).chain(&mut rest).collect();
         let mut first = 0;
         let mut modified = MergeRows::default();
-        // Inheritance scans route by (relation, locator), and logical views
-        // have no physical locator. Retain those destinations' own routing.
-        if let Some(table) = relation.filter(|table| {
-            !table.is_partitioned()
-                && actions[0].children.is_empty()
-                && crate::rows::heap_locator(table).is_some()
-        }) {
+        // A plain heap interleaves matched and anti-join rows by physical
+        // position. A logical view keeps each joined image in input order.
+        let ordered = match relation {
+            Some(table) => {
+                !table.is_partitioned()
+                    && actions[0].children.is_empty()
+                    && crate::rows::heap_locator(table).is_some()
+            }
+            None => matched.is_some(),
+        };
+        if ordered {
             first = actions
                 .iter()
                 .take_while(|p| !matches!(p.target.kind, crate::WriteKind::Insert))
                 .count();
             if first != 0 {
-                events.bind(writer, table)?;
-                writer.prepare_references(self.instance.catalog()?, table)?;
+                if let Some(table) = relation {
+                    events.bind(writer, table)?;
+                    writer.prepare_references(self.instance.catalog()?, table)?;
+                }
                 let candidates = self.target_candidates(
                     access,
                     control,
                     pending,
-                    table,
+                    relation,
                     &actions[..first],
                     matched.as_deref(),
                     input.parameters,
