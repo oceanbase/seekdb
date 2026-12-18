@@ -132,6 +132,7 @@ settings! {
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
     PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
+    RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
@@ -366,6 +367,12 @@ impl Key {
                     old_order
                 });
             return Ok(Value::Text(Cow::Owned(format!("{style}, {order}"))));
+        }
+        if self == Self::RestrictNonsystemRelationKind && !text.trim().is_empty() {
+            let names = crate::session::parse_path(text).ok_or_else(invalid)?;
+            if !names.iter().all(|name| name.eq_ignore_ascii_case("view") || name.eq_ignore_ascii_case("foreign-table")) {
+                return Err(invalid());
+            }
         }
         if self == Self::SearchPath {
             crate::session::parse_path(text).ok_or_else(|| {

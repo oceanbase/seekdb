@@ -62,6 +62,7 @@ impl Access<'_> {
         };
         let (mut route, access) = self
             .locked_relation(name, RowExclusive, false, |relation| {
+                self.check_expansion(&relation)?;
                 if relation.oid() != source.id || relation.revision()? != source.version {
                     return Err(engine::TransactionError::Outcome(
                         error::transaction::Failure::StaleSchema,

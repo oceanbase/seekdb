@@ -145,6 +145,27 @@ impl Access<'_> {
         Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
     }
 
+    fn check_expansion(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<()> {
+        if relation.is_system() || !(relation.is_view() || relation.is_foreign_table()) {
+            return Ok(());
+        }
+        let Some(variables::Value::Text(kinds)) = self.settings
+            .and_then(|(_, settings)| settings.get(variables::Key::RestrictNonsystemRelationKind))
+        else { return Ok(()) };
+        let kind = if relation.is_view() { "view" } else { "foreign-table" };
+        if kinds.split(',').any(|name| name.trim().trim_matches('"').eq_ignore_ascii_case(kind)) {
+            let message = if relation.is_view() {
+                format!(r#"access to non-system view "{}" is restricted"#, relation.name().table)
+            } else {
+                "access to non-system foreign table is restricted".into()
+            };
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, message,
+            ).into());
+        }
+        Ok(())
+    }
+
     fn actor(&self) -> error::Result<Oid> {
         match self.settings {
             Some((_, settings)) => Ok(Oid(settings.current_role())),
@@ -397,6 +418,7 @@ impl Access<'_> {
         let mut actions = Vec::new();
         let mut views = Vec::new();
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
+            self.check_expansion(&relation)?;
             if relation.is_materialized_view() {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::WRONG_OBJECT_TYPE,
@@ -553,6 +575,7 @@ impl ReadCatalog for &Access<'_> {
         }
         let name = table_name(source)?;
         self.with_locked_snapshot(name, engine::ObjectLockMode::AccessShare, false, |r, snapshot| {
+            self.check_expansion(&r)?;
             checks.add(&r, self.actor()?, None)?;
             if let Some(view) = VirtualSource::resolve(&r) {
                 return Ok(ReadSource::Base(virtual_table(&r, view)?));
@@ -575,6 +598,7 @@ impl ReadCatalog for &Access<'_> {
             name: &reference.name,
         })?;
         self.with_locked_snapshot(name, engine::ObjectLockMode::AccessShare, false, |r, snapshot| {
+            self.check_expansion(&r)?;
             checks.add(&r, self.actor()?, via)?;
             if r.oid() != reference.id || r.revision()? != reference.version {
                 return Err(

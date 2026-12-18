@@ -633,6 +633,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.relispopulated != 0
     }
 
+    pub fn is_foreign_table(&self) -> bool {
+        self.class.relkind == "f"
+    }
+
     pub fn is_view(&self) -> bool {
         self.class.relkind == "v"
     }
