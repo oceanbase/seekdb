@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE old;
+CREATE ROLE dest;
+CREATE ROLE interim;
+CREATE ROLE unrelated;
+CREATE DATABASE moving OWNER old;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DATABASE moving OWNER TO interim;
+--switch waiter
+--send
+GRANT CREATE ON DATABASE moving TO dest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+ALTER ROLE unrelated CREATEDB;
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='moving';
+DROP DATABASE moving;
+DROP ROLE old, dest, interim, unrelated;

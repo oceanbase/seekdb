@@ -74,13 +74,7 @@ impl Writer<'_> {
     // copy of pg_database. Check the selected tuple's version after waiting,
     // even if a second update restored its original values.
     pub(super) fn lock_database_row(self, oid: Oid) -> Result<(), Error> {
-        use catalog_storage::RowLockResult;
-        let key = row_store::key(i64::from(oid));
-        match self.tx.lock_row(Database::DEF.tablet(GLOBAL), &key, self.read.snapshot.version())? {
-            RowLockResult::Locked => Ok(()),
-            RowLockResult::Updated => Err(Error::DatabaseUpdated),
-            RowLockResult::Deleted => Err(Error::DatabaseDeleted),
-        }
+        self.lock_catalog_row(Database::DEF.tablet(GLOBAL), oid)
     }
 
     // Both ALTER DATABASE and REASSIGN OWNED check the executor's CREATEDB

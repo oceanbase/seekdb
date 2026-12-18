@@ -236,6 +236,16 @@ pub(crate) struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    pub(crate) fn lock_catalog_row(self, tablet: TabletId, oid: Oid) -> Result<()> {
+        use catalog_storage::RowLockResult;
+        let key = row_store::key(i64::from(oid));
+        match self.tx.lock_row(tablet, &key, self.read.snapshot.version())? {
+            RowLockResult::Locked => Ok(()),
+            RowLockResult::Updated => Err(Error::TupleUpdated),
+            RowLockResult::Deleted => Err(Error::TupleDeleted),
+        }
+    }
+
     /// A descriptor embeds index and constraint names even when its
     /// owning table layout and pg_class tuple are unchanged.
     pub fn invalidate_relation(self, id: Oid) -> Result<()> {

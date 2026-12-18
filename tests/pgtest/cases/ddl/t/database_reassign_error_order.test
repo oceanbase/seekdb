@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE delegate;
+CREATE DATABASE moving OWNER donor;
+SET ROLE delegate;
+--error 42501
+REASSIGN OWNED BY donor TO absent_target;
+--error 42704
+REASSIGN OWNED BY donor, absent_source TO absent_target;
+RESET ROLE;
+GRANT donor TO delegate;
+SET ROLE delegate;
+--error 42704
+REASSIGN OWNED BY donor TO absent_target;
+RESET ROLE;
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='moving';
+DROP DATABASE moving;
+DROP ROLE donor, delegate;

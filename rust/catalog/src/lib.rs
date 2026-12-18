@@ -332,9 +332,9 @@ pub enum Error {
     #[error("database already exists")]
     DatabaseExists,
     #[error("tuple concurrently updated")]
-    DatabaseUpdated,
+    TupleUpdated,
     #[error("tuple concurrently deleted")]
-    DatabaseDeleted,
+    TupleDeleted,
     #[error("database does not exist")]
     DatabaseNotFound,
     #[error("role does not exist")]

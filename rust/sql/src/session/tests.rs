@@ -315,6 +315,63 @@ fn database_owner_commit_rejects_a_waiting_acl_writer() {
 }
 
 #[test]
+fn database_owner_ddl_reads_current_catalog_in_repeatable_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut reader = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut writer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE original", "CREATE ROLE interim", "CREATE ROLE dest",
+        "CREATE DATABASE moving OWNER original", "CREATE TABLE ordinary(i int PRIMARY KEY)",
+        "INSERT INTO ordinary VALUES (1)", "SET default_transaction_isolation='repeatable read'", "BEGIN"] {
+        query(&mut reader, sql).unwrap();
+    }
+    let old_rows = query(&mut reader, "SELECT i FROM ordinary ORDER BY i").unwrap();
+    query(&mut writer, "INSERT INTO ordinary VALUES (2)").unwrap();
+    query(&mut writer, "ALTER DATABASE moving OWNER TO interim").unwrap();
+    query(&mut reader, "ALTER DATABASE moving OWNER TO dest").unwrap();
+    assert_eq!(query(&mut reader, "SELECT i FROM ordinary ORDER BY i").unwrap(), old_rows);
+    query(&mut reader, "COMMIT").unwrap();
+    assert_eq!(query(&mut writer, "SELECT datdba FROM pg_database WHERE datname='moving'").unwrap(),
+        query(&mut writer, "SELECT oid FROM pg_roles WHERE rolname='dest'").unwrap());
+}
+
+#[test]
+fn altering_one_role_does_not_block_another_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut a = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut b = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE first_role", "CREATE ROLE second_role", "BEGIN", "ALTER ROLE first_role CREATEDB"] {
+        query(&mut a, sql).unwrap();
+    }
+    query(&mut b, "SET lock_timeout='1s'").unwrap();
+    query(&mut b, "ALTER ROLE second_role LOGIN").unwrap();
+    query(&mut a, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut b, "SELECT rolcanlogin FROM pg_roles WHERE rolname='second_role'").unwrap(),
+        query(&mut b, "SELECT true").unwrap());
+}
+
+#[test]
+fn reassign_owned_checks_all_sources_before_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut user = Session::new(instance.main, config, || false, 1);
+    for sql in ["CREATE ROLE donor", "CREATE ROLE delegate", "SET ROLE delegate"] {
+        query(&mut user, sql).unwrap();
+    }
+    for (sql, state) in [
+        ("REASSIGN OWNED BY donor TO absent", sql_error::SqlState::INSUFFICIENT_PRIVILEGE),
+        ("REASSIGN OWNED BY donor, absent_source TO absent", sql_error::SqlState::UNDEFINED_OBJECT),
+    ] {
+        let err = query(&mut user, sql).unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, state);
+    }
+}
+
+#[test]
 fn failed_statement_does_not_publish_partial_writes() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

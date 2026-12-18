@@ -119,7 +119,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
@@ -134,13 +133,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         // under the same name must never substitute a different role.
         let snapshot = self.storage.view()?;
         let before = self.catalog.resolver(snapshot.as_ref());
-        let ids = roles.iter().copied().chain([to])
-            .map(|name| before.role_id(name))
-            .collect::<Result<Vec<_>, _>>()?;
+        let ids = before.reassign_role_ids(self.actor, roles, to)?;
         self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| {
             let current = catalog.resolver();
-            for (name, id) in roles.iter().copied().chain([to]).zip(ids) {
+for (name, id) in roles.iter().copied().chain([to]).zip(ids) {
                 if current.role_id(name)? != id {
                     return Err(catalog::Error::MissingMember("role", name.into()).into());
                 }

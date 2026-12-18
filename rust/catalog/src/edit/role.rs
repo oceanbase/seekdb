@@ -102,6 +102,10 @@ impl ClusterEdit<'_> {
         if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
             return Err(Error::PermissionDenied("alter role"));
         }
+        // Protect this role against DROP while updating its attributes. An
+        // unrelated role or database catalog writer need not finish first.
+        self.lock_role(before.oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        w.lock_catalog_row(Role::DEF.tablet(GLOBAL), before.oid)?;
         let mut after = before.clone();
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();

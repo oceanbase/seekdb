@@ -99,6 +99,16 @@ impl Writer<'_> {
     }
 }
 
+impl Reader<'_> {
+    pub(crate) fn check_owned_source(self, actor: Oid, source: Oid, name: &str, action: &str) -> Result<(), Error> {
+        if !self.role_privilege(actor, source, "USAGE")? {
+            return Err(Error::RolePermission(format!("{action} objects"),
+                format!(r#"Only roles with privileges of role "{name}" may {action} objects owned by it."#)));
+        }
+        Ok(())
+    }
+}
+
 impl CatalogEdit<'_> {
     pub fn prepare_drop_owned(&self, names: &[&str]) -> Result<Vec<ObjectAddress>, Error> {
         self.edit_owned(names, None)
@@ -117,15 +127,7 @@ impl CatalogEdit<'_> {
         let mut sources = BTreeSet::new();
         for &name in names {
             let id = read.role_id(name)?;
-            if !read.role_privilege(self.actor, id, "USAGE")? {
-                let action = if to.is_some() { "reassign" } else { "drop" };
-                return Err(Error::RolePermission(
-                    format!("{action} objects"),
-                    format!(
-                        r#"Only roles with privileges of role "{name}" may {action} objects owned by it."#
-                    ),
-                ));
-            }
+            read.check_owned_source(self.actor, id, name, if to.is_some() { "reassign" } else { "drop" })?;
             sources.insert(id);
         }
         let target = if let Some(name) = to {

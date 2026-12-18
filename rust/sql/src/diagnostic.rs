@@ -206,7 +206,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
             Catalog::DatabaseExists => Some(SqlState::DUPLICATE_DATABASE),
-            Catalog::DatabaseUpdated | Catalog::DatabaseDeleted => Some(SqlState::INTERNAL_ERROR),
+            Catalog::TupleUpdated | Catalog::TupleDeleted => Some(SqlState::INTERNAL_ERROR),
             Catalog::DatabaseNotFound => Some(SqlState::INVALID_CATALOG_NAME),
             Catalog::IdExhausted => Some(SqlState::PROGRAM_LIMIT_EXCEEDED),
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
