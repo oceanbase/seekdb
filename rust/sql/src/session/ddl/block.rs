@@ -428,7 +428,7 @@ impl Session {
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
-            let control = self.block_control(owner, std::time::Instant::now())?;
+            let control = self.nested_control(owner, std::time::Instant::now())?;
             self.block_depth.set(depth + 1);
             let result = self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)));
             self.block_depth.set(depth);
@@ -800,7 +800,7 @@ impl Session {
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
         while let Some(step) = stack.pop() {
-            let control = self.block_control(tx, started)?;
+            let control = self.nested_control(tx, started)?;
             let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations);
             let access = self.access_for(Some(tx), None)?;
             let resolver = access.resolver()?;

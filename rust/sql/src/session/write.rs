@@ -823,7 +823,7 @@ impl Session {
         }
     }
 
-    pub(super) fn block_control(
+    pub(crate) fn nested_control(
         &self, tx: &engine::Transaction, started: Instant,
     ) -> error::Result<ExecContext<'static>> {
         self.write_control(&self.write_deadlines(tx, started))
@@ -1258,10 +1258,9 @@ impl Session {
         })();
 
         if implicit && result.is_ok() {
-            let pending = std::mem::take(&mut self.deferred);
-            if let Err(error) = pending.validate(self, &instance, &txn, self.search_path())
-                .and_then(|()| self.drop_temporary_tables(&txn, &pending.drop_on_commit))
-            {
+            let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
+            self.deferred = Default::default();
+            if let Err(error) = ready.and_then(|drops| self.drop_temporary_tables(&txn, &drops)) {
                 let _ = engine.abort(&txn);
                 return Err(error);
             }

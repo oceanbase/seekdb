@@ -1020,7 +1020,8 @@ impl Session {
             })?;
             if implicit {
                 if let Some(tx) = access.owner {
-                    checks.borrow().validate(session, &session.instance, tx, session.search_path())?;
+                    let drops = checks.borrow().validate(session, &session.instance, tx, session.search_path())?;
+                    session.drop_temporary_tables(tx, &drops)?;
                 }
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
@@ -1325,10 +1326,12 @@ impl Session {
                 "SET CONSTRAINTS can only be used in transaction blocks".into()));
             return Ok(());
         };
-        if !deferred {
-            self.deferred.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref())?;
-        }
         self.deferred.set_mode(selected.as_ref(), deferred);
+        if !deferred {
+            let generated = self.deferred.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref())?;
+            self.deferred.mark_drained(selected.as_ref());
+            self.deferred.append(generated);
+        }
         Ok(())
     }
 
@@ -1460,14 +1463,14 @@ impl Session {
         let engine = &self.instance.engine;
         if let Some(tx) = self.active.take() {
             self.cursors.clear();
-            let pending = std::mem::take(&mut self.deferred);
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(self, &self.instance, &tx, self.search_path())
-                    .and_then(|()| self.drop_temporary_tables(&tx, &pending.drop_on_commit))
+                self.deferred.validate(self, &self.instance, &tx, self.search_path())
+                    .and_then(|drops| self.drop_temporary_tables(&tx, &drops))
                     .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
             };
+            self.deferred = Default::default();
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
