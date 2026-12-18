@@ -16,6 +16,47 @@ use super::*;
 use crate::rule::InsertAction;
 
 impl CatalogEdit<'_> {
+    pub fn stage_view_rule(
+        &self, view: TableName<'_>, name: &str, target: TableName<'_>, action: crate::ViewRule,
+    ) -> Result<(), Error> {
+        check_name(name)?;
+        let owner = self.lock_definition(view, &["v"], catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let dest = self.lock_definition(target, &["r"], catalog_storage::ObjectLockMode::RowExclusive)?;
+        let w = self.writer();
+        if dest.oid != action.target || dest.oid < Oid(crate::FIRST)
+            || owner.relpersistence != "t" && dest.relpersistence == "t" {
+            return Err(Error::UnsupportedView);
+        }
+        let event = match action.event {
+            crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
+            crate::TriggerEvent::Delete => "4", _ => return Err(Error::UnsupportedView),
+        };
+        for old in w.read.children::<Rewrite>(Oid(2693), owner.oid)? {
+            if old.rulename == name { return Err(Error::RuleExists(name.into(), view.table.into())); }
+            if old.ev_type == event { return Err(Error::UnsupportedView); }
+        }
+        let dest_fields = w.read.attributes(dest.oid)?;
+        let field = |id: u64| dest_fields.iter().find(|a| a.attisdropped == 0 && a._id as u64 == id)
+            .map(|a| a.attnum).ok_or(Error::InvalidCatalog);
+        let key = if let Some((id, old)) = action.key { Some((field(id)?, old.try_into()?)) } else { None };
+        let mut refs = query::codec::References::default();
+        let (ids, fields): (Vec<_>, _) = action.assignments.into_iter().unzip();
+        let attributes = ids.into_iter().map(field).collect::<Result<Vec<_>, Error>>()?;
+        let values = crate::expression::store_expressions(&w.read.resolver(), owner.oid, fields, &mut refs)?;
+        let condition = crate::expression::store_expressions(&w.read.resolver(), owner.oid,
+            action.condition.into_iter().collect(), &mut refs)?;
+        self.lock_references(&refs)?;
+        let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, values, output: action.output };
+        let json = serde_json::to_string(&stored).map_err(|_| Error::InvalidCatalog)?;
+        let rule = Rewrite {
+            oid: w.oid()?, rulename: name.into(), ev_class: owner.oid, ev_type: event.into(),
+            ev_enabled: "O".into(), is_instead: action.instead.into(),
+            ev_qual: condition.unwrap_or_else(|| "<>".into()), ev_action: format!("VIEW {json}"),
+        };
+        let (_, deps) = crate::rule::StoredViewRule::load(w.read, &rule)?;
+        self.publish_rule(owner, rule, deps)
+    }
+
     pub fn stage_row_rule(
         &self, view: TableName<'_>, name: &str, target: Option<TableName<'_>>,
         update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,

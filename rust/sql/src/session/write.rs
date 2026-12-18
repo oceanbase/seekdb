@@ -516,7 +516,14 @@ impl WritePlan {
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 {
-                return self.target.execute(writer, table, parameters, eval, control);
+                let result = self.target.execute(writer, table, parameters, eval, control)?;
+                for (target, operation) in &self.target.also {
+                    let mut nested = writer.nested();
+                    nested.prepare_references(access.instance.catalog()?, target)?;
+                    executor::execute_write(operation, parameters, &mut nested.direct(), target, eval, control)?;
+                    writer.session.finish_writes(access, &mut nested, &mut writer.trigger_checks)?;
+                }
+                return Ok(result);
             }
             let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
             let (mutation, captured) = parameters.split_at(split);
@@ -881,7 +888,22 @@ impl Session {
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
                     if output.images {
-                        let flags = slot + 2 + table.codec().columns().len() * 2;
+                        let width = table.codec().columns().len();
+                        let flags = slot + 2 + width * 2;
+                        if matches!(action, catalog::TriggerEvent::Update) {
+                            if let Some(rule) = plan.target.views.iter().find_map(|view| view.rule.as_ref()) {
+                                let old = slot + 2;
+                                let new = old + width;
+                                let (src, dest) = match rule.output {
+                                    catalog::RuleOutput::New => (new, old),
+                                    catalog::RuleOutput::Old => (old, new),
+                                    _ => (old, old),
+                                };
+                                if src != dest {
+                                    for i in 0..width { values[dest+i] = values[src+i].clone(); }
+                                }
+                            }
+                        }
                         let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
                         values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));

@@ -752,6 +752,10 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
             }
+            ViewRule(rule) => {
+                self.create_view_rule(ddl, rule)?;
+                "CREATE RULE"
+            }
             Rule { update, view, name, target, if_exists, values, row_rule, delete_column } => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());

@@ -2325,6 +2325,16 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
+    pub fn view_rule(&self) -> Option<ViewRuleSyntax<'_>> {
+        let [view, action, condition, output] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgViewRule).then(|| ViewRuleSyntax {
+            name: self.as_text(), view: TableNameSyntax::from_relation(view),
+            instead: self.value != 0, action,
+            condition: (condition.kind != Kind::Missing).then_some(condition),
+            output: (output.kind != Kind::Missing).then_some(output),
+        })
+    }
+
     pub fn delete_rule_column(&self) -> Option<&[u8]> {
         (self.kind == Kind::PgRule && self.value & 16 != 0).then(|| self.children[2].as_text())
     }
@@ -3032,4 +3042,13 @@ pub enum RangeOption<'a> {
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),
+}
+
+pub struct ViewRuleSyntax<'a> {
+    pub name: &'a [u8],
+    pub view: TableNameSyntax<'a>,
+    pub instead: bool,
+    pub action: &'a Node,
+    pub condition: Option<&'a Node>,
+    pub output: Option<&'a Node>,
 }

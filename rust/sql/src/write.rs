@@ -57,6 +57,7 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
+    pub(crate) also: Vec<(catalog::Relation, WriteOperation)>,
     pub(crate) delete_key: Option<DeleteKey>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
@@ -123,9 +124,11 @@ pub(crate) fn prepare_action<T>(
     }
     let mut checks = view::ViewChecks::default();
     let mut visibility = conflict.then(view::ViewChecks::default);
+    let mut also = Vec::new();
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
         let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
+        if let Some(extra) = view.compile_also(resolver, &bound)? { also.push(extra); }
         view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
     }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
@@ -154,18 +157,9 @@ pub(crate) fn prepare_action<T>(
     }
     let delete_key = DeleteKey::bind(&bound);
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
-    // Lowering instantiates only defaults that a VALUES row or an explicit
-    // DEFAULT assignment actually uses. An overridden default needs no grant.
-    for column in &table.columns {
-        if let ColumnDefault::Expression { value, program } = &column.default {
-            if program.get().is_some() {
-                for oid in value.called_functions() {
-                    resolver.require_execute(oid)?;
-                }
-            }
-        }
-    }
+    check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
+        also,
         delete_key,
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
@@ -177,6 +171,21 @@ pub(crate) fn prepare_action<T>(
         operation,
         parameter_types,
     })
+}
+
+fn check_default_privileges(resolver: catalog::Resolver<'_, '_>, columns: &[WriteColumn]) -> error::Result<()> {
+    // Lowering instantiates only defaults that a VALUES row or an explicit
+    // DEFAULT assignment actually uses. An overridden default needs no grant.
+    for column in columns {
+        if let ColumnDefault::Expression { value, program } = &column.default {
+            if program.get().is_some() {
+                for oid in value.called_functions() {
+                    resolver.require_execute(oid)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn duplicate_assignment(table: &Table, id: u64) -> error::Error {

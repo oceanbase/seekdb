@@ -3346,6 +3346,27 @@ peg::parser! {
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
+              kw("to") view:relation_name() condition:(kw("where") expr:expr(0) {expr})?
+              kw("do") instead:(kw("instead") {true} / kw("also")? {false})
+              action:(update() / insert() / delete())
+              output:(kw("returning") value:(star() / expr(0)) {value})? {?
+                if action.kind != event || (!instead && (event != Kind::Insert || action.simple_insert_target()
+                    .is_none_or(|(_, columns)| columns.is_empty()))) {
+                    return Err("rule action");
+                }
+                if event == Kind::Insert && output.is_none() && condition.is_none() {
+                    // Complete NEW row and recursive rules have their own grammar.
+                    if action.insert_value_rows().is_none_or(|mut rows| rows.any(|row|
+                        row.iter().any(|field| field.wildcard_path().is_some())))
+                        || action.simple_insert_target().is_some_and(|(table, _)| table.name.as_text() == view.last().unwrap().text.as_bytes()) {
+                        return Err("row rule");
+                    }
+                }
+                Ok(Node::new(Kind::PgViewRule, vec![Node::relation(view)?, action,
+                    Node::optional(condition), Node::optional(output)]).text(name.text).value(instead.into()))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?
               kw("delete") kw("from") target:relation_name() kw("where") column:name() "=" _ rhs:expr(0) {?
                 if column.len() > 2 || (column.len() == 2 && column[0].text != target.last().unwrap().text) {

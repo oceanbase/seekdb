@@ -53,6 +53,64 @@ impl<'s> Resolver<'s, '_> {
             let ns = self.reader.require::<Namespace>(owner.relnamespace)?;
             format!("{}.{}", quote(ns.nspname), quote(owner.relname))
         };
+        if rule.ev_action.starts_with("VIEW ") {
+            use crate::{RuleOutput, TriggerEvent};
+            let (action, _) = crate::rule::StoredViewRule::load(self.reader, &rule)?;
+            let relation = self.relation_label(action.target)?.ok_or(Error::InvalidCatalog)?;
+            let source = self.reader.attributes(owner.oid)?;
+            let fields = self.reader.attributes(action.target)?;
+            let dest = |id: u64| fields.iter().find(|field| field._id as u64 == id)
+                .map(|f| quote(f.attname.clone())).ok_or(Error::InvalidCatalog);
+            let render = |expr: &Expr, image: &str| {
+                let names = source.iter().map(|field| {
+                    (field.attnum as u64, format!("{image}.{}", quote(field.attname.clone())))
+                }).collect();
+                let mut definition = Definition::new(self, Some(&names));
+                definition.show_operators = true;
+                definition.expr(expr)
+            };
+            let event = match action.event {
+                TriggerEvent::Insert => "INSERT", TriggerEvent::Update => "UPDATE",
+                TriggerEvent::Delete => "DELETE", _ => return Err(Error::InvalidCatalog),
+            };
+            let mut sql = format!("CREATE RULE {} AS\n    ON {event} TO {target}", quote(rule.rulename));
+            if let Some(expr) = &action.condition {
+                let image = if matches!(action.event, TriggerEvent::Insert) { "new" } else { "old" };
+                sql.push_str(&format!("\n   WHERE {}", render(expr, image)?));
+            }
+            sql.push_str(if action.instead { " DO INSTEAD  " } else { " DO  " });
+            let mut names = Vec::new();
+            let mut values = Vec::new();
+            for (id, expr) in &action.assignments {
+                names.push(dest(*id)?);
+                values.push(render(expr, "new")?);
+            }
+            match action.event {
+                TriggerEvent::Insert => sql.push_str(&format!("INSERT INTO {relation} ({})\n  VALUES ({})",
+                    names.join(", "), values.join(", "))),
+                TriggerEvent::Update => {
+                    let set = names.into_iter().zip(values).map(|(name, value)| format!("{name} = {value}"))
+                        .collect::<Vec<_>>().join(", ");
+                    sql.push_str(&format!("UPDATE {relation} SET {set}"));
+                }
+                TriggerEvent::Delete => sql.push_str(&format!("DELETE FROM {relation}")),
+                _ => return Err(Error::InvalidCatalog),
+            }
+            if let Some((id, old)) = action.key {
+                let attr = source.iter().find(|a| a.attnum as u64 == old).ok_or(Error::InvalidCatalog)?;
+                sql.push_str(&format!("\n  WHERE {relation}.{} = old.{}", dest(id)?, quote(attr.attname.clone())));
+            }
+            if action.output != RuleOutput::None {
+                let image = match action.output {
+                    RuleOutput::Old => "old", RuleOutput::New => "new", _ => relation.as_str(),
+                };
+                let columns = fields.iter().filter(|a| a.attisdropped == 0)
+                    .map(|a| format!("{image}.{}", quote(a.attname.clone()))).collect::<Vec<_>>();
+                sql.push_str(&format!("\n  RETURNING {}", columns.join(",\n    ")));
+            }
+            sql.push(';');
+            return Ok(Some(sql));
+        }
         if rule.ev_action.starts_with("ROW ") {
             let (action, _) = crate::rule::StoredRowRule::load(self.reader, &rule)?;
             let event = match rule.ev_type.as_str() { "4" => "DELETE", "2" => "UPDATE", _ => "INSERT" };

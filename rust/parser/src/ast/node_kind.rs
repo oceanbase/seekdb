@@ -383,6 +383,7 @@ pub enum NodeKind {
     PgCloseCursor,
     PgCurrentOf,
     PgRule,
+    PgViewRule,
     PgSupportCreate,
     PgSupportMove,
     PgSupportDrop,

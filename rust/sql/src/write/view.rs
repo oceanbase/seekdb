@@ -27,6 +27,8 @@ pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
 /// numbers can we replace them with columns of the immediate source.
 pub(crate) struct WriteView {
     command: ViewCommand,
+    pub rule: Option<catalog::ViewRule>,
+    pub(crate) also: Option<catalog::Relation>,
     name: String,
     check: Option<catalog::ViewCheckOption>,
     pub metadata: Table,
@@ -99,6 +101,7 @@ impl WriteView {
         command: ViewCommand,
         mapping: catalog::ViewMapping,
         access: Option<catalog::ColumnAccess>,
+        rule: Option<catalog::ViewRule>,
     ) -> error::Result<Self> {
         let metadata = crate::rows::view_metadata(view)?;
         if metadata.columns.len() != mapping.columns.len() {
@@ -115,6 +118,8 @@ impl WriteView {
         };
         Ok(Self {
             command,
+            rule,
+            also: None,
             name: view.name().table.into(),
             check: view.view_check_option(),
             metadata,
@@ -187,6 +192,57 @@ impl WriteView {
         }
     }
 
+    fn rule_assignments(
+        &self, action: &catalog::ViewRule, destination: &Table, row: &[Assignment],
+        insert: bool, calls: &mut BTreeSet<catalog::Oid>,
+    ) -> error::Result<Vec<Assignment>> {
+        // NEW contains the submitted value, the view default, or NULL
+        // on INSERT. An unchanged UPDATE field comes from the OLD image.
+        let mut result = Vec::new();
+        for (id, expr) in &action.assignments {
+            let column = destination.columns.iter().find(|c| c.id == *id)
+                .ok_or(catalog::Error::InvalidCatalog)?;
+            let mut expr = expr.clone();
+            let mut invalid = false;
+            expr.substitute_columns(&mut |var, level| {
+                let id = var.catalog_id()?.0;
+                if level != 0 || var.relation.0 != 0 { invalid = true; return None; }
+                match row.iter().find(|a| a.column.0 == id).map(|a| &a.value) {
+                    Some(AssignmentValue::Scalar(expr)) => Some(expr.clone()),
+                    Some(AssignmentValue::Default) | None if insert => Some(self.defaults.iter()
+                        .find(|(slot, _)| self.metadata.columns[*slot].id == id)
+                        .map_or(Expr::Null, |(_, default)| default.clone())),
+                    Some(AssignmentValue::Default) => Some(Expr::Null),
+                    None => Some(self.mapping.columns.get(id as usize - 1)?.expression.clone()),
+                    _ => { invalid = true; None }
+                }
+            });
+            if invalid { return Err(sql_error::unsupported()); }
+            calls.extend(expr.called_functions());
+            result.push(Assignment { column: CatalogColumnId(*id),
+                target_type: column.column_type.sql_type.clone(), value: AssignmentValue::Scalar(expr) });
+        }
+        Ok(result)
+    }
+
+    pub(super) fn compile_also(
+        &self, resolver: catalog::Resolver<'_, '_>, write: &BoundWrite,
+    ) -> error::Result<Option<(catalog::Relation, super::WriteOperation)>> {
+        let Some(table) = &self.also else { return Ok(None) };
+        let action = self.rule.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let BoundWrite::Insert { rows, .. } = write else { return Err(sql_error::unsupported()) };
+        let metadata = table.metadata();
+        let mut calls = BTreeSet::new();
+        let rows = rows.iter().map(|row| self.rule_assignments(action, &metadata, row, true, &mut calls))
+            .collect::<error::Result<Vec<_>>>()?;
+        for oid in calls { resolver.require_execute(oid)?; }
+        let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
+        let columns = crate::rows::write_columns(table);
+        let plan = codegen::plan_write(write, &columns)?;
+        super::check_default_privileges(resolver, &columns)?;
+        Ok(Some((table.clone(), plan.operation)))
+    }
+
     fn assignments(
         &self,
         destination: &Table,
@@ -210,6 +266,10 @@ impl WriteView {
             calls.extend(expr.called_functions());
         }
 
+        if let Some(action) = self.rule.as_ref().filter(|a| a.instead) {
+            *row = self.rule_assignments(action, destination, row, insert, calls)?;
+            return Ok(());
+        }
         let mut assigned = BTreeSet::new();
         for assignment in row {
             let id = self.target(assignment.column.0, insert)?;
@@ -288,7 +348,10 @@ impl WriteView {
         if invalid {
             return Err(sql_error::unsupported());
         }
-        if !matches!(write, BoundWrite::Delete { .. }) {
+        if self.rule.as_ref().is_some_and(|a| a.instead) {
+            checks.pending.clear();
+            checks.cascade = false;
+        } else if !matches!(write, BoundWrite::Delete { .. }) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
             if (checks.cascade || self.check.is_some()) && !self.mapping.filter.is_empty() {
                 let conditions = self
@@ -321,6 +384,11 @@ impl WriteView {
                     visibility.pending.push((self.name.clone(), conditions));
                 } else {
                     filter.splice(..0, self.mapping.filter.iter().cloned());
+                }
+                if let Some((_, old)) = self.rule.as_ref().and_then(|a| a.key) {
+                    let operand = self.mapping.columns.get(old as usize - 1)
+                        .ok_or(catalog::Error::InvalidCatalog)?.expression.clone();
+                    filter.push(query::Predicate::NullTest { operand, negated: true });
                 }
                 if let BoundWrite::Update { assignments, .. } = write {
                     self.assignments(destination, assignments, false, &mut calls)?;

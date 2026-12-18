@@ -448,6 +448,9 @@ impl Access<'_> {
                     format!(r#"cannot change materialized view "{}""#, name.table),
                 ).into());
             }
+            if command == crate::write::ViewCommand::Merge && relation.has_write_rules()? {
+                return Err(views::merge_rules(name.table));
+            }
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
@@ -495,32 +498,7 @@ impl Access<'_> {
         {
             return Err(sql_error::unsupported());
         }
-        let mut columns: Vec<_> = table
-            .codec()
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(slot, column)| WriteColumn {
-                primary: slot == table.codec().primary_slot(),
-
-                id: column.id,
-                sql_type:column.column_type.sql_type.clone(),
-                default: match table.default_expression(slot) {
-                    None if let Some((always, _)) = table.identity_sequence(slot) => {
-                        ColumnDefault::Identity { always }
-                    }
-                    Some(value) => ColumnDefault::Expression {
-                        value,
-                        program: Default::default(),
-                    },
-                    None => table
-                        .codec()
-                        .default_value(slot)
-                        .cloned()
-                        .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
-                },
-            })
-            .collect();
+        let mut columns = write_columns(&table);
         let mut catalog = table.metadata();
         let via_view = projection.is_some() || !views.is_empty();
         if let Some((schema, fields)) = projection {
@@ -557,6 +535,34 @@ impl Access<'_> {
             columns,
         })
     }
+}
+
+pub(crate) fn write_columns(table: &Relation) -> Vec<WriteColumn> {
+    table
+        .codec()
+        .columns()
+        .iter()
+        .enumerate()
+        .map(|(slot, column)| WriteColumn {
+            primary: slot == table.codec().primary_slot(),
+            id: column.id,
+            sql_type:column.column_type.sql_type.clone(),
+            default: match table.default_expression(slot) {
+                None if let Some((always, _)) = table.identity_sequence(slot) => {
+                    ColumnDefault::Identity { always }
+                }
+                Some(value) => ColumnDefault::Expression {
+                    value,
+                    program: Default::default(),
+                },
+                None => table
+                    .codec()
+                    .default_value(slot)
+                    .cloned()
+                    .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
+            },
+        })
+        .collect()
 }
 
 pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {

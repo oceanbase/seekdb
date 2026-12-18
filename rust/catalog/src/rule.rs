@@ -60,6 +60,84 @@ pub struct InsertField {
     pub default: Option<query::Expr>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RuleOutput { None, Row, Old, New }
+
+/// A row-preserving view action. The key equates a destination attribute
+/// to an OLD attribute. Assignments are expressed over NEW.
+pub struct ViewRule {
+    pub event: TriggerEvent,
+    pub instead: bool,
+    pub target: Oid,
+    pub key: Option<(u64, u64)>,
+    pub assignments: Vec<(u64, query::Expr)>,
+    pub condition: Option<query::Expr>,
+    pub output: RuleOutput,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredViewRule {
+    pub target: Oid,
+    pub key: Option<(i64, i64)>,
+    pub attributes: Vec<i64>,
+    pub values: Option<String>,
+    pub output: RuleOutput,
+}
+
+impl StoredViewRule {
+    pub(crate) fn load(reader: Reader<'_>, rule: &Rewrite) -> Result<(ViewRule, Vec<DependencyEdge>)> {
+        let data = rule.ev_action.strip_prefix("VIEW ").ok_or(Error::InvalidCatalog)?;
+        let stored: Self = serde_json::from_str(data).map_err(|_| Error::InvalidCatalog)?;
+        let event = match rule.ev_type.as_str() {
+            "2" => TriggerEvent::Update, "3" => TriggerEvent::Insert, "4" => TriggerEvent::Delete,
+            _ => return Err(Error::InvalidCatalog),
+        };
+        let mut refs = query::codec::References::default();
+        let mut read = |code: &str| -> Result<Vec<query::Expr>> {
+            let (fields, used) = crate::expression::load_expressions(&reader.resolver(), rule.ev_class, code)?;
+            refs.merge(used);
+            Ok(fields)
+        };
+        let condition = if rule.ev_qual == "<>" { None } else {
+            let mut fields = read(&rule.ev_qual)?;
+            if fields.len() != 1 || fields[0].sql_type() != Some(Oid::BOOL.sql_type()) {
+                return Err(Error::InvalidCatalog);
+            }
+            fields.pop()
+        };
+        let fields = stored.values.as_deref().map(read).transpose()?.unwrap_or_default();
+        if fields.len() != stored.attributes.len()
+            || matches!(event, TriggerEvent::Delete) != fields.is_empty()
+            || matches!(event, TriggerEvent::Insert) != stored.key.is_none()
+        { return Err(Error::InvalidCatalog); }
+        let field = |number: i64| -> Result<u64> {
+            let attr = reader.require::<Attribute>((i64::from(stored.target) << 16) | number)?;
+            if attr.attisdropped != 0 { return Err(Error::InvalidCatalog); }
+            Ok(attr._id.try_into()?)
+        };
+        let mut assignments = Vec::new();
+        for (&num, expr) in stored.attributes.iter().zip(fields) {
+            assignments.push((field(num)?, expr));
+        }
+        let mut attributes = stored.attributes;
+        let key = if let Some((num, old)) = stored.key {
+            if !attributes.contains(&num) { attributes.push(num); }
+            Some((field(num)?, old.try_into()?))
+        } else { None };
+        let mut deps = InsertAction { target: stored.target, attributes, values: None }.dependencies(rule, &refs)?;
+        if let Some((_, old)) = stored.key {
+            let edge = DependencyEdge {
+                dependent: ObjectAddress::rule(rule.oid),
+                referenced: ObjectAddress::column(rule.ev_class, old)?,
+                kind: DependencyKind::Normal,
+            };
+            if !deps.contains(&edge) { deps.push(edge); }
+        }
+        Ok((ViewRule { event, target: stored.target, instead: rule.is_instead != 0,
+            key, assignments, condition, output: stored.output }, deps))
+    }
+}
+
 pub(crate) struct InsertAction {
     pub target: Oid,
     pub attributes: Vec<i64>,

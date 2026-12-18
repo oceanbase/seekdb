@@ -38,6 +38,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
     }
 
+    pub fn create_view_rule(
+        &self, view: TableName<'_>, name: &str, target: TableName<'_>, action: catalog::ViewRule,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_view_rule(view, name, target, action)?))
+    }
+
     pub fn create_row_rule(
         &self, owner: TableName<'_>, name: &str, target: Option<TableName<'_>>,
         update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,

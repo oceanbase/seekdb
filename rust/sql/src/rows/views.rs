@@ -42,6 +42,13 @@ pub(super) fn privilege(kind: &WriteKind) -> Privileges {
     }
 }
 
+pub(super) fn merge_rules(name: &str) -> error::Error {
+    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+        format!(r#"cannot execute MERGE on relation "{name}""#));
+    report.detail = Some("MERGE is not supported for relations with rules.".into());
+    report.into()
+}
+
 impl Access<'_> {
     pub(super) fn writable_view(
         &self,
@@ -55,7 +62,39 @@ impl Access<'_> {
             return Err(sql_error::unsupported());
         }
         let denied = |why| WriteView::denied(view.name().table, kind, why, command);
-        let mapping = catalog::ViewMapping::analyze(view.view_query()?).map_err(denied)?;
+        if depth != 0 && command == ViewCommand::Merge && view.has_write_rules()? {
+            return Err(merge_rules(view.name().table));
+        }
+        let event = match kind {
+            WriteKind::Insert => catalog::TriggerEvent::Insert,
+            WriteKind::Update => catalog::TriggerEvent::Update,
+            WriteKind::Delete => catalog::TriggerEvent::Delete,
+        };
+        let rule = view.view_rule(event)?;
+        let mut query = view.view_query()?;
+        if let Some(action) = rule.as_ref().filter(|a| a.instead) {
+            if action.condition.is_some() {
+                return Err(denied("Views with conditional DO INSTEAD rules are not automatically updatable."));
+            }
+            // An explicit rule may target an otherwise read-only projection.
+            // OFFSET 0 does not change which OLD rows can match its key.
+            if let Some(limit) = &query.limit {
+                if limit.count.is_none() && limit.offset.as_ref().is_some_and(|offset|
+                    crate::select::constant_value(&offset.expression).and_then(|v| v.as_i64().ok().flatten()) == Some(0))
+                {
+                    query.limit = None;
+                }
+            }
+        }
+        let mapping = catalog::ViewMapping::analyze(query).map_err(denied)?;
+        if let Some(action) = rule.as_ref().filter(|a| a.instead) {
+            if action.target != mapping.source.id { return Err(sql_error::unsupported()); }
+            if let Some((target, source)) = action.key {
+                if mapping.columns.get(source as usize - 1).and_then(|c| c.target.ok()) != Some(target) {
+                    return Err(sql_error::unsupported());
+                }
+            }
+        }
         if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
             return Err(denied(catalog::ViewMapping::NO_COLUMNS));
         }
@@ -104,9 +143,15 @@ impl Access<'_> {
             })?
             .ok_or(catalog::Error::TableNotFound)?;
 
-        route
-            .views
-            .push(WriteView::new(&view, kind, command, mapping, access)?);
+        let also = rule.as_ref().filter(|rule| !rule.instead).map(|rule| {
+            if rule.condition.is_some() || rule.output != catalog::RuleOutput::None {
+                return Err(sql_error::unsupported());
+            }
+            self.rule_target(&view.view_rule_target(rule)?, false)
+        }).transpose()?;
+        let mut layer = WriteView::new(&view, kind, command, mapping, access, rule)?;
+        layer.also = also;
+        route.views.push(layer);
         if !matches!(kind, WriteKind::Update) {
             return Ok(route);
         }

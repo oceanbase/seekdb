@@ -62,6 +62,7 @@ pub(crate) enum DdlStatement<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
+    ViewRule(parser::ViewRuleSyntax<'sql>),
     Rule {
         row_rule: bool,
         delete_column: Option<&'sql str>,
@@ -386,6 +387,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop => {
             DdlStatement::Support(node.support_object().ok_or_else(sql_error::syntax)?)
         }
+        NodeKind::PgViewRule => DdlStatement::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),
         NodeKind::PgRule => {
             fn table(t: TableNameSyntax<'_>) -> TableReference<'_> {
                 TableReference { schema: t.schema.map(Node::as_text), name: t.table.as_text() }

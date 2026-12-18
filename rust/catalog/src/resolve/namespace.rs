@@ -686,6 +686,33 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(false)
     }
 
+    pub fn has_write_rules(&self) -> Result<bool> {
+        Ok(self.class.relhasrules != 0 && self.reader.children::<Rewrite>(Oid(2693), self.oid())?
+            .iter().any(|rule| rule.ev_type != "1" && rule.ev_enabled == "O"))
+    }
+
+    pub fn view_rule_target(&self, rule: &crate::ViewRule) -> Result<crate::RuleTarget> {
+        let dest = self.reader.require::<Class>(rule.target)?;
+        Ok(crate::RuleTarget {
+            oid: dest.oid, owner: self.class.relowner,
+            schema: self.reader.require::<Namespace>(dest.relnamespace)?.nspname,
+            table: dest.relname, columns: rule.assignments.iter().map(|(id, _)| *id).collect(),
+        })
+    }
+
+    pub fn view_rule(&self, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
+        let code = match event {
+            crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
+            crate::TriggerEvent::Delete => "4", _ => return Ok(None),
+        };
+        for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
+                return Ok(Some(crate::rule::StoredViewRule::load(self.reader, &rule)?.0));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn insert_projection(&self) -> Result<Option<crate::InsertProjection>> {
         self.rule_projection("3")
     }
@@ -699,7 +726,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             return Err(Error::WrongObjectType);
         }
         for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-            if rule.ev_type == event {
+            if rule.ev_type == event && rule.ev_action.starts_with("INSERT ") {
                 let action = crate::rule::InsertAction::decode(&rule)?;
                 return action.project(self.reader, self.oid()).map(Some);
             }
