@@ -1179,7 +1179,7 @@ fn function_error(error: error::Error) -> scalar::Error {
 impl Session {
     /// The frontend probe can touch a socket and take a lock. Share the same
     /// clock sample as deadline checks and throttle polling across workers.
-    pub(super) fn cancellation_probe(&self) -> impl Fn(Instant) -> bool + Sync + use<> {
+    pub(crate) fn cancellation_probe(&self) -> impl Fn(Instant) -> bool + Sync + use<> {
         const POLL_INTERVAL_MS: u64 = 10;
         let check = self.disconnected.clone();
         let started = Instant::now();

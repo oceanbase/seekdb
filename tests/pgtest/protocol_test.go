@@ -517,3 +517,77 @@ PL/pgSQL function wrap_query() line 3 at SQL statement`
 	}
 	exec("ROLLBACK")
 }
+
+// A client cancellation must interrupt the inner query and leave the same
+// connection usable for ROLLBACK TO, including after a timeout in a later row.
+func TestNestedTriggerCancellation(t *testing.T) {
+	ctx, c := connect(t)
+	monitorCtx, monitor := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec(`BEGIN;
+CREATE TABLE delay_source(i int);
+CREATE TABLE delay_target(i int);
+CREATE FUNCTION delay_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO delay_target VALUES(NEW.i);
+  IF NEW.i=1 THEN
+    PERFORM pg_sleep(10);
+  ELSE
+    PERFORM pg_sleep(0.2);
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER delay BEFORE INSERT ON delay_source FOR EACH ROW EXECUTE FUNCTION delay_write();
+SAVEPOINT clean;`)
+	check := func(err error, why string) {
+		t.Helper()
+		report, ok := err.(*pgconn.PgError)
+		if !ok || report.Code != "57014" || report.Message != "canceling statement due to "+why || c.TxStatus() != 'E' {
+			t.Fatalf("cancellation %v, status %c", err, c.TxStatus())
+		}
+		if !strings.Contains(report.Where, "PL/pgSQL function delay_write()") || !strings.Contains(report.Where, "at PERFORM") {
+			t.Fatalf("missing nested SQL context %q", report.Where)
+		}
+		results := exec("ROLLBACK TO clean; SELECT pg_trigger_depth(), (SELECT count(*) FROM delay_source), (SELECT count(*) FROM delay_target)")
+		if row := results[1].Rows[0]; string(row[0]) != "0" || string(row[1]) != "0" || string(row[2]) != "0" {
+			t.Fatalf("after rollback %q", row)
+		}
+	}
+	pid := string(exec("SELECT pg_backend_pid()")[0].Rows[0][0])
+	reader := c.Exec(ctx, "INSERT INTO delay_source VALUES(1)")
+	until := time.Now().Add(5 * time.Second)
+	for {
+		status, err := monitor.Exec(monitorCtx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid="+pid+" AND state='active' AND wait_event='PgSleep')").ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(status[0].Rows[0][0]) == "t" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("trigger did not reach pg_sleep")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sent := time.Now()
+	if err := c.CancelRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := reader.ReadAll()
+	if time.Since(sent) >= 5*time.Second {
+		t.Fatal("CancelRequest did not interrupt the sleeping trigger")
+	}
+	check(err, "user request")
+	exec("SET LOCAL statement_timeout='500ms'")
+	_, err = c.Exec(ctx, "INSERT INTO delay_source VALUES(2),(3),(4),(5),(6)").ReadAll()
+	check(err, "statement timeout")
+	exec("ROLLBACK")
+}

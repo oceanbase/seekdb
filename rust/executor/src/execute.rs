@@ -181,7 +181,8 @@ pub fn execute<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
     memory.sort_target = control.sort_target;
-    let eval = EvalContext { control: control.execution(), ..eval };
+    let execution = control.execution();
+    let eval = eval.with_control(&execution);
     let ordered = crate::projection::needs_row_order(&plan.root);
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(

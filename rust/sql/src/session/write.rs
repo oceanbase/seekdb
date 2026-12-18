@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use error::transaction::Failure as TxFailure;
-use std::io;
 
 use values::ScalarValue;
 use std::time::{Duration, Instant};
@@ -827,26 +826,28 @@ impl Session {
         Ok(result.reply)
     }
 
-    fn write_deadlines(&self, tx: &engine::Transaction, started: Instant) -> WriteDeadlines {
+    fn write_deadlines(tx: &engine::Transaction) -> WriteDeadlines {
         WriteDeadlines {
             transaction: tx.deadline(),
-            statement: self.timeout(Key::QueryTimeout).and_then(|t| started.checked_add(t)),
+            statement: tx.statement_deadline(),
             lock: None,
         }
     }
 
-    pub(crate) fn nested_control(
-        &self, tx: &engine::Transaction, started: Instant,
-    ) -> error::Result<ExecContext<'static>> {
-        self.write_control(&self.write_deadlines(tx, started))
+    pub(crate) fn nested_control<'a>(
+        &self, tx: &engine::Transaction, probe: &'a (dyn Fn(Instant) -> bool + Sync),
+    ) -> error::Result<ExecContext<'a>> {
+        self.write_control(&Self::write_deadlines(tx), probe)
     }
 
-    fn write_control(&self, deadlines: &WriteDeadlines) -> error::Result<ExecContext<'static>> {
+    fn write_control<'a>(
+        &self, deadlines: &WriteDeadlines, probe: &'a (dyn Fn(Instant) -> bool + Sync),
+    ) -> error::Result<ExecContext<'a>> {
         Ok(match self.check_write(deadlines)? {
             Some((deadline, WriteTimeout::Transaction)) => ExecContext::transaction_deadline(deadline, None),
             Some((deadline, _)) => ExecContext::new(deadline, None),
             None => ExecContext::default(),
-        }.with_sort_target(self.sort_target()))
+        }.with_cancellation_probe(probe).with_sort_target(self.sort_target()))
     }
 
     pub(super) fn nested_write(
@@ -1202,19 +1203,19 @@ impl Session {
     ) -> error::Result<T> {
         use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
-        let started = Instant::now();
         let txn = match self.active.take() {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
         let instance = self.instance.clone();
         let engine = instance.engine();
-        let mut deadlines = self.write_deadlines(&txn, started);
+        let mut deadlines = Self::write_deadlines(&txn);
+        let probe = self.cancellation_probe();
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
         let mut finish_failed = false;
         let mut successful_settings = None;
         let result = (|| loop {
-            let control = self.write_control(&deadlines)?;
+            let control = self.write_control(&deadlines, &probe)?;
             let statement = engine.begin_statement(&txn)?;
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
@@ -1364,11 +1365,9 @@ impl Session {
         deadlines: &WriteDeadlines,
     ) -> error::Result<Option<(Instant, WriteTimeout)>> {
         if (self.disconnected)() {
-            return Err(crate::OutputError(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "connection closed during write",
-            ))
-            .into());
+            // The same probe also receives a protocol CancelRequest.
+            // Only actual output failures should close the connection.
+            return Err(executor::ReadInterruption::Cancelled.into());
         }
         let earliest = deadlines.earliest();
         if let Some((deadline, reason)) = earliest {

@@ -109,6 +109,10 @@ impl Transaction {
         }
     }
 
+    pub fn statement_deadline(&self) -> Option<Instant> {
+        self.0.statement_deadline()
+    }
+
     pub fn set_cancellation(&mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
         self.0.set_cancellation(cancelled);
     }

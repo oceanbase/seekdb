@@ -704,7 +704,8 @@ impl Session {
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
-            let control = self.nested_control(owner, std::time::Instant::now())?;
+            let probe = self.cancellation_probe();
+            let control = self.nested_control(owner, &probe)?;
             self.block_depth.set(depth + 1);
             let result = self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)));
             self.block_depth.set(depth);
@@ -959,7 +960,7 @@ impl Session {
             row_count: 0,
         };
         frame.set_found(false);
-        let result = self.run_program(ddl, &program, notices, settings, &mut frame, std::time::Instant::now(), 0, None)?;
+        let result = self.run_program(ddl, &program, notices, settings, &mut frame, 0, None)?;
         if let (Some(pending), Some(checks)) = (pending, frame.checks) {
             pending.append(checks.into_inner());
         }
@@ -970,13 +971,15 @@ impl Session {
     fn run_program(
         &self, ddl: &Ddl<'_>, program: &[BlockStatement], notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>, frame: &mut BlockFrame,
-        started: std::time::Instant, depth: usize, caught: Option<&sql_error::Diagnostic>,
+        depth: usize, caught: Option<&sql_error::Diagnostic>,
     ) -> error::Result<Option<Datum>> {
         if depth >= 16 {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::STATEMENT_TOO_COMPLEX,
                 "stack depth limit exceeded").into());
         }
         let tx = ddl.storage().transaction();
+        let probe = self.cancellation_probe();
+        let control = self.nested_control(tx, &probe)?;
         // Revisit loop tests with a fresh snapshot, retaining the FOR input
         // from before the first iteration even if the body changes its source.
         enum Step<'a> {
@@ -992,7 +995,7 @@ impl Session {
             if !notices.0.is_empty() {
                 self.notices.borrow_mut().append(&mut notices.0);
             }
-            let control = self.nested_control(tx, started)?;
+            control.check()?;
             let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations);
             let access = self.access_for(Some(tx), None)?;
             let resolver = access.resolver()?;
@@ -1040,7 +1043,7 @@ impl Session {
                     let mut outer = frame.checks.as_mut().map(std::mem::take);
                     let previous = settings.clone();
                     let result = self.instance.engine().with_savepoint(tx, || {
-                        self.run_program(ddl, body, notices, settings, frame, started, depth + 1, caught)
+                        self.run_program(ddl, body, notices, settings, frame, depth + 1, caught)
                     });
                     std::mem::swap(&mut outer, &mut frame.checks);
                     match result {
@@ -1074,7 +1077,7 @@ impl Session {
                                 });
                                 saved.push((name, old));
                             }
-                            let result = self.run_program(ddl, handler, notices, settings, frame, started, depth + 1, Some(&report));
+                            let result = self.run_program(ddl, handler, notices, settings, frame, depth + 1, Some(&report));
                             for (name, old) in saved {
                                 frame.variables.remove(name);
                                 if let Some(old) = old { frame.variables.insert(name.into(), old); }

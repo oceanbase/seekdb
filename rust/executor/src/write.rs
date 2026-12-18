@@ -202,7 +202,8 @@ fn insert_rows<W: StatementWriter>(
     writer: &mut W, storage: &W::Storage, eval: EvalContext<'_>, control: ExecContext<'_>,
     mut consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
 ) -> Result<(u64, u64), W::Error> {
-    let eval = EvalContext { control: control.execution(), ..eval };
+    let execution = control.execution();
+    let eval = eval.with_control(&execution);
     let mut count = 0;
     let layout = W::layout(storage);
     for (index, assignments) in rows.iter().enumerate() {

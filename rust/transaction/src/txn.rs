@@ -345,6 +345,12 @@ impl Transaction {
         self.deadline
     }
 
+    /// The frontend sets this once per command. Reentrant executors and
+    /// lock waits must all consume the same statement time budget.
+    pub fn statement_deadline(&self) -> Option<Instant> {
+        self.statement_deadline
+    }
+
     pub fn set_cancellation(&mut self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
         self.cancelled = Some(cancelled);
     }

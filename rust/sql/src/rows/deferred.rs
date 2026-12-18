@@ -182,7 +182,8 @@ impl DeferredChecks {
         path: catalog::SearchPath<'_>, selected: Option<&BTreeSet<Oid>>,
     ) -> error::Result<Self> {
         if self.events.is_empty() { return Ok(Self::default()); }
-        let control = session.nested_control(tx, std::time::Instant::now())?;
+        let probe = session.cancellation_probe();
+        let control = session.nested_control(tx, &probe)?;
         let mut generated = self.fire_round(session, store, tx, path, selected, &control)?;
         if selected.is_none() {
             while !generated.events.is_empty() {

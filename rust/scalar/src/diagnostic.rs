@@ -32,7 +32,8 @@ pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
     let message = match reason {
         TransactionTimedOut => "transaction timeout",
         TimedOut => "canceling statement due to statement timeout",
-        Cancelled | Disconnected => "query canceled",
+        Cancelled => "canceling statement due to user request",
+        Disconnected => "query canceled",
     };
     Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
