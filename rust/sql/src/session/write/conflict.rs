@@ -289,7 +289,7 @@ impl Conflict {
                     access.resolver()?, source, binding::state::Parameters::Prepared(&params),
                     |name, kind| match select_lock {
                         Some(lock) => access.conflict_read(name, lock),
-                        None => access.write_target(name, kind, None),
+                        None => access.action_target(name, kind, crate::write::ViewCommand::Conflict),
                     }, true);
                 let update = compile(
                     crate::WriteSource {

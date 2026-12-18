@@ -18,10 +18,15 @@ use query::{Assignment, AssignmentValue, BoundWrite, CatalogColumnId, Expr};
 use sql_error::{Diagnostic, SqlState};
 use std::collections::BTreeSet;
 
+/// The SQL command can differ from the operation on a particular row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
+
 /// One layer of an automatic view write. The caller's permissions refer to
 /// this view's attribute numbers. Only after binding and checking those
 /// numbers can we replace them with columns of the immediate source.
 pub(crate) struct WriteView {
+    command: ViewCommand,
     name: String,
     check: Option<catalog::ViewCheckOption>,
     pub metadata: Table,
@@ -69,7 +74,7 @@ pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_typ
 }
 
 impl WriteView {
-    pub fn denied(name: &str, kind: &WriteKind, detail: &str) -> error::Error {
+    pub fn denied(name: &str, kind: &WriteKind, detail: &str, command: ViewCommand) -> error::Error {
         let (verb, action, event) = match kind {
             WriteKind::Insert => ("insert into", "inserting into", "INSERT"),
             WriteKind::Update => ("update", "updating", "UPDATE"),
@@ -80,13 +85,18 @@ impl WriteView {
             format!(r#"cannot {verb} view "{name}""#),
         );
         report.detail = Some(detail.into());
-        report.hint = Some(format!("To enable {action} the view, provide an INSTEAD OF {event} trigger or an unconditional ON {event} DO INSTEAD rule."));
+        report.hint = Some(if command == ViewCommand::Merge {
+            format!("To enable {action} the view using MERGE, provide an INSTEAD OF {event} trigger.")
+        } else {
+            format!("To enable {action} the view, provide an INSTEAD OF {event} trigger or an unconditional ON {event} DO INSTEAD rule.")
+        });
         report.into()
     }
 
     pub fn new(
         view: &catalog::ResolvedRelation<'_, '_>,
         kind: &WriteKind,
+        command: ViewCommand,
         mapping: catalog::ViewMapping,
         access: Option<catalog::ColumnAccess>,
     ) -> error::Result<Self> {
@@ -104,6 +114,7 @@ impl WriteView {
                 .collect()
         };
         Ok(Self {
+            command,
             name: view.name().table.into(),
             check: view.view_check_option(),
             metadata,
@@ -160,7 +171,12 @@ impl WriteView {
             Ok(id) => Ok(id),
             Err(reason) => {
                 let name = std::str::from_utf8(&self.metadata.columns[slot].name)?;
-                let verb = if insert { "insert into" } else { "update" };
+                let verb = match self.command {
+                    ViewCommand::Merge => "merge into",
+                    ViewCommand::Conflict => "insert into",
+                    ViewCommand::Ordinary if insert => "insert into",
+                    ViewCommand::Ordinary => "update",
+                };
                 let mut report = Diagnostic::error(
                     SqlState::FEATURE_NOT_SUPPORTED,
                     format!(r#"cannot {verb} column "{name}" of view "{}""#, self.name),

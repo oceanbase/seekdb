@@ -21,7 +21,7 @@ use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::{WriteView, ViewCheck, project_locator};
+pub(crate) use view::{ViewCommand, WriteView, ViewCheck, project_locator};
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};

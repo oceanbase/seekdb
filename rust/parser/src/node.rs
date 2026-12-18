@@ -577,6 +577,10 @@ impl Node {
         Ok(Self::new(Kind::Merge, vec![query, insert]))
 }
 
+    pub fn is_merge_action(&self) -> bool {
+        self.kind == Kind::Merge || self.children.iter().any(|n| n.kind == Kind::WriteSources && n.value == 1)
+    }
+
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
         if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
             n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())

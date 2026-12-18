@@ -325,8 +325,14 @@ impl WritePlan {
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
         Self::projected(access, input, types, 0, None, None, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
-            compile_write(access, crate::WriteSource { node: &node, ..write },
-                binding::state::Parameters::Prepared(inputs))
+            let row = crate::WriteSource { node: &node, ..write };
+            let params = binding::state::Parameters::Prepared(inputs);
+            if write.node.is_merge_action() {
+                crate::prepare_write(access.resolver()?, row, params, |table, kind|
+                    access.action_target(table, kind, crate::write::ViewCommand::Merge))
+            } else {
+                compile_write(access, row, params)
+            }
         })
     }
 
@@ -342,7 +348,11 @@ impl WritePlan {
             parser::NodeKind::Update => crate::WriteKind::Update,
             _ => return Err(sql_error::unsupported()),
         };
-        let mut table = access.write_target((&target).into(), &kind, None)?;
+        let mut table = if write.node.is_merge_action() {
+            access.action_target((&target).into(), &kind, crate::write::ViewCommand::Merge)?
+        } else {
+            access.write_target((&target).into(), &kind, None)?
+        };
         let relation = access.resolve(&table.handle)?;
         let locator = crate::rows::heap_locator(&relation);
         let (key, nulls_not_distinct) = if let Some(mut field) = locator.clone() {

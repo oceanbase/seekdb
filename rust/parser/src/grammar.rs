@@ -1939,7 +1939,7 @@ peg::parser! {
                     parts.push(Node::new(Kind::AssignList, assignments));
                     Kind::Update
                 } else { Kind::Delete };
-                parts.push(Node::new(Kind::WriteSources, vec![source.copy_subtree()]));
+                parts.push(Node::new(Kind::WriteSources, vec![source.copy_subtree()]).value(1));
                 let condition = if let Some(filter) = filter {
                     Node::binary("and".into(), predicate.copy_subtree(), filter)?
                 } else { predicate.copy_subtree() };

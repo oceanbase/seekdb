@@ -98,6 +98,26 @@ impl Reader<'_> {
         mode: Privileges,
         check_reads: bool,
     ) -> Result<Option<ColumnAccess>, Error> {
+        let access = self.column_grants(class, actor, mode, check_reads)?;
+        if let Some(grants) = &access {
+            // System-only SELECT grants can satisfy an explicit reference.
+            // DEFAULT VALUES requires INSERT on at least one user column.
+            if !grants.any_user_column.contains(mode)
+                && !(mode == Privileges::SELECT && grants.columns.values().any(|p| p.contains(mode)))
+            {
+                return Err(class.permission_denied());
+            }
+        }
+        Ok(access)
+    }
+
+    pub(crate) fn column_grants(
+        self,
+        class: &Class,
+        actor: Oid,
+        mode: Privileges,
+        check_reads: bool,
+    ) -> Result<Option<ColumnAccess>, Error> {
         let table = self.relation_rights(class, actor)?;
         if table.contains(mode) && (!check_reads || table.contains(Privileges::SELECT)) {
             return Ok(None);
@@ -123,13 +143,6 @@ impl Reader<'_> {
                 };
                 columns.insert(id, rights);
             }
-        }
-        // A system-only grant can satisfy an explicit SELECT reference.
-        // DEFAULT VALUES still needs INSERT on at least one user column.
-        if !any.contains(mode)
-            && !(mode == Privileges::SELECT && columns.values().any(|p| p.contains(mode)))
-        {
-            return Err(class.permission_denied());
         }
         let kind = if class.relkind == "v" {
             "view"

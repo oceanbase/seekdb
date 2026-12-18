@@ -573,6 +573,13 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
     }
 
+    /// A view update checks each mapped assignment as it descends
+    /// through the view chain, including when there are no grants.
+    pub fn mapped_update_grants(&self, actor: Oid, via: Oid) -> Result<Option<crate::ColumnAccess>> {
+        self.reader.column_grants(&self.class, self.effective_actor(actor, Some(via))?,
+            sql_types::postgres::acl::Privileges::UPDATE, true)
+    }
+
     pub fn policy_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Option<Oid>> {
         if self.class.relrowsecurity == 0 { return Ok(None); }
         let user = self.effective_actor(actor, via)?;

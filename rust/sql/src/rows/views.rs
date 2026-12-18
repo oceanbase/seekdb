@@ -15,7 +15,7 @@
 //! A stored view still exposes the columns it was defined with. Resolve each
 //! view's output independently so a rule can consume columns hidden by callers.
 use super::{Access, Privileges, Relation};
-use crate::{write::WriteView, WriteKind};
+use crate::{write::{ViewCommand, WriteView}, WriteKind};
 use catalog::ResolvedRelation;
 use engine::ObjectLockMode::RowExclusive;
 
@@ -48,12 +48,13 @@ impl Access<'_> {
         view: ResolvedRelation<'_, '_>,
         kind: &WriteKind,
         rights: Privileges,
+        command: ViewCommand,
         depth: usize,
     ) -> error::Result<ViewWrite> {
         if depth >= 64 {
             return Err(sql_error::unsupported());
         }
-        let denied = |why| WriteView::denied(view.name().table, kind, why);
+        let denied = |why| WriteView::denied(view.name().table, kind, why, command);
         let mapping = catalog::ViewMapping::analyze(view.view_query()?).map_err(denied)?;
         if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
             return Err(denied(catalog::ViewMapping::NO_COLUMNS));
@@ -75,18 +76,17 @@ impl Access<'_> {
                 if relation.is_sequence() || relation.is_system() {
                     return Err(denied(catalog::ViewMapping::NO_SOURCE));
                 }
-                let access = relation.column_access(
-                    self.actor()?,
-                    Some(view.oid()),
-                    rights,
-                    true,
-                )?;
+                let access = if rights == Privileges::UPDATE {
+                    relation.mapped_update_grants(self.actor()?, view.oid())?
+                } else {
+                    relation.column_access(self.actor()?, Some(view.oid()), rights, true)?
+                };
                 let route = if relation.is_view() {
                     if matches!(kind, WriteKind::Insert) && relation.insert_projection()?.is_some()
                     {
                         return Err(sql_error::unsupported());
                     }
-                    self.writable_view(relation, kind, rights, depth + 1)?
+                    self.writable_view(relation, kind, rights, command, depth + 1)?
                 } else {
                     if relation.has_ordinary_children()? {
                         return Err(sql_error::unsupported());
@@ -106,7 +106,7 @@ impl Access<'_> {
 
         route
             .views
-            .push(WriteView::new(&view, kind, mapping, access)?);
+            .push(WriteView::new(&view, kind, command, mapping, access)?);
         if !matches!(kind, WriteKind::Update) {
             return Ok(route);
         }
