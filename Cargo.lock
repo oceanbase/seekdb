@@ -690,7 +690,7 @@ checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
  "jiff-core",
  "jiff-static",
- "jiff-tzdb-platform",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -723,15 +723,6 @@ name = "jiff-tzdb"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
-
-[[package]]
-name = "jiff-tzdb-platform"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
-dependencies = [
- "jiff-tzdb",
-]
 
 [[package]]
 name = "jobserver"
@@ -1963,6 +1954,7 @@ name = "values"
 version = "0.1.0"
 dependencies = [
  "charset",
+ "jiff",
  "num-bigint",
  "sql-types",
 ]
@@ -1973,6 +1965,7 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "chrono",
+ "jiff",
  "logger",
 ]
 

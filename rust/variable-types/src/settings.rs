@@ -152,7 +152,7 @@ settings! {
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
-    TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "fixed session time zone (UTC, GMT, or signed HH:MM)", report = true;
+    TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name or signed HH:MM)", report = true;
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     Version => version: ReadOnly, Text(Cow::Borrowed("8.0.0-seekdb")), "server version";

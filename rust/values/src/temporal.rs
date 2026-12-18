@@ -59,11 +59,26 @@ pub enum DateRepresentation {
     Calendar,
 }
 
-/// Offset lookup in the SQL session's time zone. Local lookup selects the
-/// offset for ambiguous times and rejects gaps according to session policy.
+/// Resolve seconds east of UTC at an instant or at a local wall time.
 pub trait TimestampTimeZone {
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
+}
+
+impl TimestampTimeZone for jiff::tz::TimeZone {
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
+        let instant = jiff::Timestamp::from_second(seconds).map_err(|_| Error::InvalidTemporal)?;
+        Ok(self.to_offset(instant).seconds())
+    }
+
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, Error> {
+        let wall = jiff::Timestamp::from_second(seconds).map_err(|_| Error::InvalidTemporal)?;
+        // PostgreSQL uses the later instant for a gap (pre-transition offset)
+        // and for a fold (post-transition offset).
+        let instant = self.to_ambiguous_timestamp(jiff::tz::TimeZone::UTC.to_datetime(wall))
+            .later().map_err(|_| Error::InvalidTemporal)?;
+        i32::try_from(seconds - instant.as_second()).map_err(|_| Error::InvalidTemporal)
+    }
 }
 
 /// Inputs for temporal conversion. The statement timestamp is UTC in microseconds.
@@ -484,7 +499,7 @@ fn shift_by_zone(
     let Some(zone) = zone else {
         return Ok(value);
     };
-    let seconds = value / MICROS_PER_SECOND;
+    let seconds = value.div_euclid(MICROS_PER_SECOND);
     let offset = if to_local { zone.offset_at_utc(seconds)? } else { zone.offset_at_local(seconds)? };
     let offset = i64::from(offset) * MICROS_PER_SECOND;
     let shifted = if to_local { value.checked_add(offset) } else { value.checked_sub(offset) };

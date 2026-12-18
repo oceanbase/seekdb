@@ -346,13 +346,9 @@ impl Session {
         Ok(())
     }
 
-    pub fn statement_clock(&self) -> impl values::TimestampTimeZone {
-        crate::temporal::StatementClock(self.time_zone())
-    }
-
-    pub fn time_zone(&self) -> chrono::FixedOffset {
+    pub fn statement_clock(&self) -> crate::StatementClock {
         let Some(Setting::TimeZone(zone)) = self.settings.get(Key::TimeZone) else { unreachable!() };
-        zone.offset()
+        crate::StatementClock(zone.clone())
     }
 
     pub fn extra_float_digits(&self) -> i8 {

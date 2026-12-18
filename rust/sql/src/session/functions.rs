@@ -181,7 +181,7 @@ impl<'a> Calls<'a> {
             session,
             access,
             statement: session.state.begin_statement(),
-            clock: crate::temporal::StatementClock(session.time_zone()),
+            clock: session.statement_clock(),
             names: crate::RelationNames::new(access),
             counters: RefCell::default(),
             control: ExecControl::default(),
@@ -383,7 +383,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                 .ok_or_else(sql_error::invalid_row)?.name())),
             (SystemUser, []) => Ok(ScalarValue::NULL),
             (CurrentDate, []) | (CurrentTime(_), [] | [_]) => {
-                let offset = self.clock.0.local_minus_utc();
+                let offset = self.current_time_offset().map_err(scalar::Error::from)?;
                 let local = self.session.transaction_timestamp + i64::from(offset) * 1_000_000;
                 const DAY: i64 = 86_400_000_000;
                 let CurrentTime(with_zone) = function else {
@@ -855,8 +855,9 @@ Ok(self.access.resolver()?.constraint_definition(
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
                 let Some(super::Setting::TimeZone(zone)) = settings.get(Key::TimeZone) else { unreachable!() };
                 let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
-                let local = now.with_timezone(&zone.offset());
-                Ok(text(format!("{} {}", local.format("%a %b %d %T%.6f %Y"), zone.abbreviation())))
+                let (offset, abbreviation) = zone.wall_clock_zone(now.timestamp()).ok_or_else(sql_error::invalid_row)?;
+                let local = now.with_timezone(&offset);
+                Ok(text(format!("{} {}", local.format("%a %b %d %T%.6f %Y"), abbreviation)))
             }
             (TriggerDepth, []) => Ok(ScalarValue::integer(self.session.trigger_depth.get())),
             (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
@@ -1114,6 +1115,11 @@ impl ExecutionServices for Calls<'_> {
     fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
         -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
         self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
+    }
+
+    fn current_time_offset(&self) -> Result<i32, FunctionError> {
+        use values::TimestampTimeZone;
+        Ok(self.clock.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
     }
 
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {

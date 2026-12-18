@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
-use chrono::Offset;
 use pgwire::api::portal::Format;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
@@ -47,7 +46,7 @@ pub(super) struct Rows<'a> {
     pending: BytesMut,
     count: usize,
     formats: Option<pgwire::types::format::FormatOptions>,
-    zone: chrono::FixedOffset,
+    zone: sql::StatementClock,
 }
 
 impl<'a> Rows<'a> {
@@ -64,7 +63,7 @@ impl<'a> Rows<'a> {
             pending: BytesMut::new(),
             count: 0,
             formats: None,
-            zone: chrono::Utc.fix(),
+            zone: sql::StatementClock::UTC,
         }
     }
 
@@ -72,7 +71,7 @@ impl<'a> Rows<'a> {
         self.send(&notice_message(notice))
     }
 
-    pub(super) fn set_format(&mut self, style: &str, interval: &str, zone: chrono::FixedOffset, extra: i8) {
+    pub(super) fn set_format(&mut self, style: &str, interval: &str, zone: sql::StatementClock, extra: i8) {
         self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1).then(|| {
             let mut options = pgwire::types::format::FormatOptions::default();
             options.date_style = style.to_owned();
@@ -133,7 +132,7 @@ impl<'a> Rows<'a> {
             self.encoder = Some(types::RowEncoder::new(columns, fields));
         }
         for row in batch {
-            let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, self.zone)?;
+            let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;
             self.append(&row)?;
             self.count += 1;
             // Let the client consume the first row even if producing the next

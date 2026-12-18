@@ -56,6 +56,7 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }

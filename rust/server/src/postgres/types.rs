@@ -206,7 +206,7 @@ impl RowEncoder {
         columns: &[SelectColumn],
         values: &[ScalarValue],
         names: sql::ObjectNames<'_>,
-        zone: chrono::FixedOffset,
+        zone: &dyn values::TimestampTimeZone,
     ) -> error::Result<DataRow> {
         if columns.len() != values.len() || self.columns.len() != values.len() {
             return Err(sql_error::invalid_row());
@@ -230,7 +230,7 @@ fn encode_value(
     encoding: &ColumnEncoding,
     value: &ScalarValue,
     names: Option<sql::ObjectNames<'_>>,
-    zone: chrono::FixedOffset,
+    zone: &dyn values::TimestampTimeZone,
 ) -> error::Result<()> {
     let ty = &encoding.base;
     let format = encoding.format;
@@ -249,7 +249,13 @@ fn encode_value(
             encoder.encode_field(&date)
         }
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
-            let offset = (oid == Oid::TIMESTAMPTZ).then_some(zone.local_minus_utc());
+            let offset = if oid == Oid::TIMESTAMPTZ && format == FieldFormat::Text
+                && values::Temporal::timestamp_infinity(micros).is_none() {
+                Some(zone.offset_at_utc(micros.div_euclid(1_000_000))
+                    .map_err(|_| sql_error::invalid_row())?)
+            } else {
+                None
+            };
             encoder.encode_field(&Timestamp(micros, offset))
         }
         ScalarValueView::Signed { value, .. } => encode_integer(encoder, oid, value)?,
@@ -671,7 +677,7 @@ mod tests {
                 assert_eq!(values[0].as_bytes().unwrap(), Some(binary.as_slice()));
                 let field = FieldInfo::new("c".into(), None, None, Type::CHAR, format);
                 let mut encoder = DataRowEncoder::new(vec![field].into());
-                encode_value(&mut encoder, &ColumnEncoding::new(&declaration, format), &values[0], None, chrono::FixedOffset::east_opt(0).unwrap()).unwrap();
+                encode_value(&mut encoder, &ColumnEncoding::new(&declaration, format), &values[0], None, &sql::StatementClock::UTC).unwrap();
                 let expected = [&(payload.len() as i32).to_be_bytes(), payload].concat();
                 assert_eq!(encoder.take_row().data.as_ref(), expected);
             }
@@ -700,7 +706,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &ColumnEncoding::new(&state, FieldFormat::Binary), &member, None, chrono::FixedOffset::east_opt(0).unwrap()).unwrap();
+        encode_value(&mut encoder, &ColumnEncoding::new(&state, FieldFormat::Binary), &member, None, &sql::StatementClock::UTC).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
@@ -742,7 +748,7 @@ mod tests {
         let mut encoder = DataRowEncoder::new(fields.into());
         for _ in 0..2 {
             for (codec, value) in codecs.iter().zip(&values) {
-                encode_value(&mut encoder, codec, value, None, chrono::FixedOffset::east_opt(0).unwrap()).unwrap();
+                encode_value(&mut encoder, codec, value, None, &sql::StatementClock::UTC).unwrap();
             }
             let row = encoder.take_row();
             let mut want = vec![0, 0, 0, 4, 0, 0, 0, 9];

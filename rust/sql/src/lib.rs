@@ -47,6 +47,7 @@ mod settings;
 mod statement;
 mod system_view;
 mod temporal;
+pub use temporal::StatementClock;
 mod write;
 
 #[derive(Clone)]

@@ -75,6 +75,23 @@ def connect(port, password, database=None, **startup):
                            autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
 
 
+def check_named_time_zones(client):
+    # pgcli sends a quoted identifier after comparing SHOW with the client zone.
+    client.execute('SET TIME ZONE "Asia/Shanghai"')
+    assert client.info.parameter_status("TimeZone") == "Asia/Shanghai"
+    client.execute("BEGIN")
+    client.execute("SET LOCAL TIME ZONE 'America/New_York'")
+    assert client.info.parameter_status("TimeZone") == "America/New_York"
+    for month, hours in ((1, -5), (7, -4)):
+        instant = datetime(2024, month, 1, 12, tzinfo=timezone.utc)
+        for binary in (False, True):
+            value, = client.execute("SELECT %s::timestamptz", (instant,), binary=binary).fetchone()
+            assert value == instant and value.utcoffset() == timedelta(hours=hours)
+    client.execute("ROLLBACK")
+    assert client.info.parameter_status("TimeZone") == "Asia/Shanghai"
+    client.execute("RESET TIME ZONE")
+
+
 def check_parameter_status(port, password):
     # Check libpq's own cache, which can only be updated by ParameterStatus.
     with closing(connect(port, password)) as client:
@@ -869,6 +886,7 @@ def check_mixed_formats(sock, reader):
 
 
 def check_extended_protocol(client):
+    check_named_time_zones(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:

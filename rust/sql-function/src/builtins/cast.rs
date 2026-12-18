@@ -571,7 +571,7 @@ fn convert_representation(
             use sql_types::postgres::time::{Time, TimeError};
             let input = render(context, view, source)?;
             let east = if target == Oid::TIME_WITH_TIME_ZONE {
-                Some(zone.map(|z| z.offset_at_utc(0)).transpose()?.unwrap_or(0))
+                Some(context.map(|ctx| ctx.services.current_time_offset()).transpose()?.unwrap_or(0))
             } else { None };
             let clock = Time::parse(&input, east).map_err(|why| {
                 use sql_error::SqlState;

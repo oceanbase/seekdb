@@ -20,13 +20,11 @@ pub(super) fn convert(
     time: &ScalarValue,
     to_local: bool,
 ) -> Result<ScalarValue, Error> {
-    use jiff::{tz::TimeZone, Timestamp};
+    use values::TimestampTimeZone;
 
-    // Only an explicit AT TIME ZONE needs regional rules. The session
-    // clock uses a fixed offset even when zoneinfo is unavailable.
     let name = std::str::from_utf8(zone.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
-    let zone = TimeZone::get(name).map_err(|_| {
+    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
         Error::Function(Box::new(sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
             format!("time zone \"{name}\" not recognized"),
@@ -36,20 +34,15 @@ pub(super) fn convert(
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
     }
-    let instant = Timestamp::from_microsecond(micros).map_err(|_| Error::TemporalFieldOverflow)?;
-    let shifted = if to_local {
-        micros
-            .checked_add(i64::from(zone.to_offset(instant).seconds()) * 1_000_000)
-            .ok_or(Error::TemporalFieldOverflow)?
+    let seconds = micros.div_euclid(1_000_000);
+    let offset = if to_local {
+        zone.offset_at_utc(seconds)
     } else {
-        // A timestamp without time zone encodes wall fields on the UTC
-        // timeline. PostgreSQL picks the later instant for both DST gaps
-        // (pre-transition offset) and folds (post-transition offset).
-        zone.to_ambiguous_timestamp(TimeZone::UTC.to_datetime(instant))
-            .later()
-            .map_err(|_| Error::TemporalFieldOverflow)?
-            .as_microsecond()
-    };
+        zone.offset_at_local(seconds)
+    }.map_err(|_| Error::TemporalFieldOverflow)?;
+    let delta = i64::from(offset) * 1_000_000;
+    let shifted = if to_local { micros.checked_add(delta) } else { micros.checked_sub(delta) }
+        .ok_or(Error::TemporalFieldOverflow)?;
     values::CalendarDateTime::from_epoch(Some(shifted)).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }

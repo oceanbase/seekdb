@@ -93,14 +93,26 @@ impl TemporalConverter for DateOrder {
     }
 }
 
-pub(super) struct StatementClock(pub(super) chrono::FixedOffset);
+/// A statement keeps its setting even if the session is subsequently changed.
+pub struct StatementClock(pub(super) variables::TimeZone);
+
+impl StatementClock {
+    pub const UTC: Self = Self(variables::TimeZone::Utc);
+}
 
 impl values::TimestampTimeZone for StatementClock {
-    fn offset_at_utc(&self, _seconds: i64) -> Result<i32, values::Error> {
-        Ok(self.0.local_minus_utc())
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
+        match &self.0 {
+            variables::TimeZone::Named(zone) => zone.offset_at_utc(seconds),
+            variables::TimeZone::Fixed(offset) => Ok(offset.local_minus_utc()),
+            variables::TimeZone::Utc | variables::TimeZone::Gmt => Ok(0),
+        }
     }
 
-    fn offset_at_local(&self, _seconds: i64) -> Result<i32, values::Error> {
-        Ok(self.0.local_minus_utc())
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, values::Error> {
+        match &self.0 {
+            variables::TimeZone::Named(zone) => zone.offset_at_local(seconds),
+            _ => self.offset_at_utc(seconds),
+        }
     }
 }
