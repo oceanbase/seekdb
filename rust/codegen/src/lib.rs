@@ -12,18 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Select access paths and construct executable SQL plans.
+//! Translate optimized statements into executable SQL plans.
 
-mod access;
 mod lower;
 mod query;
 
-pub use access::key_comparison;
+pub use optimizer::access::key_comparison;
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
-pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+pub use query::generate;
 
-use ::query::BoundWrite;
-use executor::plan::PrimaryKeySelection;
+pub use lower::generate_write;
 
 /// Compile a bound schema expression against the actual physical column order.
 pub fn row_expression(
@@ -40,15 +38,4 @@ pub fn row_assignment(
     target: sql_types::SqlType,
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
     lower::Lowering::new(columns).assignment(expr, target)
-}
-
-pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
-    let selection = match &write {
-        BoundWrite::Insert(_) => PrimaryKeySelection::Full,
-        BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            let keys = access::search_keys(filter);
-            access::primary_access(&keys, columns.iter().find(|column| column.primary).map(|column| column.id))
-        }
-    };
-    lower::generate_write(write, columns, selection)
 }

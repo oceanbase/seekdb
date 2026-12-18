@@ -781,6 +781,15 @@ fn scan<R: StatementReader>(
             )
         }
         ScanAccess::Secondary { index, key } => {
+            if let IndexSearch::CoveringPoint { value, .. } = key {
+                let storage = reader.prepare(table)?;
+                let probe = reader.prepare_index(&storage, index)?;
+                let mut keys = reader.lookup(&storage, &probe, key)?;
+                return send_rows(Scan(move || {
+                    control.check()?;
+                    Ok(keys.next().transpose()?.map(|id| vec![ScalarValue::bigint(id), value.clone()]))
+                }), run);
+            }
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
             if let IndexSearch::Tuple(bounds) = key {

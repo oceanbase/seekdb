@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use optimizer::{access::IndexColumn, catalog::IndexMeta};
 use crate::select::ReadSource;
 use crate::RowStore;
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
@@ -595,6 +596,27 @@ impl ReadCatalog for &Access<'_> {
         Ok(())
     }
 
+    fn indexed_columns(&self, table: &BindingId) -> error::Result<Vec<(u64, bool)>> {
+        if table.is_virtual() { return Ok(Vec::new()); }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() { return Ok(Vec::new()); }
+        Ok(relation.indexes().iter().filter(|i| !i.partial)
+            .map(|i| (i.column, i.unique_column)).collect())
+    }
+
+    fn prefer_index(&self) -> bool {
+        self.settings.is_some_and(|(_, settings)| {
+            matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
+        })
+    }
+
+    fn estimated_rows(&self, table: &BindingId) -> error::Result<Option<f64>> {
+        if table.is_virtual() {
+            return Ok(None);
+        }
+        Ok(self.binding(table)?.leaves().map(|(_, leaf)| leaf.estimated_rows()).sum())
+    }
+
     fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
         Ok(())
     }
@@ -603,34 +625,35 @@ impl ReadCatalog for &Access<'_> {
     }
     fn tuple_index(
         &mut self, table: &BindingId, filters: &[query::Predicate],
-    ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(Oid, optimizer::access::TupleSearch)>> {
         tuple::choose(self, table, filters)
     }
 
-    fn find_index<V>(
-        &mut self,
-        table: &BindingId,
-        _: u64,
-        allowed: impl Fn(&[u8]) -> bool,
-        mut match_column: impl FnMut(u64, bool) -> Option<V>,
-    ) -> error::Result<Option<(Oid, V)>> {
+    fn visit_indexes(
+        &mut self, table: &BindingId, mut visit: impl FnMut(Oid, IndexMeta<'_>),
+    ) -> error::Result<()> {
         if table.is_virtual() {
-            return Ok(None);
+            return Ok(());
         }
         let relation = self.resolve(table)?;
         if relation.has_descendants() {
-            return Ok(None);
+            return Ok(());
         }
-        let prefer_index = self.settings.is_some_and(|(_, settings)| {
-            matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
-        });
-        for index in relation.indexes().iter().filter(|i| !i.partial && allowed(&i.name)) {
-            let use_range = prefer_index && relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::Signed;
-            if let Some(value) = match_column(index.column, use_range) {
-                return Ok(Some((index.oid, value)));
-            }
+        let prefer_index = self.prefer_index();
+        for i in relation.indexes().iter().filter(|i| !i.partial) {
+            let signed = i.encoding == row_store::IndexEncoding::Signed;
+            visit(i.oid, IndexMeta {
+                id: u64::from(i.oid.0),
+                name: &i.name,
+                column: IndexColumn {
+                    id: i.column,
+                    unique: i.unique_column,
+                    signed,
+                    use_range: prefer_index && signed,
+                },
+            });
         }
-        Ok(None)
+        Ok(())
     }
 }
 

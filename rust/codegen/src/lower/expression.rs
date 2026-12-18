@@ -55,6 +55,7 @@ pub(crate) struct Lowering<'a> {
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
+    relation_positions: Vec<usize>,
     outer_count: usize,
     scalar_count: usize,
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
@@ -66,13 +67,38 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
+        Self { inputs, relation_positions: Vec::new(), next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
         let mut lower = Self::join(inputs);
         lower.outer_count = outer_count;
         lower
+    }
+
+    /// Map original bound references to the winning physical join order.
+    pub(crate) fn with_relation_positions(mut self, positions: Vec<usize>) -> Self {
+        self.relation_positions = positions;
+        self
+    }
+
+    pub(crate) fn column_slot(&self, column: &query::Var, outer: bool) -> Result<scalar::InputSlot, LoweringError> {
+        if outer && self.outer_count == 0 {
+            return Err(LoweringError::Unsupported);
+        }
+        let relation = column.relation.0 + if outer { 0 } else { self.outer_count };
+        let relation = self.relation_positions.get(relation).copied().unwrap_or(relation);
+        let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
+        let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
+        let index = match column.identity {
+            query::ColumnIdentity::Catalog(id) => ids.iter().position(|&slot| slot == id.0),
+            query::ColumnIdentity::Output(query::OutputOrdinal(slot)) if slot < ids.len() => {
+                Some(slot)
+            }
+            _ => None,
+        }
+        .ok_or(LoweringError::Unsupported)?;
+        Ok(scalar::InputSlot(offset + index))
     }
 
     pub(crate) fn with_scalars(mut self, count: usize) -> Self {
@@ -85,6 +111,7 @@ impl<'a> Lowering<'a> {
         columns: &'a [u64],
         predicates: &[Predicate],
         test: &optimizer::SubqueryTest,
+        use_membership: bool,
     ) -> Result<(Vec<Arc<PhysicalExpr>>, executor::plan::SubqueryTest), LoweringError> {
         use executor::plan::SubqueryTest;
         let left = match test {
@@ -93,24 +120,24 @@ impl<'a> Lowering<'a> {
         };
         self.inputs.push(columns);
         self.outer_count = 1;
-        let membership = self.integer_correlation(predicates, self.inputs[0].len());
+        let width = self.inputs[0].len();
+        let key_slots = |left: &PhysicalExpr, right: &PhysicalExpr| {
+            let l = left.input_slot().ok_or(LoweringError::Unsupported)?;
+            let r = right.input_slot().ok_or(LoweringError::Unsupported)?;
+            let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
+            if outer.0 >= width || inner.0 < width { return Err(LoweringError::Unsupported); }
+            Ok((outer, scalar::InputSlot(inner.0 - width)))
+        };
+        let membership = if use_membership && matches!(test, optimizer::SubqueryTest::Exists { .. }) {
+            let [Predicate::Compare { left, right, .. }] = predicates else { return Err(LoweringError::Unsupported) };
+            Some(key_slots(self.expression(left)?.as_ref(), self.expression(right)?.as_ref())?)
+        } else { None };
         let predicates = predicates.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         let test = match test {
             optimizer::SubqueryTest::Exists { negated } => {
                 SubqueryTest::Exists { negated: *negated, membership }
             }
-            optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
-                let integer = |expr: &Expr| {
-                    matches!(
-                        expr.sql_type().and_then(|t| t.builtin()),
-                        Some(Oid::INT2 | Oid::INT4 | Oid::INT8)
-                    )
-                };
-                let independent = predicates.is_empty()
-                    && *any
-                    && crate::access::key_comparison(*operator) == Some(scalar::Comparison::Eq)
-                    && integer(lhs)
-                    && integer(right);
+            optimizer::SubqueryTest::Quantified { operator, right, any, .. } => {
                 let right = match right {
                     Expr::OutputRef { index, .. } if index.0 < columns.len() => Self::build(
                         PhysicalExprKind::Input(scalar::InputSlot(self.inputs[0].len() + index.0)),
@@ -119,14 +146,7 @@ impl<'a> Lowering<'a> {
                     _ => self.expression(right)?,
                 };
                 let left = left.ok_or(LoweringError::Unsupported)?;
-                let membership = if independent {
-                    let width = self.inputs[0].len();
-                    left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
-                        (l.0 < width && r.0 >= width).then(|| (l, scalar::InputSlot(r.0 - width)))
-                    })
-                } else {
-                    None
-                };
+                let membership = use_membership.then(|| key_slots(&left, &right)).transpose()?;
                 let comparison = Self::build(
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
@@ -162,7 +182,7 @@ impl<'a> Lowering<'a> {
         if matches!(left.kind(), PhysicalExprKind::Record { .. })
             && matches!(right.kind(), PhysicalExprKind::Record { .. })
         {
-            if let Some(operation) = crate::access::key_comparison(operator) {
+            if let Some(operation) = crate::key_comparison(operator) {
                 return Ok(PhysicalExprKind::NativeCompare(operation, None, left, right));
             }
         }
@@ -367,21 +387,7 @@ impl<'a> Lowering<'a> {
             Expr::Column(ColumnRef::Column(column))
             | Expr::OuterColumn { levels: 1, value: ColumnRef::Column(column) } => {
                 let outer = matches!(expression, Expr::OuterColumn { .. });
-                if outer && self.outer_count == 0 {
-                    return Err(LoweringError::Unsupported);
-                }
-                let relation = column.relation.0 + if outer { 0 } else { self.outer_count };
-                let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
-                let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
-                let index = match column.identity {
-                    query::ColumnIdentity::Catalog(id) => ids.iter().position(|&slot| slot == id.0),
-                    query::ColumnIdentity::Output(query::OutputOrdinal(slot)) if slot < ids.len() => {
-                        Some(slot)
-                    }
-                    _ => None,
-                }
-                .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::Input(scalar::InputSlot(offset + index))
+                PhysicalExprKind::Input(self.column_slot(column, outer)?)
             }
             Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } =>
                 PhysicalExprKind::MinMax {
@@ -503,56 +509,6 @@ impl<'a> Lowering<'a> {
             _ => return Err(LoweringError::Unsupported),
         };
         Self::build(node, result_type)
-    }
-
-    pub(crate) fn first_integer(
-        &mut self,
-        predicates: &[Predicate],
-        target: &Expr,
-        width: usize,
-    ) -> Option<executor::plan::ProbeKind> {
-        use sql_types::postgres::routines::Volatility;
-        let [Predicate::Compare { operator, left, right, .. }] = predicates else {
-            return None;
-        };
-        if crate::access::key_comparison(*operator) != Some(scalar::Comparison::Eq) { return None; }
-        if ![left, right, target].iter().all(|expr| {
-            matches!(expr.sql_type().and_then(|t| t.builtin()), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
-        }) {
-            return None;
-        }
-        let (key, column) = if left.references_outer() { (left, right) } else { (right, left) };
-        if !key.references_outer() || key.exceeds_volatility(Volatility::Immutable) {
-            return None;
-        }
-        let local = |slot: scalar::InputSlot| slot.0.checked_sub(width).map(scalar::InputSlot);
-        let inner = local(self.expression(column).ok()?.input_slot()?)?;
-        let output = local(self.expression(target).ok()?.input_slot()?)?;
-        let key = self.expression(key).ok()?;
-        let mut outside = true;
-        key.visit_inputs(&mut |slot| outside &= slot.0 < width);
-        outside.then_some(executor::plan::ProbeKind::FirstInteger { key, inner, output })
-    }
-
-    pub(crate) fn integer_correlation(
-        &self,
-        predicates: &[Predicate],
-        width: usize,
-    ) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
-        let [Predicate::Compare { operator, left, right, .. }] = predicates else {
-            return None;
-        };
-        if crate::access::key_comparison(*operator) != Some(scalar::Comparison::Eq) { return None; }
-        if ![left, right].iter().all(|expr| {
-            matches!(expr.sql_type().and_then(|t| t.builtin()), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
-        }) {
-            return None;
-        }
-        let mut check = Self::correlated(self.inputs.clone(), self.outer_count);
-        let l = check.expression(left).ok()?.input_slot()?;
-        let r = check.expression(right).ok()?.input_slot()?;
-        let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
-        (outer.0 < width && inner.0 >= width).then(|| (outer, scalar::InputSlot(inner.0 - width)))
     }
 
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {

@@ -15,9 +15,8 @@
 //! Bounds on a leading tuple prefix are conservative. The normal executor
 //! filter still checks the complete comparison, including trailing NULLs.
 use super::{Access, BindingId, Oid};
-use executor::plan::TupleSearch;
+use optimizer::access::{IndexKey, TupleSearch};
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
-use values::ScalarValue;
 
 pub(super) fn choose(
     access: &Access<'_>,
@@ -99,7 +98,7 @@ pub(super) fn choose(
                 {
                     break;
                 }
-                bound.push(ScalarValue::bigint(*value));
+                bound.push(IndexKey::Signed(*value));
             }
             if bound.len() < 2 {
                 continue;
@@ -133,13 +132,13 @@ pub(super) fn choose(
                     }
                     match right {
                         Expr::SignedInteger { value, .. } if ty.is_signed_integer() => {
-                            Some(ScalarValue::bigint(*value))
+                            Some(IndexKey::Signed(*value))
                         }
                         Expr::Literal(lit)
                             if ty.builtin() == Some(sql_types::Oid::NAME)
                                 && matches!(lit.form, query::LiteralForm::Text) =>
                         {
-                            ScalarValue::from_bytes(ty, &lit.bytes).ok()
+                            IndexKey::name(ty, &lit.bytes)
                         }
                         _ => None,
                     }

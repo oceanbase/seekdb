@@ -14,7 +14,6 @@
 
 use executor::plan::{
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
-    PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, ScalarValue};
@@ -47,9 +46,8 @@ pub struct LoweredWrite {
 }
 
 pub fn generate_write(
-    write: BoundWrite,
+    optimizer::access::OptimizedWrite { statement: write, selection }: optimizer::access::OptimizedWrite,
     columns: &[WriteColumn],
-    selection: PrimaryKeySelection,
 ) -> Result<LoweredWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
@@ -99,14 +97,14 @@ pub fn generate_write(
 fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[query::Predicate],
-    selection: PrimaryKeySelection,
+    selection: optimizer::access::PrimaryKeySelection,
 ) -> Result<WriteRows, LoweringError> {
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))
         .collect::<Result<_, _>>()?;
     Ok(WriteRows {
-        selection,
+        selection: super::primary_selection(selection),
         condition,
     })
 }

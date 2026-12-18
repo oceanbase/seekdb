@@ -191,7 +191,7 @@ impl Session {
                 })
                 .collect();
             Some(
-                codegen::plan_write(BoundWrite::Insert(vec![assignments]), &write.columns)?
+                codegen::generate_write(optimizer::access::optimize_write(BoundWrite::Insert(vec![assignments]), None), &write.columns)?
                     .operation,
             )
         } else {
