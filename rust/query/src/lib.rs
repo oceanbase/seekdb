@@ -53,6 +53,10 @@ pub enum ColumnIdentity {
     Catalog(CatalogColumnId),
     /// Only the catalog codec uses this variant. Planner inputs use Catalog.
     Attribute(i16),
+    /// An old view may still mention a changed function result attribute
+    /// if the normal dependency checks were bypassed.
+    #[serde(skip)]
+    Stale { number: i16, current: Option<::sql_types::postgres::Oid> },
     Output(OutputOrdinal),
 }
 
@@ -69,7 +73,7 @@ impl Var {
     pub fn catalog_id(&self) -> Option<CatalogColumnId> {
         match self.identity {
             ColumnIdentity::Catalog(id) => Some(id),
-            ColumnIdentity::Attribute(_) | ColumnIdentity::Output(_) => None,
+            ColumnIdentity::Attribute(_) | ColumnIdentity::Stale { .. } | ColumnIdentity::Output(_) => None,
         }
     }
 }

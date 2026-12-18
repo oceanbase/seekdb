@@ -88,7 +88,8 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::SqlQuery { result } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::SqlQuery { result } => result.as_builtin().map(Oid::sql_type),
+            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }
 }

@@ -134,11 +134,19 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: body, notices, atomic }, refs) =
+        let (query::codec::RoutineBody { result: mut body, notices, atomic }, refs) =
             query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
+        // Named result types follow the relation's current live attributes.
+        if let query::FunctionBody::Block { result, outputs } = &mut body {
+            if result.as_builtin().is_none() {
+                if !outputs.is_empty() || p.proretset == 0 { return Err(Error::InvalidCatalog); }
+                *outputs = self.composite_fields(*result)?.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
+                if outputs.iter().any(|(_, ty)| ty.as_builtin().is_none()) { return Err(Error::UnsupportedConstraint); }
+            }
+        }
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { .. } if

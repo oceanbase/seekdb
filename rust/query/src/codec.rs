@@ -136,6 +136,7 @@ pub fn decode_definition<C: Catalog>(
 enum Slot {
     Arguments(Vec<SqlType>),
     Base(Oid),
+    Function(RecordFields),
     Output(usize),
 }
 
@@ -234,6 +235,32 @@ impl<'a, C: Catalog> Context<'a, C> {
                 return Ok(());
             }
             Slot::Base(oid) => oid,
+            Slot::Function(record) => {
+                let relation = record.relation;
+                let mut live = record.slots.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (i, t)));
+                let number = match (self.direction, var.identity) {
+                    (Direction::Store, ColumnIdentity::Output(index)) => {
+                        let (i, ty) = live.nth(index.0).ok_or(Error::InvalidDefinition)?;
+                        if ty.oid() != var.column_type.sql_type.oid() { return Err(Error::StaleDefinition); }
+                        let number = i16::try_from(i + 1).map_err(|_| Error::InvalidDefinition)?;
+                        var.identity = ColumnIdentity::Attribute(number);
+                        number
+                    }
+                    (Direction::Load, ColumnIdentity::Attribute(number)) if number > 0 => {
+                        let i = number as usize - 1;
+                        let current = record.slots.get(i).ok_or(Error::InvalidDefinition)?.as_ref().map(SqlType::oid);
+                        var.identity = if current == Some(var.column_type.sql_type.oid()) {
+                            ColumnIdentity::Output(OutputOrdinal(live.take_while(|(n, _)| *n < i).count()))
+                        } else {
+                            ColumnIdentity::Stale { number, current }
+                        };
+                        number
+                    }
+                    _ => return Err(Error::InvalidDefinition),
+                };
+                self.references.relations.entry(relation).or_default().insert(number);
+                return Ok(());
+            }
             Slot::Output(width) => {
                 return match var.identity {
                     ColumnIdentity::Output(index) if index.0 < *width => Ok(()),

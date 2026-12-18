@@ -19,6 +19,52 @@ use ::sql_types::postgres::routines::ProcedureKind;
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
+    fn function_source(
+        &mut self, argument: &mut Expr, columns: &mut Vec<Vec<u8>>, ordinality: bool,
+    ) -> Result<Slot, Error<C::Error>> {
+        if let Expr::Call { function: function @ Function::Sql { .. }, sql, operands, return_type, .. } = argument {
+            let children = self.call_operands(function, sql, operands, return_type, true)?;
+            self.expressions(children)?;
+        } else {
+            self.expr(argument)?;
+        }
+        let fields = argument.output_fields();
+        let width = fields.len().max(1) + usize::from(ordinality);
+        if let Some(ty) = argument.sql_type().filter(|ty| ty.is_composite() && !fields.is_empty()) {
+            if ordinality { return Err(Error::Unsupported); }
+            let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
+            if record.slots.iter().flatten().map(SqlType::oid).ne(fields.iter().map(|f| f.1)) {
+                return Err(Error::StaleDefinition);
+            }
+            // Keep aliases indexed by attnum on disk, even across holes.
+            let mut aliases = std::mem::take(columns).into_iter();
+            match self.direction {
+                Direction::Store => {
+                    if aliases.len() != width || aliases.as_slice().iter().any(Vec::is_empty) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    columns.extend(record.slots.iter().map(|ty|
+                        if ty.is_some() { aliases.next().unwrap() } else { Vec::new() }));
+                }
+                Direction::Load => {
+                    let mut names = fields.iter();
+                    for slot in &record.slots {
+                        let alias = aliases.next();
+                        if slot.is_some() {
+                            let name = names.next().ok_or(Error::InvalidDefinition)?.0;
+                            columns.push(alias.filter(|v| !v.is_empty()).unwrap_or_else(|| name.as_bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+            return Ok(Slot::Function(record));
+        }
+        if columns.len() != width || columns.iter().any(Vec::is_empty) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(Slot::Output(width))
+    }
+
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
         if q.lock.is_some()
             || q.output_target.is_some()
@@ -60,7 +106,9 @@ impl<C: Catalog> Context<'_, C> {
                 }
                 RangeTableEntry::Derived { query, .. } => Slot::Output(query.projection.len()),
                 RangeTableEntry::Values { column_types, .. } => Slot::Output(column_types.len()),
-                RangeTableEntry::Generator { columns, function_source: true, .. } => Slot::Output(columns.len()),
+                RangeTableEntry::Generator { argument, columns, ordinality, function_source: true, .. } => {
+                    self.function_source(argument, columns, *ordinality)?
+                }
                 RangeTableEntry::CommonTable { reference, .. } => {
                     let width = self
                         .levels
@@ -132,14 +180,7 @@ impl<C: Catalog> Context<'_, C> {
                     ..
                 } => self.query(query)?,
                 RangeTableEntry::Values { cells, .. } => self.expressions(cells)?,
-                RangeTableEntry::Generator { argument, columns, ordinality, function_source: true, .. } => {
-                    self.expr(argument)?;
-                    if columns.len() != argument.output_fields().len().max(1) + usize::from(*ordinality)
-                        || columns.iter().any(Vec::is_empty)
-                    {
-                        return Err(Error::InvalidDefinition);
-                    }
-                }
+                RangeTableEntry::Generator { function_source: true, .. } => {}
                 _ => return Err(Error::Unsupported),
             }
         }
@@ -350,6 +391,7 @@ impl<C: Catalog> Context<'_, C> {
         sql: &mut Option<std::sync::Arc<SqlFunction>>,
         operands: &'e mut Box<[Expr]>,
         result: &SqlType,
+        from_function: bool,
     ) -> Result<&'e mut [Expr], Error<C::Error>> {
         match *function {
             Function::NullExtend => return Err(Error::Unsupported),
@@ -400,7 +442,7 @@ impl<C: Catalog> Context<'_, C> {
                     Direction::Store => def.args.len(),
                     Direction::Load => supplied,
                 };
-                if def.returns_set || def.result.oid() != result.oid()
+                if (def.returns_set && !from_function) || def.result.oid() != result.oid()
                     || expected != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
                         v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
@@ -746,7 +788,7 @@ impl<C: Catalog> Context<'_, C> {
                 return_type,
                 ..
             } => {
-                let children = self.call_operands(function, sql, operands, return_type)?;
+                let children = self.call_operands(function, sql, operands, return_type, false)?;
                 return self.expressions(children);
             }
             Expr::Collate { value, target } => {

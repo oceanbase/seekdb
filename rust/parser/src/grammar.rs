@@ -49,8 +49,23 @@ pub enum BlockStatement {
     Write { query: Vec<u8>, into: Vec<String> },
     ReturnRow { old: bool },
     ReturnQuery(Vec<u8>),
+    ReturnNext(String),
     ReturnVoid,
     Return(Vec<u8>),
+}
+
+/// A loop that forwards each record unchanged has the same row stream
+/// as RETURN QUERY. Do not fold loops with assignments or other effects.
+pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
+    use BlockStatement::*;
+    match program {
+        [ReturnQuery(sql)] => Some(sql),
+        [Declare { name, schema: None, ty, row_type: false, initial: None },
+         ForQuery { names, query, body }]
+            if ty == "record" && names == std::slice::from_ref(name)
+                && matches!(body.as_slice(), [ReturnNext(row)] if row == name) => Some(query),
+        _ => None,
+    }
 }
 
 pub fn anonymous_block(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<BlockStatement>> {
@@ -3220,6 +3235,7 @@ peg::parser! {
             }
             / kw("return") &";" { BlockStatement::ReturnVoid }
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
+            / kw("return") kw("next") name:ident() { BlockStatement::ReturnNext(name.text) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
             / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
             / offset:position!() kw("raise") severity:(kw("notice") { 0 } / kw("exception") { 1 } / kw("info") { 2 })

@@ -546,9 +546,7 @@ impl Session {
         let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds {
             low: 0, high: usize::MAX,
         }).ok_or_else(sql_error::unsupported)?;
-        let [BlockStatement::ReturnQuery(sql)] = program.as_slice() else {
-            return Err(sql_error::unsupported());
-        };
+        let sql = parser::block_row_query(&program).ok_or_else(sql_error::unsupported)?;
         let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, sql, &variables)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
@@ -1227,7 +1225,7 @@ impl Session {
                         value.value.clone()
                     }));
                 }
-                BlockStatement::ReturnQuery(_) => return Err(sql_error::unsupported()),
+                BlockStatement::ReturnQuery(_) | BlockStatement::ReturnNext(_) => return Err(sql_error::unsupported()),
                 BlockStatement::Return(sql) => {
                     return self.block_query(&access, sql, frame, control).map(Some);
                 }

@@ -344,14 +344,14 @@ impl Session {
             high: usize::MAX,
         };
         let block = body.plpgsql
-            && result.builtin().is_some()
+            && (result.builtin().is_some() || (body.returns_set && result.is_composite()))
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
                 if result.oid() == Oid::VOID {
                     return !program.iter().any(|s| matches!(s,
-                        parser::BlockStatement::Return(_) | parser::BlockStatement::ReturnQuery(_)));
+                        parser::BlockStatement::Return(_) | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));
                 }
-                if result.oid() == Oid::RECORD {
-                    return matches!(program.as_slice(), [parser::BlockStatement::ReturnQuery(_)]);
+                if result.oid() == Oid::RECORD || result.is_composite() {
+                    return parser::block_row_query(&program).is_some();
                 }
                 if let [parser::BlockStatement::Return(sql)] = program.as_slice() {
                     return parser::parse(sql, crate::statement::postgres_mode(self.compile_settings()),

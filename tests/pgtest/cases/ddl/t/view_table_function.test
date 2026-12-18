@@ -1,0 +1,24 @@
+--disable_query_log
+create table streams (a int, b int, c text, d text);
+insert into streams values (1,2,'before','after'), (3,4,'third','fourth');
+alter table streams drop column b;
+--delimiter //
+create function stream_rows() returns setof streams language plpgsql as $$
+declare r record;
+begin
+  for r in select * from streams order by a loop
+    return next r;
+  end loop;
+end;
+$$//
+--delimiter ;
+create view stream_view as select x.a,x.d from stream_rows() x;
+select * from stream_view order by a;
+select refobjsubid from pg_depend where refobjid='streams'::regclass and classid='pg_rewrite'::regclass order by 1;
+alter table streams drop column c;
+--kill
+--start
+select * from stream_view order by a;
+drop view stream_view;
+drop function stream_rows();
+drop table streams;
