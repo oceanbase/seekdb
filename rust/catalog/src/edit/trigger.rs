@@ -113,11 +113,13 @@ impl CatalogEdit<'_> {
         timing: Option<crate::ConstraintTiming>,
     ) -> Result<(), Error> {
         check_name(name)?;
-        if !(4..=63).contains(&event) || event & 33 == 33 || arguments.len() > i16::MAX as usize {
+        let instead = event & 64 != 0;
+        if !(4..=63).contains(&(event & !64)) || event & 33 == 33
+            || (instead && (event & 3 != 1 || timing.is_some() || !columns.is_empty() || condition.is_some())) || arguments.len() > i16::MAX as usize {
             return Err(Error::UnsupportedConstraint);
         }
         let class = self.lock_with_privilege(
-            table, &["r", "p"], ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
+            table, if instead { &["v"] } else { &["r", "p"] }, ObjectLockMode::ShareRowExclusive, Privileges::TRIGGER,
         )?;
         let existing = self.find_trigger(&class, name)?;
         if let Some(old) = &existing {
@@ -147,7 +149,7 @@ impl CatalogEdit<'_> {
             crate::TriggerProgram::SuppressRedundantUpdates if event == (16 | 2 | 1) => {}
             crate::TriggerProgram::TransitionLoop { table, .. } if old_table == Some(&table) => {}
             crate::TriggerProgram::Block(_) if event & !2 == 32 => {}
-            crate::TriggerProgram::Block(_) if event & 1 != 0 && event & !(3 | 4 | 8 | 16) == 0 => {}
+            crate::TriggerProgram::Block(_) if event & 1 != 0 && event & !(3 | 4 | 8 | 16 | 64) == 0 => {}
             crate::TriggerProgram::Statement(_) if event & 1 == 0 => {}
             crate::TriggerProgram::UpdateRow(inserts)
                 if event & 1 != 0 && (inserts.is_empty() || event & !3 == 16) => {}
@@ -250,7 +252,7 @@ impl CatalogEdit<'_> {
         table: TableName<'_>,
         name: &str,
     ) -> Result<Option<ObjectAddress>, Error> {
-        let class = self.lock_definition(table, &["r", "p"], ObjectLockMode::AccessExclusive)?;
+        let class = self.lock_definition(table, &["r", "p", "v"], ObjectLockMode::AccessExclusive)?;
         let existing = self.find_trigger(&class, name)?;
         Ok(existing.map(|t| if t.tgconstraint == Oid::INVALID || t.tgisinternal != 0 {
             ObjectAddress::whole(Trigger::DEF.oid, t.oid)

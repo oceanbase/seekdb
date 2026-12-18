@@ -2893,7 +2893,7 @@ pub enum StatementTrigger<'a> {
 }
 
 // The low six bits carry PostgreSQL's tgtype event mask.
-pub(crate) const TRIGGER_REPLACE: u64 = 1 << 6;
+pub(crate) const TRIGGER_REPLACE: u64 = 1 << 7;
 
 impl Node {
     pub fn statement_trigger(&self) -> Option<StatementTrigger<'_>> {

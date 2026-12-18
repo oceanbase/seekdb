@@ -695,7 +695,7 @@ impl Resolver<'_, '_> {
         };
         let constraint = t.tgconstraint != Oid::INVALID;
         let kind = if constraint { "CONSTRAINT " } else { "" };
-        let timing = if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
+        let timing = if t.tgtype & 64 != 0 { "INSTEAD OF" } else if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
         let attrs = t.update_attributes(self.reader)?;
         let update = if attrs.is_empty() { "UPDATE".to_string() } else {
             format!("UPDATE OF {}", attrs.into_iter().map(|a| quote(a.attname)).collect::<Vec<_>>().join(", "))

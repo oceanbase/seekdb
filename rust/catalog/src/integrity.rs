@@ -666,8 +666,12 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(address, Address::constraint(t.tgconstraint), Internal)))?;
                 continue;
             }
-            ensure(table.relhastriggers == 1 && matches!(table.relkind.as_str(), "r" | "p")
-                && (4..=63).contains(&t.tgtype) && t.tgtype & 33 != 33
+            ensure(table.relhastriggers == 1
+                && (if t.tgtype & 64 != 0 {
+                    table.relkind == "v" && t.tgtype & 3 == 1 && t.tgattr.is_empty()
+                        && t.tgqual.is_none() && t.tgconstraint == Oid::INVALID
+                } else { matches!(table.relkind.as_str(), "r" | "p") })
+                && (4..=63).contains(&(t.tgtype & !64)) && t.tgtype & 33 != 33
                 && t.tgnargs == t.tgargs.iter().filter(|&&b| b == 0).count() as i64
                 && (t.tgargs.is_empty() || t.tgargs.last() == Some(&0)))?;
             if t.tgconstraint != Oid::INVALID {

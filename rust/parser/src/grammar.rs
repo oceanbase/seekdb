@@ -3417,7 +3417,7 @@ peg::parser! {
                 Ok(Node::new(Kind::CreateTriggerFunction,vec![Node::relation(name)?,body]).value(replace.is_some() as u64))
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
-                timing:(kw("before") {2} / kw("after") {0})
+                timing:(kw("before") {2} / kw("after") {0} / kw("instead") kw("of") {64})
                 events:((kw("insert") {(4, vec![])} / kw("delete") {(8, vec![])}
                     / kw("update") cols:(kw("of") fields:(ident() ++ ("," _)) { fields })? { (16, cols.unwrap_or_default()) }
                     / kw("truncate") {(32, vec![])}) ++ kw("or"))
