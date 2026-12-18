@@ -404,10 +404,17 @@ impl StatementWriter for StatementRows<'_, '_> {
         selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
+        let current;
+        let snapshot = if self.probing_conflict {
+            current = self.writer.engine.statement_current_snapshot(self.writer.tx, self.writer.statement)?;
+            &current
+        } else {
+            self.writer.snapshot
+        };
         let mut selection = selection;
         if let Some(key) = self.delete_key {
             if let Some((_, probe)) = key.index(storage) {
-                let index = self.writer.engine.read(probe.tablet, self.writer.snapshot, None)?;
+                let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
                 let value = probe.key(&[ScalarValue::bigint(key.value)])?;
                 let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(()) };
                 let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
@@ -417,7 +424,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         for leaf in storage.leaves() {
             let read = self.writer
                 .engine
-                .read(leaf.leaf()?.base.tablet, self.writer.snapshot, None)?;
+                .read(leaf.leaf()?.base.tablet, snapshot, None)?;
             let mut rows = scan(storage, leaf, &read, selection)?;
             // The conflict guard checks USING on the conflicting row before
             // evaluating user expressions. Hiding it here would cause a retry.

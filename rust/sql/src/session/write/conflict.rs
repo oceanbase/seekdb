@@ -21,14 +21,11 @@ use values::ScalarValue;
 pub(super) struct Conflict {
     pub(super) arbiters: Vec<engine::TabletId>,
     pub(super) conditions: Vec<query::Predicate>,
-    keys: Vec<usize>,
     expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
     projected: Vec<Option<std::sync::Arc<scalar::PhysicalExpr>>>,
-    partial: bool,
     pub(super) select_lock: Option<bool>,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
-    nulls_not_distinct: bool,
     pub(super) update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
 }
@@ -82,8 +79,8 @@ impl Conflict {
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
                             conditions: vec![],
-                            arbiters: vec![target.tablet], keys, expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), partial: false, select_lock: None,
-                            guard: Vec::new(), nulls_not_distinct: false, update: None, parameters: Vec::new(),
+                            arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
+                            guard: Vec::new(), update: None, parameters: Vec::new(),
                         });
                     }
                     if !target.unique || target.predicate.is_some() {
@@ -314,14 +311,11 @@ impl Conflict {
         Ok(Self {
             conditions,
             arbiters,
-            keys,
             expressions: programs,
             excluded,
             projected,
-            partial,
             select_lock,
             guard,
-            nulls_not_distinct,
             update,
             parameters,
         })
@@ -335,7 +329,6 @@ impl Conflict {
         external: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
-        affected: &mut std::collections::HashSet<Vec<u8>>,
     ) -> error::Result<bool> {
         let Some(candidate) = writer.writer.before_insert(table, row)? else { return Ok(false) };
         let (inserted, excluded) = writer.insert_with_arbiters(table, &candidate, Some(&self.arbiters))?;
@@ -354,31 +347,6 @@ impl Conflict {
             }
         }
         let row = image.as_ref();
-        if inserted && self.partial {
-            let target = table.leaf()?.indexes.iter().find(|index| self.arbiters.contains(&index.tablet))
-                .ok_or_else(sql_error::invalid_row)?;
-            let predicate = target.predicate.as_ref().ok_or_else(sql_error::invalid_row)?;
-            if predicate.evaluate(row)?.as_i64().map_err(scalar::Error::from)? != Some(1) {
-                return Ok(true);
-            }
-        }
-        let mut values: Vec<_> = self.keys.iter().map(|&slot| row[slot].clone()).collect();
-        for expression in &self.expressions {
-            values.push(expression.evaluate(row)?);
-        }
-        let mut new_key = None;
-        if self.select_lock.is_none() && (self.nulls_not_distinct || values.iter().all(|value| !value.is_null())) {
-            let key = row_store::not_distinct_key(&values)?;
-            if affected.contains(&key) {
-                let mut report = Diagnostic::error(
-                    SqlState::CARDINALITY_VIOLATION,
-                    "ON CONFLICT DO UPDATE command cannot affect row a second time",
-                );
-                report.hint = Some("Ensure that no rows proposed for insertion within the same command have duplicate constrained values.".into());
-                return Err(report.into());
-            }
-            new_key = Some(key);
-        }
         if !inserted {
             let projection;
             let row = if self.projected.is_empty() {
@@ -395,12 +363,30 @@ impl Conflict {
                 row
             } else {
                 let args = external.get(..self.parameters.len()).ok_or_else(sql_error::unsupported)?;
-                combined = [row, &values[self.keys.len()..], args].concat();
+                let expressions = self.expressions.iter().map(|expr| expr.evaluate(image.as_ref()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                combined = [row, &expressions, args].concat();
                 &combined
             };
             let mut found = false;
-            writer.probing_conflict = table.has_row_security();
+            writer.probing_conflict = true;
             let mut check = |writer: &mut crate::rows::write::StatementRows<'_, '_>, before: &values::Row| -> error::Result<bool> {
+                // The conflicting version can come from an earlier input,
+                // a different arbiter key or a nested trigger. A plain DO
+                // SELECT can read it. Locking it again is a cardinality error.
+                if self.select_lock != Some(false) {
+                    let leaf = table.route(before.values())?;
+                    let key = row_store::row_key(leaf.codec(), &leaf.leaf_values(before.values())?)?;
+                    if writer.writer.snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
+                        let action = if self.select_lock.is_some() { "SELECT" } else { "UPDATE" };
+                        let mut report = Diagnostic::error(
+                            SqlState::CARDINALITY_VIOLATION,
+                            format!("ON CONFLICT DO {action} command cannot affect row a second time"),
+                        );
+                        report.hint = Some("Ensure that no rows proposed for insertion within the same command have duplicate constrained values.".into());
+                        return Err(report.into());
+                    }
+                }
                 if !table.policy_allows(before.values(), false)? {
                     return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                         format!(r#"target row violates row-level security policy (USING expression) for table "{}""#, table.name)).into());
@@ -460,7 +446,6 @@ impl Conflict {
                 return Err(sql_error::invalid_row());
             }
         }
-        if let Some(key) = new_key { affected.insert(key); }
         Ok(true)
     }
 }

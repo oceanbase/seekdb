@@ -583,6 +583,17 @@ impl StorageEngine {
             .map_err(TransactionError::classify)
     }
 
+    /// An arbiter can report a tuple written since the statement began.
+    /// Refresh only this transaction's writes, retaining the committed view.
+    pub fn statement_current_snapshot(
+        &self, tx: &Transaction, statement: &Statement,
+    ) -> Result<Snapshot, TransactionError> {
+        self.engine
+            .statement_current_snapshot(&tx.0, &statement.0)
+            .map(|view| Snapshot { view, tablets: self.tablets.clone() })
+            .map_err(TransactionError::classify)
+    }
+
     pub fn end_statement(
         &self,
         tx: &Transaction,

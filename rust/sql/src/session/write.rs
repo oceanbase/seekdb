@@ -643,7 +643,6 @@ impl WritePlan {
         control: ExecContext<'_>,
         merge: Option<&mut MergeRows>,
     ) -> error::Result<u64> {
-        let mut affected = std::collections::HashSet::new();
         let external = input.parameters;
         self.for_inputs(access, target, input, eval, control, merge, |parameters| {
             let table = match target {
@@ -657,7 +656,7 @@ impl WritePlan {
                     return Err(sql_error::unsupported());
                 };
                 return executor::execute_insert(rows, parameters, &mut writer.statement(&self.target.checks, eval), table, eval, control,
-                    |writer, row| conflict.apply(writer, table, row, external, eval, control, &mut affected));
+                    |writer, row| conflict.apply(writer, table, row, external, eval, control));
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 {
