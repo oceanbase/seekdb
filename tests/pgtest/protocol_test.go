@@ -293,3 +293,33 @@ CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECU
 	}
 	exec("ROLLBACK")
 }
+
+// Stored tables without a usable primary key keep a hidden heap locator.
+// Check the wire fields against their SQL columns for positional and named COPY.
+func TestCopyHeapColumns(t *testing.T) {
+	ctx, c := connect(t)
+	_, err := c.Exec(ctx, "BEGIN; CREATE TABLE loads(id int, label text, present bool DEFAULT true)").ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []struct{ sql, data string }{
+		{"COPY loads FROM STDIN", "1\talpha\tf\n"},
+		{"COPY loads(label,id) FROM STDIN WHERE id > 1", "skip\t0\nbeta\t2\n"},
+	} {
+		tag, err := c.CopyFrom(ctx, strings.NewReader(input.data), input.sql)
+		if err != nil || tag.String() != "COPY 1" {
+			t.Fatalf("%s got tag %q, err %v", input.sql, tag, err)
+		}
+	}
+	results, err := c.Exec(ctx, "SELECT * FROM loads ORDER BY id; ROLLBACK").ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, row := range results[0].Rows {
+		got = append(got, string(bytes.Join(row, []byte("|"))))
+	}
+	if !slices.Equal(got, []string{"1|alpha|f", "2|beta|t"}) {
+		t.Fatalf("COPY returned %v", got)
+	}
+}

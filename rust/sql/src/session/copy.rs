@@ -185,10 +185,10 @@ impl Session {
                     return Err(error::transaction::Failure::ReadOnly.into());
                 }
                 let write = access.action_target(source, &crate::WriteKind::Insert, ViewCommand::Copy)?;
-                let fields = fields(&write.catalog.columns, std::str::from_utf8(source.name)?, syntax.columns)?;
-                let details = write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id));
-                let table = match write.handle {
-                    ModifyTarget::Table(ref binding) => {
+                // Binding metadata omits the hidden heap locator. COPY
+                // assignments need the actual slots of the write executor.
+                let stored = match &write.handle {
+                    ModifyTarget::Table(binding) => {
                         let table = access.resolve(binding)?;
                         if table.has_row_security() {
                             let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
@@ -196,8 +196,15 @@ impl Session {
                             report.hint = Some("Use INSERT statements instead.".into());
                             return Err(report.into());
                         }
-                        ModifyTarget::Table(table)
+                        Some(table)
                     }
+                    ModifyTarget::View(_) => None,
+                };
+                let schema = stored.as_ref().map_or(write.catalog.columns.as_slice(), |t| t.codec().columns());
+                let fields = fields(schema, std::str::from_utf8(source.name)?, syntax.columns)?;
+                let details = write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id));
+                let table = match write.handle {
+                    ModifyTarget::Table(_) => ModifyTarget::Table(stored.ok_or_else(sql_error::invalid_row)?),
                     ModifyTarget::View(view) => ModifyTarget::View(view),
                 };
                 (table, fields, Some(write.columns), write.access, details)
