@@ -59,7 +59,7 @@ pub enum BlockStatement {
     ReturnQuery(Vec<u8>),
     ReturnNext(String),
     ReturnVoid,
-    Return(Vec<u8>),
+    Return { offset: usize, query: Vec<u8> },
 }
 
 /// A loop that forwards each record unchanged has the same row stream
@@ -3222,7 +3222,9 @@ peg::parser! {
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
             / kw("return") kw("next") name:ident() { BlockStatement::ReturnNext(name.text) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
-            / kw("return") value:$(expr(0)) { BlockStatement::Return([b"SELECT ".as_slice(),value].concat()) }
+            / offset:position!() kw("return") value:$(expr(0)) {
+                BlockStatement::Return { offset, query: [b"SELECT ".as_slice(),value].concat() }
+            }
             / offset:position!() kw("raise") severity:(kw("notice") { RaiseLevel::Notice }
                 / kw("exception") { RaiseLevel::Exception } / kw("info") { RaiseLevel::Info }
                 / kw("warning") { RaiseLevel::Warning })?

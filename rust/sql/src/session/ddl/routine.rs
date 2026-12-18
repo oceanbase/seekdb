@@ -361,17 +361,17 @@ impl Session {
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
                 if result.oid() == Oid::VOID {
                     return !program.iter().any(|s| matches!(s,
-                        parser::BlockStatement::Return(_) | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));
+                        parser::BlockStatement::Return { .. } | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));
                 }
                 if result.oid() == Oid::RECORD || result.is_composite() {
                     return parser::block_row_query(&program).is_some();
                 }
-                if let [parser::BlockStatement::Return(sql)] = program.as_slice() {
+                if let [parser::BlockStatement::Return { query: sql, .. }] = program.as_slice() {
                     return parser::parse(sql, crate::statement::postgres_mode(self.compile_settings()),
                         parser::ParseMode::Sql, stack()).ok().is_some_and(|parsed| parsed.root().as_query()
                             .is_some_and(|q| q.projections().any(|item| item.node().contains_subquery())));
                 }
-                matches!(program.last(), Some(parser::BlockStatement::Return(_) | parser::BlockStatement::Exception { .. }
+                matches!(program.last(), Some(parser::BlockStatement::Return { .. } | parser::BlockStatement::Exception { .. }
                     | parser::BlockStatement::Raise { level: parser::RaiseLevel::Exception, .. }))
                     && program.iter().any(|s| {
                         matches!(
@@ -569,7 +569,7 @@ impl Session {
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
         if block && volatility != Volatility::Volatile && !parser::anonymous_block(body.source, stack())
-            .is_some_and(|program| matches!(program.as_slice(), [parser::BlockStatement::Return(_)])) {
+            .is_some_and(|program| matches!(program.as_slice(), [parser::BlockStatement::Return { .. }])) {
             return Err(sql_error::unsupported());
         }
         ddl.create_function(

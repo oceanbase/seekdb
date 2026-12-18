@@ -51,7 +51,10 @@ impl Datum {
         if depth >= 64 {
             return Err(sql_error::unsupported());
         }
-        let layout = resolver.composite_slots(ty.oid())?;
+        let layout = match ty.record_fields() {
+            Some(fields) => fields.iter().cloned().map(Some).collect(),
+            None => resolver.composite_slots(ty.oid())?,
+        };
         let values = if layout.iter().all(Option::is_none) && text == "()" {
             Vec::new()
         } else {
@@ -76,7 +79,61 @@ impl Datum {
         if values.next().is_some() {
             return Err(sql_error::invalid_row());
         }
+        if let Some(layout) = ty.record_fields() {
+            return Ok(Self::Row(layout.iter().cloned().zip(fields)
+                .map(|((name, ty), value)| (name, ty, value)).collect()));
+        }
         Ok(Self::Named(ty.oid(), fields))
+    }
+
+    /// Trigger tuples are compatible by position, disregarding dropped
+    /// attributes, column names and constraints of the source row type.
+    fn trigger_tuple(
+        self, resolver: Resolver<'_, '_>, table: Target<'_>, function: Oid, input: Option<&[ScalarValue]>,
+    ) -> error::Result<Vec<ScalarValue>> {
+        let fields = match self {
+            Self::Row(fields) => fields,
+            Self::Named(oid, values) => resolver.composite_slots(oid)?.into_iter().zip(values)
+                .filter_map(|(slot, value)| slot.map(|(name, ty)| (name, ty, value))).collect(),
+            _ => return Err(sql_error::invalid_row()),
+        };
+        let columns = table.columns().iter().enumerate()
+            .filter(|(_, c)| c.visibility == catalog_types::ColumnVisibility::Visible);
+        let mismatch = |detail| -> error::Result<Vec<ScalarValue>> {
+            let name = resolver.object_name(Oid::REGPROCEDURE, function)?;
+            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                "returned row structure does not match the structure of the triggering table");
+            error.detail = Some(detail);
+            error.context = Some(format!("PL/pgSQL function {name} during function exit"));
+            Err(error.into())
+        };
+        let expected = columns.clone().count();
+        let actual = fields.len();
+        let mut result = input.ok_or_else(sql_error::invalid_row)?.to_vec();
+        for (index, ((slot, column), (_, ty, value))) in columns.zip(fields).enumerate() {
+            let target = &column.column_type.sql_type;
+            if ty.oid() != target.oid() || (target.typmod() >= 0 && ty.typmod() != target.typmod()) {
+                let source = if ty.is_null() { "unknown".to_owned() }
+                    else { resolver.format_type(ty.oid(), Some(ty.typmod()))? };
+                let dest = resolver.format_type(target.oid(), Some(target.typmod()))?;
+                let name = std::str::from_utf8(&column.name)?;
+                return mismatch(format!(
+                    r#"Returned type {source} does not match expected type {dest} in column "{name}" (position {})."#, index + 1));
+            }
+            result[slot] = match value {
+                Datum::Null => ScalarValue::NULL,
+                Datum::Text(text) => scalar::postgres_input(
+                    text, target.builtin().ok_or_else(sql_error::unsupported)?, target.typmod())?,
+                Datum::Named(..) => ScalarValue::from_bytes(target, value.display(resolver)?.as_bytes())
+                    .map_err(|_| sql_error::invalid_row())?,
+                _ => return Err(sql_error::invalid_row()),
+            };
+        }
+        if expected != actual {
+            return mismatch(format!(
+                "Number of returned columns ({actual}) does not match expected column count ({expected})."));
+        }
+        Ok(result)
     }
 
     fn fields(&self, resolver: Resolver<'_, '_>) -> error::Result<Vec<(String, &Self)>> {
@@ -722,19 +779,24 @@ impl Session {
             variables, Some(pending), Some(trigger.function), relations);
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
-        let returned = result?;
+        let Some(returned) = result? else {
+            let mut error = sql_error::Diagnostic::error(
+                sql_error::SqlState::FUNCTION_EXECUTED_NO_RETURN_STATEMENT,
+                "control reached end of trigger procedure without RETURN");
+            let function = resolver.object_name(Oid::REGPROCEDURE, trigger.function)?;
+            error.context = Some(format!("PL/pgSQL function {function}"));
+            return Err(error.into());
+        };
         if !trigger.row_level() {
-            if !matches!(returned, Some(Datum::Null | Datum::ReturnedRow { .. })) {
+            if !matches!(returned, Datum::Null | Datum::ReturnedRow { .. }) {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::TRIGGER_PROTOCOL_VIOLATED,
                     "statement trigger's function must return null value").into());
             }
             return Ok(Returned::Null);
         }
-        if trigger.timing() == TriggerTiming::After {
-            return Ok(Returned::Null);
-        }
         match returned {
-            Some(Datum::ReturnedRow { old: restore, changes }) => {
+            Datum::ReturnedRow { .. } if trigger.timing() == TriggerTiming::After => Ok(Returned::Null),
+            Datum::ReturnedRow { old: restore, changes } => {
                 if changes.is_empty() { return Ok(if restore { Returned::Old } else { Returned::New }); }
                 let Some(input) = (if restore { old } else { new }) else { return Ok(Returned::Null) };
                 let mut candidate = input.to_vec();
@@ -748,25 +810,11 @@ impl Session {
                 }
                 Ok(Returned::Tuple(candidate))
             }
-            Some(Datum::Named(oid, values)) if oid == resolver.relation_type_oid(table.oid())? => {
-                let mut candidate = new.or(old).ok_or_else(sql_error::invalid_row)?.to_vec();
-                let slots = resolver.composite_slots(oid)?;
-                let mut fields = values.into_iter().zip(slots).filter_map(|(v, slot)| slot.map(|_| v));
-                for (i, column) in table.columns().iter().enumerate() {
-                    if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
-                    let value = fields.next().ok_or_else(sql_error::invalid_row)?;
-                    let ty = &column.column_type.sql_type;
-                    candidate[i] = match value {
-                        Datum::Null => ScalarValue::NULL,
-                        Datum::Text(text) => scalar::postgres_input(text,
-                            ty.builtin().ok_or_else(sql_error::unsupported)?, ty.typmod())?,
-                        _ => return Err(sql_error::unsupported()),
-                    };
-                }
-                if fields.next().is_some() { return Err(sql_error::invalid_row()); }
-                Ok(Returned::Tuple(candidate))
+            Datum::Named(..) | Datum::Row(_) => {
+                let values = returned.trigger_tuple(resolver, table, trigger.function, new.or(old))?;
+                Ok(if trigger.timing() == TriggerTiming::After { Returned::Null } else { Returned::Tuple(values) })
             }
-            Some(Datum::Null) => Ok(Returned::Null),
+            Datum::Null => Ok(Returned::Null),
             _ => Err(sql_error::unsupported()),
         }
     }
@@ -1170,8 +1218,15 @@ impl Session {
                     }));
                 }
                 BlockStatement::ReturnQuery(_) | BlockStatement::ReturnNext(_) => return Err(sql_error::unsupported()),
-                BlockStatement::Return(sql) => {
-                    return self.block_query(&access, sql, frame, control).map(Some);
+                BlockStatement::Return { offset, query } => {
+                    let value = self.block_query(&access, query, frame, control)?;
+                    if frame.variables.contains_key("tg_op") && matches!(value, Datum::Text(_)) {
+                        let mut error = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                            "cannot return non-composite value from function returning composite type");
+                        error.context = frame.function.as_ref().map(|f| f.location(*offset, "RETURN"));
+                        return Err(error.into());
+                    }
+                    return Ok(Some(value));
                 }
                 command @ (BlockStatement::Utility { .. } | BlockStatement::Execute { .. }) => {
                     let dynamic;

@@ -711,9 +711,20 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 continue;
             }
         };
-        if matches!(expression, Expr::Row(_)) {
-            return Err(sql_error::unsupported());
-        }
+        let expression = if let Expr::Row(fields) = expression {
+            if !context.catalog_types { return Err(sql_error::unsupported()); }
+            let layout = fields.iter().enumerate().map(|(i, value)| {
+                let ty = value.sql_type().unwrap_or(::sql_types::SqlType::NULL);
+                (format!("f{}", i + 1), ty)
+            }).collect();
+            Expr::Call {
+                sql: None,
+                function: query::Function::Record,
+                operands: fields.into(),
+                return_type: ::sql_types::SqlType::anonymous_record(layout).ok_or_else(sql_error::unsupported)?,
+                nullable: false,
+            }
+        } else { expression };
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)
