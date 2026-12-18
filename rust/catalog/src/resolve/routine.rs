@@ -36,6 +36,7 @@ impl Proc {
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
+            || (self.prolang == Oid(12) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {

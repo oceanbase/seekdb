@@ -1036,7 +1036,7 @@ impl Reader<'_> {
             let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
             ensure(entry.indclass == access.class_vector(self, keys, &parts)?)?;
             ensure(entry.indcollation == IndexEntry::collations(keys))?;
-            if let crate::IndexAccess::GinTrigram(opclass) = access {
+            for opclass in access.referenced_classes(&parts) {
                 ensure(edges.remove(&edge(Address::relation(id), Address::opclass(opclass), DependencyKind::Normal)))?;
             }
             ensure(idx.relpersistence == base.relpersistence && (idx.relkind == "I") == (base.relkind == "p"))?;

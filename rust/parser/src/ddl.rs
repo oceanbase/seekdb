@@ -2919,6 +2919,7 @@ pub struct SqlBodySyntax<'a> {
     pub replace: bool,
     pub strict: bool,
     pub plpgsql: bool,
+    pub internal: bool,
     pub source: &'a [u8],
     pub result: &'a Node,
     pub returns_set: bool,
@@ -2970,6 +2971,7 @@ impl Node {
                 result: &self.children[2],
                 returns_set: self.value & 1 != 0,
                 plpgsql: self.value & 16 != 0,
+                internal: self.value & 128 != 0,
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,

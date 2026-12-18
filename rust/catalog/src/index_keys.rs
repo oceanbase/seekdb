@@ -90,6 +90,20 @@ impl IndexPart {
 }
 
 impl crate::IndexAccess {
+    pub(crate) fn referenced_classes(self, parts: &[IndexPart]) -> std::collections::BTreeSet<Oid> {
+        let mut classes = std::collections::BTreeSet::new();
+        if let Self::GinTrigram(id) = self {
+            classes.insert(id);
+        } else if self == Self::Btree {
+            for part in parts {
+                if let IndexPart::Column(_, ColumnKey { opclass: Some(id), .. }) = part {
+                    if *id >= Oid(FIRST) { classes.insert(*id); }
+                }
+            }
+        }
+        classes
+    }
+
     pub(crate) fn class_vector(self, reader: Reader<'_>, keys: &[Attribute], parts: &[IndexPart]) -> Result<String> {
         if self == Self::Btree && keys.iter().any(|a| a.atttypid == Oid::CIRCLE) {
             return Err(Error::NoOperatorClass("circle", "btree"));
@@ -718,14 +732,7 @@ impl Writer<'_> {
             keys.len(),
         );
         class.relam = index.access.oid();
-        for part in index.parts {
-            if let IndexPart::Column(_, ColumnKey { opclass: Some(opclass), .. }) = part {
-                if *opclass >= Oid(FIRST) {
-                    self.record_dependency(ObjectAddress::relation(id), ObjectAddress::opclass(*opclass), DependencyKind::Normal)?;
-                }
-            }
-        }
-        if let crate::IndexAccess::GinTrigram(opclass) = index.access {
+        for opclass in index.access.referenced_classes(index.parts) {
             self.record_dependency(ObjectAddress::relation(id), ObjectAddress::opclass(opclass), DependencyKind::Normal)?;
         }
         class.relowner = base.relowner;

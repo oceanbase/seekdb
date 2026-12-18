@@ -2976,6 +2976,9 @@ peg::parser! {
             = (kw("procedure") / kw("function")) "=" _ name:relation_name() {? Ok((0,Node::relation(name)?)) }
             / kw("leftarg") "=" _ ty:data_type() { (1,ty) }
             / kw("rightarg") "=" _ ty:data_type() { (2,ty) }
+            / kw("commutator") "=" _ name:operator_name() { (3,name) }
+            / kw("restrict") "=" _ kw("eqsel") { (4,Node::missing()) }
+            / kw("join") "=" _ kw("eqjoinsel") { (5,Node::missing()) }
 
         rule operator_member() -> Node
             = kw("operator") number:sequence_number() name:operator_name()
@@ -3049,6 +3052,7 @@ peg::parser! {
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("language") kw("sql") { (0,None) }
             / kw("language") kw("plpgsql") { (5,None) }
+            / kw("language") kw("internal") { (9,None) }
             / kw("as") body:sql_body() { (1,Some(body)) }
             / kw("immutable") { (2,None) }
             / kw("parallel") (kw("safe") / kw("restricted") / kw("unsafe")) { (8,None) }
@@ -3457,11 +3461,14 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("operator") name:operator_name()
                 "(" _ properties:(operator_property() ++ ("," _)) ")" _ {?
-                let mut args = [None, None, None];
+                let mut args = [None, None, None, None, None, None];
                 for (index, node) in properties {
                     if args[index].replace(node).is_some() { return Err("duplicate operator property"); }
                 }
-                let [Some(proc), Some(left), Some(right)] = args else {return Err("binary operator properties")};
+                let [Some(proc), Some(left), Some(right), commutator, _, _] = args else {return Err("binary operator properties")};
+                if commutator.is_some_and(|op| op.as_text() != name.as_text()) {
+                    return Err("self-commutating operator");
+                }
                 Ok(Node::new(Kind::CreateOperator, vec![name, left, right, proc]))
             }
             / enabled(mode.postgres) kw("alter") kw("operator") name:operator_name()
@@ -3495,7 +3502,7 @@ peg::parser! {
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
-                        0 | 5 if language.is_none() => language = Some(key),
+                        0 | 5 | 9 if language.is_none() => language = Some(key),
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
@@ -3506,10 +3513,10 @@ peg::parser! {
                 let plpgsql = language == Some(5);
                 let body = match (body, standard) {
                     (Some(source), None) if language.is_some() => source.value(0),
-                    (None, Some(source)) if !plpgsql => source,
+                    (None, Some(source)) if !plpgsql && language != Some(9) => source,
                     _ => return Err("function body"),
                 };
-                let mode = u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let mode = u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body]).value(mode))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()

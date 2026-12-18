@@ -369,7 +369,32 @@ impl Session {
         } else {
             None
         };
-        let scalar = if let Some(program) = program {
+        let scalar = if body.internal {
+            if !self.settings.superuser() {
+                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                    "permission denied for language internal").into());
+            }
+            // Only map known signatures to typed expressions. An internal
+            // symbol is never interpolated into SQL or dynamically loaded.
+            let inputs = args.iter().map(|ty| ty.oid()).collect::<Vec<_>>();
+            let expression = match (body.source, inputs.as_slice(), result.oid()) {
+                (b"int4eq", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 = $2",
+                (b"int4lt", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 < $2",
+                (name, [a,b], Oid::BOOL) if a == b && a == &Oid::INT4_ARRAY => match name {
+                    b"array_lt" => "SELECT $1 < $2",
+                    b"array_le" => "SELECT $1 <= $2",
+                    b"array_eq" => "SELECT $1 = $2",
+                    b"array_ge" => "SELECT $1 >= $2",
+                    b"array_gt" => "SELECT $1 > $2",
+                    _ => return Err(sql_error::unsupported()),
+                },
+                (b"btarraycmp", [Oid::INT4_ARRAY, Oid::INT4_ARRAY], Oid::INT4) =>
+                    "SELECT CASE WHEN $1 < $2 THEN -1 WHEN $1 = $2 THEN 0 ELSE 1 END",
+                _ => return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                    format!(r#"there is no built-in function named "{}""#, std::str::from_utf8(body.source)?)).into()),
+            };
+            Some(expression.as_bytes().to_vec())
+        } else if let Some(program) = program {
             for (format, values) in program.notices {
                 let mut arguments = Vec::new();
                 for value in values {
@@ -508,6 +533,7 @@ impl Session {
                 standard: body.standard,
                 atomic: body.atomic,
                 plpgsql: body.plpgsql,
+                internal: body.internal,
                 strict: body.strict,
                 notices,
                 args,

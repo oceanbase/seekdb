@@ -70,6 +70,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             names: vec![],
             result,
             plpgsql: false,
+            internal: false,
             strict: false,
             notices: vec![],
             returns_set: false,

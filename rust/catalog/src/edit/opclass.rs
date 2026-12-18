@@ -226,7 +226,7 @@ impl CatalogEdit<'_> {
             let function = w.read.require::<Proc>(id)?;
             let ty = Oid::as_builtin(input).ok_or(Error::UnsupportedConstraint)?;
             let valid = match def.method {
-                IndexMethod::Btree => matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8),
+                IndexMethod::Btree => matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::INT4_ARRAY),
                 IndexMethod::Hash => matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::TEXT),
             };
             if !valid || !def.method.accepts_support(ty, &function) {

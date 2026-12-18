@@ -320,7 +320,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn native_btree_order(self, oid: Oid) -> Result<bool> {
         if oid < Oid(crate::FIRST) { return Ok(false); }
         let class = self.reader.require::<OperatorClass>(oid)?;
-        Ok(class.opcmethod == crate::opclass::BTREE && crate::IndexMethod::native_integer_order(class.support(self.reader)?.amproc))
+        if class.opcmethod != crate::opclass::BTREE { return Ok(false); }
+        let support = class.support(self.reader)?.amproc;
+        Ok(crate::IndexMethod::native_integer_order(support)
+            || crate::IndexMethod::native_array_order(class.opcintype, &self.reader.require::<Proc>(support)?))
     }
 
     pub fn operator_class(

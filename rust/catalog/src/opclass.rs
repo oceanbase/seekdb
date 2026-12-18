@@ -294,9 +294,13 @@ impl IndexMethod {
         matches!(oid, procedure::BTINT4CMP | procedure::BTINT8CMP)
     }
 
+    pub(crate) fn native_array_order(input: Oid, function: &Proc) -> bool {
+        input == Oid::INT4_ARRAY && function.prolang == Oid(12) && function.prosrc == "btarraycmp"
+    }
+
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
         let (_, arguments, result) = self.partition_support(input);
-        (function.prolang == Proc::SQL || Self::native_integer_order(function.oid)) && function.proargtypes == argument_vector(&arguments)
+        (function.prolang == Proc::SQL || Self::native_integer_order(function.oid) || Self::native_array_order(input, function)) && function.proargtypes == argument_vector(&arguments)
             && function.prorettype == result && function.proretset == 0
     }
 
