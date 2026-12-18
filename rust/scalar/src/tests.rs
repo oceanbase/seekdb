@@ -849,45 +849,19 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 }
 
 #[test]
-fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
+fn fixed_character_assignment_pads_to_character_width() {
     let target = SqlType::char(2, TextCollation::C);
     let program = prepare_expressions([
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
-        Node::AssignCharacter {
-            input: 0,
-            target: target.clone(),
-            overflow: OverflowPolicy::Error,
-            assignment: CharacterAssignment::Fixed { pad: true },
-        },
-    ], [TEXT, target.clone(), target.clone()])
-    .unwrap();
+    ], [TEXT, target.clone()]).unwrap();
     let value =
         |source: &str| ScalarValue::text(Arc::from(source.as_bytes()), target.collation().unwrap()).unwrap();
-    assert_eq!(
-        program[1].evaluate(&[value("中")]),
-        Ok(value("中"))
-    );
-    assert_eq!(
-        program[2].evaluate(&[value("中")]),
-        Ok(value("中 "))
-    );
-    assert_eq!(
-        program[1].evaluate(&[value("a  ")]),
-        Ok(value("a"))
-    );
-    assert_eq!(
-        program[2].evaluate(&[value("a  ")]),
-        Ok(value("a "))
-    );
-    assert_eq!(
-        program[1].evaluate(&[value("中😀a")]),
-        Err(Error::ValueTooLong)
-    );
-    assert_eq!(
-        program[2].evaluate(&[ScalarValue::NULL]),
-        Ok(ScalarValue::NULL)
-    );
+    for (input, expected) in [("", "  "), ("中", "中 "), ("a  ", "a "), ("中😀 ", "中😀")] {
+        assert_eq!(program[1].evaluate(&[value(input)]), Ok(value(expected)));
+    }
+    assert_eq!(program[1].evaluate(&[value("中😀a")]), Err(Error::ValueTooLong));
+    assert_eq!(program[1].evaluate(&[ScalarValue::NULL]), Ok(ScalarValue::NULL));
 }
 
 mod rows {

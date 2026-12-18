@@ -402,26 +402,18 @@ fn assign_character(
     bytes: Arc<[u8]>,
     target: &SqlType,
     overflow: OverflowPolicy,
-    assignment: CharacterAssignment,
 ) -> Result<ScalarValue, Error> {
     let width = target.max_chars().ok_or(Error::TypeMismatch)? as usize;
     let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
-    let pad = matches!(assignment, CharacterAssignment::Fixed { pad: true });
+    let pad = target.is_char();
     if !pad && bytes.len() <= width {
         return Ok(ScalarValue::bytes(target, bytes)?);
     }
-    let (mut end, mut chars) = cs.prefix_by_chars(&bytes, width).map_err(|_| Error::TypeMismatch)?;
-    if end < bytes.len() {
-        if overflow == OverflowPolicy::Error && (width == 0 || !cs.trim_end_spaces(&bytes[end..]).is_empty()) {
-            return Err(Error::ValueTooLong);
-        }
-        if matches!(assignment, CharacterAssignment::Fixed { .. }) {
-            let trimmed = cs.trim_end_spaces(&bytes[..end]);
-            if trimmed.len() < end {
-                end = trimmed.len();
-                chars = cs.char_count(trimmed).map_err(|_| Error::TypeMismatch)?;
-            }
-        }
+    let (end, chars) = cs.prefix_by_chars(&bytes, width).map_err(|_| Error::TypeMismatch)?;
+    if end < bytes.len() && overflow == OverflowPolicy::Error
+        && (width == 0 || !cs.trim_end_spaces(&bytes[end..]).is_empty())
+    {
+        return Err(Error::ValueTooLong);
     }
     let bytes = if pad && chars < width {
         let mut padded = bytes[..end].to_vec();
@@ -508,12 +500,6 @@ fn text_result(
 pub struct CaseSelector<T> {
     pub input: T,
     pub comparisons: Box<[PreparedSubjectComparison]>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum CharacterAssignment {
-    Varying,
-    Fixed { pad: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -653,7 +639,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         target: SqlType,
         overflow: OverflowPolicy,
-        assignment: CharacterAssignment,
     },
     AssignText {
         input: T,
@@ -793,11 +778,10 @@ impl<T> PhysicalExprKind<T> {
                 target,
                 overflow,
             },
-            Self::AssignCharacter { input, target, overflow, assignment } => PhysicalExprKind::AssignCharacter {
+            Self::AssignCharacter { input, target, overflow } => PhysicalExprKind::AssignCharacter {
                 input: map(input)?,
                 target,
                 overflow,
-                assignment,
             },
             Self::AssignText { input, target, overflow } => PhysicalExprKind::AssignText {
                 input: map(input)?,
@@ -932,11 +916,6 @@ impl<T> PhysicalExprKind<T> {
                 input,
                 target: target.clone(),
                 overflow,
-                assignment: if target.is_char() {
-                    CharacterAssignment::Fixed { pad: false }
-                } else {
-                    CharacterAssignment::Varying
-                },
             },
             Oid::TEXT if target.is_text_lob() => Self::AssignText {
                 input,
@@ -1577,13 +1556,13 @@ impl PhysicalExpr {
                 target,
                 overflow,
             } => assign_floating(operand(input)?.view()?, target, *overflow),
-            PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
+            PhysicalExprKind::AssignCharacter { input, target, overflow } => {
                 let value = child(input)?;
                 match value.view(input.result_type())? {
                     ScalarValueView::Null(_) => Ok(value),
                     ScalarValueView::Text { collation, .. }
                         if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) => {
-                        assign_character(value.into_bytes()?, target, *overflow, *assignment)
+                        assign_character(value.into_bytes()?, target, *overflow)
                     }
                     _ => Err(Error::TypeMismatch),
                 }

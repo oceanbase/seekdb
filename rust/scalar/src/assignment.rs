@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    assign_character, cast_integer, CharacterAssignment, Error, EvalContext, ScalarValue,
+    assign_character, cast_integer, Error, EvalContext, ScalarValue,
     ScalarValueView, Warning,
 };
 use sql_types::{Oid, SqlType};
@@ -92,16 +92,11 @@ pub(super) fn apply(
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
-            let assignment = if target_type.is_char() {
-                CharacterAssignment::Fixed { pad: false }
-            } else {
-                CharacterAssignment::Varying
-            };
             apply_policy(
                 context,
                 AssignmentIssue::TooLong,
                 |error| *error == Error::ValueTooLong,
-                |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
+                |overflow| assign_character(bytes.clone(), target_type, overflow),
             )
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),

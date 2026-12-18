@@ -585,13 +585,10 @@ impl RowCodec {
 }
 
 fn stored_text<'a>(declaration: &SqlType, bytes: &'a [u8]) -> Result<&'a [u8], Error> {
-    let rule = declaration.text_collation().ok_or(Error::InvalidRow)?;
     ScalarValueView::try_bytes(declaration, bytes).map_err(|_| Error::InvalidRow)?;
-    Ok(if declaration.is_char() {
-        rule.charset().trim_end_spaces(bytes)
-    } else {
-        bytes
-    })
+    // BPCHAR padding is part of the stored value. Comparisons and casts to
+    // text discard trailing spaces, but raw output and octet_length do not.
+    Ok(bytes)
 }
 
 // Map SQL declarations at the table/engine boundary. The storage engine
