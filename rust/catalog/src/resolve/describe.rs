@@ -22,6 +22,16 @@ fn mapped_node(class: &Class) -> Option<Oid> {
     (class.relfilenode.0 == 0 && matches!(class.relkind.as_str(), "i" | "t")).then_some(class.oid)
 }
 
+impl Trigger {
+    pub(super) fn timing_label(&self) -> &'static str {
+        if self.tgtype & 64 != 0 { "INSTEAD OF" } else if self.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" }
+    }
+
+    pub(super) fn orientation_label(&self) -> &'static str {
+        if self.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" }
+    }
+}
+
 impl Resolver<'_, '_> {
     pub fn check_dependencies(self) -> Result<()> {
         self.reader.verify_dependencies()
@@ -687,6 +697,17 @@ impl Resolver<'_, '_> {
         )))
     }
 
+    pub(super) fn trigger_action(self, t: &Trigger) -> Result<String> {
+        let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
+            .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
+            .collect::<Vec<_>>().join(", ");
+        Ok(format!("EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?))
+    }
+
+    pub(super) fn trigger_condition_sql(self, t: &Trigger, pretty: bool) -> Result<Option<String>> {
+        t.qualification(self.reader)?.map(|(expr, _)| self.render_trigger(t.tgrelid, &expr, pretty)).transpose()
+    }
+
     pub fn trigger_definition(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use super::identifier::quote;
         let Some(t) = self.reader.get::<Trigger>(oid)? else { return Ok(None) };
@@ -698,10 +719,12 @@ impl Resolver<'_, '_> {
             let ns = self.reader.require::<Namespace>(class.relnamespace)?;
             format!("{}.{}", quote(ns.nspname), quote(class.relname))
         };
-        let qualification = t.qualification(self.reader)?;
+        let condition = self.trigger_condition_sql(&t, pretty)?;
+        let action = self.trigger_action(&t)?;
         let constraint = t.tgconstraint != Oid::INVALID;
         let kind = if constraint { "CONSTRAINT " } else { "" };
-        let timing = if t.tgtype & 64 != 0 { "INSTEAD OF" } else if t.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" };
+        let timing = t.timing_label();
+        let each = t.orientation_label();
         let attrs = t.update_attributes(self.reader)?;
         let update = if attrs.is_empty() { "UPDATE".to_string() } else {
             format!("UPDATE OF {}", attrs.into_iter().map(|a| quote(a.attname)).collect::<Vec<_>>().join(", "))
@@ -728,16 +751,12 @@ impl Resolver<'_, '_> {
                 sql.push_str(&format!(" NEW TABLE AS {}", quote(alias)));
             }
         }
-        let each = if t.tgtype & 1 != 0 { "ROW" } else { "STATEMENT" };
-        let args = std::str::from_utf8(&t.tgargs).map_err(|_| Error::InvalidCatalog)?
-            .split_terminator('\0').map(|s| format!("'{}'", s.replace('\'', "''")))
-            .collect::<Vec<_>>().join(", ");
         sql.push_str(&format!(" FOR EACH {each}"));
-        if let Some((condition, _)) = qualification {
-            let condition = self.render_trigger(t.tgrelid, &condition, pretty)?;
+        if let Some(condition) = condition {
             sql.push_str(&format!(" WHEN ({condition})"));
         }
-        sql.push_str(&format!(" EXECUTE FUNCTION {}({args})", self.function_label(t.tgfoid)?));
+        sql.push(' ');
+        sql.push_str(&action);
         Ok(Some(sql))
     }
 

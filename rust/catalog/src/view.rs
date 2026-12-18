@@ -181,6 +181,17 @@ system_views! {
         ("table_type", Oid::TEXT, false),
         ("is_insertable_into", Oid::TEXT, false),
     ];
+    InfoTriggers 13689 "triggers" 13691 13207 [
+        ("trigger_catalog", Oid::NAME, false), ("trigger_schema", Oid::NAME, false),
+        ("trigger_name", Oid::NAME, false), ("event_manipulation", Oid::TEXT, false),
+        ("event_object_catalog", Oid::NAME, false), ("event_object_schema", Oid::NAME, false),
+        ("event_object_table", Oid::NAME, false), ("action_order", Oid::INT4, false),
+        ("action_condition", Oid::TEXT, true), ("action_statement", Oid::TEXT, false),
+        ("action_orientation", Oid::TEXT, false), ("action_timing", Oid::TEXT, false),
+        ("action_reference_old_table", Oid::NAME, true), ("action_reference_new_table", Oid::NAME, true),
+        ("action_reference_old_row", Oid::NAME, true), ("action_reference_new_row", Oid::NAME, true),
+        ("created", Oid::TIMESTAMPTZ, true),
+    ];
     InfoViews 13732 "views" 13734 13207 [
         ("table_catalog", Oid::NAME, false),
         ("table_schema", Oid::NAME, false),

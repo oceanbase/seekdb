@@ -193,6 +193,52 @@ impl Resolver<'_, '_> {
         })
     }
 
+    /// information_schema exposes one row per SQL-standard trigger event.
+    /// A SELECT grant alone is insufficient. Only the table owner and
+    /// roles with its privileges may inspect the WHEN predicate.
+    fn trigger_rows(
+        self, class: &Class, role: Oid, database: &ScalarValue, schema: &ScalarValue,
+        rows: &mut Vec<Vec<ScalarValue>>,
+    ) -> Result<()> {
+        use sql_types::postgres::acl::Privileges;
+        let owner = self.has_role_id(role, class.relowner, "USAGE")?;
+        if !owner {
+            let columns = Privileges::INSERT.union(Privileges::UPDATE).union(Privileges::REFERENCES);
+            let table = columns.union(Privileges::DELETE).union(Privileges::TRUNCATE).union(Privileges::TRIGGER);
+            if self.reader.relation_rights(class, role)?.intersection(table).is_empty()
+                && self.reader.has_column_grant(class, None, role, columns, Privileges::default())? != Some(true)
+            {
+                return Ok(());
+            }
+        }
+        let mut triggers = self.reader.children::<Trigger>(Oid(2701), class.oid)?;
+        triggers.sort_unstable_by(|a, b| a.tgname.cmp(&b.tgname));
+        let mut ranks = std::collections::BTreeMap::<_, i64>::new();
+        for t in triggers {
+            if t.tgisinternal != 0 || t.tgtype & (4 | 8 | 16) == 0 { continue; }
+            let condition = if owner {
+                self.trigger_condition_sql(&t, false)?.map_or(ScalarValue::NULL, text)
+            } else { ScalarValue::NULL };
+            let action = text(self.trigger_action(&t)?);
+            let orientation = t.orientation_label();
+            let timing = t.timing_label();
+            for (bit, event) in [(4, "INSERT"), (8, "DELETE"), (16, "UPDATE")] {
+                if t.tgtype & bit == 0 { continue; }
+                let rank = ranks.entry((bit, orientation, timing)).or_default();
+                *rank += 1;
+                rows.push(vec![
+                    database.clone(), schema.clone(), text(&t.tgname), text(event),
+                    database.clone(), schema.clone(), text(&class.relname), ScalarValue::bigint(*rank),
+                    condition.clone(), action.clone(), text(orientation), text(timing),
+                    t.tgoldtable.as_ref().map_or(ScalarValue::NULL, text),
+                    t.tgnewtable.as_ref().map_or(ScalarValue::NULL, text),
+                    ScalarValue::NULL, ScalarValue::NULL, ScalarValue::NULL,
+                ]);
+            }
+        }
+        Ok(())
+    }
+
     fn lock_rows(self) -> Result<Vec<Vec<ScalarValue>>> {
         use catalog_storage::ObjectLockMode::*;
         let mut rows = Vec::new();
@@ -406,6 +452,9 @@ impl Resolver<'_, '_> {
                         text(if kind == "v" { "VIEW" } else { "BASE TABLE" }),
                         yes_no(capabilities.events.inserts()),
                     ]);
+                }
+                (InfoTriggers, "r" | "p" | "v") if c.relhastriggers != 0 && self.path.can_access(&schema.nspname) => {
+                    self.trigger_rows(&c, role, &database, &ns, &mut rows)?;
                 }
                 (InfoViews, "v") => {
                     let capabilities = writes.get(reader, &c)?;
