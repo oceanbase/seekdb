@@ -20,11 +20,10 @@ use storage_row::catalog_step;
 mod access;
 mod catalog;
 pub use catalog::CatalogTransaction;
-pub use transaction::WritePosition;
 pub use access::{
     AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, TransactionIds,
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
-    Statement, StatementLocks, StatementWrites, Transaction, WriteError,
+    Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
 /// Number of physical block reads completed by the calling thread.
 pub fn thread_block_reads() -> u64 {

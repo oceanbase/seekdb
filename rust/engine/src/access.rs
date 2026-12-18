@@ -147,6 +147,11 @@ pub struct StatementLocks {
 /// Pins the read view and rollback boundary for one statement.
 pub struct Statement(pub(super) transaction::Statement);
 
+/// Identifies the caller's changes up to a point in the transaction.
+/// Unlike a snapshot, this marker does not retain committed history.
+#[derive(Clone, Copy)]
+pub struct WritePosition(transaction::WritePosition);
+
 /// Wait for a conflicting writer without accessing the transaction wait graph.
 #[derive(Clone, Debug)]
 pub struct LockRelease(transaction::LockRelease);
@@ -190,14 +195,14 @@ impl Snapshot {
         self.view.written_by_owner(tablet, key).map_err(TransactionError::classify)
     }
 
-    pub fn current_write_position(&self) -> Result<crate::WritePosition, TransactionError> {
-        self.view.current_write_position().map_err(TransactionError::classify)
+    pub fn current_write_position(&self) -> Result<WritePosition, TransactionError> {
+        self.view.current_write_position().map(WritePosition).map_err(TransactionError::classify)
     }
 
     pub fn changed_since(
-        &self, tablet: TabletId, key: &[u8], position: crate::WritePosition,
+        &self, tablet: TabletId, key: &[u8], position: WritePosition,
     ) -> Result<bool, TransactionError> {
-        self.view.changed_since(tablet, key, position).map_err(TransactionError::classify)
+        self.view.changed_since(tablet, key, position.0).map_err(TransactionError::classify)
     }
 
     pub fn has_transaction_writes(&self) -> bool {
