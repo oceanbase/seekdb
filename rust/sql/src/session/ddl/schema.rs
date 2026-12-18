@@ -63,6 +63,11 @@ impl Session {
         let mut ordered = Vec::with_capacity(elements.len());
         for node in elements {
             let target = node.schema_element_target().ok_or_else(sql_error::unsupported)?;
+            if node.view_definition().is_some_and(|view| view.temporary) {
+                return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
+                    "cannot create temporary relation in non-temporary schema")
+                    .at_offset(target.table.span().start).into());
+            }
             if let Some(other) = target.schema.filter(|s| s.as_text() != name.as_bytes()) {
                 return Err(Diagnostic::error(SqlState::INVALID_SCHEMA_DEFINITION, format!(
                     "CREATE specifies a schema ({}) different from the one being created ({name})",

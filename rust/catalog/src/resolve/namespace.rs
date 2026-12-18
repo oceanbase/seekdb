@@ -458,6 +458,27 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(TableName { schema, ..name })
     }
 
+    pub fn temporary_view_dependency(
+        self, schema: &str, tree: &query::Query<'_>,
+    ) -> Result<Option<(&'p str, &'static str, String)>> {
+        let Some(temp) = self.path.temporary.filter(|&temp| temp != schema) else {
+            return Ok(None);
+        };
+        let mut sources = Vec::new();
+        tree.relation_sources(&mut sources);
+        for oid in sources.into_iter().map(|(id, _)| id).chain(tree.regclass_constants()) {
+            if let Some(class) = self.reader.get::<Class>(oid)?.filter(|c| c.relpersistence == "t") {
+                let kind = match class.relkind.as_str() {
+                    "v" => "view",
+                    "S" => "sequence",
+                    _ => "table",
+                };
+                return Ok(Some((temp, kind, class.relname)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Resolve at commit so a rename follows the original object and a
     /// dropped temporary table never targets a replacement with the same name.
     pub fn temporary_table_name(self, namespace: &crate::TemporaryNamespace, oid: Oid) -> Result<Option<String>> {

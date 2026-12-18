@@ -678,7 +678,7 @@ impl Session {
                 columns,
                 query,
             } => {
-                self.create_view(ddl, target, columns, query, replace, &options)?;
+                self.create_view(ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
             AlterSequence { target, ty, changes, if_exists, owner } => {

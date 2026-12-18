@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TEMP TABLE temp_input(k INT);
+CREATE TEMP SEQUENCE temp_counter;
+CREATE VIEW implicit_temp AS SELECT EXISTS(SELECT FROM temp_input) AS has_rows;
+CREATE VIEW via_view AS SELECT * FROM implicit_temp;
+CREATE VIEW via_sequence AS SELECT nextval('temp_counter') AS n;
+--error 42P16
+CREATE VIEW public.forbidden AS SELECT * FROM temp_input;
+SELECT relname, relpersistence FROM pg_class WHERE relname IN ('implicit_temp','via_view','via_sequence','forbidden') ORDER BY relname;
+DROP VIEW via_view, implicit_temp, via_sequence;
+DROP TABLE temp_input;
+DROP SEQUENCE temp_counter;

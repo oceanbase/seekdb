@@ -112,6 +112,21 @@ impl<'sql> Query<'sql> {
         calls
     }
 
+    /// Bound regclass constants can introduce dependencies even without FROM.
+    pub fn regclass_constants(&self) -> BTreeSet<Oid> {
+        fn collect(expr: &Expr, ids: &mut BTreeSet<Oid>) -> bool {
+            if let Expr::Call { function: Function::RegclassLiteral, operands, .. } = expr {
+                if let [Expr::SignedInteger { value, .. }] = operands.as_ref() {
+                    ids.extend(Oid::try_from(*value));
+                }
+            }
+            expr.any_child(|child| collect(child, ids))
+        }
+        let mut ids = BTreeSet::new();
+        self.any_root(&mut |expr| collect(expr, &mut ids));
+        ids
+    }
+
     /// Collect named sources in this rule. Nested views have their own
     /// authorization context, so their rules are visited separately.
     pub fn relation_sources(&self, out: &mut Vec<(Oid, bool)>) {

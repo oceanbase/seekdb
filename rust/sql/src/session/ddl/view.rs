@@ -29,14 +29,26 @@ impl Session {
         query: QuerySource<'_>,
         replace: bool,
         options: &[catalog::RelationOption<'_>],
+        notices: &mut super::Notices,
     ) -> error::Result<()> {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let name = resolver.creation_target(table_name(target)?)?;
+        let mut name = resolver.creation_target(table_name(target)?)?;
         let mut tree = analyze_select(resolver, b"", query, SelectPurpose::View, || {
             Ok(&access)
         })?
         .query;
+        if let Some((schema, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
+            notices.detail(
+                format!(r#"view "{}" will be a temporary view"#, name.table),
+                format!("It depends on temporary {kind} {relation}."),
+            );
+            if target.schema.is_some() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                    "cannot create temporary relation in non-temporary schema").into());
+            }
+            name.schema = schema;
+        }
         if columns.len() > tree.projection.len() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::SYNTAX_ERROR,
