@@ -43,8 +43,9 @@ struct Check {
     deferred: bool,
     events: catalog::ReferenceEvents,
     key: Arc<ForeignKey>,
-    slots: Arc<[usize]>,
-    values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
+    slots: Vec<usize>,
+    leaf: Relation,
+    rows: Vec<ReferencingRow>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,20 +57,21 @@ pub(super) struct WrittenRow<'a> {
 
 /// A later write to the same physical key supersedes the check even
 /// when it recreates the exact same FK values (SnapshotSelf in PG).
-pub(crate) struct RowVersion {
+pub(crate) struct ReferencingRow {
+    pub(super) values: Vec<ScalarValue>,
     tablet: engine::TabletId,
     key: [u8; 8],
     position: engine::WritePosition,
 }
 
-impl RowVersion {
+impl ReferencingRow {
     pub(super) fn superseded(&self, snapshot: &engine::Snapshot) -> error::Result<bool> {
         Ok(snapshot.changed_since(self.tablet, &self.key, self.position)?)
     }
 }
 
 pub(crate) enum DeferredReference {
-    Child { row: RowVersion, values: Vec<ScalarValue> },
+    Child(ReferencingRow),
     Parent { key: Vec<u8> },
 }
 
@@ -77,21 +79,14 @@ pub(crate) struct RowCheck {
     pub(crate) name: Arc<str>,
     key: Arc<ForeignKey>,
     leaf: Relation,
-    row: RowVersion,
-    values: Vec<ScalarValue>,
+    row: ReferencingRow,
 }
 
 impl RowCheck {
     pub(crate) fn validate(
         self, catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
-        if !self.row.superseded(&snapshot)?
-            && self.key.needs_probe(&self.values, &self.leaf.schema_name, &self.leaf.name)?
-        {
-            validate_keys(catalog, writer, pending, &self.key, [(self.leaf.oid(), self.values)])?;
-        }
-        Ok(())
+        validate_keys(catalog, writer, pending, &self.key, &self.leaf, [self.row])
     }
 }
 
@@ -230,8 +225,15 @@ impl References {
             // A cross-partition UPDATE checks the INSERT on the destination
             // even when its key is unchanged or the UPDATE trigger is off.
             let prior = old.filter(|_| moved_root.is_none());
+            let mut position = None;
+            let mut write_position = || -> error::Result<engine::WritePosition> {
+                Ok(match position {
+                    Some(position) => position,
+                    None => *position.insert(snapshot.current_write_position()?),
+                })
+            };
             if let Some(plan) = self.plans.get(&leaf.oid()).filter(|p| !p.indexes.is_empty()) {
-                let position = snapshot.current_write_position()?;
+                let position = write_position()?;
                 for index in &plan.indexes {
                     if let Some(row) = index.capture(leaf, row, physical_key, position)? {
                         self.queued.push(RowEvent::Recheck(Box::new(row)));
@@ -250,27 +252,25 @@ impl References {
                     continue;
                 }
                 let values = project(row, &check.slots);
-                let version = || -> error::Result<RowVersion> {
-                    Ok(RowVersion {
-                        tablet: leaf.leaf()?.base.tablet, key: physical_key,
-                        position: snapshot.current_write_position()?,
-                    })
+                let nulls = values.iter().filter(|v| v.is_null()).count();
+                if nulls > 0 && (!check.key.match_full || nulls == values.len()) {
+                    continue;
+                }
+                let row = ReferencingRow {
+                    values, tablet: leaf.leaf()?.base.tablet, key: physical_key,
+                    position: write_position()?,
                 };
                 if check.deferred {
-                    let nulls = values.iter().filter(|v| v.is_null()).count();
-                    if nulls == 0 || (check.key.match_full && nulls < values.len()) {
-                        self.queued.push(RowEvent::DeferredReference {
-                            name: name.clone(), constraint: check.key.oid, relation: leaf.oid(),
-                            check: DeferredReference::Child { row: version()?, values },
-                        });
-                    }
+                    self.queued.push(RowEvent::DeferredReference {
+                        name: name.clone(), constraint: check.key.oid, relation: leaf.oid(),
+                        check: DeferredReference::Child(row),
+                    });
                 } else if leaf.has_triggers() {
                     self.queued.push(RowEvent::Check(Box::new(RowCheck {
-                        name: name.clone(), key: check.key.clone(),
-                        leaf: leaf.clone(), row: version()?, values,
+                        name: name.clone(), key: check.key.clone(), leaf: leaf.clone(), row,
                     })));
-                } else if check.key.needs_probe(&values, &leaf.schema_name, &leaf.name)? {
-                    check.values.push((leaf.oid(), values));
+                } else {
+                    check.rows.push(row);
                 }
             }
         }
@@ -396,9 +396,10 @@ impl Writer<'_> {
                     refs.plans.entry(id).or_default().checks.push(Check {
                         deferred,
                         events: events.clone(),
-                        slots: slots(&key, false)?.into(),
+                        slots: slots(&key, false)?,
                         key: Arc::new(key.clone()),
-                        values: Vec::new(),
+                        leaf: target.clone(),
+                        rows: Vec::new(),
                     });
                 }
                 if events.on_update.is_some() || events.on_delete.is_some() {
@@ -448,10 +449,10 @@ impl References {
             action.apply(writer, &mut writer.nested().direct(), catalog, &snapshot, &child)?;
         }
         for check in self.plans.into_values().flat_map(|p| p.checks) {
-            if check.values.is_empty() {
+            if check.rows.is_empty() {
                 continue;
             }
-            validate_keys(catalog, writer, pending, &check.key, check.values)?;
+            validate_keys(catalog, writer, pending, &check.key, &check.leaf, check.rows)?;
         }
         Ok(())
     }
@@ -459,7 +460,7 @@ impl References {
 
 fn validate_keys(
     catalog: DatabaseCatalog<'_>, writer: &Writer<'_>, pending: &mut DeferredChecks,
-    fk: &ForeignKey, values: impl IntoIterator<Item = (catalog::Oid, Vec<ScalarValue>)>,
+    fk: &ForeignKey, leaf: &Relation, rows: impl IntoIterator<Item = ReferencingRow>,
 ) -> error::Result<()> {
     // RowShare protects the parent definition. KeyShare protects only
     // the referenced tuple against deletion or a key change. A blocker
@@ -473,7 +474,15 @@ fn validate_keys(
     let probes = catalog.reference_probes(&snapshot, fk, &parent)?.into_iter()
         .map(|(base, probe)| Ok((base, writer.engine.read(probe.tablet, &snapshot, None)?, probe)))
         .collect::<error::Result<Vec<_>>>()?;
-    'reference: for (leaf, values) in values {
+    'reference: for row in rows {
+        // Sibling cascades may replace this tuple more than once before
+        // the first check fires, even on a table with no user triggers.
+        if row.superseded(&snapshot)?
+            || !fk.needs_probe(&row.values, &leaf.schema_name, &leaf.name)?
+        {
+            continue;
+        }
+        let values = row.values;
         let compared = probe_values(writer.session, writer.tx, fk, &values, pending)?;
         'candidate: for (base, read, probe) in &probes {
             if compared.iter().any(ScalarValue::is_null) { break; }
@@ -497,8 +506,8 @@ fn validate_keys(
                 engine::RowLockMode::KeyShare, true)?;
             continue 'reference;
         }
-        let key = catalog.leaf_check(&snapshot, fk, leaf)?;
-        let child = catalog.key_relation(&snapshot, leaf)?;
+        let key = catalog.leaf_check(&snapshot, fk, leaf.oid())?;
+        let child = catalog.key_relation(&snapshot, leaf.oid())?;
         let slots = key.slots(&child, false)?;
         return Err(missing_reference(writer.resolver, &key, &child, &parent, &slots, values)?);
     }

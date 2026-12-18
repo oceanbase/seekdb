@@ -127,7 +127,7 @@ impl<'a> ReferenceBatch<'a> {
         let mut probes = BTreeMap::new();
         for (oid, check) in self.events.drain(..) {
             control.check()?;
-            if let DeferredReference::Child { row, .. } = check {
+            if let DeferredReference::Child(row) = check {
                 if row.superseded(&snapshot)? {
                     continue;
                 }
@@ -145,7 +145,8 @@ impl<'a> ReferenceBatch<'a> {
             let Some(probe) = probe else { continue };
             let fk = &probe.fk;
             let values = match check {
-                DeferredReference::Child { values, .. } => {
+                DeferredReference::Child(row) => {
+                    let values = &row.values;
                     if !probe.authorized {
                         catalog.authorize_reference(&snapshot, fk, None)?;
                         probe.authorized = true;
@@ -180,7 +181,7 @@ impl<'a> ReferenceBatch<'a> {
                         values,
                         false,
                     )?,
-                    DeferredReference::Child { .. } => references::missing_reference(
+                    DeferredReference::Child(_) => references::missing_reference(
                         resolver,
                         fk,
                         &probe.child,
