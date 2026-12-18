@@ -66,7 +66,7 @@ fn grant_database_persists_in_the_catalog() {
     let changes = engine.catalog_transaction(&tx);
     let edit = catalog.edit(&changes, &snapshot);
     let alice = edit
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     edit.grant_database("test", AclItem::new(alice, Oid(10), ACL_CONNECT, 0))
         .unwrap();
@@ -107,7 +107,7 @@ fn grant_schema_persists_in_the_catalog() {
     let catalog = ClusterCatalog;
     let alice = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let db = catalog.database(&snapshot, DEFAULT_DATABASE).unwrap();
     db.edit(&engine.catalog_transaction(&tx), &snapshot)
@@ -163,7 +163,7 @@ fn default_acl_inserts_then_merges() {
     let catalog = ClusterCatalog;
     let alice = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let db = catalog
         .database(&snapshot, crate::DEFAULT_DATABASE)
@@ -211,11 +211,11 @@ fn table_revoke_restricted_refuses_while_downstream_grants_exist() {
     let catalog = ClusterCatalog;
     let alice = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let bob = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("bob", crate::RoleOptions::default())
+        .create_role("bob", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let db = catalog.database(&snapshot, DEFAULT_DATABASE).unwrap();
     let table = TableName {
@@ -269,11 +269,11 @@ fn table_revoke_cascade_drops_downstream_grants() {
     let catalog = ClusterCatalog;
     let alice = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let bob = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("bob", crate::RoleOptions::default())
+        .create_role("bob", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let db = catalog.database(&snapshot, DEFAULT_DATABASE).unwrap();
     let table = TableName {
@@ -317,7 +317,7 @@ fn column_grant_then_revoke_updates_attacl() {
     let catalog = ClusterCatalog;
     let alice = catalog
         .edit(&engine.catalog_transaction(&tx), &snapshot)
-        .create_role("alice", crate::RoleOptions::default())
+        .create_role("alice", Oid(10), crate::RoleOptions::default())
         .unwrap();
     let db = catalog.database(&snapshot, DEFAULT_DATABASE).unwrap();
     let table = TableName {

@@ -26,8 +26,85 @@ use crate::{
 };
 
 mod role_set;
+mod role;
+pub mod scram;
 
+pub use role::{require_role, RoleAttributes};
 pub use role_set::RoleSet;
+
+impl DatabaseCatalog<'_> {
+    /// The OID of the schema `name`.
+    pub fn schema_oid(&self, snapshot: &dyn View, name: &str) -> Result<Oid> {
+        self.local(snapshot)
+            .namespace(name)?
+            .ok_or(Error::SchemaNotFound)
+    }
+
+    /// The owner of the schema `oid`.
+    pub fn schema_owner(&self, snapshot: &dyn View, oid: Oid) -> Result<Oid> {
+        Ok(self.local(snapshot).require::<Namespace>(oid)?.nspowner)
+    }
+
+    /// The attribute number of the column `name` of the relation `oid`.
+    pub fn column_attnum(&self, snapshot: &dyn View, oid: Oid, name: &str) -> Result<i64> {
+        Ok(self
+            .local(snapshot)
+            .attributes(oid)?
+            .into_iter()
+            .find(|attribute| attribute.attname == name && attribute.attisdropped == 0)
+            .ok_or(Error::AttributeNotFound)?
+            .attnum)
+    }
+
+    /// The tables and views in `schema`, in OID order, as
+    /// `GRANT ... ON ALL TABLES IN SCHEMA` expands them.
+    pub fn schema_tables(&self, snapshot: &dyn View, name: &str) -> Result<Vec<RelationIdentity>> {
+        let reader = self.local(snapshot);
+        let namespace = self.schema_oid(snapshot, name)?;
+        let mut tables: Vec<RelationIdentity> = reader
+            .all::<Class>()?
+            .into_iter()
+            .filter(|class| {
+                class.relnamespace == namespace && matches!(class.relkind.as_str(), "r" | "v")
+            })
+            .map(|class| RelationIdentity {
+                oid: class.oid,
+                name: class.relname,
+                owner: class.relowner,
+            })
+            .collect();
+        tables.sort_by_key(|table| table.oid);
+        Ok(tables)
+    }
+}
+
+/// A relation named by its OID, for statements that expand a schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationIdentity {
+    pub oid: Oid,
+    pub name: String,
+    pub owner: Oid,
+}
+
+impl ClusterCatalog {
+    /// The `pg_database` row of the database `name`.
+    fn database_row(&self, snapshot: &dyn View, name: &str) -> Result<Database> {
+        Ok(self
+            .shared(snapshot)
+            .lookup::<Database>(Oid(2671), name.as_bytes())?
+            .ok_or(Error::DatabaseNotFound)?)
+    }
+
+    /// The OID of the database `name`.
+    pub fn database_oid(&self, snapshot: &dyn View, name: &str) -> Result<Oid> {
+        Ok(self.database_row(snapshot, name)?.oid)
+    }
+
+    /// The owner of the database `name`.
+    pub fn database_owner(&self, snapshot: &dyn View, name: &str) -> Result<Oid> {
+        Ok(self.database_row(snapshot, name)?.datdba)
+    }
+}
 
 /// Privileges held by `roles` on a relation.
 pub fn pg_class_aclmask(

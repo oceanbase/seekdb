@@ -184,6 +184,20 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.name
     }
 
+    /// The `pg_class` OID of the resolved relation.
+    pub fn oid(&self) -> Oid {
+        self.class.oid
+    }
+
+    pub fn relkind(&self) -> &str {
+        &self.class.relkind
+    }
+
+    /// The owning role of the resolved relation.
+    pub fn owner(&self) -> Oid {
+        self.class.relowner
+    }
+
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
         if self.class.relkind != "v" {

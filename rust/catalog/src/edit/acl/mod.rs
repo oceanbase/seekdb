@@ -291,7 +291,9 @@ impl CatalogEdit<'_> {
         let class = reader
             .class(name.table, namespace)?
             .ok_or(Error::TableNotFound)?;
-        if class.relkind != "r" {
+        // Tables and views carry an ACL in pg_class; indexes and sequences
+        // get here only by mistake, since no statement grants on them yet.
+        if !matches!(class.relkind.as_str(), "r" | "v") {
             return Err(Error::WrongObjectType);
         }
         // System catalog rows are seed-verified on restart; pg_init_privs

@@ -5,13 +5,17 @@ edition = "2021"
 publish = false
 
 [dependencies]
+base64 = "0.23"
 charset = { workspace = true }
 catalog-storage = { workspace = true }
+getrandom = "0.4"
+hmac = "0.13"
 thiserror = { workspace = true }
 error = { workspace = true }
 row-store = { workspace = true }
 catalog-types = { workspace = true }
 query = { workspace = true }
+sha2 = "0.11"
 storage-row = { workspace = true }
 sql-types = { workspace = true }
 

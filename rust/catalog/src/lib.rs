@@ -41,8 +41,9 @@ use storage::*;
 
 pub use acl::{
     aclcheck, pg_attribute_aclmask, pg_class_aclmask, pg_database_aclmask, pg_namespace_aclmask,
-    RoleSet,
+    require_role, RelationIdentity, RoleAttributes, RoleSet,
 };
+pub use acl::scram;
 pub use edit::{
     CatalogEdit, ClusterEdit, ConstraintTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     InlineIndex, RoleOptions, TableChange, TableDefinition, TableEdit,
@@ -86,6 +87,8 @@ pub enum Error {
     UndefinedObject,
     #[error("dependent privileges exist")]
     DependentPrivileges,
+    #[error("password hashing failed")]
+    PasswordHash,
     #[error("view definition is not supported")]
     UnsupportedView,
     #[error("cannot alter type of a column used by a view or rule")]

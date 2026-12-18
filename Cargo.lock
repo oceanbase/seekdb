@@ -158,15 +158,19 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 name = "catalog"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "catalog-storage",
  "catalog-types",
  "charset",
  "engine",
  "error",
+ "getrandom 0.4.3",
+ "hmac",
  "kv",
  "kv-api",
  "query",
  "row-store",
+ "sha2",
  "sql-types",
  "storage-row",
  "tempfile",
@@ -1455,6 +1459,7 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog",
+ "catalog-storage",
  "catalog-types",
  "charset",
  "codegen",
