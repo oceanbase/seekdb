@@ -97,7 +97,7 @@ impl Session {
             [Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::SetSchema(_)
                 | Cmd::Column(ColumnChange::Rename(..))])
         {
-            ddl.check_pending_triggers(expected.oid, owner.table, "ALTER TABLE")?;
+            ddl.check_relation_use(expected.oid, owner.table, "ALTER TABLE")?;
         }
         // Trigger switches belong to the final ALTER pass. Apply each
         // against a fresh catalog snapshot under the same transaction.

@@ -226,6 +226,7 @@ pub struct Session {
     trigger_depth: std::cell::Cell<i32>,
     trigger_conditions: trigger::Conditions,
     execution_roles: authorization::ExecutionRoles,
+    active_relations: std::cell::RefCell<Vec<catalog::Oid>>,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -285,6 +286,7 @@ impl Session {
             trigger_depth: Default::default(),
             trigger_conditions: Default::default(),
             execution_roles: Default::default(),
+            active_relations: Default::default(),
             nested_command: Default::default(),
         }
     }

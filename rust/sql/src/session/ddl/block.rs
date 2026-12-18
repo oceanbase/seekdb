@@ -672,7 +672,7 @@ impl Session {
             tableoid: None, ty: Oid::OID, value: Datum::Text(table.oid().0.to_string()),
         });
         let notice = |message| self.function_notice(message);
-        let ddl = self.ddl_context(tx)?.within_statement(table.oid()).with_notice(&notice);
+        let ddl = self.ddl_context(tx)?.with_notice(&notice);
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,

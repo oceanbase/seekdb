@@ -24,6 +24,33 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 use values::ScalarValue;
 
+/// A user function may re-enter arbitrarily many commands. Keep the
+/// relation stack, never a borrow of the stack, across those calls.
+pub(super) struct ActiveRelation<'a>(&'a RefCell<Vec<catalog::Oid>>);
+
+impl Drop for ActiveRelation<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().pop();
+    }
+}
+
+impl Session {
+    pub(super) fn use_relation(&self, oid: catalog::Oid) -> ActiveRelation<'_> {
+        self.active_relations.borrow_mut().push(oid);
+        ActiveRelation(&self.active_relations)
+    }
+}
+
+impl ddl::RelationUse for Session {
+    fn is_active(&self, oid: catalog::Oid) -> bool {
+        self.active_relations.borrow().contains(&oid)
+    }
+
+    fn has_pending(&self, oid: catalog::Oid) -> bool {
+        self.deferred.has_pending(oid)
+    }
+}
+
 pub(super) struct NestedSql<'a> {
     session: &'a Session,
     tx: &'a Transaction,
@@ -122,6 +149,7 @@ impl<'a> NestedSql<'a> {
             | CreateAs { .. }
             | CreateView { .. }
             | AlterTable { .. }
+            | TruncateTable { .. }
             | DropRelations { .. }
             | CreateSequence { .. }
             | AlterSequence { .. }

@@ -196,7 +196,7 @@ impl Session {
         let column_name = std::str::from_utf8(&column.name).map_err(|_| sql_error::syntax())?;
         let sequence = ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)?;
         // Bind the default against the sequence just staged in this transaction.
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let tx = ddl.storage().transaction();
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot);
         let transform = crate::ddl::defaults::serial(resolver, column, sequence, addition)?;
@@ -210,7 +210,7 @@ impl Session {
         kind: ::ddl::IndexKind,
         notices: &mut Notices,
     ) -> error::Result<Option<catalog::Oid>> {
-        let access = self.read_access()?;
+        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
         let reference = crate::TableReference {
             schema: index.schema,
             name: index.table,

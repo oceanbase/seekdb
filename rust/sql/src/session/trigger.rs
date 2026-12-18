@@ -170,6 +170,7 @@ impl Session {
     fn invoke_trigger(
         &self, tx: &Transaction, call: Call<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<Returned> {
+        let _active = self.use_relation(call.table.oid());
         let actor = call.trigger.definer.unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
         self.with_execution_role(tx, actor, || {
             let depth = self.trigger_depth.get();

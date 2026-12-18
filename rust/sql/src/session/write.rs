@@ -943,6 +943,7 @@ impl Session {
             ModifyTarget::View(_) => None,
         };
         let target = plan.target.table.destination(relation.as_ref())?;
+        let _active = self.use_relation(target.oid());
         writer.transitions = Default::default();
         let events = plan.events(target);
         events.fire(writer, target, true, pending)?;

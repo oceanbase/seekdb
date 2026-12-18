@@ -376,7 +376,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let tree = catalog.lock_alteration(name, expected, mode.lock())?;
             let mut changes = RelationChanges::default();
             let layout = PreparedAlter::prepare(&catalog, tree, mode, |locked, plan| {
-                self.check_pending_triggers(locked.target.oid(), locked.target.name(), "ALTER TABLE")?;
+                self.check_relation_use(locked.target.oid(), locked.target.name(), "ALTER TABLE")?;
                 prepare(locked, plan)?;
                 if locked.target.oid() == expected.oid {
                     changes = std::mem::take(&mut plan.relation);
@@ -397,8 +397,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             // Foreign key changes also affect action triggers on the referenced table.
             for &parent in &changes.foreign_parents {
                 let name = catalog.lock_referenced_for_change(parent)?;
-                self.check_inactive(parent, &name, "ALTER TABLE")?;
-                self.check_pending_triggers(parent, &name, "ALTER TABLE")?;
+                self.check_relation_use(parent, &name, "ALTER TABLE")?;
             }
             let mut work = match layout {
                 Some(plan) => self.stage_tables(&catalog, name, plan, &changes.retained_columns)?,

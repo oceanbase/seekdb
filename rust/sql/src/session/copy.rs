@@ -303,6 +303,7 @@ impl Session {
             self.with_statement(copy.implicit, |session, access, writer, control, pending| {
                 source.rewind()?;
                 let target = copy.table.target();
+                let _active = session.use_relation(target.oid());
                 writer.details.clone_from(&copy.details);
                 let functions = super::functions::Calls::new(session, access);
                 if let Target::Table(table) = target {

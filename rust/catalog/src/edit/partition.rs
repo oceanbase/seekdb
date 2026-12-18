@@ -267,7 +267,7 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn lock_partition_tree(&self, name: TableName<'_>) -> Result<Option<ObjectAddress>, Error> {
+    pub fn lock_partition_tree(&self, name: TableName<'_>) -> Result<Option<Oid>, Error> {
         let r = self.writer().read;
         let Some(ns) = r.namespace(name.schema)? else {
             return Ok(None);
@@ -277,7 +277,7 @@ impl CatalogEdit<'_> {
         };
         if class.relkind == "p" {
             let c = self.lock_class(name, "p", catalog_storage::ObjectLockMode::AccessExclusive)?;
-            return Ok(Some(ObjectAddress::relation(c.oid)));
+            return Ok(Some(c.oid));
         }
         Ok(None)
     }

@@ -31,7 +31,7 @@ impl Session {
         options: &[catalog::RelationOption<'_>],
         notices: &mut super::Notices,
     ) -> error::Result<()> {
-        let access = self.read_access()?;
+        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
         let resolver = access.resolver()?;
         let mut name = resolver.creation_target(table_name(target)?)?;
         let mut tree = analyze_select(resolver, b"", query, SelectPurpose::View, || {
@@ -83,7 +83,7 @@ impl Session {
         use catalog::{RuleOutput, TriggerEvent as Event};
         use crate::WriteKind;
         let tx = ddl.storage().transaction();
-        let access = self.read_access()?;
+        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
         let resolver = access.resolver()?;
         let view = self.lookup_name(tx, TableReference {
             schema: rule.view.schema.map(parser::Node::as_text), name: rule.view.table.as_text(),

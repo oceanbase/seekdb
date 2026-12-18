@@ -297,7 +297,7 @@ impl Session {
 
     fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-            .with_pending_triggers(&self.deferred)
+            .with_relation_use(self)
             .with_search_path(self.search_path())
             .as_role(catalog::Oid(self.execution_settings().current_role())))
     }
@@ -619,7 +619,7 @@ impl Session {
                 "DROP DATABASE"
             }
             CreateSequence { target, ty, changes, if_not_exists, unlogged, owner } => {
-                let access = self.read_access()?;
+                let access = self.access_for(Some(tx), None)?;
                 let resolver = access.resolver()?;
                 let name = resolver.creation_target(table_name(target)?)?;
                 let width = ty.map(|node| crate::ddl::sequence_width(resolver, node))
@@ -637,7 +637,7 @@ impl Session {
                     other => {
                         other?;
                         if let Some((table, column)) = owner {
-                            ddl.alter_sequence_owner(name, Some((self.existing_name(table)?, column)))?;
+                            ddl.alter_sequence_owner(name, Some((self.lookup_name(tx, table)?, column)))?;
                         }
                     }
                 }
@@ -665,11 +665,11 @@ impl Session {
                 "DROP SCHEMA"
             }
             AlterViewOptions(target, changes) => {
-                ddl.alter_view_options(self.existing_name(target)?, &changes)?;
+                ddl.alter_view_options(self.lookup_name(tx, target)?, &changes)?;
                 "ALTER VIEW"
             }
             AlterView { target, change } => {
-                ddl.alter_view(self.existing_name(target)?, change)?;
+                ddl.alter_view(self.lookup_name(tx, target)?, change)?;
                 "ALTER VIEW"
             }
             CreateView {
@@ -682,10 +682,10 @@ impl Session {
                 "CREATE VIEW"
             }
             AlterSequence { target, ty, changes, if_exists, owner } => {
-                let result = self.existing_name(target).and_then(|name| {
+                let result = self.lookup_name(tx, target).and_then(|name| {
                     if let Some(mut changes) = changes {
                         if let Some(ty) = ty {
-                            changes.width = Some(crate::ddl::sequence_width(self.read_access()?.resolver()?, ty)?);
+                            changes.width = Some(crate::ddl::sequence_width(self.access_for(Some(tx), None)?.resolver()?, ty)?);
                         }
                         ddl.alter_sequence(name, &changes)?;
                     }
@@ -699,7 +699,7 @@ impl Session {
                         let name = result?;
                         if let Some(owner) = owner {
                             let owner = match owner {
-                                Some((table, column)) => Some((self.existing_name(table)?, column)),
+                                Some((table, column)) => Some((self.lookup_name(tx, table)?, column)),
                                 None => None,
                             };
                             ddl.alter_sequence_owner(name, owner)?;
@@ -709,11 +709,11 @@ impl Session {
                 "ALTER SEQUENCE"
             }
             AlterSequencePersistence { target, unlogged } => {
-                ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
+                ddl.set_sequence_persistence(self.lookup_name(tx, target)?, unlogged)?;
                 "ALTER SEQUENCE"
             }
             RefreshMaterializedView(target, data) => {
-                self.refresh_materialized_view(ddl, self.existing_name(target)?, data)?;
+                self.refresh_materialized_view(ddl, self.lookup_name(tx, target)?, data)?;
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs {
@@ -770,9 +770,9 @@ impl Session {
                         let source = if relation.is_view() {
                             crate::rows::view_metadata(&relation)?
                         } else {
-                            self.read_access()?.table(view)?.metadata()
+                            self.access_for(Some(tx), None)?.table(view)?.metadata()
                         };
-                        let dest = target.map(|t| self.read_access()?.table(t)).transpose()?;
+                        let dest = target.map(|t| self.access_for(Some(tx), None)?.table(t)).transpose()?;
                         let columns = dest.as_ref().map(|relation| relation.metadata());
                         let mut fields = Vec::new();
                         for (idx, expr) in values.iter().enumerate() {
@@ -813,7 +813,7 @@ impl Session {
                         let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;
                         let mut expressions = Vec::new();
                         if !values.is_empty() {
-                            let table = self.read_access()?.table(view)?;
+                            let table = self.access_for(Some(tx), None)?.table(view)?;
                             let metadata = table.metadata();
                             let new = catalog::TableName { schema: owner.schema, table: "new" };
                             for (idx, expr) in values.iter().enumerate() {
@@ -1037,11 +1037,11 @@ impl Session {
                 if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
             }
             ClusterTable(table, index) => {
-                ddl.cluster_table(self.existing_name(table)?, index)?;
+                ddl.cluster_table(self.lookup_name(tx, table)?, index)?;
                 "CLUSTER"
             }
             AttachIndex { parent, child, if_exists } => {
-                match self.existing_name(parent) {
+                match self.lookup_name(tx, parent) {
                     Err(error) if if_exists && matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
                         missing_relation(notices, parent.name);
                     }
@@ -1050,7 +1050,7 @@ impl Session {
                     }
                     result => {
                         let parent = result?;
-                        let child = self.existing_name(child).map_err(|error| {
+                        let child = self.lookup_name(tx, child).map_err(|error| {
                             if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
                                 crate::diagnostic::missing_relation(&String::from_utf8_lossy(child.name))
                             } else {
@@ -1063,11 +1063,11 @@ impl Session {
                 "ALTER INDEX"
             }
             ReindexTable(table) => {
-                ddl.reindex_table(self.existing_name(table)?)?;
+                ddl.reindex_table(self.lookup_name(tx, table)?)?;
                 "REINDEX"
             }
             ReindexIndex(index, concurrent) => {
-                let name = self.existing_name(index).map_err(|error| {
+                let name = self.lookup_name(tx, index).map_err(|error| {
                     if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
                         crate::diagnostic::missing_relation(&String::from_utf8_lossy(index.name))
                     } else {
@@ -1079,7 +1079,7 @@ impl Session {
             }
             TruncateTable { tables, restart, cascade } => {
                 let names = tables.into_iter()
-                    .map(|(table, only)| self.existing_name(table).map(|name| (name, only)))
+                    .map(|(table, only)| self.lookup_name(tx, table).map(|name| (name, only)))
                     .collect::<error::Result<Vec<_>>>()?;
                 for name in ddl.truncate_tables(&names, restart, cascade, |oid, before| {
                     self.fire_truncate(tx, oid, before, pending)
@@ -1117,7 +1117,7 @@ impl Session {
                 }
             }
             CreateExtension { name, schema, if_absent } => {
-                let access = self.read_access()?;
+                let access = self.access_for(Some(tx), None)?;
                 extension::create(ddl, access.resolver()?, notices, name, schema, if_absent)?;
                 "CREATE EXTENSION"
             }
@@ -1146,7 +1146,7 @@ impl Session {
                 return Ok((super::Reply::Command("CREATE INDEX", None), build));
             }
             DropIndex { table, name } => {
-                ddl.drop_index(self.existing_name(table)?, name)?;
+                ddl.drop_index(self.lookup_name(tx, table)?, name)?;
                 "DROP INDEX"
             }
             DropRelations {

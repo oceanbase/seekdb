@@ -40,9 +40,9 @@ impl Session {
         notices: &mut super::Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<u64> {
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let tx = ddl.storage().transaction();
         let engine = self.instance.engine();
-        let access = self.read_access()?;
+        let access = self.access_for(Some(tx), None)?;
         let resolver = access.resolver()?;
         let name = resolver.creation_target(crate::rows::table_name(target)?)?;
         // CTAS analyzes its query even when creation will be skipped.
@@ -134,7 +134,7 @@ impl Session {
     ) -> error::Result<()> {
         let (owner, query) = ddl.refresh_materialized_view(name, data)?;
         if data {
-            let access = self.read_access()?;
+            let access = self.access_for(Some(ddl.storage().transaction()), None)?;
             let plan = crate::select::plan_stored(access.resolver()?, &access, owner, query)?;
             self.populate_heap(name, plan, &access, true, &mut None)?;
         }
@@ -145,7 +145,7 @@ impl Session {
         &self, name: catalog::TableName<'_>, plan: super::super::ReadPlan, access: &crate::rows::Access<'_>,
         materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<u64> {
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let current = engine.catalog_snapshot(tx)?;
         let table = self

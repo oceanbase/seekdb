@@ -242,7 +242,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut locked = Vec::new();
             for name in names {
                 if let Some(root) = catalog.lock_partition_tree(name)? {
-                    roots.push(root);
+                    self.check_relation_use(root, name.table, "DROP TABLE")?;
+                    roots.push(catalog::ObjectAddress::relation(root));
                     continue;
                 }
                 match catalog.table(name) {
@@ -253,6 +254,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     result => {
                         let edit = result?;
+                        self.check_relation_use(edit.table().oid, name.table, "DROP TABLE")?;
                         roots.push(catalog::ObjectAddress::relation(edit.table().oid));
                         locked.push(edit);
                     }
@@ -371,7 +373,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| {
             let mut targets = catalog.truncate_targets(names, restart, cascade)?;
             for edit in &targets.tables {
-                self.check_pending_triggers(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
+                self.check_relation_use(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
             }
             for &oid in &targets.triggers {
                 fire(oid, true)?;

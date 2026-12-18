@@ -262,14 +262,6 @@ impl Session {
         result
     }
 
-    pub(super) fn existing_name<'a>(
-        &'a self,
-        source: TableReference<'a>,
-    ) -> error::Result<catalog::TableName<'a>> {
-        let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-        self.lookup_name(tx, source)
-    }
-
     pub(super) fn lookup_name<'a>(&'a self, tx: &engine::Transaction, source: TableReference<'a>)
         -> error::Result<catalog::TableName<'a>>
     {

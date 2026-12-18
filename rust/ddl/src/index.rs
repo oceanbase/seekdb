@@ -245,6 +245,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,
     ) -> error::Result<()> {
         self.execute(|catalog| {
+            self.check_relation_use(expected.oid, name.table, "CREATE INDEX")?;
             let builds = catalog.create_index_tree(name, expected, index, access, only, unique, nulls_not_distinct, parts, predicate)?;
             self.populate_indexes(builds)
         })
@@ -381,6 +382,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             };
             let mut edit = catalog.lock_index_owner(name, mode)?;
             edit.require_identity(expected)?;
+            self.check_relation_use(expected.oid, name.table, "CREATE INDEX")?;
             // Resolve namespace collisions before allocating a root or
             // checking data uniqueness. The catalog key arbitrates concurrent DDL.
             let (oid, tablet, index_name) = catalog.allocate_index(&edit, index_name, false, false)?;

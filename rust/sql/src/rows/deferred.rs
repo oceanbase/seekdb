@@ -79,13 +79,11 @@ fn identity(values: &[ScalarValue]) -> error::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-impl ddl::PendingTriggers for DeferredChecks {
-    fn has_pending(&self, relation: Oid) -> bool {
+impl DeferredChecks {
+    pub(crate) fn has_pending(&self, relation: Oid) -> bool {
         self.events.iter().any(|event| event.pending && event.relation == relation)
     }
-}
 
-impl DeferredChecks {
     pub(super) fn record(
         &mut self,
         fk: &ForeignKey,
