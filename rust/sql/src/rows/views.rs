@@ -146,6 +146,16 @@ impl Access<'_> {
                 } else {
                     relation.column_access(self.actor()?, Some(view.oid()), rights, true)?
                 };
+                if command == ViewCommand::Conflict {
+                    // Rewriting EXCLUDED through a view constructs its entire
+                    // projection as the view owner, even when the caller only
+                    // references one field of the proposed row.
+                    if let Some(grants) = &access {
+                        let mut reads = std::collections::BTreeSet::new();
+                        for field in &mapping.columns { field.expression.read_columns(&mut reads); }
+                        for id in reads { grants.require_select(Some(id))?; }
+                    }
+                }
                 let route = if relation.is_view() {
                     if matches!(kind, WriteKind::Insert) && relation.insert_projection()?.is_some()
                     {

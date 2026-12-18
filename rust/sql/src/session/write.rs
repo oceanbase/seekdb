@@ -564,10 +564,12 @@ impl WritePlan {
                         if seen.insert(key) {
                             pending.push(row);
                         } else if merging {
-                            return Err(sql_error::Diagnostic::error(
+                            let mut report = sql_error::Diagnostic::error(
                                 sql_error::SqlState::CARDINALITY_VIOLATION,
                                 "MERGE command cannot affect row a second time",
-                            ).into());
+                            );
+                            report.hint = Some("Ensure that not more than one source row matches any one target row.".into());
+                            return Err(report.into());
                         }
                         continue;
                     }
