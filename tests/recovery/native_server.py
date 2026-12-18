@@ -11,12 +11,14 @@ import re
 import secrets
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+from uuid import UUID
 
 import psycopg
-from psycopg.pq import TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
 
 
 def wait_for_log(process, log, pattern):
@@ -663,6 +665,226 @@ def run_prepared_path(binary, work):
             assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"public"
 
 
+def check_predicate_analysis(pg):
+    # Prepare alone must report the error, with a character offset even after UTF-8.
+    for sql, operand, clause, typ in (
+        ("select relname from pg_class where relname", "relname", "WHERE", "name"),
+        ("select '字' where 1 limit 0", "1", "WHERE", "integer"),
+        ("select 1 where false and 12", "12", "AND", "integer"),
+        ("select 1 where true or 23", "23", "OR", "integer"),
+        ("select not 42", "42", "NOT", "integer"),
+        ("select 1 is unknown", "1", "IS UNKNOWN", "integer"),
+        ("select 't'::text is not true", "'t'", "IS NOT TRUE", "text"),
+        ("select case when 123 then 0 end", "123", "CASE/WHEN", "integer"),
+        ("select count(*) filter (where 123)", "123", "FILTER", "integer"),
+        ("select count(*) having 42", "42", "HAVING", "integer"),
+        ("select 1 from pg_class c join pg_type t on 42", "42", "JOIN/ON", "integer"),
+    ):
+        result = pg.prepare(b"", sql.encode())
+        assert result.status == ExecStatus.FATAL_ERROR, sql
+        assert result.error_field(DiagnosticField.SQLSTATE) == b"42804", result.error_message
+        message = f"argument of {clause} must be type boolean, not type {typ}"
+        assert result.error_field(DiagnosticField.MESSAGE_PRIMARY) == message.encode(), result.error_message
+        position = str(sql.rindex(operand) + 1).encode()
+        assert result.error_field(DiagnosticField.STATEMENT_POSITION) == position, (sql, result.error_message)
+
+    result = pg.prepare(b"flag", b"select 1 where $1")
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"flag")
+    assert desc.nparams == 1 and desc.param_type(0) == 16, desc.error_message
+    for value in (b"true", b"false", b"yes", b"no"):
+        result = pg.exec_prepared(b"flag", [value])
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.ntuples == int(value in (b"true", b"yes")), value
+        if result.ntuples:
+            assert result.get_value(0, 0) == b"1"
+
+
+def check_issue_metadata(pg):
+    result = pg.exec_(b"""
+        CREATE TEMP TABLE issue (id uuid PRIMARY KEY, workspace_id uuid, metadata jsonb, revision bigint);
+        INSERT INTO issue VALUES ('00000000-0000-0000-0000-000000000001',
+                                  '00000000-0000-0000-0000-000000000002', '{}', 7)
+    """)
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    result = pg.prepare(b"set_key", b"""
+        UPDATE issue
+        SET metadata = jsonb_set(metadata, ARRAY[$3::text], $4::jsonb), revision = revision + 1
+        WHERE id = $1 AND workspace_id = $2 AND metadata -> $3::text IS DISTINCT FROM $4::jsonb
+        RETURNING metadata, revision
+    """)
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"set_key")
+    assert [desc.param_type(i) for i in range(desc.nparams)] == [2950, 2950, 25, 3802]
+    assert [desc.ftype(i) for i in range(desc.nfields)] == [3802, 20]
+
+    # Rebind the same UPDATE across format changes, no-ops and workspace boundaries.
+    for fmt, workspace, value, revision in (
+        (0, 2, b'"open"', b"8"),
+        (1, 2, b'"open"', None),
+        (1, 3, b'"hidden"', None),
+        (1, 2, b'"done"', b"9"),
+        (0, 2, b'"done"', None),
+        (0, 3, b'"hidden"', None),
+        (0, 2, b'null', b"10"),
+        (1, 2, b'null', None),
+    ):
+        ids = [UUID(int=1), UUID(int=workspace)]
+        args = [u.bytes if fmt else str(u).encode() for u in ids]
+        args.extend([b"state", b"\x01" + value if fmt else value])
+        result = pg.exec_prepared(b"set_key", args, param_formats=[fmt] * 4)
+        assert result.status == ExecStatus.TUPLES_OK, result.error_message
+        assert result.nfields == 2
+        if revision is None:
+            assert result.ntuples == 0 and result.command_status == b"UPDATE 0"
+        else:
+            assert result.ntuples == 1 and result.command_status == b"UPDATE 1"
+            assert result.get_value(0, 0) == b'{"state": ' + value + b'}'
+            assert result.get_value(0, 1) == revision
+
+
+# libpq handles login, but doesn't expose per-column output formats or a
+# standalone Bind. Use the unencrypted connection exclusively for frames below.
+def frame(tag, body=b""):
+    return tag + struct.pack("!I", len(body) + 4) + body
+
+
+def parse_frame(name, sql):
+    return frame(b"P", name + b"\0" + sql + b"\0\0\0")
+
+
+def wire_values(values):
+    return struct.pack("!H", len(values)) + b"".join(
+        struct.pack("!i", -1) if value is None else struct.pack("!i", len(value)) + value
+        for value in values
+    )
+
+
+def bind_frame(statement, portal=b"", values=(), inputs=(), outputs=()):
+    def formats(codes):
+        return struct.pack(f"!H{len(codes)}H", len(codes), *codes)
+
+    return frame(b"B", portal + b"\0" + statement + b"\0" + formats(inputs)
+                 + wire_values(values) + formats(outputs))
+
+
+def execute_frame(portal=b""):
+    return frame(b"E", portal + b"\0" + struct.pack("!I", 0))
+
+
+def exchange(sock, reader, *messages):
+    sock.sendall(b"".join(messages))
+    responses = []
+    while True:
+        tag, length = struct.unpack("!cI", reader.read(5))
+        body = reader.read(length - 4)
+        assert len(body) == length - 4, tag
+        if tag == b"E":
+            body = next(field[1:] for field in body.split(b"\0") if field.startswith(b"C"))
+        responses.append((tag, body))
+        if tag == b"Z":
+            return responses
+
+
+def check_portal_lifetime(sock, reader):
+    def expect(want, *messages):
+        got = exchange(sock, reader, *messages)
+        assert got == want, (want, got)
+
+    sync = frame(b"S")
+    begin = frame(b"Q", b"BEGIN\0")
+    rollback = frame(b"Q", b"ROLLBACK\0")
+    bind = bind_frame(b"s")
+    named = bind_frame(b"s", b"cursor1")
+    run = execute_frame()
+    run_named = execute_frame(b"cursor1")
+    parsed, bound = (b"1", b""), (b"2", b"")
+    idle, active, failed = (b"Z", b"I"), (b"Z", b"T"), (b"Z", b"E")
+    row = [(b"D", wire_values([b"7"])), (b"C", b"SELECT 1\0")]
+    missing = (b"E", b"34000")
+
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([parsed, bound, active], parse_frame(b"s", b"SELECT 7"), bind, sync)
+    expect([*row, active], run, sync)
+    expect([bound, active], named, sync)
+    expect([(b"C", b"COMMIT\0"), idle], frame(b"Q", b"COMMIT\0"))
+    expect([missing, idle], run_named, sync)
+
+    expect([bound, idle], named, sync)
+    expect([missing, idle], run_named, sync)
+    expect([bound, (b"E", b"42P03"), idle], named, named, sync)
+    expect([missing, idle], frame(b"D", b"Pcursor1\0"), sync)
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([bound, active], named, sync)
+    expect([*row, active], run_named, sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+    expect([missing, idle], run_named, sync)
+
+    # Force division by zero at Execute. Later messages are discarded until Sync.
+    fail = parse_frame(b"", b"SELECT 1/(i-1) FROM generate_series(1,2) AS g(i)")
+    unnamed = bind_frame(b"")
+    expect([parsed, bound, (b"E", b"22012"), idle], fail, unnamed, run, bind, run, sync)
+    expect([bound, *row, idle], bind, run, sync)
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT a\0"))
+    expect([parsed, bound, (b"E", b"22012"), failed], fail, unnamed, run, sync)
+    expect([(b"E", b"25P02"), failed], bind, run, sync)
+    expect([(b"E", b"25P02"), failed], parse_frame(b"", b"SELECT 1"), sync)
+    expect([parsed, bound, (b"C", b"ROLLBACK\0"), active],
+           parse_frame(b"", b"ROLLBACK TO SAVEPOINT a"), unnamed, run, sync)
+    expect([bound, *row, active], bind, run, sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+
+def column_formats(description):
+    count, = struct.unpack_from("!H", description)
+    offset = 2
+    fields = []
+    for _ in range(count):
+        offset = description.index(b"\0", offset) + 1
+        _, _, oid, _, _, fmt = struct.unpack_from("!IhIhih", description, offset)
+        offset += 18
+        fields.append((oid, fmt))
+    assert offset == len(description)
+    return fields
+
+
+def check_mixed_formats(sock, reader):
+    sql = b"SELECT i, $1::int4[], $2::text, repeat('z', 40960) FROM generate_series(1,3) s(i)"
+    sync = frame(b"S")
+    ready = (b"Z", b"I")
+    result = exchange(sock, reader, parse_frame(b"arrays", sql), sync)
+    assert result == [(b"1", b""), ready], result
+    arrays = [b"[0:2]={5,NULL,6}", struct.pack("!10i", 1, 1, 23, 3, 0, 4, 5, -1, 4, 6)]
+    for input_fmt, array in enumerate(arrays):
+        for output_fmt, expected in enumerate(arrays):
+            outputs = [0, output_fmt, 1 - output_fmt, 0]
+            bind = bind_frame(b"arrays", values=[array, None], inputs=[input_fmt, 1 - input_fmt], outputs=outputs)
+            result = exchange(sock, reader, bind, frame(b"D", b"P\0"), execute_frame(), sync)
+            assert b"".join(tag for tag, _ in result) == b"2TDDDCZ"
+            assert column_formats(result[1][1]) == list(zip([23, 1007, 25, 25], outputs))
+            for i, (_, data) in enumerate(result[2:5], 1):
+                assert data == wire_values([str(i).encode(), expected, None, b"z" * 40960]), (input_fmt, output_fmt, i)
+            assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
+
+
+def check_extended_protocol(client):
+    check_predicate_analysis(client.pgconn)
+    check_issue_metadata(client.pgconn)
+    with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile("rb") as reader:
+            check_portal_lifetime(sock, reader)
+            check_mixed_formats(sock, reader)
+
+
+def run_extended_protocol(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "extended", password, work / "extended.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            check_extended_protocol(client)
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
@@ -1105,6 +1327,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
+        run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))
         run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))
