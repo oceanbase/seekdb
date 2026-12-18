@@ -637,6 +637,11 @@ impl ReadCatalog for &Access<'_> {
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
         if source.schema.is_none() {
             if let Some((slot, entry)) = self.common.iter().chain(self.transition_tables).enumerate().find(|(_, c)| c.name == source.name) {
+                if checks.definition && slot >= self.common.len() {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        format!(r#"transition table "{}" cannot be referenced in a persistent object"#,
+                            std::str::from_utf8(&entry.name)?)).into());
+                }
                 return Ok(Some(ReadSource::Base(common_table(slot, entry)?)));
             }
         }

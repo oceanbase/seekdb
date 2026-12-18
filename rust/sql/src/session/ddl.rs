@@ -355,7 +355,7 @@ impl Session {
         // schema retry must not observe the previous attempt's objects.
         let mut changes = None;
         let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(&ddl, command, notices, &mut changes, &mut pending)
+            self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
         })?;
         *settings = changes;
         self.deferred.append(pending);
@@ -377,6 +377,7 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
+        relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
         if tx.is_read_only() {
@@ -728,7 +729,7 @@ impl Session {
                 unlogged,
             } => {
                 let rows =
-                    self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists, unlogged, &storage, notices, settings)?;
+                    self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists, unlogged, &storage, notices, settings, relations)?;
                 register_drop(pending)?;
                 return Ok((super::Reply::Command("SELECT", Some(rows)), None));
             }

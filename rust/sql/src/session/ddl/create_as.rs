@@ -39,10 +39,12 @@ impl Session {
         options: &[catalog::RelationOption<'_>],
         notices: &mut super::Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
+        relations: &[crate::rows::CommonRows],
     ) -> error::Result<u64> {
         let tx = ddl.storage().transaction();
         let engine = self.instance.engine();
-        let access = self.access_for(Some(tx), None)?;
+        let mut access = self.access_for(Some(tx), None)?;
+        access.transition_tables = relations;
         let resolver = access.resolver()?;
         let name = resolver.creation_target(crate::rows::table_name(target)?)?;
         // CTAS analyzes its query even when creation will be skipped.

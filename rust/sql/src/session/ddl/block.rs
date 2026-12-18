@@ -1252,7 +1252,8 @@ impl Session {
                         Ok(match parsed.classify()? {
                             crate::Statement::Ddl(command) => {
                                 let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                                nested.utility(ddl, command, notices, settings, pending)?;
+                                nested.utility(ddl, command, notices, settings, pending)
+                                    .map_err(|err| parsed.locate(err))?;
                                 0
                             }
                             crate::Statement::Select { query, explain: None } => {

@@ -47,7 +47,7 @@ pub(crate) enum ReadSource<T, V = Table> {
 /// Its effective role, and therefore its allowed columns, can differ.
 #[derive(Default)]
 pub(crate) struct ColumnChecks {
-    definition: bool,
+    pub(crate) definition: bool,
     permissions: BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
 }
 

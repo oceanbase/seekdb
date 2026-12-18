@@ -166,7 +166,7 @@ impl<'a> NestedSql<'a> {
         let mut checks = DeferredChecks::default();
         self.session.instance.engine().with_savepoint(self.tx, || -> error::Result<()> {
             self.session
-                .stage_utility(ddl, command, notices, settings, &mut checks)?;
+                .stage_utility(ddl, command, notices, settings, &mut checks, self.relations)?;
             Ok(())
         })?;
         pending.append(checks);
