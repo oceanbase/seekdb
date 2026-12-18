@@ -47,7 +47,9 @@ impl<'a> InputType<'a> {
             Expr::Literal(lit) if lit.form == LiteralForm::Text => Self::String(&lit.bytes),
             Expr::Null => Self::Null,
             Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Self::Parameter(*index),
-            Expr::Row(_) | Expr::Call { function: Function::Record, .. } => Self::Row,
+            Expr::Row(_) => Self::Row,
+            Expr::Call { function: Function::Record, return_type, .. }
+                if return_type.builtin() == Some(Oid::TEXT) => Self::Row,
             Expr::Quantified { query, .. } => Self::of(query),
             _ => expr.try_return_type().map_or(Self::Unresolved, Self::Known),
         }
@@ -72,53 +74,7 @@ pub fn can_assign(catalog: &dyn Builtins, from: Oid, to: Oid) -> error::Result<b
 }
 
 fn allowed(catalog: &dyn Builtins, from: Oid, to: Oid, context: Coercion) -> error::Result<bool> {
-    let rule = if from == to { None } else { catalog.cast(from, to)? };
-    allowed_by(catalog, from, to, context, rule)
-}
-
-fn allowed_by(
-    catalog: &dyn Builtins, from: Oid, to: Oid, context: Coercion, rule: Option<Cast>,
-) -> error::Result<bool> {
-    if from == to
-        || (from == Oid::INT2_VECTOR && to == Oid::INT2_ARRAY)
-        || rule.is_some_and(|r| r.context <= context)
-    {
-        return Ok(true);
-    }
-    // Ordinary arrays store canonical element text with bounds and NULLs.
-    // Vectors have a different external representation.
-    if to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-        if let Some(element) = from.array_element() {
-            return allowed(catalog, element, Oid::TEXT, context);
-        }
-    }
-    // Array conversions obey the cast context of their elements.
-    if matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
-        && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
-    {
-        if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
-            return allowed(catalog, source, target, context);
-        }
-    }
-    // Ordinary arrays store canonical element text with bounds and NULLs.
-    // Vectors have a different external representation.
-    if to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-        if let Some(element) = from.array_element() {
-            return allowed(catalog, element, Oid::TEXT, context);
-        }
-    }
-    // Array conversions obey the cast context of their elements.
-    if matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
-        && matches!(from, Oid::TEXT_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
-    {
-        if let (Some(source), Some(target)) = (from.array_element(), to.array_element()) {
-            return allowed(catalog, source, target, context);
-        }
-    }
-    // PostgreSQL also permits assignment to strings and explicit conversion
-    // from strings through the destination input function.
-    Ok((context >= Coercion::Assignment && catalog.preference(to)?.0 == b'S')
-        || (context == Coercion::Explicit && catalog.preference(from)?.0 == b'S'))
+    Ok(resolve::conversion_path(catalog, from, to, context)?.is_some())
 }
 
 fn apply_conversion(
@@ -134,7 +90,7 @@ fn apply_conversion(
             Ok(value)
         }
         ArgumentConversion::Exact => Ok(value),
-        ArgumentConversion::Unknown(target) => coerce(catalog, value, target.sql_type(), Coercion::Implicit),
+        ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => coerce(catalog, value, target.sql_type(), Coercion::Implicit),
         ArgumentConversion::Cast(cast) => {
             let result = result_collation(cast.target.sql_type(), std::iter::once(&value))?;
             if cast.sql_function().is_some() {
@@ -372,20 +328,22 @@ fn sql_call(
     })
 }
 
-// Untyped strings and NULL use the destination input machinery.
-fn cast_rule(catalog: &dyn Builtins, value: &Expr, to: Oid) -> error::Result<Option<Cast>> {
-    if matches!(value, Expr::Null) || matches!(value, Expr::Literal(l) if l.form == LiteralForm::Text) {
-        return Ok(None);
-    }
+// Keep a domain's declared identity when it has an explicit catalog edge.
+// Only a typed source needs a cast path. Unknowns use destination input.
+fn conversion_path(
+    catalog: &dyn Builtins, value: &Expr, to: Oid, context: Coercion,
+) -> error::Result<Option<resolve::ConversionPath>> {
+    use resolve::ConversionPath;
     let Some(ty) = value.sql_type() else { return Ok(None) };
-    if ty.is_domain() && ty.oid() != to {
-        if let Some(cast) = catalog.cast(ty.oid(), to)? { return Ok(Some(cast)); }
-    }
-    let from = ty.base_type().oid();
-    if from == to || from == Oid::INVALID || from == Oid::RECORD {
+    if matches!(InputType::of(value), InputType::String(_)) {
         return Ok(None);
     }
-    catalog.cast(from, to)
+    if ty.is_domain() && ty.oid() != to {
+        if let Some(rule) = catalog.cast(ty.oid(), to)?.filter(|c| c.context <= context) {
+            return Ok(Some(ConversionPath::Catalog(rule)));
+        }
+    }
+    resolve::conversion_path(catalog, ty.base_type().oid(), to, context)
 }
 
 fn checked_call(
@@ -453,8 +411,11 @@ pub(crate) fn coerce(
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         return coerce(catalog, value, target.base_type().clone(), context);
     }
-    let rule = cast_rule(catalog, &value, target.oid())?;
-    let rule = rule.filter(|r| r.context <= context);
+    let path = conversion_path(catalog, &value, target.oid(), context)?;
+    let rule = match path {
+        Some(resolve::ConversionPath::Catalog(rule)) => Some(rule),
+        _ => None,
+    };
     if let Some(cast) = rule.filter(|cast| cast.sql_function().is_some()) {
         return sql_cast(catalog, cast, value, target, context);
     }
@@ -502,7 +463,7 @@ pub(crate) fn coerce(
         {
             return Ok(value);
         }
-        if !allowed_by(catalog, from, to, context, rule)? {
+        if path.is_none() && from != to {
             let state = if context == Coercion::Assignment {
                 SqlState::DATATYPE_MISMATCH
             } else {
@@ -719,8 +680,8 @@ fn bind_comparison(
     predicate: bool,
 ) -> error::Result<query::ComparisonOperator> {
     if let (
-        Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
-        Expr::Call { function: Function::Record, operands: b, return_type: bt, .. },
+        Expr::Call { function: Function::Record | Function::WholeRow(..), operands: a, return_type: at, .. },
+        Expr::Call { function: Function::Record | Function::WholeRow(..), operands: b, return_type: bt, .. },
     ) = (&mut *left, &mut *right) {
         if at.record_fields().is_some() && bt.record_fields().is_some() {
             if a.len() != b.len() {

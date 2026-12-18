@@ -15,6 +15,9 @@
 //! Resolve function and operator overloads using only snapshot metadata and
 //! input type OIDs. None denotes an unknown literal or untyped parameter.
 
+mod coercion;
+pub use coercion::{conversion_path, ConversionPath};
+
 use sql_types::postgres::{
     routines::{CallName, Cast, Coercion, Routine},
     Oid,
@@ -98,6 +101,8 @@ pub enum ArgumentConversion {
     Unknown(Oid),
     /// The specific pg_cast edge selected while ranking this signature.
     Cast(Cast),
+    /// A derived array conversion or binary-compatible relabel.
+    Derived(Oid),
 }
 
 /// Only a plain call without star, DISTINCT or OVER permits a type name.
@@ -142,16 +147,6 @@ pub fn operator<C: FunctionCatalog + ?Sized>(
 ) -> Result<ResolvedFunction, ResolutionError<C::Error>> {
     let candidates = catalog.candidates(CallName::Operator(symbol), inputs)?;
     select(catalog, inputs, candidates, true)
-}
-
-fn implicit_cast<C: FunctionCatalog + ?Sized>(
-    catalog: &C,
-    from: Oid,
-    to: Oid,
-) -> Result<Option<Cast>, C::Error> {
-    Ok(catalog
-        .cast(from, to)?
-        .filter(|cast| cast.context == Coercion::Implicit))
 }
 
 /// PostgreSQL func_select_candidate evaluates all unknown positions against
@@ -210,7 +205,7 @@ fn prefer_known_type<C: FunctionCatalog + ?Sized, S: Signature>(
     'candidate: for (position, candidate) in candidates.iter().enumerate() {
         for &conversion in &candidate.conversions {
             if let ArgumentConversion::Unknown(target) = conversion {
-                if target != first && implicit_cast(catalog, first, target)?.is_none() {
+                if target != first && conversion_path(catalog, first, target, Coercion::Implicit)?.is_none() {
                     continue 'candidate;
                 }
             }
@@ -258,7 +253,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
                     let Some(element) = inputs.iter().flatten().find_map(|t| t.array_element()) else { continue 'candidate };
-                    if ty.category() == "A" || (ty != element && implicit_cast(catalog, ty, element)?.is_none()) {
+                    if ty.category() == "A" || (ty != element && conversion_path(catalog, ty, element, Coercion::Implicit)?.is_none()) {
                         continue 'candidate;
                     }
                     ArgumentConversion::Any
@@ -291,13 +286,17 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     ArgumentConversion::Exact
                 }
                 Some(from) => {
-                    let Some(cast) = implicit_cast(catalog, from, target)? else {
+                    let Some(path) = conversion_path(catalog, from, target, Coercion::Implicit)? else {
                         continue 'candidate;
                     };
                     if catalog.preference(target)? == (catalog.preference(from)?.0, true) {
                         score.1 += 1;
                     }
-                    ArgumentConversion::Cast(cast)
+                    match path {
+                        ConversionPath::Catalog(cast) => ArgumentConversion::Cast(cast),
+                        ConversionPath::Identity => ArgumentConversion::Exact,
+                        _ => ArgumentConversion::Derived(target),
+                    }
                 }
             });
         }
