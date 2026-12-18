@@ -358,7 +358,8 @@ impl Session {
                         parser::ParseMode::Sql, stack()).ok().is_some_and(|parsed| parsed.root().as_query()
                             .is_some_and(|q| q.projections().any(|item| item.node().contains_subquery())));
                 }
-                matches!(program.last(), Some(parser::BlockStatement::Return(_) | parser::BlockStatement::Exception { .. }))
+                matches!(program.last(), Some(parser::BlockStatement::Return(_) | parser::BlockStatement::Exception { .. }
+                    | parser::BlockStatement::Raise { exception: true, .. }))
                     && program.iter().any(|s| {
                         matches!(
                             s,
