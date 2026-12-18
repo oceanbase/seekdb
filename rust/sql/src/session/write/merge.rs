@@ -21,6 +21,8 @@ use super::{
 };
 use crate::rows::DeferredChecks;
 use std::collections::HashSet;
+mod matched;
+pub(super) use matched::MatchedJoin;
 
 /// A join match does not consume a target row. BEFORE can suppress an
 /// operation, leaving the tuple available even to a different WHEN arm.
@@ -91,27 +93,67 @@ impl Session {
         pending: &mut DeferredChecks,
         table: &catalog::Relation,
         actions: &[&mut WritePlan],
+        matched: Option<&MatchedJoin>,
         parameters: &[ScalarValue],
     ) -> error::Result<Vec<Candidate>> {
         let mut retained = 0;
         let mut candidates = Vec::new();
-        for (action, plan) in actions.iter().enumerate() {
-            let source = plan.source.as_ref().ok_or_else(sql_error::invalid_row)?;
+        for (branch, plan) in actions.iter().enumerate() {
+            let shared = matched.filter(|join| join.arms[branch].is_some());
+            let source = if let Some(join) = shared {
+                if join.arms[..branch].iter().any(Option::is_some) {
+                    continue;
+                }
+                &join.read
+            } else {
+                plan.source.as_ref().ok_or_else(sql_error::invalid_row)?
+            };
             let (_, rows) = self.collect_plan(access, control, pending, source, parameters)?;
             control.account_rows(&mut retained, &rows)?;
-            for fields in rows {
-                let locator = fields
-                    .first()
-                    .ok_or_else(sql_error::invalid_row)?
-                    .as_i64()
-                    .map_err(scalar::Error::from)?
-                    .ok_or_else(sql_error::invalid_row)?;
-                candidates.push(Candidate {
-                    action,
-                    position: row_store::key(locator),
-                    fields,
-                });
-            }
+            let checks = Default::default();
+            let functions =
+                crate::session::functions::Calls::new(self, access).with_checks(&checks);
+            functions.evaluate(|eval| {
+                for row in rows {
+                    control.check()?;
+                    let locator = row
+                        .first()
+                        .ok_or_else(sql_error::invalid_row)?
+                        .as_i64()
+                        .map_err(scalar::Error::from)?
+                        .ok_or_else(sql_error::invalid_row)?;
+                    let (action, fields) = if let Some(join) = shared {
+                        let choice = row[1]
+                            .as_i64()
+                            .map_err(scalar::Error::from)?
+                            .ok_or_else(sql_error::invalid_row)?;
+                        if choice == 0 {
+                            continue;
+                        }
+                        let action = choice as usize - 1;
+                        let exprs = join
+                            .arms
+                            .get(action)
+                            .and_then(Option::as_ref)
+                            .ok_or_else(sql_error::invalid_row)?;
+                        let mut fields = Vec::with_capacity(exprs.len() + 1);
+                        fields.push(row[0].clone());
+                        for expr in exprs {
+                            fields.push(expr.evaluate_with_values(&row, parameters, eval)?);
+                        }
+                        (action, fields)
+                    } else {
+                        (branch, row)
+                    };
+                    candidates.push(Candidate {
+                        action,
+                        position: row_store::key(locator),
+                        fields,
+                    });
+                }
+                Ok(())
+            })?;
+            pending.append(checks.into_inner());
         }
         // An update that preserves the index keys can have a fresh physical
         // locator but retain its original heap scan position.
@@ -149,6 +191,7 @@ impl Session {
                 .as_ref()
                 .map(|out| (out.columns.clone(), Vec::new())),
         };
+        let matched = plan.matched.take();
         let mut rest = std::mem::take(&mut plan.actions);
         let mut actions: Vec<_> = std::iter::once(plan).chain(&mut rest).collect();
         let mut first = 0;
@@ -173,6 +216,7 @@ impl Session {
                     pending,
                     table,
                     &actions[..first],
+                    matched.as_deref(),
                     input.parameters,
                 )?;
                 for run in candidates.chunk_by(|a, b| a.action == b.action) {

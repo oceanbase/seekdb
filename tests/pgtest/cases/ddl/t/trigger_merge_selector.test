@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table dst(k int primary key,v int);
+insert into dst values (1,1),(2,2),(3,3);
+create sequence calls;
+create sequence assignments;
+merge into dst t using (values(1,10),(2,20),(3,30)) as s(id,v) on s.id=t.k
+ when matched and nextval('calls')=1 then update set v=100/(s.id-2)
+ when matched and s.id=2 then do nothing
+ when matched then update set v=t.v+s.v+nextval('assignments')::int
+ returning merge_action(),s.id,s.v,old.v,new.v;
+select * from dst order by k;
+select currval('calls'),currval('assignments');
+rollback;

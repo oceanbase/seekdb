@@ -36,10 +36,70 @@ pub(crate) struct MergeBranch {
 
 impl Node {
     pub fn merge_actions(&self) -> Option<(&Self, &[Self])> {
-        let (first, rest) = self.children.split_first()?;
+        let (first, mut rest) = self.children.split_first()?;
+        if self.merge_match_query().is_some() {
+            rest = &rest[..rest.len() - 1];
+        }
         (self.kind == Kind::Merge
             && matches!(first.kind, Kind::Update | Kind::Delete | Kind::Merge))
         .then_some((first, rest))
+    }
+
+    /// A separate projection chooses the first true WHEN for each
+    /// matched join row. Its result is a one-based action number, or
+    /// zero for DO NOTHING or no qualifying branch.
+    pub fn merge_match_query(&self) -> Option<&Self> {
+        self.children.last().filter(|node| {
+            self.kind == Kind::Merge && self.children.len() > 1 && node.kind == Kind::Select
+        })
+    }
+
+    fn matched_join(
+        table: &Self,
+        source: &Self,
+        predicate: &Self,
+        branches: &[MergeBranch],
+    ) -> Result<Option<Self>, &'static str> {
+        let mut matched = 0;
+        let mut action = 0;
+        let mut arms = Vec::new();
+        let mut otherwise = Self::number("0", 0, 0)?;
+        for branch in branches {
+            let changes_target =
+                matches!(branch.action, MergeAction::Update(_) | MergeAction::Delete);
+            action += usize::from(changes_target);
+            if branch.category != MergeMatch::Matched {
+                continue;
+            }
+            matched += usize::from(changes_target);
+            let value = if changes_target { action } else { 0 };
+            let value = Self::number(&value.to_string(), 0, 0)?;
+            if let Some(guard) = &branch.guard {
+                arms.push(Self::new(Kind::When, vec![guard.copy_subtree(), value]));
+            } else {
+                otherwise = value;
+            }
+        }
+        if matched < 2 {
+            return Ok(None);
+        }
+        let choose = Self::new(
+            Kind::Case,
+            vec![
+                Self::optional(None),
+                Self::new(Kind::WhenList, arms),
+                otherwise,
+            ],
+        )
+        .expression(0, 0)?;
+        let mut read = Box::<Select>::default();
+        read.from = vec![table.copy_subtree(), source.copy_subtree()];
+        read.filter = Some(predicate.copy_subtree());
+        read.projection = vec![
+            Self::projection(Self::number("1", 0, 0)?, None),
+            Self::projection(choose, None),
+        ];
+        Ok(Some(Self::select(read)?))
     }
 
     pub fn merge_read(&self) -> Option<&Self> {
@@ -66,15 +126,17 @@ impl Node {
             let mut projections = Vec::new();
             for item in items {
                 if item.children.first().is_some_and(|e| e.kind == Kind::Star) {
-                    let names = |node| crate::query::table_qualifier_names(std::slice::from_ref(node));
+                    let names =
+                        |node| crate::query::table_qualifier_names(std::slice::from_ref(node));
                     let mut sources = names(&source);
                     let targets = names(&table);
                     if !sources.is_empty() && !targets.is_empty() {
                         sources.extend(targets);
                         for name in sources {
-                            let fields = Self::new(Kind::Column, vec![
-                                name.copy_subtree(), Self::new(Kind::Star, vec![]),
-                            ]);
+                            let fields = Self::new(
+                                Kind::Column,
+                                vec![name.copy_subtree(), Self::new(Kind::Star, vec![])],
+                            );
                             projections.push(Self::projection(fields, None));
                         }
                         continue;
@@ -84,6 +146,7 @@ impl Node {
             }
             projections
         });
+        let matched_join = Self::matched_join(&table, &source, &predicate, &branches)?;
         let mut prior: [Option<Node>; 3] = [None, None, None];
         let mut unconditional = [false; 3];
         let mut actions = Vec::new();
@@ -203,6 +266,7 @@ impl Node {
                 .push(Self::projection(Self::number("1", 0, 0)?, None));
             actions.push(Self::select(read)?);
         }
+        actions.extend(matched_join);
         Ok(Self::new(Kind::Merge, actions))
     }
 
