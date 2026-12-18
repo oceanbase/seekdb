@@ -16,6 +16,7 @@
 //! Only EXPLAIN retains SQL expressions for display.
 mod json_plan;
 mod relational;
+mod records;
 pub(super) use json_plan::{Analysis, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};

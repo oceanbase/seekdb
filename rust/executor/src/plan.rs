@@ -160,7 +160,15 @@ pub enum InnerReuse {
     Empty,
 }
 
+#[derive(Clone, Copy)]
+pub struct RecordKey {
+    pub input: InputSlot,
+    pub field: usize,
+    pub ty: sql_types::Oid,
+}
+
 pub struct JoinCondition<T, I> {
+    pub record_lookup: Option<(RecordKey, RecordKey)>,
     pub reuse: InnerReuse,
     /// A true flag negates the correlated existence test.
     pub exists: Vec<(bool, ScalarProbe<T, I>)>,

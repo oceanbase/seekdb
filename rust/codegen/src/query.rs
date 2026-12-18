@@ -314,6 +314,10 @@ fn join_inputs<C: PlanCatalog>(
         } else {
             executor::plan::JoinOutput::Matches
         };
+        let record_lookup = if matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
+            conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
+                .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
+        } else { None };
         slots.push(inner.slots);
         let mut lowering = Lowering::correlated(parents, &slots);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -336,7 +340,7 @@ fn join_inputs<C: PlanCatalog>(
         };
         let condition = executor::plan::JoinCondition {
             reuse,
-            exists, predicates, output, left_nulls, lookup, lateral,
+            exists, predicates, output, left_nulls, lookup, record_lookup, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {

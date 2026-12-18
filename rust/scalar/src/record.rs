@@ -40,7 +40,7 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
-pub(super) fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
+pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }

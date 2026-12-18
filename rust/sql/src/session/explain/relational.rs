@@ -22,7 +22,7 @@ use executor::plan::{
 use query::{Query, RangeTableEntry, Source};
 use sql_types::postgres::identifier::quote;
 
-type Node = PhysicalNode<BindingId, catalog::Oid>;
+pub(super) type Node = PhysicalNode<BindingId, catalog::Oid>;
 
 pub(super) struct Range {
     schema: String,
@@ -82,6 +82,7 @@ fn integer(expr: &Expr) -> Option<String> {
 }
 
 pub(super) enum Terms {
+    Records(super::records::Records),
     Append(Vec<Range>),
     Left {
         left: Range,
@@ -120,6 +121,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if verbose {
+            if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
+        }
         if !verbose {
             let mut source = q;
             while let [RangeTableEntry::View { query, .. }] = source.relations.as_slice() {
@@ -387,6 +391,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::Records(records) => return records.render(node),
             Self::Append(ranges) => {
                 let Node::Append { children } = node else { return None };
                 if children.len() != ranges.len() {

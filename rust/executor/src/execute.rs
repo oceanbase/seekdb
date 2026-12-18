@@ -567,6 +567,8 @@ fn instantiate_node<R: StatementReader>(
                     .reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
                 let storage = if let Some((outer_slots, inner_slot)) = &condition.lookup {
                     storage.with_lookup(reader, outer_slots, *inner_slot, control, memory)?
+                } else if let Some((outer_key, inner_key)) = &condition.record_lookup {
+                    storage.with_record_lookup::<R>(outer_key, *inner_key, control)?
                 } else {
                     storage
                 };

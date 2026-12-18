@@ -17,7 +17,11 @@
 
 use super::*;
 use crate::memory::Reservation;
-use crate::plan::Inner;
+use crate::plan::{Inner, RecordKey};
+
+fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, scalar::Error> {
+    scalar::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
+}
 
 type Entry = (i64, usize, Vec<ScalarValue>);
 
@@ -25,6 +29,7 @@ pub(super) enum Prepared<'a, S> {
     Table(S),
     Lookup {
         outer: &'a [scalar::InputSlot],
+        field: Option<RecordKey>,
         layout: RowLayout,
         entries: Vec<Entry>,
         buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
@@ -252,6 +257,36 @@ impl<'m, S> Prepared<'m, S> {
         Ok(Self::Buffered { layout, values, _memory: reservation })
     }
 
+    pub(super) fn with_record_lookup<R: StatementReader<Storage = S>>(
+        self, outer: &'m RecordKey, inner: RecordKey, control: ExecContext<'_>,
+    ) -> Result<Self, R::Error> {
+        let Self::Rows { layout, values, mut _memory } = self else { return Ok(self) };
+        // Charge the key, row index, bucket and temporary entry array
+        // before taking ownership of any row. Fall back to a full scan.
+        let mut entries = Vec::new();
+        let mut buckets = std::collections::HashMap::new();
+        let extra = values.len().saturating_mul(size_of::<Entry>() + 64).saturating_add(layout.heap_bytes());
+        if extra > control.memory_budget_bytes() / 4 || entries.try_reserve_exact(values.len()).is_err()
+            || buckets.try_reserve(values.len()).is_err() || _memory.grow(extra).is_err()
+        {
+            return Ok(Self::Rows { layout, values, _memory });
+        }
+        for (position, row) in values.into_iter().enumerate() {
+            control.check()?;
+            if let Some(key) = record_key(row.get(inner.input.0).ok_or_else(R::invalid_row)?, inner)? {
+                entries.push((key, position, row));
+            }
+        }
+        entries.sort_unstable_by_key(|(key, position, _)| (*key, *position));
+        let mut start = 0;
+        for group in entries.chunk_by(|a,b| a.0 == b.0) {
+            buckets.insert(group[0].0, start..start + group.len());
+            start += group.len();
+        }
+        Ok(Self::Lookup { outer: std::slice::from_ref(&outer.input), field: Some(*outer),
+            layout: layout.clone(), entries, buckets, _memory })
+    }
+
     /// Secondary ordering by original position preserves duplicate order.
     /// A failed reservation drops all retained rows before the normal rescan.
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
@@ -309,7 +344,7 @@ impl<'m, S> Prepared<'m, S> {
             start += group.len();
         }
         Ok(Self::Lookup {
-            buckets, outer,
+            buckets, outer, field: None,
             layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
             entries,
             _memory: reservation,
@@ -370,15 +405,19 @@ impl<'m, S> Prepared<'m, S> {
             Self::Table(storage) => Ok(Rows::Scan(reader.scan(storage, bounds)?)),
             Self::Lookup {
                 outer: slots,
+                field,
                 layout,
                 entries, buckets,
                 ..
             } => {
                 let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
-                let matches = |slot: scalar::InputSlot| match left.get(slot.0).map(ScalarValue::as_i64).transpose().map_err(scalar::Error::from)? {
-                    Some(None) => Ok(&entries[..0]),
-                    Some(Some(key)) => Ok(buckets.get(&key).map_or(&entries[..0], |range| &entries[range.clone()])),
-                    _ => Err(R::invalid_row()),
+                let matches = |slot: scalar::InputSlot| -> Result<&[Entry], R::Error> {
+                    let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
+                    let key = match field {
+                        Some(field) => record_key(value, *field)?,
+                        None => value.as_i64().map_err(scalar::Error::from)?,
+                    };
+                    Ok(key.and_then(|k| buckets.get(&k)).map_or(&entries[..0], |range| &entries[range.clone()]))
                 };
                 if let [slot] = slots {
                     return Ok(Rows::Matches(layout, matches(*slot)?.iter()));
